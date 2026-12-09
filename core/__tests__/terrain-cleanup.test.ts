@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {TerrainArtifactTracker} from '../../renderer-web/terrain-cleanup.ts';
+import {isRenderTextureLike, TerrainArtifactTracker} from '../../renderer-web/terrain-cleanup.ts';
 
 class MockTexture {
   public label: string;
   public destroyed = false;
   public destroyCalls = 0;
-  public baseTexture: {destroyed: boolean} | null = {destroyed: false};
-  private log?: string[];
+  public destroyBaseArgs: Array<boolean | undefined> = [];
+  public baseTexture: {destroyed: boolean; framebuffer?: unknown} | null = {destroyed: false};
+  protected log?: string[];
 
   constructor(label: string, log?: string[]) {
     this.label = label;
@@ -20,6 +21,7 @@ class MockTexture {
       throw new Error(`Double destroy on texture ${this.label}`);
     }
     this.destroyCalls += 1;
+    this.destroyBaseArgs.push(destroyBase);
     this.destroyed = true;
     if (destroyBase && this.baseTexture) {
       this.baseTexture.destroyed = true;
@@ -29,8 +31,15 @@ class MockTexture {
 }
 
 class MockRenderTexture extends MockTexture {
+  public framebuffer = {destroyed: false};
+
   constructor(label: string, log?: string[]) {
     super(label, log);
+    this.baseTexture = {destroyed: false, framebuffer: this.framebuffer};
+  }
+
+  resize(_width: number, _height: number): void {
+    // PIXI.RenderTexture interface method
   }
 
   override destroy(destroyBase?: boolean): void {
@@ -38,11 +47,13 @@ class MockRenderTexture extends MockTexture {
       throw new Error(`Double destroy on renderTexture ${this.label}`);
     }
     this.destroyCalls += 1;
+    this.destroyBaseArgs.push(destroyBase);
     this.destroyed = true;
     if (destroyBase && this.baseTexture) {
       this.baseTexture.destroyed = true;
+      this.framebuffer.destroyed = true;
     }
-    (this as any).log?.push(`rt:${this.label}`);
+    this.log?.push(`rt:${this.label}`);
   }
 }
 
@@ -427,4 +438,125 @@ test('TerrainArtifactTracker.clear cleans swamp masks safely, destroys ramparts,
   assert.equal(stage.children.includes(stage.terrainObjects.wallMask), true);
   assert.deepEqual(stage.terrainObjects.previousSwamps, []);
   assert.equal(stage.terrainObjects.previousSwampsMd5, null);
+});
+
+test('isRenderTextureLike strictly distinguishes RenderTexture from normal Texture with and without PIXI', () => {
+  const PIXI = createMockPixi();
+  const normalTex = new MockTexture('svg-normal');
+  const rt = new MockRenderTexture('wall-rt');
+  const sprite = new MockSprite('sprite-with-rt', rt);
+
+  // With PIXI.RenderTexture present: strictly instanceof, never fall through to baseTexture heuristic
+  assert.equal(isRenderTextureLike(normalTex, PIXI), false);
+  assert.equal(isRenderTextureLike(rt, PIXI), true);
+  assert.equal(isRenderTextureLike(sprite, PIXI), false);
+  assert.equal(isRenderTextureLike({baseTexture: {destroyed: false}}, PIXI), false);
+  assert.equal(isRenderTextureLike({baseTexture: {destroyed: false}, isRenderTexture: true}, PIXI), false);
+
+  // Without PIXI: fallback still separates RenderTexture from plain {baseTexture} Texture
+  assert.equal(isRenderTextureLike(normalTex), false);
+  assert.equal(isRenderTextureLike({baseTexture: {destroyed: false}}), false);
+  assert.equal(isRenderTextureLike(rt), true);
+  assert.equal(isRenderTextureLike({isRenderTexture: true}), true);
+  assert.equal(isRenderTextureLike({baseTexture: {framebuffer: {}}}), true);
+  assert.equal(isRenderTextureLike({baseTexture: {}, resize() {}}), true);
+  assert.equal(isRenderTextureLike(sprite), false);
+});
+
+test('TerrainArtifactTracker.clear destroys generated SVG textures on swampObjects and rampartsObjects via destroy(true) while keeping shared textures intact', () => {
+  const destroyLog: string[] = [];
+  const PIXI = createMockPixi(destroyLog);
+  const renderer = createMockRenderer(PIXI);
+  const {stage} = renderer.app;
+  const {terrain: terrainLayer, effects: effectsLayer} = renderer.world.layers;
+  const tracker = new TerrainArtifactTracker();
+
+  const swampSvgTex = new MockTexture('swamp-svg', destroyLog);
+  const sharedNoiseTex = new MockTexture('noise2-shared', destroyLog);
+  const rampartSvgTex1 = new MockTexture('rampart-svg-1', destroyLog);
+  const rampartSvgTex2 = new MockTexture('rampart-svg-2', destroyLog);
+  const swampUnexpectedRt = new MockRenderTexture('swamp-rt', destroyLog);
+
+  const swampSvgSprite = stage.addChild(
+    new MockSprite('swampSvgSprite', swampSvgTex, {
+      parentLayer: terrainLayer,
+      generatedSvg: true,
+      log: destroyLog,
+    }),
+  );
+  const swampTilingSprite = stage.addChild(
+    new MockSprite('swampTilingSprite', sharedNoiseTex, {
+      parentLayer: terrainLayer,
+      generatedSvg: false,
+      log: destroyLog,
+    }),
+  );
+  swampTilingSprite.mask = swampSvgSprite;
+  // Also verify no-deferred-collector RenderTexture fallback destroys Sprite before RT without leaking RT
+  const swampRtSprite = stage.addChild(
+    new MockSprite('swampRtSprite', swampUnexpectedRt, {
+      parentLayer: terrainLayer,
+      generatedSvg: false,
+      log: destroyLog,
+    }),
+  );
+  stage.terrainObjects.swampObjects = [swampSvgSprite, swampTilingSprite, swampRtSprite];
+
+  const oldRampartSprite = stage.addChild(
+    new MockSprite('oldRampartSprite', rampartSvgTex1, {
+      parentLayer: effectsLayer,
+      generatedSvg: true,
+      log: destroyLog,
+    }),
+  );
+  stage.terrainObjects.rampartsObjects = {userA: {md5: 'old', sprite: oldRampartSprite}};
+  tracker.record(renderer, PIXI);
+
+  const curRampartSprite = stage.addChild(
+    new MockSprite('curRampartSprite', rampartSvgTex2, {
+      parentLayer: effectsLayer,
+      generatedSvg: true,
+      log: destroyLog,
+    }),
+  );
+  stage.terrainObjects.rampartsObjects = {userA: {md5: 'cur', sprite: curRampartSprite}};
+  tracker.record(renderer, PIXI);
+
+  tracker.clear(renderer, PIXI, 5000);
+
+  // Generated SVG textures on swamp and ramparts must be destroyed with destroy(true)
+  assert.deepEqual(swampSvgSprite.destroyOptions, [true]);
+  assert.equal(swampSvgTex.destroyed, true);
+  assert.equal(swampSvgTex.destroyCalls, 1);
+  assert.deepEqual(swampSvgTex.destroyBaseArgs, [true]);
+  assert.equal(swampSvgTex.baseTexture?.destroyed, true);
+
+  assert.deepEqual(oldRampartSprite.destroyOptions, [true]);
+  assert.equal(rampartSvgTex1.destroyed, true);
+  assert.equal(rampartSvgTex1.destroyCalls, 1);
+  assert.deepEqual(rampartSvgTex1.destroyBaseArgs, [true]);
+  assert.equal(rampartSvgTex1.baseTexture?.destroyed, true);
+
+  assert.deepEqual(curRampartSprite.destroyOptions, [true]);
+  assert.equal(rampartSvgTex2.destroyed, true);
+  assert.equal(rampartSvgTex2.destroyCalls, 1);
+  assert.deepEqual(rampartSvgTex2.destroyBaseArgs, [true]);
+  assert.equal(rampartSvgTex2.baseTexture?.destroyed, true);
+
+  // Shared non-generated noise2 texture must NOT be destroyed
+  assert.deepEqual(swampTilingSprite.destroyOptions, [false]);
+  assert.equal(sharedNoiseTex.destroyed, false);
+  assert.equal(sharedNoiseTex.destroyCalls, 0);
+  assert.equal(sharedNoiseTex.baseTexture?.destroyed, false);
+
+  // No-collector RenderTexture path destroys sprite(false) first and then RenderTexture(true)
+  assert.deepEqual(swampRtSprite.destroyOptions, [false]);
+  assert.equal(swampUnexpectedRt.destroyed, true);
+  assert.equal(swampUnexpectedRt.destroyCalls, 1);
+  assert.deepEqual(swampUnexpectedRt.destroyBaseArgs, [true]);
+  assert.ok(
+    destroyLog.indexOf('sprite:swampRtSprite') >= 0 &&
+      destroyLog.indexOf('rt:swamp-rt') > destroyLog.indexOf('sprite:swampRtSprite'),
+    `Expected swampRtSprite destroyed before swamp-rt, got ${destroyLog.join(', ')}`,
+  );
 });

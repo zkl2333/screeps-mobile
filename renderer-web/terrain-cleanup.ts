@@ -2,10 +2,18 @@ const DEFAULT_VIEW_BOX = 5000;
 
 export function isRenderTextureLike(obj: any, PIXI?: any): boolean {
   if (!obj || typeof obj !== 'object') return false;
-  if (PIXI?.RenderTexture && obj instanceof PIXI.RenderTexture) {
-    return true;
+  if (typeof PIXI?.RenderTexture === 'function') {
+    return obj instanceof PIXI.RenderTexture;
   }
-  return Boolean(obj.baseTexture && !('texture' in obj) && !('parent' in obj));
+  if ('texture' in obj || 'parent' in obj) {
+    return false;
+  }
+  return Boolean(
+    obj.isRenderTexture === true ||
+      obj.framebuffer ||
+      obj.baseTexture?.framebuffer ||
+      (obj.baseTexture && typeof obj.resize === 'function'),
+  );
 }
 
 export function isProtectedSharedTexture(texture: any, PIXI?: any): boolean {
@@ -74,6 +82,9 @@ function detachAndDestroySpriteSafely(
       sprite.destroy?.(false);
     } catch {
       // ignore
+    }
+    if (!deferredRenderTextures) {
+      destroyTextureSafely(tex, PIXI);
     }
     return;
   }
