@@ -1,5 +1,6 @@
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {resolveApiRoot} from './screeps-routing.ts';
+import type {MapStatName} from './world-map.ts';
 
 export type FetchLike = typeof globalThis.fetch;
 
@@ -89,6 +90,30 @@ export interface ScreepsUserRoomsResponse {
 
 export interface ScreepsGameTimeResponse {
   time: number;
+}
+
+export interface ScreepsWorldSizeResponse {
+  ok?: number;
+  width: number;
+  height: number;
+}
+
+export interface ScreepsMapStatsRoomRaw {
+  status?: string;
+  novice?: number;
+  respawnArea?: number;
+  openTime?: number;
+  own?: {user: string; level: number} | null;
+  sign?: {user?: string; text?: string; time?: number} | null;
+  minerals0?: {type: string; density?: number} | null;
+  [key: string]: unknown;
+}
+
+export interface ScreepsMapStatsResponse {
+  ok?: number;
+  stats?: Record<string, ScreepsMapStatsRoomRaw>;
+  users?: Record<string, {_id?: string; username?: string; badge?: OfficialBadgeParams | null}>;
+  statsMax?: number;
 }
 
 export interface ScreepsRoomOverviewResponse {
@@ -418,6 +443,20 @@ export class ScreepsApiClient {
 
   getGameTime(shard?: string): Promise<ScreepsGameTimeResponse> {
     return this.get<ScreepsGameTimeResponse>('/api/game/time', shard ? {shard} : {}, {shard});
+  }
+
+  getWorldSize(shard?: string): Promise<ScreepsWorldSizeResponse> {
+    return this.get<ScreepsWorldSizeResponse>('/api/game/world-size', shard ? {shard} : {}, {shard});
+  }
+
+  getMapStats(
+    rooms: string[],
+    statName: MapStatName,
+    shard?: string,
+  ): Promise<ScreepsMapStatsResponse> {
+    const body: Record<string, unknown> = {rooms, statName};
+    if (shard) body.shard = shard;
+    return this.post<ScreepsMapStatsResponse>('/api/game/map-stats', body, {}, {shard});
   }
 
   getUserRooms(userId: string): Promise<ScreepsUserRoomsResponse> {
