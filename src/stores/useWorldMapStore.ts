@@ -38,8 +38,8 @@ export function mapRoomKey(shard: string, roomName: string): string {
 }
 
 const DEFAULT_BOUNDS = getWorldBoundsFromSize();
-const MAX_CACHED_TERRAINS = 120;
-const MAX_CACHED_ROOM_MAP2 = 100;
+const MAX_CACHED_TERRAINS = 240;
+const MAX_CACHED_ROOM_MAP2 = 180;
 const MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS = 28;
 const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
 

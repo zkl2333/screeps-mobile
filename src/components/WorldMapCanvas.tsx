@@ -1129,9 +1129,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
 
     const activeStatsMax = statsMaxByMode[displayMode] ?? 250_000;
     const isOverviewLod = renderWindow?.lod === 'overview';
-    const renderSvgTerrain = Boolean(
-      renderWindow && renderWindow.lod !== 'overview' && renderWindow.cells.length <= 80,
-    );
+    const renderSvgTerrain = Boolean(renderWindow && renderWindow.lod !== 'overview');
 
     // Sector highway axis coordinates in absolute world coordinates
     const sectorGridAxes = useMemo(() => {

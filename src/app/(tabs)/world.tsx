@@ -232,8 +232,8 @@ export default function WorldScreen() {
           shard,
           displayMode,
         });
-        if (win.lod !== 'overview' && win.rooms.length <= 80) {
-          void ensureFallbackTerrains(mapClientParams, shard, win.rooms);
+        if (win.lod !== 'overview' && win.rooms.length > 0) {
+          void ensureFallbackTerrains(mapClientParams, shard, win.rooms.slice(0, 160));
         }
       }, delay);
     },
