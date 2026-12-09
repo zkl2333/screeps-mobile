@@ -1,5 +1,4 @@
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
-import type {ExperimentalNukeEntry, ExperimentalPvpRoomEntry} from './alerts.ts';
 import {resolveApiRoot} from './screeps-routing.ts';
 
 export type FetchLike = typeof globalThis.fetch;
@@ -58,19 +57,6 @@ export interface ScreepsSignInResponse {
   ok?: number;
   token?: string;
   error?: string;
-  [key: string]: unknown;
-}
-
-export interface ScreepsExperimentalNukesResponse {
-  ok?: number;
-  nukes?: Record<string, ExperimentalNukeEntry[]> | ExperimentalNukeEntry[];
-  [key: string]: unknown;
-}
-
-export interface ScreepsExperimentalPvpResponse {
-  ok?: number;
-  pvp?: Record<string, {rooms?: ExperimentalPvpRoomEntry[]}> | {rooms?: ExperimentalPvpRoomEntry[]};
-  time?: number;
   [key: string]: unknown;
 }
 
@@ -462,14 +448,6 @@ export class ScreepsApiClient {
     } catch {
       return null;
     }
-  }
-
-  getExperimentalNukes(): Promise<ScreepsExperimentalNukesResponse> {
-    return this.get<ScreepsExperimentalNukesResponse>('/api/experimental/nukes');
-  }
-
-  getExperimentalPvp(interval = 100): Promise<ScreepsExperimentalPvpResponse> {
-    return this.get<ScreepsExperimentalPvpResponse>('/api/experimental/pvp', {interval});
   }
 
   async getBadgeSvg(username: string, options: RequestOptions = {}): Promise<string | null> {

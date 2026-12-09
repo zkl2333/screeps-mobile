@@ -220,7 +220,7 @@ export function RoomDetailModal({
             <GroupedRow label="建筑工地" value={String(room.constructionSites)} isLast />
           </GroupedSection>
 
-          <GroupedSection title="防务与孵化" surface="tertiary">
+          <GroupedSection title="建筑与孵化" surface="tertiary">
             <GroupedRow
               label="塔数量与最低能量"
               value={`${room.towerCount} 座 · ${room.towerMinEnergy ?? '—'}`}

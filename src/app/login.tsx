@@ -281,7 +281,7 @@ export default function LoginScreen() {
                   : 'Screeps Mobile'}
             </Text>
             <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-              直连官方或自建私服，安全掌控帝国实时状态
+              直连 Screeps 官方服或自建私服
             </Text>
           </View>
 

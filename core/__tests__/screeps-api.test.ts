@@ -98,7 +98,7 @@ test('ScreepsApiClient formats 401 errors and handles AbortController timeouts',
   );
 });
 
-test('ScreepsApiClient supports private server version, password signin, badge SVG, experimental alerts, and room terrain', async () => {
+test('ScreepsApiClient supports private server version, password signin, badge SVG, and room terrain', async () => {
   const calls: Array<{url: string; init: RequestInit}> = [];
   const fakeFetch: typeof fetch = async (input, init = {}) => {
     const url = String(input);
@@ -128,18 +128,6 @@ test('ScreepsApiClient supports private server version, password signin, badge S
         headers: {'Content-Type': 'application/json'},
       });
     }
-    if (url.includes('/api/experimental/nukes')) {
-      return new Response(JSON.stringify({ok: 1, nukes: {shard0: [{room: 'W1N1', landTime: 999}]}}), {
-        status: 200,
-        headers: {'Content-Type': 'application/json'},
-      });
-    }
-    if (url.includes('/api/experimental/pvp')) {
-      return new Response(JSON.stringify({ok: 1, pvp: {shard0: {rooms: [{_id: 'W1N1', lastPvpTime: 888}]}}}), {
-        status: 200,
-        headers: {'Content-Type': 'application/json'},
-      });
-    }
     return new Response(JSON.stringify({error: 'not found'}), {status: 404});
   };
 
@@ -163,12 +151,6 @@ test('ScreepsApiClient supports private server version, password signin, badge S
 
   const terrain = await client.getRoomTerrainEncoded('W1N1', 'shard0');
   assert.equal(terrain?.length, 2500);
-
-  const nukes = await client.getExperimentalNukes();
-  assert.ok(nukes.nukes);
-
-  const pvp = await client.getExperimentalPvp(100);
-  assert.ok(pvp.pvp);
 
   // Never calls /api/user/memory
   assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);

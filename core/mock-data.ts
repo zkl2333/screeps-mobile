@@ -1,4 +1,3 @@
-import {buildEmpireAlerts} from './alerts.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
 import {
@@ -311,28 +310,6 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
       },
   ];
 
-  const alerts = buildEmpireAlerts({
-    rooms,
-    shardTimes,
-    nukes: {
-      shard2: [
-        {
-          _id: 'demo_nuke_01',
-          room: 'W8S4',
-          x: 24,
-          y: 26,
-          landTime: shardTimes.shard2 + 24_600,
-          launchRoomName: 'W12S9',
-        },
-      ],
-    },
-    pvp: {
-      shard1: {
-        rooms: [{_id: 'E23S11', lastPvpTime: shardTimes.shard1 - 12}],
-      },
-    },
-  });
-
   return {
     account: {
       id: 'demo_user_001',
@@ -376,7 +353,6 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
     },
     collectedAt: nowIso,
     rooms,
-    alerts,
   };
 }
 

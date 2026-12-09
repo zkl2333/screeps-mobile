@@ -26,7 +26,6 @@ import {
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {SERVER_PRESETS} from '@core/screeps-routing';
-import {AlertsBanner} from '@/components/AlertsBanner';
 import {AppIcon} from '@/components/AppIcon';
 import {OverviewStatsChart} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
@@ -253,13 +252,8 @@ export default function OverviewScreen() {
         </View>
       ) : null}
 
-      <AlertsBanner
-        alerts={overview?.alerts ?? []}
-        onOpenRoom={(roomName, shard) => openRoomDetail(roomName, shard)}
-      />
-
       <View style={styles.sectionBlock}>
-        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>帝国概况</Text>
+        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>账号概况</Text>
         <View style={styles.kpiGrid}>
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL / GPL</Text>
@@ -305,7 +299,7 @@ export default function OverviewScreen() {
           </View>
 
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>控制主房</Text>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>控制房间</Text>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
               {roomTotals.count}
               <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> 座</Text>
@@ -655,7 +649,7 @@ export default function OverviewScreen() {
         extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${terrainCount}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
-        ListHeaderComponent={renderHeader}
+        ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>

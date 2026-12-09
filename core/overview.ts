@@ -1,4 +1,3 @@
-import {buildEmpireAlerts, type EmpireAlert} from './alerts.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ScreepsApiClient, ScreepsMeResponse, ScreepsRoomOverviewResponse} from './screeps-api.ts';
 
@@ -65,7 +64,6 @@ export interface OverviewSnapshot {
   shardTimes: Record<string, number>;
   defaultShard: string;
   rooms: RoomSummary[];
-  alerts: EmpireAlert[];
   userOverviewTotals: Record<string, number>;
   collectedAt: string;
 }
@@ -338,16 +336,13 @@ export async function collectOfficialOverview(
   api: Pick<
     ScreepsApiClient,
     'getMe' | 'getShardsInfo' | 'getUserRooms' | 'getUserOverview' | 'getGameTime' | 'getRoomObjects' | 'getRoomOverview'
-  > &
-    Partial<Pick<ScreepsApiClient, 'getExperimentalNukes' | 'getExperimentalPvp'>>,
+  >,
   defaultShard = 'shard0',
 ): Promise<OverviewSnapshot> {
-  const [accountPayload, shardsPayload, userOverviewPayload, nukesPayload, pvpPayload] = await Promise.all([
+  const [accountPayload, shardsPayload, userOverviewPayload] = await Promise.all([
     api.getMe(),
     api.getShardsInfo().catch(() => null),
     api.getUserOverview(8, 'energyHarvested').catch(() => null),
-    api.getExperimentalNukes?.().catch(() => null) ?? Promise.resolve(null),
-    api.getExperimentalPvp?.(100).catch(() => null) ?? Promise.resolve(null),
   ]);
 
   const account = sanitizeAccount(accountPayload);
@@ -403,13 +398,6 @@ export async function collectOfficialOverview(
     collectRoomDetail(api, ref.name, ref.shard, account.id, shardTimes[ref.shard] ?? primaryTick),
   );
 
-  const alerts = buildEmpireAlerts({
-    rooms,
-    shardTimes,
-    nukes: nukesPayload?.nukes ?? null,
-    pvp: pvpPayload?.pvp ?? null,
-  });
-
   return {
     account,
     shards,
@@ -418,7 +406,6 @@ export async function collectOfficialOverview(
     shardTimes,
     defaultShard,
     rooms,
-    alerts,
     userOverviewTotals: (userOverviewPayload?.totals as Record<string, number>) || {},
     collectedAt: new Date().toISOString(),
   };

@@ -340,7 +340,7 @@ export default function AccountScreen() {
           {mode !== 'demo' ? (
             <GroupedRow
               label="切换到演示模式"
-              subtitle="离线查看模拟多 shard 帝国数据与实时控制台"
+              subtitle="离线预览多 shard 房间、统计与终端"
               showChevron
               isLast
               onPress={() => {
@@ -351,7 +351,7 @@ export default function AccountScreen() {
           ) : null}
         </GroupedSection>
 
-        <GroupedSection title="社区与指挥能力">
+        <GroupedSection title="社区与功能">
           <GroupedRow
             label="站内信（Messages）"
             value={unreadCount > 0 ? undefined : '查看对话'}
