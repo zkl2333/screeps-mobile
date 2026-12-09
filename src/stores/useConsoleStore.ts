@@ -2,6 +2,7 @@ import {create} from 'zustand';
 
 import {
   ConsoleStreamBuffer,
+  type AccountLiveTelemetry,
   type ConsoleLogEntry,
   type ShardLiveState,
 } from '@core/console-buffer';
@@ -26,9 +27,19 @@ const INITIAL_WS_STATUS: ScreepsWsStatus = {
   subscribedChannels: 0,
 };
 
+const INITIAL_ACCOUNT_TELEMETRY: AccountLiveTelemetry = {
+  cpu: null,
+  cpuLimit: null,
+  bucket: null,
+  memory: null,
+  memoryLimit: null,
+  updatedAt: null,
+};
+
 interface ConsoleState {
   logs: ConsoleLogEntry[];
   shardLiveStates: ShardLiveState[];
+  accountTelemetry: AccountLiveTelemetry;
   wsStatus: ScreepsWsStatus;
   lastServerTime: number | null;
   filterShard: string;
@@ -67,6 +78,7 @@ function syncFromBuffer(set: (partial: Partial<ConsoleState>) => void) {
   set({
     logs: bufferInstance.listLogs({limit: 500}),
     shardLiveStates: status.shards,
+    accountTelemetry: status.accountTelemetry,
   });
 }
 
@@ -87,6 +99,7 @@ function stopWsClient() {
 export const useConsoleStore = create<ConsoleState>((set, get) => ({
   logs: [],
   shardLiveStates: [],
+  accountTelemetry: INITIAL_ACCOUNT_TELEMETRY,
   wsStatus: INITIAL_WS_STATUS,
   lastServerTime: null,
   filterShard: 'all',
@@ -122,6 +135,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
     set({
       logs: [],
       shardLiveStates: [],
+      accountTelemetry: INITIAL_ACCOUNT_TELEMETRY,
       targetShard: defaultShard,
       filterShard: 'all',
       lastServerTime: null,
@@ -243,6 +257,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
     set({
       logs: [],
       shardLiveStates: [],
+      accountTelemetry: INITIAL_ACCOUNT_TELEMETRY,
       wsStatus: INITIAL_WS_STATUS,
       lastServerTime: null,
       sendError: null,

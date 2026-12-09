@@ -937,24 +937,23 @@ export default function LiveRoomScreen() {
             </FloatingGlass>
           </View>
         ) : null}
+
+        {/* North Neighbor Quick-Jump Pill inside top stack so it never collides with banners */}
+        {neighbors.north ? (
+          <View style={styles.neighborNorthRow} pointerEvents="box-none">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`前往北邻房 ${neighbors.north}`}
+              onPress={() => handleNavigateRoom(neighbors.north!, activeShard)}
+              style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.78}]}>
+              <ArrowUp size={11} color="#E2E8F0" />
+              <Text style={styles.neighborText}>{neighbors.north}</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
 
-      {/* Four-Direction Neighbor Room Quick-Jump Edge Pills */}
-      {neighbors.north ? (
-        <View
-          style={[styles.neighborNorthWrap, {top: topOffset + 96}]}
-          pointerEvents="box-none">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`前往北邻房 ${neighbors.north}`}
-            onPress={() => handleNavigateRoom(neighbors.north!, activeShard)}
-            style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.76}]}>
-            <ArrowUp size={11} color="#E2E8F0" />
-            <Text style={styles.neighborText}>{neighbors.north}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
+      {/* Side & South Neighbor Room Quick-Jump Edge Pills */}
       {neighbors.west ? (
         <View style={styles.neighborWestWrap} pointerEvents="box-none">
           <Pressable
@@ -981,11 +980,11 @@ export default function LiveRoomScreen() {
         </View>
       ) : null}
 
-      {neighbors.south && !effectiveSelectedTile ? (
+      {neighbors.south && !effectiveSelectedTile && !historyActive ? (
         <View
           style={[
             styles.neighborSouthWrap,
-            {bottom: Math.max(insets.bottom, 10) + (historyActive ? 148 : 52)},
+            {bottom: Math.max(insets.bottom, 10) + 56},
           ]}
           pointerEvents="box-none">
           <Pressable
@@ -1000,7 +999,7 @@ export default function LiveRoomScreen() {
       ) : null}
 
       {/* Right-Side Compact Floating Zoom Controls */}
-      <View style={[styles.rightZoomRail, {top: topOffset + 102}]} pointerEvents="box-none">
+      <View style={[styles.rightZoomRail, {top: topOffset + 104}]} pointerEvents="box-none">
         <FloatingGlass style={styles.zoomGroup}>
           <Pressable
             accessibilityRole="button"
@@ -1373,6 +1372,7 @@ const styles = StyleSheet.create({
   },
   titleCapsule: {
     flex: 1,
+    minWidth: 0,
     borderRadius: RADIUS.pill,
   },
   titleInner: {
@@ -1391,6 +1391,7 @@ const styles = StyleSheet.create({
   },
   roomMetaBtn: {
     flex: 1,
+    minWidth: 0,
     justifyContent: 'center',
     gap: 1,
   },
@@ -1406,6 +1407,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   shardLabel: {
+    flexShrink: 1,
     fontSize: 11.5,
     fontWeight: '600',
     fontFamily: MONO_FONT,
@@ -1419,8 +1421,10 @@ const styles = StyleSheet.create({
     width: 6.5,
     height: 6.5,
     borderRadius: 3.25,
+    flexShrink: 0,
   },
   tickText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '600',
     fontFamily: MONO_FONT,
@@ -1562,12 +1566,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
-  neighborNorthWrap: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
+  neighborNorthRow: {
     alignItems: 'center',
-    zIndex: 25,
+    marginTop: 2,
   },
   neighborSouthWrap: {
     position: 'absolute',
@@ -1579,13 +1580,15 @@ const styles = StyleSheet.create({
   neighborWestWrap: {
     position: 'absolute',
     left: 8,
-    top: '48%',
+    top: '46%',
+    marginTop: -14,
     zIndex: 25,
   },
   neighborEastWrap: {
     position: 'absolute',
     right: 8,
-    top: '48%',
+    top: '46%',
+    marginTop: -14,
     zIndex: 25,
   },
   neighborPill: {

@@ -81,6 +81,7 @@ export default function OverviewScreen() {
 
   const wsStatus = useConsoleStore(s => s.wsStatus);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
+  const accountTelemetry = useConsoleStore(s => s.accountTelemetry);
   const recordShardTimes = useConsoleStore(s => s.recordShardTimes);
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
@@ -102,17 +103,114 @@ export default function OverviewScreen() {
 
   const cpuSummary = useMemo(() => {
     const active = shardLiveStates.filter(s => s.cpu !== null || s.bucket !== null);
-    const totalCpu = active.reduce((acc, s) => acc + (s.cpu ?? 0), 0);
-    const totalLimit = active.reduce((acc, s) => acc + (s.cpuLimit ?? 0), 0) || overview?.account.cpu || 0;
-    const buckets = active.map(s => s.bucket).filter((b): b is number => b !== null);
-    const minBucket = buckets.length > 0 ? Math.min(...buckets) : null;
+    const hasShardBucket = active.some(s => s.bucket !== null);
+    const hasShardCpu = active.some(s => s.cpu !== null);
+    const accountQuota = overview?.account.cpu ?? 0;
+
+    if (hasShardBucket || hasShardCpu) {
+      const totalCpu = active.reduce((acc, s) => acc + (s.cpu ?? 0), 0);
+      const totalLimit = active.reduce((acc, s) => acc + (s.cpuLimit ?? 0), 0) || accountQuota;
+      const buckets = active.map(s => s.bucket).filter((b): b is number => b !== null);
+      const minBucket = buckets.length > 0 ? Math.min(...buckets) : null;
+      return {
+        mode: 'per-shard' as const,
+        hasLive: hasShardCpu,
+        totalCpu,
+        totalLimit,
+        minBucket,
+        accountQuota,
+        accountMemory: accountTelemetry.memory,
+      };
+    }
+
     return {
-      hasLive: active.some(s => s.cpu !== null),
-      totalCpu,
-      totalLimit,
-      minBucket,
+      mode: 'account' as const,
+      hasLive: accountTelemetry.cpu !== null,
+      totalCpu: accountTelemetry.cpu ?? 0,
+      totalLimit: accountQuota,
+      minBucket: accountTelemetry.bucket,
+      accountQuota,
+      accountMemory: accountTelemetry.memory,
     };
-  }, [overview?.account.cpu, shardLiveStates]);
+  }, [accountTelemetry.bucket, accountTelemetry.cpu, accountTelemetry.memory, overview?.account.cpu, shardLiveStates]);
+
+  const shardCards = useMemo(() => {
+    const names = new Set<string>();
+    for (const sh of overview?.shards ?? []) names.add(sh);
+    for (const info of overview?.shardInfos ?? []) names.add(info.name);
+    for (const sh of Object.keys(overview?.account.cpuShard ?? {})) names.add(sh);
+    for (const live of shardLiveStates) names.add(live.shard);
+    if (names.size === 0 && defaultShard) names.add(defaultShard);
+
+    const totalAccountCpu = overview?.account.cpu ?? 0;
+    const isSingleShard = names.size === 1;
+
+    const list = [...names].map(shard => {
+      const info = overview?.shardInfos?.find(s => s.name === shard);
+      const live = shardLiveStates.find(s => s.shard === shard);
+      const shardRooms = (overview?.rooms ?? []).filter(r => r.shard === shard);
+      const roomCount = shardRooms.length;
+      const creepCount = shardRooms.reduce((acc, r) => acc + r.creeps, 0);
+
+      const rawAllocated = overview?.account.cpuShard?.[shard];
+      const cpuAllocated =
+        rawAllocated !== undefined && Number.isFinite(Number(rawAllocated))
+          ? Math.max(0, Number(rawAllocated))
+          : live?.cpuLimit ?? (isSingleShard ? totalAccountCpu : 0);
+
+      const rawTickMs =
+        info?.tickDurationMs ??
+        (info?.tick !== undefined && info.tick > 0 && info.tick < 60_000 ? info.tick : undefined);
+      const tickDurationMs =
+        rawTickMs !== undefined && Number.isFinite(rawTickMs) && rawTickMs > 0 ? rawTickMs : null;
+
+      const gameTick = overview?.shardTimes?.[shard] ?? live?.gameTick ?? null;
+      const users =
+        info?.users !== undefined && Number.isFinite(info.users) ? info.users : null;
+      const liveCpu = live?.cpu ?? null;
+      const liveBucket = live?.bucket ?? null;
+      const isActive = roomCount > 0 || cpuAllocated > 0 || liveCpu !== null;
+
+      return {
+        shard,
+        gameTick,
+        cpuAllocated,
+        totalAccountCpu,
+        roomCount,
+        creepCount,
+        tickDurationMs,
+        users,
+        liveCpu,
+        liveBucket,
+        isActive,
+      };
+    });
+
+    const compareShard = (a: string, b: string) => {
+      const ma = /^shard(\d+)$/i.exec(a);
+      const mb = /^shard(\d+)$/i.exec(b);
+      if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+      if (ma) return -1;
+      if (mb) return 1;
+      return a.localeCompare(b);
+    };
+
+    return list.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      if (b.roomCount !== a.roomCount) return b.roomCount - a.roomCount;
+      if (b.cpuAllocated !== a.cpuAllocated) return b.cpuAllocated - a.cpuAllocated;
+      return compareShard(a.shard, b.shard);
+    });
+  }, [
+    defaultShard,
+    overview?.account.cpu,
+    overview?.account.cpuShard,
+    overview?.rooms,
+    overview?.shardInfos,
+    overview?.shardTimes,
+    overview?.shards,
+    shardLiveStates,
+  ]);
 
   const roomTotals = useMemo(() => {
     const rooms = overview?.rooms ?? [];
@@ -269,24 +367,52 @@ export default function OverviewScreen() {
           </View>
 
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>CPU & Bucket</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-              {cpuSummary.hasLive ? cpuSummary.totalCpu.toFixed(1) : '—'}
-              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
-                {' '}
-                / {cpuSummary.totalLimit}
-              </Text>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>
+              {cpuSummary.mode === 'per-shard' ? 'CPU & Bucket' : 'CPU & Memory'}
             </Text>
-            {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
-              <ProgressBar
-                percent={cpuRatio * 100}
-                color={cpuAccentColor}
-                height={4}
-              />
-            ) : null}
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待同步'}
-            </Text>
+            {cpuSummary.mode === 'per-shard' ? (
+              <>
+                <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {cpuSummary.hasLive ? cpuSummary.totalCpu.toFixed(1) : '—'}
+                  <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
+                    {' '}
+                    / {cpuSummary.totalLimit}
+                  </Text>
+                </Text>
+                {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
+                  <ProgressBar
+                    percent={Math.min(100, cpuRatio * 100)}
+                    color={cpuAccentColor}
+                    height={4}
+                  />
+                ) : null}
+                <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+                  最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待同步'}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {cpuSummary.hasLive
+                    ? cpuSummary.totalCpu.toFixed(1)
+                    : formatNumber(cpuSummary.accountQuota, 'full')}
+                  <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
+                    {cpuSummary.hasLive ? ` / ${cpuSummary.accountQuota}` : ' CPU'}
+                  </Text>
+                </Text>
+                {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
+                  <ProgressBar
+                    percent={Math.min(100, cpuRatio * 100)}
+                    color={cpuAccentColor}
+                    height={4}
+                  />
+                ) : null}
+                <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+                  总配额 {formatNumber(cpuSummary.accountQuota, 'full')} · Mem{' '}
+                  {cpuSummary.accountMemory !== null ? formatBytes(cpuSummary.accountMemory) : '等待推送'}
+                </Text>
+              </>
+            )}
           </View>
 
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
@@ -337,52 +463,86 @@ export default function OverviewScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.shardRow}>
-          {(shardLiveStates.length > 0
-            ? shardLiveStates
-            : (overview?.shards ?? [defaultShard]).map(sh => ({
-                shard: sh,
-                cpu: null,
-                cpuLimit: overview?.account.cpuShard?.[sh] ?? null,
-                bucket: null,
-                memory: null,
-                memoryLimit: null,
-                gameTick: overview?.shardTimes?.[sh] ?? null,
-                lastWsAt: null,
-                updatedAt: null,
-              }))
-          ).map(shardState => {
-            const cpuPct =
-              shardState.cpu !== null && shardState.cpuLimit
-                ? (shardState.cpu / shardState.cpuLimit) * 100
+          {shardCards.map(card => {
+            const hasLiveCpu = card.liveCpu !== null;
+            const barPct = hasLiveCpu
+              ? card.cpuAllocated > 0
+                ? Math.min(100, ((card.liveCpu ?? 0) / card.cpuAllocated) * 100)
+                : 0
+              : card.totalAccountCpu > 0
+                ? Math.min(100, (card.cpuAllocated / card.totalAccountCpu) * 100)
                 : 0;
-            const barColor =
-              cpuPct > 85 ? palette.danger : cpuPct > 65 ? palette.warning : palette.accent;
+            const barColor = hasLiveCpu
+              ? barPct > 85
+                ? palette.danger
+                : barPct > 65
+                  ? palette.warning
+                  : palette.accent
+              : card.cpuAllocated > 0
+                ? palette.accent
+                : palette.textMuted;
+            const isSelected = selectedShard === card.shard;
+
             return (
-              <View key={shardState.shard} style={[styles.shardCard, {backgroundColor: palette.bgCard}]}>
+              <Pressable
+                key={card.shard}
+                accessibilityRole="button"
+                accessibilityLabel={`筛选 ${card.shard} 房间`}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setSelectedShard(isSelected ? 'all' : card.shard);
+                }}
+                style={({pressed}) => [
+                  styles.shardCard,
+                  {
+                    backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
+                    borderColor: isSelected ? palette.accent : 'transparent',
+                    borderWidth: isSelected ? 1.5 : 0,
+                  },
+                ]}>
                 <View style={styles.shardCardHead}>
-                  <Text style={[styles.shardName, {color: palette.textPrimary}]}>{shardState.shard}</Text>
-                  <Text style={[styles.shardTick, {color: palette.textMuted}]}>
-                    {shardState.gameTick !== null ? `#${formatNumber(shardState.gameTick, 'full')}` : '—'}
+                  <Text style={[styles.shardName, {color: palette.textPrimary}]}>{card.shard}</Text>
+                  <Text style={[styles.shardTick, {color: palette.textMuted}]} numberOfLines={1}>
+                    {card.gameTick !== null ? `#${formatNumber(card.gameTick, 'full')}` : '—'}
                   </Text>
                 </View>
 
                 <View style={styles.shardMetricRow}>
-                  <Text style={[styles.shardMetricLabel, {color: palette.textSecondary}]}>CPU</Text>
-                  <Text style={[styles.shardMetricVal, {color: palette.textPrimary}]}>
-                    {shardState.cpu !== null ? shardState.cpu.toFixed(1) : '—'} / {shardState.cpuLimit ?? '—'}
+                  <Text style={[styles.shardMetricLabel, {color: palette.textSecondary}]}>
+                    {hasLiveCpu ? 'CPU' : '配额'}
+                  </Text>
+                  <Text style={[styles.shardMetricVal, {color: palette.textPrimary}]} numberOfLines={1}>
+                    {hasLiveCpu
+                      ? `${card.liveCpu!.toFixed(1)} / ${card.cpuAllocated || '—'}`
+                      : card.totalAccountCpu > 0
+                        ? `${card.cpuAllocated} / ${card.totalAccountCpu} CPU`
+                        : `${card.cpuAllocated} CPU`}
                   </Text>
                 </View>
-                <ProgressBar percent={cpuPct} color={barColor} height={4} />
+                <ProgressBar percent={barPct} color={barColor} height={4} />
+
+                <Text
+                  style={[
+                    styles.shardRoomMeta,
+                    {color: card.roomCount > 0 ? palette.textSecondary : palette.textMuted},
+                  ]}
+                  numberOfLines={1}>
+                  {card.roomCount > 0 ? `${card.roomCount} 房 · ${card.creepCount} creep` : '暂无房间'}
+                </Text>
 
                 <View style={styles.shardFootRow}>
-                  <Text style={[styles.shardFootText, {color: palette.textSecondary}]}>
-                    桶 {shardState.bucket !== null ? formatNumber(shardState.bucket, 'full') : '—'}
+                  <Text style={[styles.shardFootText, {color: palette.textSecondary}]} numberOfLines={1}>
+                    {card.tickDurationMs !== null ? `${(card.tickDurationMs / 1000).toFixed(2)}s/t` : '—'}
                   </Text>
-                  <Text style={[styles.shardFootText, {color: palette.textMuted}]}>
-                    Mem {formatBytes(shardState.memory)}
+                  <Text style={[styles.shardFootText, {color: palette.textMuted}]} numberOfLines={1}>
+                    {card.liveBucket !== null
+                      ? `桶 ${formatNumber(card.liveBucket, 'full')}`
+                      : card.users !== null
+                        ? `${formatNumber(card.users, 'full')} 玩家`
+                        : '—'}
                   </Text>
                 </View>
-              </View>
+              </Pressable>
             );
           })}
         </ScrollView>
@@ -862,43 +1022,53 @@ const styles = StyleSheet.create({
     paddingRight: SPACING.xs,
   },
   shardCard: {
-    width: 184,
+    width: 192,
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
     padding: SPACING.md,
-    gap: 8,
+    gap: 7,
   },
   shardCardHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
   },
   shardName: {
     fontSize: 15,
     fontWeight: '700',
   },
   shardTick: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   shardMetricRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
   },
   shardMetricLabel: {
     fontSize: 12,
     fontWeight: '500',
   },
   shardMetricVal: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  shardRoomMeta: {
+    fontSize: 11.5,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   shardFootRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
   },
   shardFootText: {
     fontSize: 12,

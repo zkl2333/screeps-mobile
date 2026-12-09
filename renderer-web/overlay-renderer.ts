@@ -45,6 +45,7 @@ export interface DrawOverlayParams {
   users: Record<string, OverlayUser>;
   currentUserId: string | null;
   selectedTile: OverlayTileCoord | null;
+  livePositions?: Map<string, OverlayTileCoord>;
 }
 
 const DEFAULT_FONT_SIZE = 0.7;
@@ -412,6 +413,7 @@ function drawEntityLabels(
   camera: CameraState,
   width: number,
   height: number,
+  livePositions?: Map<string, OverlayTileCoord>,
 ): void {
   const {offsetX, offsetY, tilePx} = camera;
   if (tilePx < 6) return;
@@ -427,14 +429,19 @@ function drawEntityLabels(
   // Pass 1: Flag & creep names
   for (let i = 0; i < objects.length; i++) {
     const obj = objects[i];
-    if (!obj || typeof obj.x !== 'number' || typeof obj.y !== 'number') continue;
+    if (!obj) continue;
     const isCreep = obj.type === 'creep' || obj.type === 'powerCreep';
     const isFlag = obj.type === 'flag';
     if (!isCreep && !isFlag) continue;
     if (isCreep && obj.spawning === true) continue;
 
-    const cx = offsetX + (obj.x + 0.5) * tilePx;
-    const cy = offsetY + (obj.y + 0.5) * tilePx;
+    const liveCoord = isCreep && obj._id && livePositions ? livePositions.get(obj._id) : undefined;
+    const tileX = liveCoord ? liveCoord.x : obj.x;
+    const tileY = liveCoord ? liveCoord.y : obj.y;
+    if (typeof tileX !== 'number' || typeof tileY !== 'number') continue;
+
+    const cx = offsetX + (tileX + 0.5) * tilePx;
+    const cy = offsetY + (tileY + 0.5) * tilePx;
     if (cx < -100 || cx > width + 100 || cy < -60 || cy > height + 60) continue;
 
     if (isFlag && typeof obj.name === 'string' && obj.name.trim()) {
@@ -566,8 +573,18 @@ export function drawOverlayCanvas(
   ctx: CanvasRenderingContext2D,
   params: DrawOverlayParams,
 ): void {
-  const {width, height, camera, layers, visualStr, objects, users, currentUserId, selectedTile} =
-    params;
+  const {
+    width,
+    height,
+    camera,
+    layers,
+    visualStr,
+    objects,
+    users,
+    currentUserId,
+    selectedTile,
+    livePositions,
+  } = params;
   ctx.clearRect(0, 0, width, height);
   if (!Number.isFinite(camera.tilePx) || camera.tilePx <= 0) return;
 
@@ -578,7 +595,7 @@ export function drawOverlayCanvas(
     drawRoomVisuals(ctx, visualStr, camera);
   }
   if (layers.labels) {
-    drawEntityLabels(ctx, objects, users, currentUserId, camera, width, height);
+    drawEntityLabels(ctx, objects, users, currentUserId, camera, width, height, livePositions);
   }
   if (selectedTile) {
     drawSelectedTile(ctx, selectedTile, camera);

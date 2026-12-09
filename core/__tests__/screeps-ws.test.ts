@@ -57,6 +57,24 @@ test('parseScreepsWsFrame parses SockJS, auth, time, console, cpu, and error fra
     memory: 102400,
     memoryLimit: null,
   });
+
+  // Official multi-shard servers push account-level user:<id>/cpu without shard or bucket
+  const officialCpu = parseScreepsWsFrame(
+    `a${JSON.stringify([JSON.stringify(['user:u1/cpu', {cpu: 141, memory: 758407}])])}`,
+    'shard3',
+  );
+  assert.deepEqual(officialCpu, [
+    {
+      type: 'cpu',
+      userId: 'u1',
+      shard: null,
+      cpu: 141,
+      cpuLimit: null,
+      bucket: null,
+      memory: 758407,
+      memoryLimit: null,
+    },
+  ]);
 });
 
 test('ScreepsWsClient authenticates, subscribes to user streams, and forwards console/cpu events', async () => {

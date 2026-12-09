@@ -57,10 +57,20 @@ export interface RoomSummary {
   partial?: boolean;
 }
 
+export interface ShardInfoSummary {
+  name: string;
+  tickDurationMs?: number;
+  users?: number;
+  rooms?: number;
+  cpuLimit?: number;
+  /** @deprecated `shards/info` 中的 `tick` 实为平均每 tick 耗时（毫秒），请使用 `tickDurationMs` */
+  tick?: number;
+}
+
 export interface OverviewSnapshot {
   account: AccountSummary;
   shards: string[];
-  shardInfos: Array<{name: string; tick?: number; users?: number}>;
+  shardInfos: ShardInfoSummary[];
   gameTime: number;
   shardTimes: Record<string, number>;
   defaultShard: string;
@@ -353,9 +363,22 @@ export async function collectOfficialOverview(
   const account = sanitizeAccount(accountPayload);
   const roomPayload = await api.getUserRooms(account.id);
 
-  const shardInfos = Array.isArray(shardsPayload?.shards)
-    ? shardsPayload.shards.filter((s): s is {name: string; tick?: number; users?: number} => Boolean(s?.name))
-    : [];
+  const rawShards = Array.isArray(shardsPayload?.shards) ? shardsPayload.shards : [];
+  const shardInfos: ShardInfoSummary[] = rawShards
+    .filter((s): s is NonNullable<typeof s> => Boolean(s?.name))
+    .map(s => {
+      const tickMs = Number(s.tick);
+      const users = Number(s.users);
+      const rooms = Number((s as Record<string, unknown>).rooms);
+      const cpuLimit = Number((s as Record<string, unknown>).cpuLimit);
+      return {
+        name: String(s.name),
+        ...(Number.isFinite(tickMs) && tickMs > 0 ? {tickDurationMs: tickMs, tick: tickMs} : {}),
+        ...(Number.isFinite(users) && users >= 0 ? {users} : {}),
+        ...(Number.isFinite(rooms) && rooms >= 0 ? {rooms} : {}),
+        ...(Number.isFinite(cpuLimit) && cpuLimit >= 0 ? {cpuLimit} : {}),
+      };
+    });
 
   const shardSet = new Set<string>(shardInfos.map(s => s.name));
   const roomRefs: Array<{name: string; shard: string}> = [];
@@ -379,23 +402,20 @@ export async function collectOfficialOverview(
   }
   const shards = [...shardSet];
 
-  const activeShards = [...new Set([defaultShard, ...roomRefs.map(r => r.shard)])].filter(Boolean);
-  const shardTimes: Record<string, number> = {};
-  for (const info of shardInfos) {
-    if (Number.isFinite(Number(info.tick))) {
-      shardTimes[info.name] = Number(info.tick);
-    }
-  }
-
-  await Promise.all(
-    activeShards.map(async shard => {
-      if (shardTimes[shard] !== undefined) return;
-      const timePayload = await api.getGameTime(shard).catch(() => null);
-      if (timePayload?.time !== undefined) {
-        shardTimes[shard] = Number(timePayload.time);
-      }
-    }),
+  // Note: `/api/game/shards/info` returns `tick` as average tick duration in milliseconds
+  // (e.g. 4329.19ms), NOT gameTime. Always query `/api/game/time?shard=<sh>` for real ticks.
+  const shardsToQuery = [...new Set([...shards, defaultShard, ...roomRefs.map(r => r.shard)])].filter(
+    Boolean,
   );
+  const shardTimes: Record<string, number> = {};
+
+  await mapWithConcurrency(shardsToQuery, 4, async shard => {
+    const timePayload = await api.getGameTime(shard).catch(() => null);
+    const parsedTime = Number(timePayload?.time);
+    if (timePayload?.time !== undefined && Number.isFinite(parsedTime) && parsedTime >= 0) {
+      shardTimes[shard] = Math.floor(parsedTime);
+    }
+  });
 
   const primaryTick = shardTimes[defaultShard] ?? Object.values(shardTimes)[0] ?? 0;
 

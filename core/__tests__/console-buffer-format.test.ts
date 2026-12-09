@@ -46,6 +46,23 @@ test('ConsoleStreamBuffer tracks per-shard CPU/Bucket telemetry', () => {
   assert.equal(status.shards[1].gameTick, 50000);
 });
 
+test('ConsoleStreamBuffer isolates shardless official user/cpu frames into accountTelemetry', () => {
+  const buffer = new ConsoleStreamBuffer({defaultShard: 'shard3'});
+  buffer.recordShardTimes({shard2: 78_668_403, shard3: 84_763_710});
+  const res = buffer.ingestCpuFrame({shard: null, cpu: 141, memory: 758_407});
+
+  assert.equal(res, null);
+  const status = buffer.getLiveStatus();
+  assert.equal(status.accountTelemetry.cpu, 141);
+  assert.equal(status.accountTelemetry.memory, 758_407);
+  assert.equal(status.accountTelemetry.bucket, null);
+
+  const shard3 = status.shards.find(s => s.shard === 'shard3');
+  assert.equal(shard3?.cpu, null);
+  assert.equal(shard3?.memory, null);
+  assert.equal(shard3?.gameTick, 84_763_710);
+});
+
 test('console-format parses HTML tags, leading channel tags, room links, and dark/light contrast', () => {
   const raw =
     '<font color="#38bdf8">[防御]</font> 房间 <a href="#!/room/shard1/E23S11">E23S11</a> 发现敌军';

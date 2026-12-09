@@ -85,6 +85,70 @@ test('collectOfficialOverview aggregates multi-shard rooms cleanly', async () =>
   assert.equal(overview.userOverviewTotals.energyHarvested, 88_000);
 });
 
+test('collectOfficialOverview never mistakes shards/info.tick (ms duration) for gameTime', async () => {
+  const requestedTimeShards: string[] = [];
+  const fakeApi = {
+    getMe: async () => ({
+      _id: 'u1',
+      username: 'ProdUser',
+      gcl: 10_000_000,
+      power: 0,
+      money: 1000,
+      cpu: 130,
+      cpuShard: {shard2: 51, shard3: 20},
+    }),
+    getShardsInfo: async () => ({
+      shards: [
+        {name: 'shard0', tick: 2100.5, users: 400, rooms: 12000},
+        {name: 'shard2', tick: 4329.19, users: 313, rooms: 10512},
+        {name: 'shard3', tick: 1850.4, users: 290, rooms: 9800},
+      ],
+    }),
+    getUserRooms: async () => ({shards: {shard2: ['E45N33']}}),
+    getUserOverview: async () => ({totals: {}}),
+    getGameTime: async (shard?: string) => {
+      if (shard) requestedTimeShards.push(shard);
+      const times: Record<string, number> = {
+        shard0: 90_123_456,
+        shard2: 78_668_403,
+        shard3: 84_763_710,
+      };
+      return {time: times[shard || 'shard0'] ?? 0};
+    },
+    getRoomObjects: async () => ({
+      objects: [
+        {
+          type: 'controller',
+          user: 'u1',
+          level: 8,
+          downgradeTime: 78_668_403 + 195_000,
+        },
+        {
+          type: 'spawn',
+          user: 'u1',
+          name: 'Spawn1',
+          spawning: {name: 'upgrader', spawnTime: 78_668_403 + 12},
+        },
+      ],
+    }),
+    getRoomOverview: async () => ({totals: {}}),
+  };
+
+  const overview = await collectOfficialOverview(fakeApi, 'shard3');
+  assert.deepEqual(requestedTimeShards.sort(), ['shard0', 'shard2', 'shard3']);
+  assert.equal(overview.shardTimes.shard0, 90_123_456);
+  assert.equal(overview.shardTimes.shard2, 78_668_403);
+  assert.equal(overview.shardTimes.shard3, 84_763_710);
+  assert.equal(overview.gameTime, 84_763_710);
+
+  const shard2Info = overview.shardInfos.find(s => s.name === 'shard2');
+  assert.equal(shard2Info?.tickDurationMs, 4329.19);
+  assert.equal(shard2Info?.users, 313);
+
+  assert.equal(overview.rooms[0].ticksToDowngrade, 195_000);
+  assert.equal(overview.rooms[0].spawns[0].remainingTicks, 12);
+});
+
 test('demo mock data provides coherent multi-shard snapshot, logs, and command eval', () => {
   const snap = createDemoOverviewSnapshot();
   assert.ok(snap.rooms.length >= 4);

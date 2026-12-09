@@ -1268,22 +1268,16 @@ export const LiveRoomCanvas = forwardRef<LiveRoomCanvasHandle, LiveRoomCanvasPro
         const s = Math.max(fit.minScale, Math.min(fit.maxScale, rawScale));
         const boardW = BOARD_SIZE * s;
         const boardH = BOARD_SIZE * s;
-        const margin = 48;
 
-        let nextTx = rawTx;
-        let nextTy = rawTy;
+        const keepVisibleX = Math.min(boardW * 0.45, Math.max(96, w * 0.28));
+        const keepVisibleY = Math.min(boardH * 0.45, Math.max(110, h * 0.22));
+        const minTx = keepVisibleX - boardW;
+        const maxTx = w - keepVisibleX;
+        const minTy = keepVisibleY - boardH;
+        const maxTy = h - keepVisibleY;
 
-        if (boardW <= w) {
-          nextTx = (w - boardW) / 2;
-        } else {
-          nextTx = Math.max(w - boardW - margin, Math.min(margin, rawTx));
-        }
-
-        if (boardH <= h) {
-          nextTy = (h - boardH) / 2;
-        } else {
-          nextTy = Math.max(h - boardH - margin, Math.min(margin, rawTy));
-        }
+        const nextTx = Math.max(minTx, Math.min(maxTx, rawTx));
+        const nextTy = Math.max(minTy, Math.min(maxTy, rawTy));
         return {tx: nextTx, ty: nextTy, scale: s};
       },
       [computeFitCamera],
@@ -1437,27 +1431,20 @@ export const LiveRoomCanvas = forwardRef<LiveRoomCanvasHandle, LiveRoomCanvasPro
         rawTx: number,
         rawTy: number,
         curScale: number,
-      ): {tx: number; ty: number} => {
+      ): {tx: number; ty: number; minTx: number; maxTx: number; minTy: number; maxTy: number} => {
         'worklet';
         const boardW = BOARD_SIZE * curScale;
         const boardH = BOARD_SIZE * curScale;
-        const margin = 48;
+        const keepVisibleX = Math.min(boardW * 0.45, Math.max(96, viewW.value * 0.28));
+        const keepVisibleY = Math.min(boardH * 0.45, Math.max(110, viewH.value * 0.22));
+        const minTx = keepVisibleX - boardW;
+        const maxTx = viewW.value - keepVisibleX;
+        const minTy = keepVisibleY - boardH;
+        const maxTy = viewH.value - keepVisibleY;
 
-        let nextTx = rawTx;
-        let nextTy = rawTy;
-
-        if (boardW <= viewW.value) {
-          nextTx = (viewW.value - boardW) / 2;
-        } else {
-          nextTx = Math.max(viewW.value - boardW - margin, Math.min(margin, rawTx));
-        }
-
-        if (boardH <= viewH.value) {
-          nextTy = (viewH.value - boardH) / 2;
-        } else {
-          nextTy = Math.max(viewH.value - boardH - margin, Math.min(margin, rawTy));
-        }
-        return {tx: nextTx, ty: nextTy};
+        const nextTx = Math.max(minTx, Math.min(maxTx, rawTx));
+        const nextTy = Math.max(minTy, Math.min(maxTy, rawTy));
+        return {tx: nextTx, ty: nextTy, minTx, maxTx, minTy, maxTy};
       };
 
       const pan = Gesture.Pan()
@@ -1475,15 +1462,11 @@ export const LiveRoomCanvas = forwardRef<LiveRoomCanvasHandle, LiveRoomCanvasPro
         })
         .onEnd(e => {
           const curScale = scale.value;
-          const boardW = BOARD_SIZE * curScale;
-          const boardH = BOARD_SIZE * curScale;
-          const margin = 48;
-
           const clamped = clampTranslateWorklet(tx.value, ty.value, curScale);
           const outOfBounds =
             Math.abs(clamped.tx - tx.value) > 0.5 || Math.abs(clamped.ty - ty.value) > 0.5;
 
-          if (outOfBounds || boardW <= viewW.value || boardH <= viewH.value) {
+          if (outOfBounds) {
             tx.value = withSpring(clamped.tx, {damping: 22, stiffness: 220});
             ty.value = withSpring(clamped.ty, {damping: 22, stiffness: 220});
             return;
@@ -1493,12 +1476,12 @@ export const LiveRoomCanvas = forwardRef<LiveRoomCanvasHandle, LiveRoomCanvasPro
           if (speed > 140) {
             tx.value = withDecay({
               velocity: e.velocityX,
-              clamp: [viewW.value - boardW - margin, margin],
+              clamp: [clamped.minTx, clamped.maxTx],
               deceleration: 0.994,
             });
             ty.value = withDecay({
               velocity: e.velocityY,
-              clamp: [viewH.value - boardH - margin, margin],
+              clamp: [clamped.minTy, clamped.maxTy],
               deceleration: 0.994,
             });
           }

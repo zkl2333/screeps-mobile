@@ -81,6 +81,31 @@ test('buildMarketOrderBook sorts sell ascending, buy descending, and computes sp
   assert.equal(book.totalBuyVolume, 4500);
 });
 
+test('buildMarketOrderBook parses official orders that omit resourceType and active fields', () => {
+  const book = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: '6af25a9fa8525f001399e369', type: 'buy', amount: 50000, remainingAmount: 50000, price: 0.1, roomName: 'W57N33'},
+        {_id: '6af25a9fa8525f001399e36a', type: 'buy', amount: 25000, remainingAmount: 25000, price: 0.12, roomName: 'E12S4'},
+        {_id: '6af25a9fa8525f001399e36b', type: 'sell', amount: 10000, remainingAmount: 10000, price: 0.15, roomName: 'W10N10'},
+      ],
+    },
+    'energy',
+    'shard0',
+  );
+
+  assert.equal(book.buyOrders.length, 2);
+  assert.equal(book.sellOrders.length, 1);
+  assert.equal(book.buyOrders[0].resourceType, 'energy');
+  assert.equal(book.buyOrders[0].active, true);
+  assert.equal(book.bestBuy, 0.12);
+  assert.equal(book.bestSell, 0.15);
+  assert.equal(book.spread, 0.03);
+  assert.equal(book.totalBuyVolume, 75000);
+  assert.equal(book.totalSellVolume, 10000);
+});
+
 test('normalizeMyMarketOrders groups multi-shard and list payloads cleanly', () => {
   const fromShards = normalizeMyMarketOrders({
     ok: 1,

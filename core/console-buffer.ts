@@ -20,6 +20,15 @@ export interface ShardLiveState {
   updatedAt: string | null;
 }
 
+export interface AccountLiveTelemetry {
+  cpu: number | null;
+  cpuLimit: number | null;
+  bucket: number | null;
+  memory: number | null;
+  memoryLimit: number | null;
+  updatedAt: string | null;
+}
+
 export interface ConsoleBufferFilters {
   shard?: string;
   errorOnly?: boolean | string;
@@ -62,6 +71,14 @@ export class ConsoleStreamBuffer {
   private nextId = 1;
   private logs: ConsoleLogEntry[] = [];
   private shardStates = new Map<string, ShardLiveState>();
+  private accountTelemetry: AccountLiveTelemetry = {
+    cpu: null,
+    cpuLimit: null,
+    bucket: null,
+    memory: null,
+    memoryLimit: null,
+    updatedAt: null,
+  };
   updatedAt: string | null = null;
 
   constructor({
@@ -213,7 +230,7 @@ export class ConsoleStreamBuffer {
 
   ingestCpuFrame(
     frame: {
-      shard?: string;
+      shard?: string | null;
       receivedAt?: string;
       cpu?: unknown;
       cpuLimit?: unknown;
@@ -222,11 +239,8 @@ export class ConsoleStreamBuffer {
       memoryLimit?: unknown;
       gameTick?: unknown;
     } = {},
-  ): ShardLiveState {
-    const shard = String(frame.shard || this.defaultShard || 'shard0');
+  ): ShardLiveState | null {
     const receivedAt = frame.receivedAt || this.now();
-    const state = this.ensureShardState(shard);
-
     const cpu = finiteOrNull(frame.cpu);
     const cpuLimit = finiteOrNull(frame.cpuLimit);
     const bucket = finiteOrNull(frame.bucket);
@@ -234,6 +248,21 @@ export class ConsoleStreamBuffer {
     const memoryLimit = finiteOrNull(frame.memoryLimit);
     const gameTick = finiteOrNull(frame.gameTick);
 
+    const explicitShard =
+      typeof frame.shard === 'string' && frame.shard.trim() ? frame.shard.trim() : null;
+
+    if (!explicitShard) {
+      if (cpu !== null) this.accountTelemetry.cpu = cpu;
+      if (cpuLimit !== null) this.accountTelemetry.cpuLimit = cpuLimit;
+      if (bucket !== null) this.accountTelemetry.bucket = bucket;
+      if (memory !== null) this.accountTelemetry.memory = memory;
+      if (memoryLimit !== null) this.accountTelemetry.memoryLimit = memoryLimit;
+      this.accountTelemetry.updatedAt = receivedAt;
+      this.updatedAt = receivedAt;
+      return null;
+    }
+
+    const state = this.ensureShardState(explicitShard);
     if (cpu !== null) state.cpu = cpu;
     if (cpuLimit !== null) state.cpuLimit = cpuLimit;
     if (bucket !== null) state.bucket = bucket;
@@ -294,6 +323,7 @@ export class ConsoleStreamBuffer {
 
   getLiveStatus(): {
     shards: ShardLiveState[];
+    accountTelemetry: AccountLiveTelemetry;
     logCount: number;
     maxLogs: number;
     updatedAt: string | null;
@@ -303,6 +333,7 @@ export class ConsoleStreamBuffer {
       .sort((a, b) => a.shard.localeCompare(b.shard));
     return {
       shards,
+      accountTelemetry: {...this.accountTelemetry},
       logCount: this.logs.length,
       maxLogs: this.maxLogs,
       updatedAt: this.updatedAt,

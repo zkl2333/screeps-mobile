@@ -46,25 +46,23 @@ export function clampCameraState(
   width: number,
   height: number,
 ): CameraState {
-  const bounds = computeCameraBounds(width, height);
+  const safeW = Math.max(120, width || 375);
+  const safeH = Math.max(120, height || 667);
+  const bounds = computeCameraBounds(safeW, safeH);
   const tilePx = Math.max(bounds.minTilePx, Math.min(bounds.maxTilePx, raw.tilePx));
   const boardPx = tilePx * BOARD_TILES;
-  const margin = 44;
 
-  let offsetX = raw.offsetX;
-  let offsetY = raw.offsetY;
+  // Always keep a tappable/draggable region of the 50x50 board inside the viewport
+  // so users can freely pan even at default fitTilePx or zoomed-out states.
+  const keepVisibleX = Math.min(boardPx * 0.45, Math.max(96, safeW * 0.28));
+  const keepVisibleY = Math.min(boardPx * 0.45, Math.max(110, safeH * 0.22));
+  const minOffsetX = keepVisibleX - boardPx;
+  const maxOffsetX = safeW - keepVisibleX;
+  const minOffsetY = keepVisibleY - boardPx;
+  const maxOffsetY = safeH - keepVisibleY;
 
-  if (boardPx <= width) {
-    offsetX = (width - boardPx) / 2;
-  } else {
-    offsetX = Math.max(width - boardPx - margin, Math.min(margin, offsetX));
-  }
-
-  if (boardPx <= height) {
-    offsetY = (height - boardPx) / 2;
-  } else {
-    offsetY = Math.max(height - boardPx - margin, Math.min(margin, offsetY));
-  }
+  const offsetX = Math.max(minOffsetX, Math.min(maxOffsetX, raw.offsetX));
+  const offsetY = Math.max(minOffsetY, Math.min(maxOffsetY, raw.offsetY));
 
   return {tilePx, offsetX, offsetY};
 }

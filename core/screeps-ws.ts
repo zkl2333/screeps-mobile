@@ -23,7 +23,7 @@ export type ScreepsWsFrame =
   | {
       type: 'cpu';
       userId: string;
-      shard: string;
+      shard: string | null;
       cpu: number | null;
       cpuLimit: number | null;
       bucket: number | null;
@@ -189,11 +189,15 @@ export function parseScreepsWsFrame(rawText: unknown, defaultShard = 'shard0'): 
 
       const cpuMatch = channel.match(/^user:([^/]+)\/cpu$/);
       if (cpuMatch) {
+        // Official multi-shard servers emit `user:<id>/cpu` without `shard` or `bucket`
+        // (account-level telemetry). Never fabricate a shard assignment when `obj.shard` is absent.
+        const explicitShard =
+          typeof obj.shard === 'string' && obj.shard.trim() ? obj.shard.trim() : null;
         return [
           {
             type: 'cpu',
             userId: cpuMatch[1],
-            shard: obj.shard || defaultShard,
+            shard: explicitShard,
             cpu: finiteOrNull(obj.cpu),
             cpuLimit: finiteOrNull(obj.cpuLimit),
             bucket: finiteOrNull(obj.bucket),

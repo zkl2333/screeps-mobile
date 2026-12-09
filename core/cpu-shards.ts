@@ -61,9 +61,18 @@ function compareShardNames(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+export interface ShardCpuInfoInput {
+  shards?: Array<{
+    name: string;
+    tick?: number;
+    tickDurationMs?: number;
+    users?: number;
+  }>;
+}
+
 export function normalizeShardCpuAllocation(
   me: Pick<ScreepsMeResponse, 'cpu' | 'cpuShard' | 'cpuShardUpdatedTime'> | ShardCpuMeInput | null | undefined,
-  shardsInfo: ScreepsShardsInfoResponse | null | undefined,
+  shardsInfo: ScreepsShardsInfoResponse | ShardCpuInfoInput | null | undefined,
   nowMs = Date.now(),
 ): ShardCpuAllocationSnapshot {
   const totalCpu = Math.max(0, Math.floor(Number(me?.cpu) || 0));
@@ -80,7 +89,9 @@ export function normalizeShardCpuAllocation(
       shardSet.add(name);
       const usersNum = Number(item.users);
       infoMap.set(name, {
-        tickMs: parseTickDurationMs(item.tick),
+        tickMs: parseTickDurationMs(
+          (item as {tickDurationMs?: unknown; tick?: unknown}).tickDurationMs ?? item.tick,
+        ),
         users: Number.isFinite(usersNum) && usersNum >= 0 ? Math.floor(usersNum) : null,
       });
     }

@@ -274,6 +274,10 @@ class OfficialRoomHost {
 
   private queuedMessages: BridgeInboundMessage[] = [];
   private lastCameraNotifyAt = 0;
+  private tweenWindowUntilMs = 0;
+  private pendingFinalTweenSync = false;
+  private lastSyncedLabelPositions = new Map<string, OverlayTileCoord>();
+  private tickerHookRegistered = false;
 
   constructor() {
     const vp = document.getElementById('viewport');
@@ -391,6 +395,69 @@ class OfficialRoomHost {
     });
   }
 
+  private resolveLiveEntityTileCoords(obj: Record<string, any>): OverlayTileCoord | null {
+    const id = typeof obj?._id === 'string' ? obj._id : '';
+    if (id) {
+      const rootContainer = this.renderer?.world?.gameObjects?.[id]?.rootContainer;
+      const px = Number(rootContainer?.position?.x);
+      const py = Number(rootContainer?.position?.y);
+      if (Number.isFinite(px) && Number.isFinite(py)) {
+        const tx = px / SCREEPS_CELL_SIZE;
+        const ty = py / SCREEPS_CELL_SIZE;
+        if (tx >= -2 && tx <= 52 && ty >= -2 && ty <= 52) {
+          return {x: tx, y: ty};
+        }
+      }
+    }
+    const fallbackX = Number(obj?.x);
+    const fallbackY = Number(obj?.y);
+    if (Number.isFinite(fallbackX) && Number.isFinite(fallbackY)) {
+      return {x: fallbackX, y: fallbackY};
+    }
+    return null;
+  }
+
+  private collectLivePositions(): {map: Map<string, OverlayTileCoord>; changed: boolean} {
+    const map = new Map<string, OverlayTileCoord>();
+    let changed = false;
+
+    for (let i = 0; i < this.latestObjects.length; i++) {
+      const obj = this.latestObjects[i];
+      if (!obj || (obj.type !== 'creep' && obj.type !== 'powerCreep')) continue;
+      const id = typeof obj._id === 'string' ? obj._id : '';
+      if (!id) continue;
+      const coords = this.resolveLiveEntityTileCoords(obj);
+      if (!coords) continue;
+      map.set(id, coords);
+      const prev = this.lastSyncedLabelPositions.get(id);
+      if (!prev || Math.abs(prev.x - coords.x) > 0.002 || Math.abs(prev.y - coords.y) > 0.002) {
+        changed = true;
+      }
+    }
+
+    if (map.size !== this.lastSyncedLabelPositions.size) {
+      changed = true;
+    }
+
+    return {map, changed};
+  }
+
+  private handleRendererTick = (): void => {
+    if (!this.ready || !this.layers.labels) return;
+    const now = performance.now();
+    if (now <= this.tweenWindowUntilMs) {
+      const {changed} = this.collectLivePositions();
+      if (changed) {
+        this.drawOverlay();
+      }
+      return;
+    }
+    if (this.pendingFinalTweenSync) {
+      this.pendingFinalTweenSync = false;
+      this.drawOverlay();
+    }
+  };
+
   private drawOverlay(): void {
     if (!this.overlayCtx) return;
     const dpr = resolveDpr();
@@ -402,6 +469,11 @@ class OfficialRoomHost {
       this.overlayCanvasEl.style.width = `${this.viewportW}px`;
       this.overlayCanvasEl.style.height = `${this.viewportH}px`;
     }
+    const {map: livePositions} = this.layers.labels
+      ? this.collectLivePositions()
+      : {map: new Map<string, OverlayTileCoord>()};
+    this.lastSyncedLabelPositions = livePositions;
+
     this.overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawOverlayCanvas(this.overlayCtx, {
       width: this.viewportW,
@@ -413,6 +485,7 @@ class OfficialRoomHost {
       users: this.latestUsers,
       currentUserId: this.currentUserId,
       selectedTile: this.selectedTile,
+      livePositions,
     });
   }
 
@@ -629,6 +702,11 @@ class OfficialRoomHost {
       }
 
       this.ready = true;
+      const ticker = renderer.app?.ticker;
+      if (ticker && typeof ticker.add === 'function' && !this.tickerHookRegistered) {
+        this.tickerHookRegistered = true;
+        ticker.add(this.handleRendererTick);
+      }
       const bounds = computeCameraBounds(this.viewportW, this.viewportH);
       this.camera = {
         tilePx: bounds.fitTilePx,
@@ -783,6 +861,9 @@ class OfficialRoomHost {
       this.activeRoomKey = roomKey;
       this.appliedTerrainSig = null;
       this.lastGameTime = null;
+      this.tweenWindowUntilMs = 0;
+      this.pendingFinalTweenSync = false;
+      this.lastSyncedLabelPositions.clear();
       clearRendererTerrainArtifacts(this.renderer, this.PIXI);
       try {
         this.renderer.applyState({objects: [], users: {}, gameTime: 0}, 0);
@@ -849,6 +930,13 @@ class OfficialRoomHost {
       }
     }
     this.lastGameTime = nextGameTime;
+    if (tickDuration > 0) {
+      this.tweenWindowUntilMs = performance.now() + (tickDuration + 0.25) * 1000;
+      this.pendingFinalTweenSync = true;
+    } else {
+      this.tweenWindowUntilMs = 0;
+      this.pendingFinalTweenSync = false;
+    }
 
     this.applyLatestStateToWebGL(tickDuration);
     this.drawOverlay();

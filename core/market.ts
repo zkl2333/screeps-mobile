@@ -568,9 +568,13 @@ export function normalizeMarketOrdersIndex(
     });
 }
 
-function normalizeMarketOrder(raw: ScreepsMarketOrderRaw, fallbackShard: string): MarketOrderEntry | null {
-  const id = String(raw?._id || '').trim();
-  const resourceType = String(raw?.resourceType || '').trim();
+function normalizeMarketOrder(
+  raw: ScreepsMarketOrderRaw,
+  fallbackShard: string,
+  fallbackResourceType?: string,
+): MarketOrderEntry | null {
+  const id = String(raw?._id || (raw as {id?: unknown})?.id || '').trim();
+  const resourceType = String(raw?.resourceType || fallbackResourceType || '').trim();
   const price = Number(raw?.price);
   if (!id || !resourceType || !Number.isFinite(price) || price < 0) {
     return null;
@@ -607,7 +611,7 @@ export function buildMarketOrderBook(
   const buyOrders: MarketOrderEntry[] = [];
 
   for (const raw of rawList) {
-    const normalized = normalizeMarketOrder(raw, shard);
+    const normalized = normalizeMarketOrder(raw, shard, resourceType);
     if (!normalized) continue;
     if (resourceType && normalized.resourceType !== resourceType) continue;
     if (normalized.remainingAmount <= 0 && normalized.amount <= 0) continue;
@@ -658,7 +662,7 @@ export function buildMarketOrderBook(
 }
 
 export function normalizeMyMarketOrders(
-  payload: ScreepsMyMarketOrdersResponse | null | undefined,
+  payload: ScreepsMyMarketOrdersResponse | ScreepsMarketOrderRaw[] | null | undefined,
   defaultShard = 'shard0',
 ): {
   groups: MyMarketOrderGroup[];
@@ -666,26 +670,36 @@ export function normalizeMyMarketOrders(
 } {
   const byShard = new Map<string, MarketOrderEntry[]>();
 
-  if (payload?.shards && typeof payload.shards === 'object') {
-    for (const [shard, orders] of Object.entries(payload.shards)) {
-      if (!Array.isArray(orders)) continue;
-      for (const raw of orders) {
-        const entry = normalizeMarketOrder(raw, shard);
-        if (!entry) continue;
-        const list = byShard.get(entry.shard) ?? [];
-        list.push(entry);
-        byShard.set(entry.shard, list);
-      }
-    }
-  }
-
-  if (Array.isArray(payload?.list)) {
-    for (const raw of payload.list) {
+  if (Array.isArray(payload)) {
+    for (const raw of payload) {
       const entry = normalizeMarketOrder(raw, raw?.shard || defaultShard);
       if (!entry) continue;
       const list = byShard.get(entry.shard) ?? [];
       list.push(entry);
       byShard.set(entry.shard, list);
+    }
+  } else {
+    if (payload?.shards && typeof payload.shards === 'object') {
+      for (const [shard, orders] of Object.entries(payload.shards)) {
+        if (!Array.isArray(orders)) continue;
+        for (const raw of orders) {
+          const entry = normalizeMarketOrder(raw, shard);
+          if (!entry) continue;
+          const list = byShard.get(entry.shard) ?? [];
+          list.push(entry);
+          byShard.set(entry.shard, list);
+        }
+      }
+    }
+
+    if (Array.isArray(payload?.list)) {
+      for (const raw of payload.list) {
+        const entry = normalizeMarketOrder(raw, raw?.shard || defaultShard);
+        if (!entry) continue;
+        const list = byShard.get(entry.shard) ?? [];
+        list.push(entry);
+        byShard.set(entry.shard, list);
+      }
     }
   }
 
@@ -704,15 +718,15 @@ export function normalizeMyMarketOrders(
 }
 
 export function normalizeMarketStats(
-  payload: ScreepsMarketStatsResponse | null | undefined,
+  payload: ScreepsMarketStatsResponse | ScreepsMarketStatsResponse['stats'] | null | undefined,
   resourceType: string,
   shard: string,
 ): NormalizedMarketHistory {
-  const rawList = payload?.stats ?? payload?.list ?? [];
+  const rawList = Array.isArray(payload) ? payload : payload?.stats ?? payload?.list ?? [];
   const points: MarketPricePoint[] = [];
 
   for (const item of rawList) {
-    const date = String(item?.date || '').trim();
+    const date = String(item?.date || item?._id || '').trim();
     if (!date) continue;
     const avgPrice = Number(item?.avgPrice);
     if (!Number.isFinite(avgPrice) || avgPrice < 0) continue;

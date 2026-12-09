@@ -246,7 +246,11 @@ export function RoomHistoryScrubber({
         accessibilityLabel="跳转到指定 tick"
         onPress={handleOpenJumpModal}
         style={({pressed}) => [styles.compactTickPill, {backgroundColor: subtleBg, opacity: pressed ? 0.72 : 1}]}>
-        <Text style={[styles.compactTickText, {color: palette.textPrimary}]} numberOfLines={1}>
+        <Text
+          style={[styles.compactTickText, {color: palette.textPrimary}]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.85}>
           {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
         </Text>
       </Pressable>
@@ -264,7 +268,7 @@ export function RoomHistoryScrubber({
     </View>
   ) : (
     <View style={styles.fullInner}>
-      {/* Row 1: Current Tick (tap to jump) + Chunk Range + Timestamp / Demo badge */}
+      {/* Row 1: Current Tick (tap to jump) + Right-Aligned Timestamp & Chunk Range */}
       <View style={styles.metaRow}>
         <Pressable
           accessibilityRole="button"
@@ -275,25 +279,29 @@ export function RoomHistoryScrubber({
             {backgroundColor: subtleBg, opacity: pressed ? 0.72 : 1},
           ]}>
           <Clock size={12} color={activeAccent} />
-          <Text style={[styles.tickJumpText, {color: palette.textPrimary}]}>
+          <Text style={[styles.tickJumpText, {color: palette.textPrimary}]} numberOfLines={1}>
             {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
           </Text>
           {loading ? <ActivityIndicator size="small" color={activeAccent} style={styles.miniSpinner} /> : null}
         </Pressable>
 
         <View style={styles.chunkInfoGroup}>
-          <Text style={[styles.chunkRangeText, {color: palette.textSecondary}]} numberOfLines={1}>
-            {formatNumber(rangeStart, 'full')} ~ {formatNumber(rangeEnd, 'full')}
-          </Text>
           {isDemo ? (
             <View style={[styles.demoTag, {backgroundColor: palette.accentSoft}]}>
               <Text style={[styles.demoTagText, {color: palette.accent}]}>演示回放</Text>
             </View>
           ) : estimatedTimeLabel ? (
-            <Text style={[styles.timeText, {color: palette.textMuted}]} numberOfLines={1}>
+            <Text style={[styles.timeText, {color: palette.textSecondary}]} numberOfLines={1}>
               {estimatedTimeLabel}
             </Text>
           ) : null}
+          <Text
+            style={[styles.chunkRangeText, {color: palette.textMuted}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}>
+            {formatNumber(rangeStart, 'full')} ~ {formatNumber(rangeEnd, 'full')}
+          </Text>
         </View>
       </View>
 
@@ -346,7 +354,7 @@ export function RoomHistoryScrubber({
       {/* Row 3: Centered Transport Controls + Speed Cycle */}
       <View style={styles.controlsRow}>
         <View style={styles.sideSlot}>
-          <Text style={[styles.offsetBadge, {color: palette.textMuted}]}>
+          <Text style={[styles.offsetBadge, {color: palette.textMuted}]} numberOfLines={1}>
             +{Math.max(0, clampedTick - rangeStart)}/{rangeSpan}
           </Text>
         </View>
@@ -363,7 +371,7 @@ export function RoomHistoryScrubber({
               styles.stepBtn,
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
-            <ChevronsLeft size={14} color={palette.textPrimary} />
+            <ChevronsLeft size={12} color={palette.textPrimary} />
             <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
           </Pressable>
 
@@ -378,7 +386,7 @@ export function RoomHistoryScrubber({
               styles.frameBtn,
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
-            <ChevronLeft size={17} color={palette.textPrimary} />
+            <ChevronLeft size={16} color={palette.textPrimary} />
           </Pressable>
 
           <Pressable
@@ -394,13 +402,13 @@ export function RoomHistoryScrubber({
             ]}>
             <AppIcon
               sf={playing ? 'pause.fill' : 'play.fill'}
-              size={16}
+              size={15}
               color="#111317"
               fallback={
                 playing ? (
-                  <Pause size={18} color="#111317" />
+                  <Pause size={17} color="#111317" />
                 ) : (
-                  <Play size={18} color="#111317" />
+                  <Play size={17} color="#111317" />
                 )
               }
             />
@@ -417,7 +425,7 @@ export function RoomHistoryScrubber({
               styles.frameBtn,
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
-            <ChevronRight size={17} color={palette.textPrimary} />
+            <ChevronRight size={16} color={palette.textPrimary} />
           </Pressable>
 
           <Pressable
@@ -432,7 +440,7 @@ export function RoomHistoryScrubber({
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
             <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
-            <ChevronsRight size={14} color={palette.textPrimary} />
+            <ChevronsRight size={12} color={palette.textPrimary} />
           </Pressable>
         </View>
 
@@ -619,18 +627,19 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   fullInner: {
-    paddingHorizontal: 14,
-    paddingTop: 11,
-    paddingBottom: 11,
-    gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 10,
+    gap: 7,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
   },
   tickJumpPill: {
+    flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -649,20 +658,21 @@ const styles = StyleSheet.create({
   },
   chunkInfoGroup: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 7,
+    minWidth: 0,
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 1,
   },
   chunkRangeText: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: '600',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
   timeText: {
-    fontSize: 11,
-    fontWeight: '500',
+    fontSize: 11.5,
+    fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
@@ -676,7 +686,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   scrubberHitArea: {
-    height: 28,
+    height: 26,
+    marginHorizontal: 6,
     justifyContent: 'center',
     position: 'relative',
   },
@@ -696,7 +707,7 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     borderWidth: 2.5,
     marginLeft: -9,
-    top: 5,
+    top: 4,
     shadowColor: '#000',
     shadowOpacity: 0.25,
     shadowRadius: 4,
@@ -707,17 +718,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 4,
   },
   sideSlot: {
-    width: 56,
+    minWidth: 42,
+    flexShrink: 0,
     justifyContent: 'center',
   },
   sideSlotRight: {
     alignItems: 'flex-end',
   },
   offsetBadge: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '600',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
@@ -726,44 +738,46 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 5,
+    flexShrink: 1,
   },
   stepBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-    height: 34,
-    paddingHorizontal: 9,
+    gap: 1,
+    height: 32,
+    paddingHorizontal: 7,
     borderRadius: RADIUS.pill,
   },
   stepBtnText: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
   frameBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   playPrimaryBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
   speedPill: {
     height: 30,
-    minWidth: 44,
-    paddingHorizontal: 10,
+    minWidth: 42,
+    paddingHorizontal: 8,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   speedText: {
     fontSize: 12,
@@ -777,7 +791,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     height: 44,
     paddingHorizontal: 8,
-    gap: 6,
+    gap: 5,
   },
   compactBtn: {
     width: 32,
@@ -785,6 +799,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   compactPlayBtn: {
     width: 34,
@@ -792,14 +807,16 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   compactTickPill: {
     flex: 1,
+    minWidth: 0,
     height: 30,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
   },
   compactTickText: {
     fontSize: 12.5,

@@ -168,7 +168,7 @@ export interface ScreepsMarketOrderRaw {
   amount: number;
   remainingAmount: number;
   totalAmount?: number;
-  resourceType: string;
+  resourceType?: string;
   price: number;
   roomName?: string;
   shard?: string;
