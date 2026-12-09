@@ -11,7 +11,7 @@ import {
   type OverviewSnapshot,
   type RoomSummary,
 } from '@core/overview';
-import {ScreepsApiClient} from '@core/screeps-api';
+import {ScreepsApiClient, type ScreepsUserOverviewResponse} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import type {
   NormalizedStatSeries,
@@ -59,6 +59,7 @@ interface OverviewState {
   statsInterval: OverviewInterval;
   statsSeries: NormalizedStatSeries | null;
   statsCache: Record<string, NormalizedStatSeries>;
+  statsRawCache: Record<string, ScreepsUserOverviewResponse>;
   statsLoading: boolean;
   statsError: string | null;
 
@@ -96,6 +97,7 @@ interface OverviewState {
 }
 
 const activeTerrainRequests = new Set<string>();
+let statsRequestSeq = 0;
 
 export const useOverviewStore = create<OverviewState>((set, get) => ({
   overview: null,
@@ -113,10 +115,27 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   statsInterval: 8,
   statsSeries: null,
   statsCache: {},
+  statsRawCache: {},
   statsLoading: false,
   statsError: null,
 
-  setSelectedShard: shard => set({selectedShard: shard}),
+  setSelectedShard: shard =>
+    set(state => {
+      const key = statsCacheKey(state.statsStatName, state.statsInterval);
+      const raw = state.statsRawCache[key];
+      if (!raw) return {selectedShard: shard};
+      const nextSeries = normalizeOverviewSeries(
+        raw,
+        state.statsStatName,
+        state.statsInterval,
+        shard,
+      );
+      return {
+        selectedShard: shard,
+        statsSeries: nextSeries,
+        statsCache: {...state.statsCache, [`${key}:${shard}`]: nextSeries},
+      };
+    }),
 
   setRoomViewMode: roomViewMode => set({roomViewMode}),
 
@@ -153,6 +172,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       terrainByRoom: terrains,
       statsSeries: initialSeries,
       statsCache: {[statsCacheKey(statName, interval)]: initialSeries},
+      statsRawCache: {},
       statsLoading: false,
       statsError: null,
     });
@@ -373,7 +393,10 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
     const statName = nextStatName ?? get().statsStatName;
     const interval = nextInterval ?? get().statsInterval;
-    const key = statsCacheKey(statName, interval);
+    const shardFilter = get().selectedShard;
+    const rawKey = statsCacheKey(statName, interval);
+    const cacheKey = `${rawKey}:${shardFilter}`;
+    const seq = ++statsRequestSeq;
 
     set({statsStatName: statName, statsInterval: interval, statsError: null});
 
@@ -381,14 +404,26 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       const series = createDemoOverviewStatsSeries(statName, interval);
       set(state => ({
         statsSeries: series,
-        statsCache: {...state.statsCache, [key]: series},
+        statsCache: {...state.statsCache, [rawKey]: series, [cacheKey]: series},
         statsLoading: false,
         statsError: null,
       }));
       return;
     }
 
-    const cached = get().statsCache[key];
+    const cachedRaw = get().statsRawCache[rawKey];
+    if (cachedRaw && !force) {
+      const normalized = normalizeOverviewSeries(cachedRaw, statName, interval, shardFilter);
+      set(state => ({
+        statsSeries: normalized,
+        statsCache: {...state.statsCache, [cacheKey]: normalized},
+        statsLoading: false,
+        statsError: null,
+      }));
+      return;
+    }
+
+    const cached = get().statsCache[cacheKey];
     if (cached && !force) {
       set({statsSeries: cached, statsLoading: false, statsError: null});
       return;
@@ -401,14 +436,25 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         token: params.token,
       });
       const payload = await api.getUserOverview(interval, statName);
-      const normalized = normalizeOverviewSeries(payload, statName, interval);
-      set(state => ({
-        statsSeries: normalized,
-        statsCache: {...state.statsCache, [key]: normalized},
-        statsLoading: false,
-        statsError: null,
-      }));
+      const activeShardFilter = get().selectedShard;
+      const normalized = normalizeOverviewSeries(payload, statName, interval, activeShardFilter);
+      const activeCacheKey = `${rawKey}:${activeShardFilter}`;
+      set(state => {
+        const nextRawCache = {...state.statsRawCache, [rawKey]: payload};
+        const nextCache = {...state.statsCache, [activeCacheKey]: normalized};
+        if (seq !== statsRequestSeq) {
+          return {statsRawCache: nextRawCache, statsCache: nextCache};
+        }
+        return {
+          statsSeries: normalized,
+          statsRawCache: nextRawCache,
+          statsCache: nextCache,
+          statsLoading: false,
+          statsError: null,
+        };
+      });
     } catch (err: any) {
+      if (seq !== statsRequestSeq) return;
       set({
         statsLoading: false,
         statsError: err?.message ? String(err.message) : '统计曲线拉取失败',
@@ -447,6 +493,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       terrainByRoom: {},
       statsSeries: null,
       statsCache: {},
+      statsRawCache: {},
       statsLoading: false,
       statsError: null,
     });

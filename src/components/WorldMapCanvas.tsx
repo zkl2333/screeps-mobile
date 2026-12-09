@@ -441,7 +441,6 @@ const RoomTile = memo(function RoomTile({
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           <RoomTerrainThumb
             encodedTerrain={encodedTerrain}
-            showOverlayDots={false}
             showRclBadge={false}
             borderRadius={0}
             style={styles.terrainFill}

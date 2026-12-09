@@ -896,8 +896,8 @@ function renderRoomVisualItem(item: LiveRoomVisualItem, idx: number): React.Reac
         cx={item.x * TILE + TILE / 2}
         cy={item.y * TILE + TILE / 2}
         r={item.radius * TILE}
-        fill={item.fill === 'transparent' ? 'none' : item.fill || 'none'}
-        stroke={item.stroke || 'none'}
+        fill={item.fill === 'transparent' || !item.fill ? 'none' : item.fill}
+        stroke={item.stroke && item.stroke !== 'transparent' ? item.stroke : 'none'}
         strokeWidth={(item.strokeWidth ?? 0.1) * TILE}
         strokeDasharray={dash}
         opacity={item.opacity}
@@ -905,15 +905,20 @@ function renderRoomVisualItem(item: LiveRoomVisualItem, idx: number): React.Reac
     );
   }
   if (item.t === 'r') {
+    const rx = (item.w < 0 ? item.x + item.w : item.x) * TILE + TILE / 2;
+    const ry = (item.h < 0 ? item.y + item.h : item.y) * TILE + TILE / 2;
+    const rw = Math.abs(item.w) * TILE;
+    const rh = Math.abs(item.h) * TILE;
+    if (rw <= 0 || rh <= 0) return null;
     return (
       <Rect
         key={`vis_r_${idx}`}
-        x={item.x * TILE + TILE / 2}
-        y={item.y * TILE + TILE / 2}
-        width={item.w * TILE}
-        height={item.h * TILE}
-        fill={item.fill === 'transparent' ? 'none' : item.fill || 'none'}
-        stroke={item.stroke || 'none'}
+        x={rx}
+        y={ry}
+        width={rw}
+        height={rh}
+        fill={item.fill === 'transparent' || !item.fill ? 'none' : item.fill}
+        stroke={item.stroke && item.stroke !== 'transparent' ? item.stroke : 'none'}
         strokeWidth={(item.strokeWidth ?? 0.1) * TILE}
         strokeDasharray={dash}
         opacity={item.opacity}

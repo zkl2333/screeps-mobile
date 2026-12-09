@@ -1,18 +1,20 @@
 import React, {useMemo} from 'react';
 import {StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
-import Svg, {Circle, Path, Rect} from 'react-native-svg';
+import Svg, {Path, Rect} from 'react-native-svg';
 
-import {decodeTerrainRuns} from '@core/terrain';
+import {
+  buildMiniMapPointPath,
+  decodeTerrainRuns,
+  type RoomMiniMapOverlay,
+} from '@core/terrain';
 import {useTheme} from '@/theme/useTheme';
 
 interface RoomTerrainThumbProps {
   encodedTerrain?: string | null;
+  miniMap?: RoomMiniMapOverlay | null;
   rcl?: number;
   hasAlert?: boolean;
   alertTone?: 'critical' | 'warning';
-  sourcesCount?: number;
-  hasSpawn?: boolean;
-  showOverlayDots?: boolean;
   showRclBadge?: boolean;
   borderRadius?: number;
   style?: StyleProp<ViewStyle>;
@@ -20,12 +22,10 @@ interface RoomTerrainThumbProps {
 
 export function RoomTerrainThumb({
   encodedTerrain,
+  miniMap,
   rcl,
   hasAlert = false,
   alertTone = 'critical',
-  sourcesCount = 0,
-  hasSpawn = false,
-  showOverlayDots = true,
   showRclBadge = true,
   borderRadius = 12,
   style,
@@ -36,6 +36,21 @@ export function RoomTerrainThumb({
     () => (encodedTerrain ? decodeTerrainRuns(encodedTerrain) : null),
     [encodedTerrain],
   );
+
+  const miniPaths = useMemo(() => {
+    if (!miniMap) return null;
+    return {
+      roads: buildMiniMapPointPath(miniMap.roads),
+      walls: buildMiniMapPointPath(miniMap.walls),
+      structures: buildMiniMapPointPath(miniMap.structures),
+      ramparts: buildMiniMapPointPath(miniMap.ramparts),
+      sources: buildMiniMapPointPath(miniMap.sources),
+      minerals: buildMiniMapPointPath(miniMap.minerals),
+      controllers: buildMiniMapPointPath(miniMap.controllers),
+      creeps: buildMiniMapPointPath(miniMap.creeps),
+      hostiles: buildMiniMapPointPath(miniMap.hostiles),
+    };
+  }, [miniMap]);
 
   return (
     <View
@@ -52,14 +67,41 @@ export function RoomTerrainThumb({
           <Rect x={0} y={0} width={50} height={50} fill="#2B2B2B" />
           {decoded.swampPath ? <Path d={decoded.swampPath} fill="#232917" /> : null}
           {decoded.wallPath ? <Path d={decoded.wallPath} fill="#000000" /> : null}
-          {showOverlayDots && sourcesCount >= 1 ? (
-            <Circle cx={16} cy={22} r={1.6} fill="#FFD60A" opacity={0.85} />
-          ) : null}
-          {showOverlayDots && sourcesCount >= 2 ? (
-            <Circle cx={34} cy={30} r={1.6} fill="#FFD60A" opacity={0.85} />
-          ) : null}
-          {showOverlayDots && hasSpawn ? (
-            <Circle cx={25} cy={25} r={1.8} fill="#0A84FF" opacity={0.92} />
+
+          {miniPaths ? (
+            <>
+              {miniPaths.roads ? <Path d={miniPaths.roads} fill="#6E737D" opacity={0.75} /> : null}
+              {miniPaths.walls ? <Path d={miniPaths.walls} fill="#3A3F4A" /> : null}
+              {miniPaths.structures ? <Path d={miniPaths.structures} fill="#E5E7EB" /> : null}
+              {miniPaths.ramparts ? (
+                <Path d={miniPaths.ramparts} fill="#34C759" opacity={0.55} />
+              ) : null}
+              {miniPaths.sources ? <Path d={miniPaths.sources} fill="#FFD60A" /> : null}
+              {miniPaths.minerals ? <Path d={miniPaths.minerals} fill="#5AC8FA" /> : null}
+              {miniPaths.controllers ? <Path d={miniPaths.controllers} fill="#FFFFFF" /> : null}
+              {miniPaths.creeps ? <Path d={miniPaths.creeps} fill="#30D158" /> : null}
+              {miniPaths.hostiles ? <Path d={miniPaths.hostiles} fill="#FF453A" /> : null}
+              {miniMap?.spawns.map(([sx, sy], idx) => (
+                <React.Fragment key={`sp_${idx}_${sx}_${sy}`}>
+                  <Rect
+                    x={sx - 0.3}
+                    y={sy - 0.3}
+                    width={1.6}
+                    height={1.6}
+                    rx={0.4}
+                    fill="#0A84FF"
+                  />
+                  <Rect
+                    x={sx + 0.15}
+                    y={sy + 0.15}
+                    width={0.7}
+                    height={0.7}
+                    rx={0.2}
+                    fill="#FFFFFF"
+                  />
+                </React.Fragment>
+              ))}
+            </>
           ) : null}
         </Svg>
       ) : (

@@ -78,7 +78,7 @@ function RootNavigator() {
         <Stack.Screen name="power-creeps" />
         <Stack.Screen name="cpu-shards" />
         <Stack.Screen name="branches" />
-        <Stack.Screen name="room/[roomName]" options={{animation: 'fade_from_bottom'}} />
+        <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />
       </Stack>
       {!hydrated ? (
         <View style={[styles.splashOverlay, {backgroundColor: palette.bgBase}]}>

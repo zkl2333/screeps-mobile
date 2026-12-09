@@ -1,5 +1,36 @@
 import {TERRAIN_STRING_LENGTH, isValidTerrainString} from './screeps-routing.ts';
 
+export type MiniMapCoord = [number, number];
+
+export interface RoomMiniMapOverlay {
+  roads: MiniMapCoord[];
+  walls: MiniMapCoord[];
+  ramparts: MiniMapCoord[];
+  structures: MiniMapCoord[];
+  spawns: MiniMapCoord[];
+  sources: MiniMapCoord[];
+  minerals: MiniMapCoord[];
+  controllers: MiniMapCoord[];
+  creeps: MiniMapCoord[];
+  hostiles: MiniMapCoord[];
+}
+
+export function buildMiniMapPointPath(coords: ReadonlyArray<MiniMapCoord>): string {
+  if (!coords || coords.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < coords.length; i++) {
+    const pt = coords[i];
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const x = pt[0];
+    const y = pt[1];
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) {
+      continue;
+    }
+    parts.push(`M${x} ${y}h1v1h-1z`);
+  }
+  return parts.join('');
+}
+
 export interface DecodedTerrain {
   valid: boolean;
   wallPath: string;

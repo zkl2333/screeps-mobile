@@ -1,5 +1,8 @@
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ScreepsApiClient, ScreepsMeResponse, ScreepsRoomOverviewResponse} from './screeps-api.ts';
+import type {MiniMapCoord, RoomMiniMapOverlay} from './terrain.ts';
+
+export type {MiniMapCoord, RoomMiniMapOverlay};
 
 const CONTROLLER_PROGRESS_TOTAL = [0, 200, 45_000, 135_000, 405_000, 1_215_000, 3_645_000, 10_935_000, 0];
 
@@ -54,8 +57,11 @@ export interface RoomSummary {
   resources: Record<string, number>;
   officialStats: Record<string, number>;
   incomingNukes: {count: number; minLandingTicks: number | null};
+  miniMap?: RoomMiniMapOverlay;
   partial?: boolean;
 }
+
+export type OverviewRoomSummary = RoomSummary;
 
 export interface ShardInfoSummary {
   name: string;
@@ -102,6 +108,101 @@ export function sanitizeAccount(account: ScreepsMeResponse): AccountSummary {
         ? account.cpuShardUpdatedTime
         : undefined,
   };
+}
+
+const MINIMAP_STRUCTURE_TYPES = new Set([
+  'extension',
+  'storage',
+  'terminal',
+  'tower',
+  'lab',
+  'factory',
+  'link',
+  'container',
+  'extractor',
+  'observer',
+  'powerSpawn',
+  'nuker',
+  'spawn',
+]);
+
+export function extractRoomMiniMap(
+  objects: Array<Record<string, any>>,
+  myUserId?: string,
+): RoomMiniMapOverlay {
+  const overlay: RoomMiniMapOverlay = {
+    roads: [],
+    walls: [],
+    ramparts: [],
+    structures: [],
+    spawns: [],
+    sources: [],
+    minerals: [],
+    controllers: [],
+    creeps: [],
+    hostiles: [],
+  };
+
+  if (!Array.isArray(objects) || objects.length === 0) return overlay;
+
+  const seen = {
+    roads: new Set<string>(),
+    walls: new Set<string>(),
+    ramparts: new Set<string>(),
+    structures: new Set<string>(),
+    spawns: new Set<string>(),
+    sources: new Set<string>(),
+    minerals: new Set<string>(),
+    controllers: new Set<string>(),
+    creeps: new Set<string>(),
+    hostiles: new Set<string>(),
+  };
+
+  const pushCoord = (layer: keyof RoomMiniMapOverlay, x: number, y: number) => {
+    const key = `${x},${y}`;
+    if (seen[layer].has(key)) return;
+    seen[layer].add(key);
+    overlay[layer].push([x, y]);
+  };
+
+  for (const obj of objects) {
+    if (!obj || typeof obj !== 'object') continue;
+    const x = obj.x;
+    const y = obj.y;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x > 49 || y < 0 || y > 49) {
+      continue;
+    }
+
+    const type = obj.type;
+    const owner = typeof obj.user === 'string' && obj.user ? obj.user : null;
+    const isMineOrNeutral = !myUserId || !owner || owner === myUserId;
+
+    if (type === 'road') {
+      pushCoord('roads', x, y);
+    } else if (type === 'constructedWall') {
+      pushCoord('walls', x, y);
+    } else if (type === 'rampart') {
+      if (isMineOrNeutral) pushCoord('ramparts', x, y);
+    } else if (type === 'source') {
+      pushCoord('sources', x, y);
+    } else if (type === 'mineral') {
+      pushCoord('minerals', x, y);
+    } else if (type === 'controller') {
+      pushCoord('controllers', x, y);
+    } else if (type === 'invaderCore') {
+      pushCoord('hostiles', x, y);
+    } else if (type === 'creep' || type === 'powerCreep') {
+      const isFriendly = myUserId ? owner === myUserId : owner !== '2' && owner !== '3';
+      pushCoord(isFriendly ? 'creeps' : 'hostiles', x, y);
+    } else if (typeof type === 'string' && MINIMAP_STRUCTURE_TYPES.has(type) && isMineOrNeutral) {
+      pushCoord('structures', x, y);
+      if (type === 'spawn') {
+        pushCoord('spawns', x, y);
+      }
+    }
+  }
+
+  return overlay;
 }
 
 export function summarizeRoom(
@@ -260,6 +361,7 @@ export function summarizeRoom(
     resources,
     officialStats,
     incomingNukes: {count: nukeCount, minLandingTicks: nukeMinLandingTicks},
+    miniMap: extractRoomMiniMap(objects, userId),
   };
 }
 

@@ -155,12 +155,12 @@ export default function LiveRoomScreen() {
   const username = useAuthStore(s => s.username);
   const defaultShard = useAuthStore(s => s.defaultShard);
 
-  const activeRoomName = useMemo(() => {
+  const routeRoomName = useMemo(() => {
     const raw = Array.isArray(params.roomName) ? params.roomName[0] : params.roomName;
     return String(raw ?? '').trim().toUpperCase();
   }, [params.roomName]);
 
-  const activeShard = useMemo(() => {
+  const routeShard = useMemo(() => {
     const raw = Array.isArray(params.shard) ? params.shard[0] : params.shard;
     const cleaned = String(raw ?? '').trim();
     return cleaned || defaultShard || 'shard0';
@@ -178,6 +178,38 @@ export default function LiveRoomScreen() {
     const parsed = Number(cleaned);
     return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
   }, [params.tick]);
+
+  const [activeRoomName, setActiveRoomName] = useState(routeRoomName);
+  const [activeShard, setActiveShard] = useState(routeShard);
+  const prevRouteRef = useRef({
+    roomName: routeRoomName,
+    shard: routeShard,
+    mode: routeInitialMode,
+    tick: routeInitialTick,
+  });
+  const viewModeRef = useRef<'live' | 'history'>(routeInitialMode);
+  const historyTickTargetRef = useRef<number | null>(routeInitialTick);
+
+  useEffect(() => {
+    const prev = prevRouteRef.current;
+    if (
+      prev.roomName !== routeRoomName ||
+      prev.shard !== routeShard ||
+      prev.mode !== routeInitialMode ||
+      prev.tick !== routeInitialTick
+    ) {
+      prevRouteRef.current = {
+        roomName: routeRoomName,
+        shard: routeShard,
+        mode: routeInitialMode,
+        tick: routeInitialTick,
+      };
+      viewModeRef.current = routeInitialMode;
+      historyTickTargetRef.current = routeInitialTick;
+      setActiveRoomName(routeRoomName);
+      setActiveShard(routeShard);
+    }
+  }, [routeInitialMode, routeInitialTick, routeRoomName, routeShard]);
 
   const status = useLiveRoomStore(s => s.status);
   const paused = useLiveRoomStore(s => s.paused);
@@ -263,7 +295,7 @@ export default function LiveRoomScreen() {
       seedTerrain,
     );
 
-    if (routeInitialMode === 'history') {
+    if (viewModeRef.current === 'history') {
       setLivePaused(true);
       const authSnap = useAuthStore.getState();
       void enterHistory(
@@ -277,7 +309,7 @@ export default function LiveRoomScreen() {
         },
         activeRoomName,
         activeShard,
-        routeInitialTick,
+        historyTickTargetRef.current,
       );
     } else {
       exitHistory();
@@ -295,8 +327,6 @@ export default function LiveRoomScreen() {
     exitHistory,
     mode,
     openRoom,
-    routeInitialMode,
-    routeInitialTick,
     serverUrl,
     setLivePaused,
     token,
@@ -368,6 +398,8 @@ export default function LiveRoomScreen() {
     (nextView: 'live' | 'history') => {
       if (nextView === 'history' && !historyActive) {
         void Haptics.selectionAsync();
+        viewModeRef.current = 'history';
+        historyTickTargetRef.current = null;
         setLivePaused(true);
         selectTile(null, null);
         const authSnap = useAuthStore.getState();
@@ -386,6 +418,8 @@ export default function LiveRoomScreen() {
         );
       } else if (nextView === 'live' && historyActive) {
         void Haptics.selectionAsync();
+        viewModeRef.current = 'live';
+        historyTickTargetRef.current = null;
         exitHistory();
         setLivePaused(false);
         selectTile(null, null);
@@ -408,27 +442,22 @@ export default function LiveRoomScreen() {
 
   const handleNavigateRoom = useCallback(
     (targetRoom: string, targetShard: string) => {
-      if (!targetRoom) return;
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      setRoomsModalOpen(false);
-      if (historyActive) {
-        router.replace({
-          pathname: '/room/[roomName]',
-          params: {
-            roomName: targetRoom,
-            shard: targetShard,
-            mode: 'history',
-            ...(historyCurrentTick !== null ? {tick: String(historyCurrentTick)} : {}),
-          },
-        });
+      const normalizedTarget = targetRoom.trim().toUpperCase();
+      const normalizedShard = targetShard.trim() || activeShard;
+      if (!normalizedTarget) return;
+      if (normalizedTarget === activeRoomName && normalizedShard === activeShard) {
+        setRoomsModalOpen(false);
         return;
       }
-      router.replace({
-        pathname: '/room/[roomName]',
-        params: {roomName: targetRoom, shard: targetShard},
-      });
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      selectTile(null, null);
+      setRoomsModalOpen(false);
+      viewModeRef.current = historyActive ? 'history' : 'live';
+      historyTickTargetRef.current = historyActive ? historyCurrentTick : null;
+      setActiveRoomName(normalizedTarget);
+      setActiveShard(normalizedShard);
     },
-    [historyActive, historyCurrentTick, router],
+    [activeRoomName, activeShard, historyActive, historyCurrentTick, selectTile],
   );
 
   const handleOpenStatsDetail = useCallback(() => {
@@ -842,7 +871,7 @@ export default function LiveRoomScreen() {
                             },
                             activeRoomName,
                             activeShard,
-                            routeInitialTick,
+                            historyTickTargetRef.current,
                           );
                           return;
                         }

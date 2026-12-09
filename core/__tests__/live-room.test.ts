@@ -28,6 +28,7 @@ import {
   resolveRestSnapshotFinally,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
+import {drawOverlayCanvas, MAX_VISUAL_ITEMS} from '../../renderer-web/overlay-renderer.ts';
 
 test('formatRoomChannel supports multi-shard and private single-shard servers', () => {
   assert.equal(formatRoomChannel('shard0', 'w14n23'), 'room:shard0/W14N23');
@@ -146,11 +147,11 @@ test('parseRoomVisuals parses c/r/l/p/t NDJSON, skips broken lines, and respects
   );
   assert.equal(items[4].t === 't' && items[4].text, 'Hello');
 
-  // Verify cap enforcement
-  const manyLines = Array.from({length: 400}, (_, i) =>
+  // Verify cap enforcement (default 2000)
+  const manyLines = Array.from({length: 2200}, (_, i) =>
     JSON.stringify({t: 'c', x: i % 50, y: Math.floor(i / 50), s: {radius: 0.2}}),
   ).join('\n');
-  assert.equal(parseRoomVisuals(manyLines).length, 250);
+  assert.equal(parseRoomVisuals(manyLines).length, 2000);
   assert.equal(parseRoomVisuals(manyLines, 10).length, 10);
 });
 
@@ -420,4 +421,137 @@ test('createDemoLiveRoomSession and stepDemoLiveRoomState run smoothly without w
   assert.notEqual(endHaulerPos, startHaulerPos);
   // Original initial state unchanged
   assert.equal(session.state.gameTime, startTick);
+});
+
+test('drawOverlayCanvas aligns RoomVisual.rect by +0.5 tile, handles negative w/h, fill/stroke defaults, and 2000 cap', () => {
+  assert.equal(MAX_VISUAL_ITEMS, 2000);
+
+  const fillRectCalls: Array<{x: number; y: number; w: number; h: number; fillStyle: string}> = [];
+  const strokeRectCalls: Array<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    strokeStyle: string;
+    lineWidth: number;
+  }> = [];
+
+  const mockCtx: Record<string, any> = {
+    globalAlpha: 1,
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    lineJoin: 'miter',
+    lineCap: 'butt',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    rect: () => {},
+    clip: () => {},
+    arc: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    setLineDash: () => {},
+    fill: () => {},
+    stroke: () => {},
+    fillText: () => {},
+    strokeText: () => {},
+    measureText: (text: string) => ({
+      width: text.length * 8,
+      actualBoundingBoxAscent: 8,
+      actualBoundingBoxDescent: 2,
+    }),
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      fillRectCalls.push({x, y, w, h, fillStyle: mockCtx.fillStyle});
+    },
+    strokeRect: (x: number, y: number, w: number, h: number) => {
+      strokeRectCalls.push({
+        x,
+        y,
+        w,
+        h,
+        strokeStyle: mockCtx.strokeStyle,
+        lineWidth: mockCtx.lineWidth,
+      });
+    },
+  };
+
+  const visuals = [
+    // Positive rect: (10, 10, 2, 2) -> aligned at (10.5, 10.5)
+    JSON.stringify({t: 'r', x: 10, y: 10, w: 2, h: 2, s: {stroke: '#ffff00'}}),
+    // Negative width & height: (12, 12, -2, -3) -> normalized top-left (10, 9), +0.5 => (10.5, 9.5)
+    JSON.stringify({
+      t: 'r',
+      x: 12,
+      y: 12,
+      w: -2,
+      h: -3,
+      s: {fill: '#00ffcc', stroke: 'transparent'},
+    }),
+    // Empty/null/transparent fill should NOT fillRect
+    JSON.stringify({t: 'r', x: 1, y: 1, w: 3, h: 3, s: {fill: '', stroke: '#ff00ff', strokeWidth: 0.2}}),
+    JSON.stringify({t: 'r', x: 2, y: 2, w: 3, h: 3, s: {fill: null, stroke: '#00ff00'}}),
+    JSON.stringify({t: 'r', x: 3, y: 3, w: 3, h: 3, s: {fill: 'transparent'}}),
+  ].join('\n');
+
+  drawOverlayCanvas(mockCtx as unknown as CanvasRenderingContext2D, {
+    width: 1200,
+    height: 1200,
+    camera: {tilePx: 20, offsetX: 100, offsetY: 50},
+    layers: {visuals: true, effects: false, labels: false, grid: false},
+    visualStr: visuals,
+    objects: [],
+    users: {},
+    currentUserId: null,
+    selectedTile: null,
+  });
+
+  // Only the first two rects should fill (default #ffffff and explicit #00ffcc)
+  assert.equal(fillRectCalls.length, 2);
+  assert.deepEqual(fillRectCalls[0], {
+    x: 100 + 10.5 * 20,
+    y: 50 + 10.5 * 20,
+    w: 40,
+    h: 40,
+    fillStyle: '#ffffff',
+  });
+  assert.deepEqual(fillRectCalls[1], {
+    x: 100 + 10.5 * 20,
+    y: 50 + 9.5 * 20,
+    w: 40,
+    h: 60,
+    fillStyle: '#00ffcc',
+  });
+
+  // Rects with valid stroke (#ffff00 default 0.1, #ff00ff 0.2, #00ff00 default 0.1)
+  assert.equal(strokeRectCalls.length, 3);
+  assert.equal(strokeRectCalls[0].x, 100 + 10.5 * 20);
+  assert.equal(strokeRectCalls[0].y, 50 + 10.5 * 20);
+  assert.equal(strokeRectCalls[0].lineWidth, 2); // 20 * 0.1
+  assert.equal(strokeRectCalls[1].lineWidth, 4); // 20 * 0.2
+  assert.equal(strokeRectCalls[2].strokeStyle, '#00ff00');
+
+  // Verify 2000-item limit in drawOverlayCanvas
+  fillRectCalls.length = 0;
+  const overLimit = Array.from({length: 2100}, (_, i) =>
+    JSON.stringify({t: 'r', x: i % 50, y: Math.floor(i / 50) % 50, w: 1, h: 1}),
+  ).join('\n');
+  drawOverlayCanvas(mockCtx as unknown as CanvasRenderingContext2D, {
+    width: 1200,
+    height: 1200,
+    camera: {tilePx: 20, offsetX: 0, offsetY: 0},
+    layers: {visuals: true, effects: false, labels: false, grid: false},
+    visualStr: overLimit,
+    objects: [],
+    users: {},
+    currentUserId: null,
+    selectedTile: null,
+  });
+  assert.equal(fillRectCalls.length, 2000);
 });

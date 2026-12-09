@@ -28,7 +28,7 @@ import {
   type ChatMessageItem,
   type MessageThreadSummary,
 } from './messages.ts';
-import type {OverviewSnapshot} from './overview.ts';
+import type {OverviewSnapshot, RoomSummary} from './overview.ts';
 import type {ScreepsMarketOrderRaw, ScreepsMoneyHistoryItemRaw} from './screeps-api.ts';
 import {
   normalizeOverviewSeries,
@@ -36,6 +36,127 @@ import {
   type OfficialStatKey,
   type OverviewInterval,
 } from './stats-chart.ts';
+import {generateMockTerrainEncoded, type MiniMapCoord, type RoomMiniMapOverlay} from './terrain.ts';
+
+function buildDemoMiniMap(
+  roomName: string,
+  options: {
+    sources: number;
+    spawnsCount: number;
+    creepsCount: number;
+    hostileCount: number;
+    structureCount: number;
+  },
+): RoomMiniMapOverlay {
+  const terrain = generateMockTerrainEncoded(roomName);
+  let seed = 2166136261;
+  for (let i = 0; i < roomName.length; i++) {
+    seed ^= roomName.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const isWalkable = (x: number, y: number) => {
+    if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+    const ch = terrain[y * 50 + x];
+    return ch === '0' || ch === '2';
+  };
+
+  const pickWalkable = (cx: number, cy: number, radius: number): MiniMapCoord => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const dx = Math.round((nextRand() * 2 - 1) * radius);
+      const dy = Math.round((nextRand() * 2 - 1) * radius);
+      const x = Math.max(3, Math.min(46, cx + dx));
+      const y = Math.max(3, Math.min(46, cy + dy));
+      if (isWalkable(x, y)) return [x, y];
+    }
+    return [25, 25];
+  };
+
+  const hubX = 22 + Math.floor(nextRand() * 7);
+  const hubY = 22 + Math.floor(nextRand() * 7);
+
+  const spawns: MiniMapCoord[] = [];
+  const structures: MiniMapCoord[] = [];
+  const roads: MiniMapCoord[] = [];
+  const ramparts: MiniMapCoord[] = [];
+  const walls: MiniMapCoord[] = [];
+  const sources: MiniMapCoord[] = [];
+  const minerals: MiniMapCoord[] = [pickWalkable(hubX + (nextRand() > 0.5 ? 11 : -11), hubY + (nextRand() > 0.5 ? 10 : -10), 4)];
+  const controllers: MiniMapCoord[] = [pickWalkable(hubX + (nextRand() > 0.5 ? -10 : 10), hubY + (nextRand() > 0.5 ? 9 : -9), 4)];
+  const creeps: MiniMapCoord[] = [];
+  const hostiles: MiniMapCoord[] = [];
+
+  for (let i = 0; i < options.spawnsCount; i++) {
+    const sp = pickWalkable(hubX + i * 2, hubY - (i % 2) * 2, 2);
+    spawns.push(sp);
+    structures.push(sp);
+  }
+
+  const structTarget = Math.min(28, Math.max(8, options.structureCount));
+  for (let i = 0; i < structTarget; i++) {
+    const angle = (i / structTarget) * Math.PI * 2;
+    const dist = 2 + (i % 4);
+    const sx = Math.round(hubX + Math.cos(angle) * dist);
+    const sy = Math.round(hubY + Math.sin(angle) * dist);
+    if (isWalkable(sx, sy)) {
+      structures.push([sx, sy]);
+      if (i % 3 === 0) ramparts.push([sx, sy]);
+    }
+  }
+
+  for (let i = 0; i < options.sources; i++) {
+    const anchorX = i === 0 ? hubX - 11 : hubX + 11;
+    const anchorY = i === 0 ? hubY - 9 : hubY + 9;
+    const src = pickWalkable(anchorX, anchorY, 4);
+    sources.push(src);
+    // Connect hub to source with a deterministic road line
+    const steps = Math.max(Math.abs(src[0] - hubX), Math.abs(src[1] - hubY));
+    for (let s = 1; s < steps; s++) {
+      const rx = Math.round(hubX + ((src[0] - hubX) * s) / steps);
+      const ry = Math.round(hubY + ((src[1] - hubY) * s) / steps);
+      if (isWalkable(rx, ry)) roads.push([rx, ry]);
+    }
+  }
+
+  // Connect hub to controller
+  const ctrl = controllers[0];
+  const ctrlSteps = Math.max(Math.abs(ctrl[0] - hubX), Math.abs(ctrl[1] - hubY));
+  for (let s = 1; s < ctrlSteps; s++) {
+    const rx = Math.round(hubX + ((ctrl[0] - hubX) * s) / ctrlSteps);
+    const ry = Math.round(hubY + ((ctrl[1] - hubY) * s) / ctrlSteps);
+    if (isWalkable(rx, ry)) roads.push([rx, ry]);
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const wx = Math.max(4, Math.min(45, hubX + (i - 1.5) * 3));
+    const wy = hubY - 7;
+    if (isWalkable(Math.round(wx), wy)) walls.push([Math.round(wx), wy]);
+  }
+
+  for (let i = 0; i < Math.min(10, options.creepsCount); i++) {
+    creeps.push(pickWalkable(hubX, hubY, 8));
+  }
+  for (let i = 0; i < options.hostileCount; i++) {
+    hostiles.push(pickWalkable(hubX + 12, hubY - 12, 4));
+  }
+
+  return {
+    roads,
+    walls,
+    ramparts,
+    structures,
+    spawns,
+    sources,
+    minerals,
+    controllers,
+    creeps,
+    hostiles,
+  };
+}
 
 export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): OverviewSnapshot {
   const shardTimes = {
@@ -44,7 +165,7 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
     shard2: 49_803_110,
   };
 
-  const rooms: OverviewSnapshot['rooms'] = [
+  const rooms: OverviewSnapshot['rooms'] = ([
       {
         name: 'W14N23',
         shard: 'shard0',
@@ -308,7 +429,16 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
         },
         incomingNukes: {count: 1, minLandingTicks: 24_600},
       },
-  ];
+  ] as RoomSummary[]).map(room => ({
+    ...room,
+    miniMap: buildDemoMiniMap(room.name, {
+      sources: room.sources,
+      spawnsCount: room.spawns.length,
+      creepsCount: room.creeps,
+      hostileCount: room.hostileCreeps,
+      structureCount: Object.values(room.structures).reduce((a, b) => a + b, 0),
+    }),
+  }));
 
   return {
     account: {

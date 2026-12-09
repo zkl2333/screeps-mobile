@@ -331,7 +331,6 @@ export function PlayerProfileSheet({
                               ]}>
                               <RoomTerrainThumb
                                 encodedTerrain={encoded}
-                                showOverlayDots={false}
                                 showRclBadge={false}
                                 borderRadius={10}
                               />

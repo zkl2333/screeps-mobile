@@ -1,4 +1,4 @@
-import type {ScreepsUserOverviewResponse} from './screeps-api.ts';
+import type {ScreepsUserOverviewResponse, ScreepsUserOverviewShardData} from './screeps-api.ts';
 
 export const OFFICIAL_STAT_KEYS = [
   'energyHarvested',
@@ -38,65 +38,139 @@ export interface ChartPaths {
   isFlatZero: boolean;
 }
 
+const MIN_VALID_EPOCH_MS = 1_420_070_400_000; // 2015-01-01T00:00:00.000Z
+const MAX_VALID_EPOCH_MS = 4_102_444_800_000; // 2100-01-01T00:00:00.000Z
+
+function accumulatePointsFromArray(
+  arr: unknown[],
+  bucketTotals: Map<number, number>,
+  gametimes: number[],
+): number {
+  let count = 0;
+  arr.forEach((item, idx) => {
+    if (typeof item === 'number') {
+      const val = Number.isFinite(item) ? Math.max(0, item) : 0;
+      const rawEnd = Number(gametimes[idx] ?? idx);
+      const endTime = Number.isFinite(rawEnd) ? rawEnd : idx;
+      bucketTotals.set(endTime, (bucketTotals.get(endTime) ?? 0) + val);
+      count += 1;
+      return;
+    }
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const rawVal = Number(obj.value ?? 0);
+      const val = Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
+      const rawEnd = Number(obj.endTime ?? gametimes[idx] ?? idx);
+      const endTime = Number.isFinite(rawEnd) ? rawEnd : idx;
+      bucketTotals.set(endTime, (bucketTotals.get(endTime) ?? 0) + val);
+      count += 1;
+    }
+  });
+  return count;
+}
+
+function collectShardStatsPoints(
+  shardData: ScreepsUserOverviewShardData | undefined,
+  bucketTotals: Map<number, number>,
+  fallbackGametimes: number[],
+): number {
+  if (!shardData || typeof shardData !== 'object') return 0;
+  const shardGametimes = Array.isArray(shardData.gametimes)
+    ? shardData.gametimes
+    : fallbackGametimes;
+  const stats = shardData.stats;
+  if (!stats || typeof stats !== 'object') return 0;
+  if (Array.isArray(stats)) {
+    return accumulatePointsFromArray(stats, bucketTotals, shardGametimes);
+  }
+  let count = 0;
+  for (const roomSeries of Object.values(stats as Record<string, unknown>)) {
+    if (Array.isArray(roomSeries)) {
+      count += accumulatePointsFromArray(roomSeries, bucketTotals, shardGametimes);
+    }
+  }
+  return count;
+}
+
 export function normalizeOverviewSeries(
   payload: ScreepsUserOverviewResponse | null | undefined,
   statName: OfficialStatKey,
   interval: OverviewInterval,
+  shardFilter?: string,
 ): NormalizedStatSeries {
-  const rawPoints: ChartPoint[] = [];
+  const bucketTotals = new Map<number, number>();
+  const payloadGametimes = Array.isArray(payload?.gametimes) ? payload.gametimes : [];
+  const normalizedShardFilter =
+    typeof shardFilter === 'string' && shardFilter.trim() ? shardFilter.trim() : 'all';
+  const isSingleShardFiltered = normalizedShardFilter !== 'all';
 
-  const statsContainer = payload?.stats;
-  let candidate: unknown = null;
+  let usedShardStructure = false;
+  const shardsContainer =
+    payload?.shards && typeof payload.shards === 'object' && !Array.isArray(payload.shards)
+      ? (payload.shards as Record<string, ScreepsUserOverviewShardData>)
+      : null;
 
-  if (Array.isArray(statsContainer)) {
-    candidate = statsContainer;
-  } else if (statsContainer && typeof statsContainer === 'object') {
-    const statObj = statsContainer as Record<string, unknown>;
-    if (Array.isArray(statObj[statName])) {
-      candidate = statObj[statName];
-    } else {
-      // Fallback: if stats contains a single array entry under another key or nested rooms
-      for (const value of Object.values(statObj)) {
-        if (Array.isArray(value)) {
-          candidate = value;
-          break;
+  if (shardsContainer) {
+    // Check whether the official multi-shard nested structure contains any data across shards
+    const probeTotals = new Map<number, number>();
+    let totalShardPoints = 0;
+    for (const shardData of Object.values(shardsContainer)) {
+      totalShardPoints += collectShardStatsPoints(shardData, probeTotals, payloadGametimes);
+    }
+
+    if (totalShardPoints > 0) {
+      usedShardStructure = true;
+      if (isSingleShardFiltered) {
+        collectShardStatsPoints(
+          shardsContainer[normalizedShardFilter],
+          bucketTotals,
+          payloadGametimes,
+        );
+      } else {
+        for (const [endTime, value] of probeTotals.entries()) {
+          bucketTotals.set(endTime, value);
         }
       }
     }
   }
 
-  const gametimes = Array.isArray(payload?.gametimes) ? payload.gametimes : [];
-
-  if (Array.isArray(candidate)) {
-    candidate.forEach((item, idx) => {
-      if (typeof item === 'number') {
-        const val = Number.isFinite(item) ? Math.max(0, item) : 0;
-        const endTime = Number(gametimes[idx] ?? idx);
-        rawPoints.push({endTime: Number.isFinite(endTime) ? endTime : idx, value: val});
-        return;
+  if (!usedShardStructure) {
+    const statsContainer = payload?.stats;
+    if (Array.isArray(statsContainer)) {
+      accumulatePointsFromArray(statsContainer, bucketTotals, payloadGametimes);
+    } else if (statsContainer && typeof statsContainer === 'object') {
+      const statObj = statsContainer as Record<string, unknown>;
+      if (Array.isArray(statObj[statName])) {
+        accumulatePointsFromArray(statObj[statName], bucketTotals, payloadGametimes);
+      } else {
+        // Single-shard / private server room-keyed map: aggregate all rooms by endTime
+        for (const value of Object.values(statObj)) {
+          if (Array.isArray(value)) {
+            accumulatePointsFromArray(value, bucketTotals, payloadGametimes);
+          }
+        }
       }
-      if (item && typeof item === 'object') {
-        const obj = item as Record<string, unknown>;
-        const val = Number(obj.value ?? 0);
-        const endTime = Number(obj.endTime ?? gametimes[idx] ?? idx);
-        rawPoints.push({
-          endTime: Number.isFinite(endTime) ? endTime : idx,
-          value: Number.isFinite(val) ? Math.max(0, val) : 0,
-        });
-      }
-    });
+    }
   }
 
-  const sortedPoints = [...rawPoints].sort((a, b) => a.endTime - b.endTime);
+  const sortedPoints: ChartPoint[] = Array.from(bucketTotals.entries())
+    .map(([endTime, value]) => ({endTime, value}))
+    .sort((a, b) => a.endTime - b.endTime);
 
   const values = sortedPoints.map(p => p.value);
   const sum = values.reduce((acc, v) => acc + v, 0);
-  const explicitTotal = Number(payload?.totals?.[statName]);
-  const total = Number.isFinite(explicitTotal) && explicitTotal >= 0 && sortedPoints.length === 0
-    ? explicitTotal
-    : sortedPoints.length > 0
-      ? (Number.isFinite(explicitTotal) && explicitTotal > sum ? explicitTotal : sum)
-      : 0;
+  const explicitTotal = !isSingleShardFiltered ? Number(payload?.totals?.[statName]) : Number.NaN;
+  const hasValidExplicitTotal = Number.isFinite(explicitTotal) && explicitTotal >= 0;
+  const total =
+    sortedPoints.length > 0
+      ? sum > 0
+        ? sum
+        : hasValidExplicitTotal
+          ? explicitTotal
+          : 0
+      : hasValidExplicitTotal
+        ? explicitTotal
+        : 0;
   const average = values.length > 0 ? sum / values.length : 0;
   const peak = values.length > 0 ? Math.max(...values) : 0;
   const min = values.length > 0 ? Math.min(...values) : 0;
@@ -192,15 +266,27 @@ export function buildChartPaths(
   };
 }
 
+function formatLocalTimeLabel(epochMs: number, interval: OverviewInterval): string {
+  const d = new Date(epochMs);
+  if (interval === 1440) {
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${mm}/${dd}`;
+  }
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${min}`;
+}
+
 export function formatChartTickLabel(endTime: number, interval: OverviewInterval): string {
   if (!Number.isFinite(endTime) || endTime <= 0) return '—';
-  // Screeps overview endTime can be epoch ms/s or tick; handle epoch ms cleanly if large
+  // Screeps overview endTime can be epoch ms, interval-bucket index, or game tick
   if (endTime > 1_000_000_000_000) {
-    const d = new Date(endTime);
-    if (interval === 1440) {
-      return `${d.getMonth() + 1}/${d.getDate()}`;
-    }
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return formatLocalTimeLabel(endTime, interval);
+  }
+  const bucketMs = endTime * interval * 60_000;
+  if (bucketMs >= MIN_VALID_EPOCH_MS && bucketMs <= MAX_VALID_EPOCH_MS) {
+    return formatLocalTimeLabel(bucketMs, interval);
   }
   return `#${Math.round(endTime)}`;
 }

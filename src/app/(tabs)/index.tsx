@@ -691,11 +691,10 @@ export default function OverviewScreen() {
           ]}>
           <RoomTerrainThumb
             encodedTerrain={encodedTerrain}
+            miniMap={item.miniMap}
             rcl={item.rcl}
             hasAlert={hasAlert}
             alertTone={hasCritical ? 'critical' : 'warning'}
-            sourcesCount={item.sources}
-            hasSpawn={item.spawns.length > 0}
             borderRadius={12}
           />
 
@@ -743,9 +742,9 @@ export default function OverviewScreen() {
           <View style={styles.listThumbBox}>
             <RoomTerrainThumb
               encodedTerrain={encodedTerrain}
+              miniMap={item.miniMap}
               hasAlert={hasAlert}
               showRclBadge={false}
-              showOverlayDots={false}
               borderRadius={8}
             />
           </View>

@@ -672,9 +672,15 @@ function parseVisualFontSize(font: unknown): number {
   return 0.55;
 }
 
-export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVisualItem[] {
+function resolveVisualFill(fill: unknown): string {
+  if (fill === undefined) return '#ffffff';
+  if (fill === null || fill === '' || fill === 'transparent') return 'transparent';
+  return typeof fill === 'string' ? fill : '#ffffff';
+}
+
+export function parseRoomVisuals(rawVisual: unknown, maxItems = 2000): LiveRoomVisualItem[] {
   if (typeof rawVisual !== 'string' || !rawVisual.trim()) return [];
-  const cap = Math.max(1, Math.floor(maxItems) || 250);
+  const cap = Math.max(1, Math.floor(maxItems) || 2000);
   const items: LiveRoomVisualItem[] = [];
 
   for (const line of rawVisual.split('\n')) {
@@ -711,7 +717,7 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         x,
         y,
         radius,
-        fill: typeof style.fill === 'string' ? style.fill : '#ffffff',
+        fill: resolveVisualFill(style.fill),
         stroke: typeof style.stroke === 'string' ? style.stroke : undefined,
         strokeWidth: Number.isFinite(rawStrokeWidth) ? Math.max(0, rawStrokeWidth) : 0.1,
         opacity: clampOpacity(style.opacity, 0.5),
@@ -747,7 +753,7 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         y,
         w,
         h,
-        fill: typeof style.fill === 'string' ? style.fill : '#ffffff',
+        fill: resolveVisualFill(style.fill),
         stroke: typeof style.stroke === 'string' ? style.stroke : undefined,
         strokeWidth: Number.isFinite(rawStrokeWidth) ? Math.max(0, rawStrokeWidth) : 0.1,
         opacity: clampOpacity(style.opacity, 0.5),

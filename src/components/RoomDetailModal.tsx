@@ -224,11 +224,10 @@ export function RoomDetailModal({
             <View style={styles.terrainThumbBox}>
               <RoomTerrainThumb
                 encodedTerrain={resolvedTerrain}
+                miniMap={room.miniMap}
                 rcl={room.rcl}
                 hasAlert={room.hostileCreeps > 0 || room.incomingNukes.count > 0}
                 alertTone={room.incomingNukes.count > 0 || room.hostileCreeps > 0 ? 'critical' : 'warning'}
-                sourcesCount={room.sources}
-                hasSpawn={room.spawns.length > 0}
                 borderRadius={16}
               />
             </View>

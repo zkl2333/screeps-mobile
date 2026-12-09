@@ -837,7 +837,15 @@ class OfficialRoomHost {
     if (!payload || !this.renderer) return;
 
     const roomName = String(payload.roomName ?? '').trim().toUpperCase();
-    const shard = String(payload.shard ?? '').trim();
+    let shard = typeof payload.shard === 'string' ? payload.shard.trim() : '';
+    if (payload.shard === undefined && roomName && this.activeRoomKey) {
+      const sepIdx = this.activeRoomKey.indexOf(':');
+      const activeShard = sepIdx >= 0 ? this.activeRoomKey.slice(0, sepIdx) : '';
+      const activeRoom = sepIdx >= 0 ? this.activeRoomKey.slice(sepIdx + 1) : this.activeRoomKey;
+      if (activeRoom === roomName) {
+        shard = activeShard;
+      }
+    }
     const roomKey = roomName ? `${shard}:${roomName}` : this.activeRoomKey;
     const isRoomSwitch = Boolean(forceRoomReset || (roomKey && roomKey !== this.activeRoomKey));
 

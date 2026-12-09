@@ -133,12 +133,20 @@ export interface ScreepsRoomObjectsResponse {
   users?: Record<string, {username?: string}>;
 }
 
+export interface ScreepsUserOverviewShardData {
+  rooms?: string[];
+  stats?: Record<string, Array<{endTime?: number; value?: number}> | unknown> | unknown;
+  gametimes?: number[];
+  [key: string]: unknown;
+}
+
 export interface ScreepsUserOverviewResponse {
-  shards?: string[];
+  shards?: string[] | Record<string, ScreepsUserOverviewShardData>;
   totals?: Record<string, number>;
   gametimes?: number[];
-  stats?: Record<string, unknown>;
+  stats?: Record<string, unknown> | unknown[];
   rooms?: string[];
+  statsMax?: number;
   [key: string]: unknown;
 }
 

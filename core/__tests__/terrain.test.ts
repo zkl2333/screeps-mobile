@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {extractRoomMiniMap} from '../overview.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
-import {decodeTerrainRuns, generateMockTerrainEncoded} from '../terrain.ts';
+import {
+  buildMiniMapPointPath,
+  decodeTerrainRuns,
+  generateMockTerrainEncoded,
+} from '../terrain.ts';
 
 test('decodeTerrainRuns merges contiguous row runs into compact SVG paths', () => {
   // Construct 50x50 grid: row 0 has 3 walls at x=0..2 and 2 swamps at x=5..6; row 1 has 1 wall+swamp ('3') at x=10
@@ -46,4 +51,61 @@ test('generateMockTerrainEncoded produces valid deterministic 2500-char terrain 
   const topRow = t1.slice(0, 50);
   assert.ok(topRow.includes('0'));
   assert.ok(topRow.includes('1'));
+});
+
+test('extractRoomMiniMap classifies real objects, filters out-of-bounds, and builds compact SVG paths', () => {
+  const empty = extractRoomMiniMap([]);
+  assert.deepEqual(empty.roads, []);
+  assert.deepEqual(empty.spawns, []);
+  assert.equal(buildMiniMapPointPath(empty.roads), '');
+
+  const objects = [
+    {type: 'road', x: 10, y: 12},
+    {type: 'road', x: 10, y: 12}, // duplicate tile in same layer -> deduped
+    {type: 'road', x: -1, y: 5}, // out of bounds -> filtered
+    {type: 'road', x: 50, y: 5}, // out of bounds -> filtered
+    {type: 'constructedWall', x: 15, y: 20},
+    {type: 'rampart', x: 22, y: 24, user: 'u1'},
+    {type: 'rampart', x: 30, y: 30, user: 'enemy'}, // enemy rampart excluded when myUserId given
+    {type: 'spawn', x: 25, y: 25, user: 'u1'},
+    {type: 'extension', x: 26, y: 25, user: 'u1'},
+    {type: 'container', x: 12, y: 12}, // neutral container belongs to structures
+    {type: 'source', x: 8, y: 40},
+    {type: 'mineral', x: 42, y: 9},
+    {type: 'controller', x: 14, y: 37, user: 'u1'},
+    {type: 'creep', x: 24, y: 24, user: 'u1'},
+    {type: 'powerCreep', x: 25, y: 26, user: 'u1'},
+    {type: 'creep', x: 4, y: 4, user: 'enemy'},
+    {type: 'invaderCore', x: 45, y: 45},
+  ];
+
+  const mini = extractRoomMiniMap(objects, 'u1');
+  assert.deepEqual(mini.roads, [[10, 12]]);
+  assert.deepEqual(mini.walls, [[15, 20]]);
+  assert.deepEqual(mini.ramparts, [[22, 24]]);
+  assert.deepEqual(mini.spawns, [[25, 25]]);
+  assert.deepEqual(mini.structures, [
+    [25, 25],
+    [26, 25],
+    [12, 12],
+  ]);
+  assert.deepEqual(mini.sources, [[8, 40]]);
+  assert.deepEqual(mini.minerals, [[42, 9]]);
+  assert.deepEqual(mini.controllers, [[14, 37]]);
+  assert.deepEqual(mini.creeps, [
+    [24, 24],
+    [25, 26],
+  ]);
+  assert.deepEqual(mini.hostiles, [
+    [4, 4],
+    [45, 45],
+  ]);
+
+  assert.equal(buildMiniMapPointPath(mini.creeps), 'M24 24h1v1h-1zM25 26h1v1h-1z');
+  // Out-of-bounds manual coords filtered by buildMiniMapPointPath as well
+  assert.equal(buildMiniMapPointPath([[-1, 0], [10, 10], [50, 50]]), 'M10 10h1v1h-1z');
+
+  // Two rooms with distinct object layouts yield distinct miniMaps
+  const roomB = extractRoomMiniMap([{type: 'source', x: 33, y: 11}], 'u1');
+  assert.notDeepEqual(mini.sources, roomB.sources);
 });

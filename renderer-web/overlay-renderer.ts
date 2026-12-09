@@ -52,7 +52,7 @@ const DEFAULT_FONT_SIZE = 0.7;
 const DEFAULT_FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Roboto, Arial, sans-serif';
 const MIN_RENDERABLE_FONT_PX = 1.5;
-const MAX_VISUAL_ITEMS = 400;
+export const MAX_VISUAL_ITEMS = 2000;
 
 const FONT_PREFIX_KEYWORD_RE = /^(italic|oblique|small-caps|bold|bolder|lighter|normal)\b\s*/i;
 const FONT_NUMERIC_WEIGHT_RE = /^([1-9]00)\s+(?=\d)/;
@@ -146,10 +146,11 @@ function applyStrokeStyle(
   ctx: CanvasRenderingContext2D,
   style: Record<string, unknown>,
   tilePx: number,
-): void {
+): boolean {
   const sw = Number(style.strokeWidth);
   const w = Number(style.width);
   const widthVal = Number.isFinite(sw) ? sw : Number.isFinite(w) ? w : 0.1;
+  if (widthVal <= 0) return false;
   ctx.lineWidth = Math.max(0.5, tilePx * widthVal);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -164,6 +165,7 @@ function applyStrokeStyle(
   } else {
     ctx.setLineDash([]);
   }
+  return true;
 }
 
 function drawRoundedRectPath(
@@ -225,6 +227,11 @@ function drawRoomVisuals(
   const lines = visualStr.split('\n');
   let rendered = 0;
 
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(offsetX - tilePx * 2, offsetY - tilePx * 2, tilePx * 54, tilePx * 54);
+  ctx.clip();
+
   for (let i = 0; i < lines.length && rendered < MAX_VISUAL_ITEMS; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
@@ -254,13 +261,14 @@ function drawRoomVisuals(
       const r = Math.max(0.5, relRadius * tilePx);
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      if (s.fill !== null && s.fill !== 'transparent') {
-        ctx.fillStyle = typeof s.fill === 'string' && s.fill ? s.fill : '#ffffff';
+      if (s.fill !== null && s.fill !== 'transparent' && s.fill !== '') {
+        ctx.fillStyle = typeof s.fill === 'string' ? s.fill : '#ffffff';
         ctx.fill();
       }
       if (typeof s.stroke === 'string' && s.stroke && s.stroke !== 'transparent') {
-        applyStrokeStyle(ctx, s, tilePx);
-        ctx.stroke();
+        if (applyStrokeStyle(ctx, s, tilePx)) {
+          ctx.stroke();
+        }
       }
     } else if (
       item.t === 'r' &&
@@ -271,18 +279,19 @@ function drawRoomVisuals(
       const rawY = Number(item.y);
       const rawW = Number.isFinite(Number(item.w)) ? Number(item.w) : 1;
       const rawH = Number.isFinite(Number(item.h)) ? Number(item.h) : 1;
-      const rx = offsetX + (rawW < 0 ? rawX + rawW : rawX) * tilePx;
-      const ry = offsetY + (rawH < 0 ? rawY + rawH : rawY) * tilePx;
+      const rx = offsetX + ((rawW < 0 ? rawX + rawW : rawX) + 0.5) * tilePx;
+      const ry = offsetY + ((rawH < 0 ? rawY + rawH : rawY) + 0.5) * tilePx;
       const rw = Math.abs(rawW) * tilePx;
       const rh = Math.abs(rawH) * tilePx;
       if (rw > 0 && rh > 0) {
-        if (s.fill !== null && s.fill !== 'transparent') {
-          ctx.fillStyle = typeof s.fill === 'string' && s.fill ? s.fill : '#ffffff';
+        if (s.fill !== null && s.fill !== 'transparent' && s.fill !== '') {
+          ctx.fillStyle = typeof s.fill === 'string' ? s.fill : '#ffffff';
           ctx.fillRect(rx, ry, rw, rh);
         }
         if (typeof s.stroke === 'string' && s.stroke && s.stroke !== 'transparent') {
-          applyStrokeStyle(ctx, s, tilePx);
-          ctx.strokeRect(rx, ry, rw, rh);
+          if (applyStrokeStyle(ctx, {...s, strokeWidth: s.strokeWidth ?? 0.1}, tilePx)) {
+            ctx.strokeRect(rx, ry, rw, rh);
+          }
         }
       }
     } else if (
@@ -292,15 +301,18 @@ function drawRoomVisuals(
       Number.isFinite(Number(item.x2)) &&
       Number.isFinite(Number(item.y2))
     ) {
-      applyStrokeStyle(
-        ctx,
-        {...s, stroke: s.color || '#ffffff', strokeWidth: s.width ?? 0.1},
-        tilePx,
-      );
-      ctx.beginPath();
-      ctx.moveTo(offsetX + (Number(item.x1) + 0.5) * tilePx, offsetY + (Number(item.y1) + 0.5) * tilePx);
-      ctx.lineTo(offsetX + (Number(item.x2) + 0.5) * tilePx, offsetY + (Number(item.y2) + 0.5) * tilePx);
-      ctx.stroke();
+      if (
+        applyStrokeStyle(
+          ctx,
+          {...s, stroke: s.color || '#ffffff', strokeWidth: s.width ?? 0.1},
+          tilePx,
+        )
+      ) {
+        ctx.beginPath();
+        ctx.moveTo(offsetX + (Number(item.x1) + 0.5) * tilePx, offsetY + (Number(item.y1) + 0.5) * tilePx);
+        ctx.lineTo(offsetX + (Number(item.x2) + 0.5) * tilePx, offsetY + (Number(item.y2) + 0.5) * tilePx);
+        ctx.stroke();
+      }
     } else if (item.t === 'p' && Array.isArray(item.points) && item.points.length >= 2) {
       ctx.beginPath();
       let moved = false;
@@ -334,8 +346,9 @@ function drawRoomVisuals(
           !s.fill ||
           s.fill === 'transparent';
         if (shouldStroke && s.stroke !== null && s.stroke !== 'transparent') {
-          applyStrokeStyle(ctx, s, tilePx);
-          ctx.stroke();
+          if (applyStrokeStyle(ctx, s, tilePx)) {
+            ctx.stroke();
+          }
         }
       }
     } else if (
@@ -389,6 +402,7 @@ function drawRoomVisuals(
 
     ctx.restore();
   }
+  ctx.restore();
 }
 
 function resolveLabelColor(

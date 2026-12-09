@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {createDemoOverviewStatsSeries} from '../mock-data.ts';
-import {buildChartPaths, normalizeOverviewSeries} from '../stats-chart.ts';
+import {
+  buildChartPaths,
+  formatChartTickLabel,
+  normalizeOverviewSeries,
+} from '../stats-chart.ts';
 
 test('normalizeOverviewSeries handles object arrays, numeric arrays, and empty payloads', () => {
   const objSeries = normalizeOverviewSeries(
@@ -92,4 +96,101 @@ test('createDemoOverviewStatsSeries varies across stats and intervals', () => {
   assert.ok(harvest1h.points.length > 0);
   assert.ok(harvest7d.total > harvest1h.total);
   assert.ok(harvest1h.total > creeps1h.total);
+});
+
+test('normalizeOverviewSeries parses official multi-shard nested room stats and respects shardFilter', () => {
+  const officialPayload = {
+    ok: 1,
+    statsMax: 70497,
+    totals: {energyHarvested: 12_940},
+    shards: {
+      shard0: {rooms: [], stats: {}},
+      shard2: {
+        rooms: ['E43N29', 'E43N28'],
+        stats: {
+          E43N29: [
+            {value: 3520, endTime: 3743370},
+            {value: 820, endTime: 3743377},
+          ],
+          E43N28: [
+            {value: 2100, endTime: 3743370},
+            {value: 1500, endTime: 3743377},
+          ],
+        },
+      },
+      shard3: {
+        rooms: ['W1N1'],
+        stats: {
+          W1N1: [{value: 5000, endTime: 3743377}],
+        },
+      },
+    },
+  };
+
+  const allShards = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8);
+  assert.deepEqual(allShards.points, [
+    {endTime: 3743370, value: 5620},
+    {endTime: 3743377, value: 7320},
+  ]);
+  assert.equal(allShards.total, 12_940);
+  assert.equal(allShards.peak, 7320);
+  assert.equal(allShards.average, 6470);
+  assert.equal(allShards.latest, 7320);
+
+  const shard2Only = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard2');
+  assert.deepEqual(shard2Only.points, [
+    {endTime: 3743370, value: 5620},
+    {endTime: 3743377, value: 2320},
+  ]);
+  // Single shard filter must NOT borrow global totals
+  assert.equal(shard2Only.total, 7940);
+
+  const emptyShard0 = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard0');
+  assert.equal(emptyShard0.points.length, 0);
+  assert.equal(emptyShard0.total, 0);
+});
+
+test('normalizeOverviewSeries aggregates single-shard / private server room-keyed stats', () => {
+  const privatePayload = {
+    stats: {
+      W1N1: [
+        {endTime: 100, value: 300},
+        {endTime: 101, value: 500},
+      ],
+      W2N2: [
+        {endTime: 100, value: 200},
+        {endTime: 101, value: 400},
+      ],
+    },
+  };
+  const series = normalizeOverviewSeries(privatePayload, 'energyHarvested', 8);
+  assert.deepEqual(series.points, [
+    {endTime: 100, value: 500},
+    {endTime: 101, value: 900},
+  ]);
+  assert.equal(series.total, 1400);
+});
+
+test('formatChartTickLabel converts official interval bucket indices, epoch ms, and ticks', () => {
+  const bucket8 = 3743377;
+  const d8 = new Date(bucket8 * 8 * 60_000);
+  const expected8 = `${String(d8.getHours()).padStart(2, '0')}:${String(d8.getMinutes()).padStart(2, '0')}`;
+  assert.equal(formatChartTickLabel(bucket8, 8), expected8);
+
+  const bucket180 = 166373;
+  const d180 = new Date(bucket180 * 180 * 60_000);
+  const expected180 = `${String(d180.getHours()).padStart(2, '0')}:${String(d180.getMinutes()).padStart(2, '0')}`;
+  assert.equal(formatChartTickLabel(bucket180, 180), expected180);
+
+  const bucket1440 = 20797;
+  const d1440 = new Date(bucket1440 * 1440 * 60_000);
+  const expected1440 = `${String(d1440.getMonth() + 1).padStart(2, '0')}/${String(d1440.getDate()).padStart(2, '0')}`;
+  assert.equal(formatChartTickLabel(bucket1440, 1440), expected1440);
+
+  // Large raw game tick falls back to #tick
+  assert.equal(formatChartTickLabel(68_421_904, 8), '#68421904');
+  // Small synthetic index falls back to #index
+  assert.equal(formatChartTickLabel(100, 8), '#100');
+  // Invalid values
+  assert.equal(formatChartTickLabel(0, 8), '—');
 });
