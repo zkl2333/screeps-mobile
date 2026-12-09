@@ -30,6 +30,7 @@ import {useLiveRoomStore} from './useLiveRoomStore';
 import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
+import {useRoomHistoryStore} from './useRoomHistoryStore';
 import {useWorldMapStore} from './useWorldMapStore';
 
 function resetSecondaryStores() {
@@ -38,6 +39,7 @@ function resetSecondaryStores() {
   useMessagesStore.getState().reset();
   useWorldMapStore.getState().reset();
   useLiveRoomStore.getState().reset();
+  useRoomHistoryStore.getState().reset();
 }
 
 export type {AuthMode};

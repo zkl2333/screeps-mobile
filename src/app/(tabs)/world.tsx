@@ -664,6 +664,12 @@ export default function WorldScreen() {
                 params: {roomName: selectedRoomName, shard},
               });
             }}
+            onEnterRoomHistory={() => {
+              router.push({
+                pathname: '/room/[roomName]',
+                params: {roomName: selectedRoomName, shard, mode: 'history'},
+              });
+            }}
             onOpenRoomDetail={() => void handleOpenSelectedRoomDetail()}
             onOpenPlayerProfile={handleOpenOwnerProfile}
             onClose={() => selectRoom(null)}

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Crosshair,
   Eye,
+  History,
   Home,
   X,
 } from 'lucide-react-native';
@@ -54,6 +55,7 @@ interface WorldMapRoomCardProps {
   detailLoading: boolean;
   onCenterRoom: () => void;
   onEnterLiveRoom: () => void;
+  onEnterRoomHistory?: () => void;
   onOpenRoomDetail: () => void;
   onOpenPlayerProfile: (owner: MapRoomUser) => void;
   onClose: () => void;
@@ -110,6 +112,7 @@ export function WorldMapRoomCard({
   detailLoading,
   onCenterRoom,
   onEnterLiveRoom,
+  onEnterRoomHistory,
   onOpenRoomDetail,
   onOpenPlayerProfile,
   onClose,
@@ -300,10 +303,40 @@ export function WorldMapRoomCard({
                 color={palette.textPrimary}
                 fallback={<BarChart3 size={14} color={palette.textPrimary} />}
               />
-              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>房间统计</Text>
+              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]} numberOfLines={1}>
+                统计
+              </Text>
             </>
           )}
         </Pressable>
+
+        {onEnterRoomHistory ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`查看房间 ${roomName} 历史回放`}
+            disabled={stat?.status === 'closed'}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onEnterRoomHistory();
+            }}
+            style={({pressed}) => [
+              styles.secondaryBtn,
+              {
+                backgroundColor: innerPillBg,
+                opacity: pressed || stat?.status === 'closed' ? 0.65 : 1,
+              },
+            ]}>
+            <AppIcon
+              sf="clock.arrow.circlepath"
+              size={14}
+              color={palette.textPrimary}
+              fallback={<History size={14} color={palette.textPrimary} />}
+            />
+            <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]} numberOfLines={1}>
+              历史回放
+            </Text>
+          </Pressable>
+        ) : null}
 
         <Pressable
           accessibilityRole="button"
@@ -336,8 +369,9 @@ export function WorldMapRoomCard({
             style={[
               styles.primaryBtnText,
               {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
-            ]}>
-            进入实时房间
+            ]}
+            numberOfLines={1}>
+            {onEnterRoomHistory ? '实时房间' : '进入实时房间'}
           </Text>
         </Pressable>
       </View>
@@ -641,12 +675,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 5,
     height: 38,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
   },
   secondaryBtnText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '600',
   },
   primaryBtn: {
@@ -654,14 +688,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     height: 38,
-    paddingHorizontal: 14,
+    paddingHorizontal: 10,
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
   },
   primaryBtnText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '700',
   },
   modalContainer: {

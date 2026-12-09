@@ -1,5 +1,6 @@
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
-import {resolveApiRoot} from './screeps-routing.ts';
+import {buildRoomHistoryUrl, type ScreepsHistoryChunk} from './room-history.ts';
+import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
 import type {MapStatName} from './world-map.ts';
 
 export type FetchLike = typeof globalThis.fetch;
@@ -47,6 +48,7 @@ export interface ScreepsVersionResponse {
   users?: number;
   serverData?: {
     shards?: string[];
+    historyChunkSize?: number;
     customObjectTypes?: Record<string, unknown>;
     [key: string]: unknown;
   };
@@ -473,6 +475,82 @@ export class ScreepsApiClient {
 
   getRoomObjects(room: string, shard?: string): Promise<ScreepsRoomObjectsResponse> {
     return this.get<ScreepsRoomObjectsResponse>('/api/game/room-objects', {room, shard}, {shard});
+  }
+
+  async getRoomHistoryChunk(
+    room: string,
+    baseTick: number,
+    shard?: string,
+    options: RequestOptions = {},
+  ): Promise<ScreepsHistoryChunk> {
+    const cleanRoom = String(room ?? '').trim();
+    const safeBase = Math.floor(Number(baseTick) || 0);
+    const primaryUrl = buildRoomHistoryUrl(this.serverUrl, cleanRoom, safeBase, shard);
+
+    const fetchChunkFromUrl = async (targetUrl: string): Promise<ScreepsHistoryChunk> => {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (this.token) {
+        headers['X-Token'] = this.token;
+        headers['X-Username'] = this.token;
+      }
+
+      const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const init: RequestInit = {method: 'GET', headers};
+      if (controller && timeoutMs > 0) {
+        init.signal = controller.signal;
+        timer = setTimeout(() => {
+          controller.abort();
+        }, timeoutMs);
+      }
+
+      try {
+        const response = await this.fetchFn(targetUrl, init);
+        if (!response.ok) {
+          const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+          const msg = formatApiErrorMessage(response.status, data?.error || response.statusText);
+          throw new ScreepsApiError(response.status, targetUrl, msg);
+        }
+        const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+        if (!data || typeof data !== 'object' || !data.ticks || typeof data.ticks !== 'object') {
+          throw new ScreepsApiError(502, targetUrl, '房间历史块格式无效：缺少 ticks 数据');
+        }
+        return {
+          timestamp: typeof data.timestamp === 'number' ? data.timestamp : undefined,
+          room: typeof data.room === 'string' && data.room ? data.room : cleanRoom,
+          base: Number.isFinite(Number(data.base)) ? Number(data.base) : safeBase,
+          ticks: data.ticks,
+        };
+      } catch (error: any) {
+        if (error instanceof ScreepsApiError) throw error;
+        if (error?.name === 'AbortError') {
+          throw new ScreepsApiError(408, targetUrl, `请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+        }
+        throw new ScreepsApiError(0, targetUrl, error?.message ? String(error.message) : '网络请求失败');
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    try {
+      return await fetchChunkFromUrl(primaryUrl);
+    } catch (error) {
+      if (
+        error instanceof ScreepsApiError &&
+        error.status === 404 &&
+        inferServerPreset(this.serverUrl) === 'custom'
+      ) {
+        const apiRoot = resolveApiRoot(shard, this.serverUrl);
+        const fallbackUrl = `${apiRoot}/room-history?room=${encodeURIComponent(cleanRoom)}&time=${safeBase}`;
+        if (fallbackUrl !== primaryUrl) {
+          return fetchChunkFromUrl(fallbackUrl);
+        }
+      }
+      throw error;
+    }
   }
 
   async getRoomTerrainEncoded(room: string, shard?: string): Promise<string | null> {

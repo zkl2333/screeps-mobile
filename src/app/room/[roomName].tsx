@@ -37,6 +37,7 @@ import type {PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
 import {
   computeNeighborRooms,
+  createEmptyLiveRoomState,
   getObjectsAtTile,
   normalizeRoomObjects,
 } from '@core/live-room-state';
@@ -48,6 +49,7 @@ import {
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
+import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
@@ -57,11 +59,13 @@ import {
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useRoomHistoryStore} from '@/stores/useRoomHistoryStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+const EMPTY_HISTORY_STATE = createEmptyLiveRoomState();
 
 interface FloatingGlassProps {
   children: React.ReactNode;
@@ -116,7 +120,12 @@ export default function LiveRoomScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
-  const params = useLocalSearchParams<{roomName?: string; shard?: string}>();
+  const params = useLocalSearchParams<{
+    roomName?: string;
+    shard?: string;
+    mode?: string;
+    tick?: string;
+  }>();
 
   const isRouteActive = pathname.startsWith('/room/');
 
@@ -138,22 +147,57 @@ export default function LiveRoomScreen() {
     return cleaned || defaultShard || 'shard0';
   }, [defaultShard, params.shard]);
 
+  const routeInitialMode = useMemo<'live' | 'history'>(() => {
+    const raw = Array.isArray(params.mode) ? params.mode[0] : params.mode;
+    return String(raw ?? '').trim().toLowerCase() === 'history' ? 'history' : 'live';
+  }, [params.mode]);
+
+  const routeInitialTick = useMemo<number | null>(() => {
+    const raw = Array.isArray(params.tick) ? params.tick[0] : params.tick;
+    const cleaned = String(raw ?? '').trim();
+    if (!/^\d+$/.test(cleaned)) return null;
+    const parsed = Number(cleaned);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }, [params.tick]);
+
   const status = useLiveRoomStore(s => s.status);
   const paused = useLiveRoomStore(s => s.paused);
   const loading = useLiveRoomStore(s => s.loading);
   const error = useLiveRoomStore(s => s.error);
   const terrainEncoded = useLiveRoomStore(s => s.terrainEncoded);
-  const roomState = useLiveRoomStore(s => s.roomState);
+  const liveRoomState = useLiveRoomStore(s => s.roomState);
   const selectedTile = useLiveRoomStore(s => s.selectedTile);
   const selectedObjectId = useLiveRoomStore(s => s.selectedObjectId);
   const layers = useLiveRoomStore(s => s.layers);
   const openRoom = useLiveRoomStore(s => s.openRoom);
   const closeRoom = useLiveRoomStore(s => s.closeRoom);
   const togglePaused = useLiveRoomStore(s => s.togglePaused);
+  const setLivePaused = useLiveRoomStore(s => s.setPaused);
   const selectTile = useLiveRoomStore(s => s.selectTile);
   const selectObjectId = useLiveRoomStore(s => s.selectObjectId);
   const toggleLayer = useLiveRoomStore(s => s.toggleLayer);
   const reconnect = useLiveRoomStore(s => s.reconnect);
+
+  const historyActive = useRoomHistoryStore(s => s.active);
+  const historyIsDemo = useRoomHistoryStore(s => s.isDemo);
+  const historyLatestTick = useRoomHistoryStore(s => s.latestTick);
+  const historyCurrentTick = useRoomHistoryStore(s => s.currentTick);
+  const historyChunkBase = useRoomHistoryStore(s => s.chunkBase);
+  const historyChunkFirstTick = useRoomHistoryStore(s => s.chunkFirstTick);
+  const historyChunkLastTick = useRoomHistoryStore(s => s.chunkLastTick);
+  const historyChunkSize = useRoomHistoryStore(s => s.chunkSize);
+  const historyChunkTimestamp = useRoomHistoryStore(s => s.chunkTimestamp);
+  const historyPlaying = useRoomHistoryStore(s => s.playing);
+  const historySpeed = useRoomHistoryStore(s => s.speed);
+  const historyLoading = useRoomHistoryStore(s => s.loading);
+  const historyError = useRoomHistoryStore(s => s.error);
+  const historyRoomState = useRoomHistoryStore(s => s.roomState);
+  const enterHistory = useRoomHistoryStore(s => s.enterHistory);
+  const seekHistoryTick = useRoomHistoryStore(s => s.seekToTick);
+  const stepHistoryTick = useRoomHistoryStore(s => s.stepTick);
+  const toggleHistoryPlay = useRoomHistoryStore(s => s.togglePlay);
+  const cycleHistorySpeed = useRoomHistoryStore(s => s.cycleSpeed);
+  const exitHistory = useRoomHistoryStore(s => s.exitHistory);
 
   const overview = useOverviewStore(s => s.overview);
   const selectedDetailRoom = useOverviewStore(s => s.selectedRoom);
@@ -194,11 +238,47 @@ export default function LiveRoomScreen() {
       seedTerrain,
     );
 
+    if (routeInitialMode === 'history') {
+      setLivePaused(true);
+      const authSnap = useAuthStore.getState();
+      void enterHistory(
+        {
+          serverUrl,
+          token,
+          mode,
+          userId,
+          username: authSnap.username,
+          badge: authSnap.badge,
+        },
+        activeRoomName,
+        activeShard,
+        routeInitialTick,
+      );
+    } else {
+      exitHistory();
+    }
+
     return () => {
+      exitHistory();
       closeRoom();
     };
-  }, [activeRoomName, activeShard, closeRoom, mode, openRoom, serverUrl, token, userId]);
+  }, [
+    activeRoomName,
+    activeShard,
+    closeRoom,
+    enterHistory,
+    exitHistory,
+    mode,
+    openRoom,
+    routeInitialMode,
+    routeInitialTick,
+    serverUrl,
+    setLivePaused,
+    token,
+    userId,
+  ]);
 
+  const roomState = historyActive ? (historyRoomState ?? EMPTY_HISTORY_STATE) : liveRoomState;
   const effectiveUserId = mode === 'demo' ? 'demo_user_001' : userId;
 
   const normalized = useMemo(
@@ -259,17 +339,71 @@ export default function LiveRoomScreen() {
     [normalized.byTile, normalized.flags, roomState.objects, selectTile],
   );
 
+  const handleSwitchViewMode = useCallback(
+    (nextView: 'live' | 'history') => {
+      if (nextView === 'history' && !historyActive) {
+        void Haptics.selectionAsync();
+        setLivePaused(true);
+        selectTile(null, null);
+        const authSnap = useAuthStore.getState();
+        void enterHistory(
+          {
+            serverUrl,
+            token,
+            mode,
+            userId,
+            username: authSnap.username,
+            badge: authSnap.badge,
+          },
+          activeRoomName,
+          activeShard,
+          null,
+        );
+      } else if (nextView === 'live' && historyActive) {
+        void Haptics.selectionAsync();
+        exitHistory();
+        setLivePaused(false);
+        selectTile(null, null);
+      }
+    },
+    [
+      activeRoomName,
+      activeShard,
+      enterHistory,
+      exitHistory,
+      historyActive,
+      mode,
+      selectTile,
+      serverUrl,
+      setLivePaused,
+      token,
+      userId,
+    ],
+  );
+
   const handleNavigateRoom = useCallback(
     (targetRoom: string, targetShard: string) => {
       if (!targetRoom) return;
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       setRoomsModalOpen(false);
+      if (historyActive) {
+        router.replace({
+          pathname: '/room/[roomName]',
+          params: {
+            roomName: targetRoom,
+            shard: targetShard,
+            mode: 'history',
+            ...(historyCurrentTick !== null ? {tick: String(historyCurrentTick)} : {}),
+          },
+        });
+        return;
+      }
       router.replace({
         pathname: '/room/[roomName]',
         params: {roomName: targetRoom, shard: targetShard},
       });
     },
-    [router],
+    [historyActive, historyCurrentTick, router],
   );
 
   const handleOpenStatsDetail = useCallback(() => {
@@ -331,6 +465,12 @@ export default function LiveRoomScreen() {
   }, [lookupRoom, overview?.rooms, selectedDetailRoom]);
 
   const statusMeta = useMemo(() => {
+    if (historyActive) {
+      return {
+        label: '回放',
+        color: historyPlaying ? palette.accent : palette.warning,
+      };
+    }
     if (paused) {
       return {label: '已暂停', color: palette.warning};
     }
@@ -347,7 +487,18 @@ export default function LiveRoomScreen() {
       return {label: '连接异常', color: palette.danger};
     }
     return {label: '连接中', color: palette.accent};
-  }, [palette.accent, palette.danger, palette.success, palette.warning, paused, status]);
+  }, [
+    historyActive,
+    historyPlaying,
+    palette.accent,
+    palette.danger,
+    palette.success,
+    palette.warning,
+    paused,
+    status,
+  ]);
+
+  const displayedTick = historyActive ? historyCurrentTick : roomState.gameTime;
 
   const topOffset = Math.max(insets.top, 10) + 6;
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
@@ -417,8 +568,8 @@ export default function LiveRoomScreen() {
                   <View style={[styles.statusDot, {backgroundColor: statusMeta.color}]} />
                   <Text style={[styles.tickText, {color: palette.textSecondary}]} numberOfLines={1}>
                     {statusMeta.label}
-                    {roomState.gameTime !== null
-                      ? ` · #${formatNumber(roomState.gameTime, 'full')}`
+                    {displayedTick !== null
+                      ? ` · #${formatNumber(displayedTick, 'full')}`
                       : ''}
                   </Text>
                 </View>
@@ -431,18 +582,52 @@ export default function LiveRoomScreen() {
             <View style={styles.actionsInner}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={paused ? '恢复实时流' : '暂停实时流'}
+                accessibilityLabel={
+                  historyActive
+                    ? historyPlaying
+                      ? '暂停历史回放'
+                      : '播放历史回放'
+                    : paused
+                      ? '恢复实时流'
+                      : '暂停实时流'
+                }
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  togglePaused();
+                  if (historyActive) {
+                    toggleHistoryPlay();
+                  } else {
+                    togglePaused();
+                  }
                 }}
                 style={({pressed}) => [styles.topIconBtn, {opacity: pressed ? 0.65 : 1}]}>
                 <AppIcon
-                  sf={paused ? 'play.fill' : 'pause.fill'}
+                  sf={
+                    historyActive
+                      ? historyPlaying
+                        ? 'pause.fill'
+                        : 'play.fill'
+                      : paused
+                        ? 'play.fill'
+                        : 'pause.fill'
+                  }
                   size={15}
-                  color={paused ? palette.warning : palette.textPrimary}
+                  color={
+                    historyActive
+                      ? historyPlaying
+                        ? palette.accent
+                        : palette.warning
+                      : paused
+                        ? palette.warning
+                        : palette.textPrimary
+                  }
                   fallback={
-                    paused ? (
+                    historyActive ? (
+                      historyPlaying ? (
+                        <Pause size={16} color={palette.accent} />
+                      ) : (
+                        <Play size={16} color={palette.warning} />
+                      )
+                    ) : paused ? (
                       <Play size={16} color={palette.warning} />
                     ) : (
                       <Pause size={16} color={palette.textPrimary} />
@@ -505,8 +690,131 @@ export default function LiveRoomScreen() {
           </FloatingGlass>
         </View>
 
-        {/* Connection Loading / Error Banner */}
-        {error ? (
+        {/* Compact Segmented Mode Switcher: 实时 / 回放 */}
+        <View style={styles.modeSwitcherRow} pointerEvents="box-none">
+          <FloatingGlass style={styles.modeCapsule}>
+            <View style={styles.modeCapsuleInner}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{selected: !historyActive}}
+                onPress={() => handleSwitchViewMode('live')}
+                style={[
+                  styles.modeSegment,
+                  !historyActive && {
+                    backgroundColor: isDark
+                      ? 'rgba(255, 255, 255, 0.16)'
+                      : 'rgba(0, 0, 0, 0.08)',
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.modeSegmentText,
+                    {color: !historyActive ? palette.textPrimary : palette.textSecondary},
+                  ]}>
+                  实时
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{selected: historyActive}}
+                onPress={() => handleSwitchViewMode('history')}
+                style={[
+                  styles.modeSegment,
+                  historyActive && {
+                    backgroundColor: isDark
+                      ? 'rgba(255, 159, 10, 0.24)'
+                      : 'rgba(255, 159, 10, 0.18)',
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.modeSegmentText,
+                    {color: historyActive ? palette.warning : palette.textSecondary},
+                  ]}>
+                  回放
+                </Text>
+              </Pressable>
+            </View>
+          </FloatingGlass>
+        </View>
+
+        {/* Connection / History Loading & Error Banner */}
+        {historyActive ? (
+          historyError ? (
+            <View style={styles.bannerRow}>
+              <FloatingGlass style={styles.historyErrorCard}>
+                <View style={styles.historyErrorInner}>
+                  <Text style={[styles.historyErrorText, {color: palette.danger}]}>
+                    {historyError}
+                  </Text>
+                  <View style={styles.historyErrorActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        void seekHistoryTick(historyCurrentTick ?? historyLatestTick ?? 0);
+                      }}
+                      style={({pressed}) => [
+                        styles.historyActionChip,
+                        {backgroundColor: palette.dangerSoft, opacity: pressed ? 0.72 : 1},
+                      ]}>
+                      <RefreshCw size={11} color={palette.danger} />
+                      <Text style={[styles.historyActionText, {color: palette.danger}]}>重试</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        void stepHistoryTick(-historyChunkSize);
+                      }}
+                      style={({pressed}) => [
+                        styles.historyActionChip,
+                        {
+                          backgroundColor: isDark
+                            ? 'rgba(255,255,255,0.1)'
+                            : 'rgba(0,0,0,0.06)',
+                          opacity: pressed ? 0.72 : 1,
+                        },
+                      ]}>
+                      <Text style={[styles.historyActionText, {color: palette.textPrimary}]}>
+                        前一块 (-100)
+                      </Text>
+                    </Pressable>
+                    {historyLatestTick !== null ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          void seekHistoryTick(historyLatestTick);
+                        }}
+                        style={({pressed}) => [
+                          styles.historyActionChip,
+                          {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+                        ]}>
+                        <Text style={[styles.historyActionText, {color: palette.accent}]}>
+                          最新块
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              </FloatingGlass>
+            </View>
+          ) : historyLoading ? (
+            <View style={styles.bannerRow}>
+              <FloatingGlass style={styles.loadingPill}>
+                <View style={styles.loadingInner}>
+                  <ActivityIndicator size="small" color={palette.warning} />
+                  <Text style={[styles.loadingText, {color: palette.textSecondary}]}>
+                    {historyChunkBase !== null
+                      ? `正在加载历史块 #${formatNumber(historyChunkBase, 'full')}…`
+                      : '正在加载房间历史回放…'}
+                  </Text>
+                </View>
+              </FloatingGlass>
+            </View>
+          ) : null
+        ) : error ? (
           <View style={styles.bannerRow}>
             <Pressable
               accessibilityRole="button"
@@ -538,7 +846,7 @@ export default function LiveRoomScreen() {
       {/* Four-Direction Neighbor Room Quick-Jump Edge Pills */}
       {neighbors.north ? (
         <View
-          style={[styles.neighborNorthWrap, {top: topOffset + 58}]}
+          style={[styles.neighborNorthWrap, {top: topOffset + 96}]}
           pointerEvents="box-none">
           <Pressable
             accessibilityRole="button"
@@ -579,7 +887,10 @@ export default function LiveRoomScreen() {
 
       {neighbors.south && !effectiveSelectedTile ? (
         <View
-          style={[styles.neighborSouthWrap, {bottom: Math.max(insets.bottom, 10) + 52}]}
+          style={[
+            styles.neighborSouthWrap,
+            {bottom: Math.max(insets.bottom, 10) + (historyActive ? 148 : 52)},
+          ]}
           pointerEvents="box-none">
           <Pressable
             accessibilityRole="button"
@@ -593,7 +904,7 @@ export default function LiveRoomScreen() {
       ) : null}
 
       {/* Right-Side Compact Floating Zoom Controls */}
-      <View style={[styles.rightZoomRail, {top: topOffset + 74}]} pointerEvents="box-none">
+      <View style={[styles.rightZoomRail, {top: topOffset + 102}]} pointerEvents="box-none">
         <FloatingGlass style={styles.zoomGroup}>
           <Pressable
             accessibilityRole="button"
@@ -653,23 +964,52 @@ export default function LiveRoomScreen() {
       </View>
 
       {/* Bottom Native Inspector Sheet / Summary Capsule */}
-      <LiveRoomInspectorSheet
-        selectedTile={effectiveSelectedTile}
-        tileObjects={tileObjects}
-        activeObject={activeObject}
-        terrainChar={selectedTerrainChar}
-        users={roomState.users}
-        gameTime={roomState.gameTime}
-        currentUserId={effectiveUserId}
-        summary={normalized.summary}
-        serverUrl={serverUrl}
-        token={token}
-        mode={mode}
-        bottomInset={insets.bottom}
-        onSelectObjectId={id => selectObjectId(id)}
-        onOpenPlayerProfile={handleOpenOwnerProfile}
-        onClose={() => selectTile(null, null)}
-      />
+      {!historyActive || Boolean(effectiveSelectedTile) ? (
+        <LiveRoomInspectorSheet
+          selectedTile={effectiveSelectedTile}
+          tileObjects={tileObjects}
+          activeObject={activeObject}
+          terrainChar={selectedTerrainChar}
+          users={roomState.users}
+          gameTime={roomState.gameTime}
+          currentUserId={effectiveUserId}
+          summary={normalized.summary}
+          serverUrl={serverUrl}
+          token={token}
+          mode={mode}
+          bottomInset={historyActive ? insets.bottom + 52 : insets.bottom}
+          onSelectObjectId={id => selectObjectId(id)}
+          onOpenPlayerProfile={handleOpenOwnerProfile}
+          onClose={() => selectTile(null, null)}
+        />
+      ) : null}
+
+      {/* Bottom History Playback Scrubber Floating Island */}
+      {historyActive ? (
+        <RoomHistoryScrubber
+          currentTick={historyCurrentTick}
+          latestTick={historyLatestTick}
+          chunkBase={historyChunkBase}
+          chunkFirstTick={historyChunkFirstTick}
+          chunkLastTick={historyChunkLastTick}
+          chunkSize={historyChunkSize}
+          chunkTimestamp={historyChunkTimestamp}
+          playing={historyPlaying}
+          speed={historySpeed}
+          loading={historyLoading}
+          isDemo={historyIsDemo}
+          compact={Boolean(effectiveSelectedTile)}
+          bottomInset={insets.bottom}
+          onSeekTick={tick => {
+            void seekHistoryTick(tick);
+          }}
+          onStepTick={delta => {
+            void stepHistoryTick(delta);
+          }}
+          onTogglePlay={toggleHistoryPlay}
+          onCycleSpeed={cycleHistorySpeed}
+        />
+      ) : null}
 
       {/* Layer Toggles Modal */}
       <Modal
@@ -995,6 +1335,65 @@ const styles = StyleSheet.create({
   bannerRow: {
     flexDirection: 'row',
     justifyContent: 'center',
+  },
+  modeSwitcherRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+  },
+  modeCapsule: {
+    borderRadius: RADIUS.pill,
+  },
+  modeCapsuleInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    gap: 2,
+  },
+  modeSegment: {
+    minWidth: 68,
+    height: 28,
+    paddingHorizontal: 14,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSegmentText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  historyErrorCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    maxWidth: 360,
+    width: '100%',
+  },
+  historyErrorInner: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  historyErrorText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  historyErrorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  historyActionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  historyActionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   errorPill: {
     flexDirection: 'row',

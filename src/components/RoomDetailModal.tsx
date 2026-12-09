@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
-import {Eye, RefreshCw, X} from 'lucide-react-native';
+import {Eye, History, RefreshCw, X} from 'lucide-react-native';
 import React from 'react';
 import {
   ActivityIndicator,
@@ -41,6 +41,7 @@ interface RoomDetailModalProps {
   onRefresh: () => void;
   hideLiveRoomAction?: boolean;
   onEnterLiveRoom?: (roomName: string, shard: string) => void;
+  onEnterRoomHistory?: (roomName: string, shard: string) => void;
 }
 
 export function RoomDetailModal({
@@ -53,6 +54,7 @@ export function RoomDetailModal({
   onRefresh,
   hideLiveRoomAction = false,
   onEnterLiveRoom,
+  onEnterRoomHistory,
 }: RoomDetailModalProps) {
   const {palette, isDark} = useTheme();
   const router = useRouter();
@@ -153,36 +155,69 @@ export function RoomDetailModal({
           ) : null}
 
           {!hideLiveRoomAction ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`进入 ${room.name} 50×50 实时视图`}
-              onPress={() => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onClose();
-                if (onEnterLiveRoom) {
-                  onEnterLiveRoom(room.name, room.shard);
-                } else {
-                  router.push({
-                    pathname: '/room/[roomName]',
-                    params: {roomName: room.name, shard: room.shard},
-                  });
-                }
-              }}
-              style={({pressed}) => [
-                styles.liveRoomCta,
-                {backgroundColor: palette.accent, opacity: pressed ? 0.8 : 1},
-              ]}>
-              <AppIcon
-                sf="viewfinder"
-                size={17}
-                weight="semibold"
-                color={palette.accentText}
-                fallback={<Eye size={17} color={palette.accentText} />}
-              />
-              <Text style={[styles.liveRoomCtaText, {color: palette.accentText}]}>
-                进入 50×50 实时视图
-              </Text>
-            </Pressable>
+            <View style={styles.ctaRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`进入 ${room.name} 50×50 实时视图`}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onClose();
+                  if (onEnterLiveRoom) {
+                    onEnterLiveRoom(room.name, room.shard);
+                  } else {
+                    router.push({
+                      pathname: '/room/[roomName]',
+                      params: {roomName: room.name, shard: room.shard},
+                    });
+                  }
+                }}
+                style={({pressed}) => [
+                  styles.liveRoomCta,
+                  {backgroundColor: palette.accent, opacity: pressed ? 0.8 : 1},
+                ]}>
+                <AppIcon
+                  sf="viewfinder"
+                  size={17}
+                  weight="semibold"
+                  color={palette.accentText}
+                  fallback={<Eye size={17} color={palette.accentText} />}
+                />
+                <Text style={[styles.liveRoomCtaText, {color: palette.accentText}]}>
+                  实时房间
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`查看 ${room.name} 历史回放`}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  if (onEnterRoomHistory) {
+                    onEnterRoomHistory(room.name, room.shard);
+                  } else {
+                    router.push({
+                      pathname: '/room/[roomName]',
+                      params: {roomName: room.name, shard: room.shard, mode: 'history'},
+                    });
+                  }
+                }}
+                style={({pressed}) => [
+                  styles.historyRoomCta,
+                  {backgroundColor: actionBtnBg, opacity: pressed ? 0.76 : 1},
+                ]}>
+                <AppIcon
+                  sf="clock.arrow.circlepath"
+                  size={16}
+                  weight="semibold"
+                  color={palette.textPrimary}
+                  fallback={<History size={16} color={palette.textPrimary} />}
+                />
+                <Text style={[styles.historyRoomCtaText, {color: palette.textPrimary}]}>
+                  历史回放
+                </Text>
+              </Pressable>
+            </View>
           ) : null}
 
           <View style={styles.terrainShowcaseWrap}>
@@ -414,7 +449,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
+  ctaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
   liveRoomCta: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -425,6 +466,20 @@ const styles = StyleSheet.create({
   },
   liveRoomCtaText: {
     fontSize: 15.5,
+    fontWeight: '700',
+  },
+  historyRoomCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 46,
+    paddingHorizontal: 16,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
+  historyRoomCtaText: {
+    fontSize: 14.5,
     fontWeight: '700',
   },
   terrainShowcaseWrap: {

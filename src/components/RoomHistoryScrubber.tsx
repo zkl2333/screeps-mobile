@@ -1,0 +1,905 @@
+import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
+import * as Haptics from 'expo-haptics';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Clock,
+  Pause,
+  Play,
+  X,
+} from 'lucide-react-native';
+import React, {useCallback, useMemo, useRef, useState} from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type GestureResponderEvent,
+} from 'react-native';
+
+import {formatNumber} from '@core/format';
+import {estimateHistoryFrameTimestamp, HISTORY_CHUNK_SIZE} from '@core/room-history';
+import {AppIcon} from '@/components/AppIcon';
+import type {HistoryPlaybackSpeed} from '@/stores/useRoomHistoryStore';
+import {RADIUS, SPACING} from '@/theme/tokens';
+import {useTheme} from '@/theme/useTheme';
+
+const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+
+export interface RoomHistoryScrubberProps {
+  currentTick: number | null;
+  latestTick: number | null;
+  chunkBase: number | null;
+  chunkFirstTick: number | null;
+  chunkLastTick: number | null;
+  chunkSize: number;
+  chunkTimestamp: number | null;
+  playing: boolean;
+  speed: HistoryPlaybackSpeed;
+  loading: boolean;
+  isDemo: boolean;
+  compact: boolean;
+  bottomInset: number;
+  onSeekTick: (tick: number) => void;
+  onStepTick: (delta: number) => void;
+  onTogglePlay: () => void;
+  onCycleSpeed: () => void;
+}
+
+function formatEstimatedTime(tsMs: number | null): string | null {
+  if (tsMs === null || !Number.isFinite(tsMs) || tsMs <= 0) return null;
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function RoomHistoryScrubber({
+  currentTick,
+  latestTick,
+  chunkBase,
+  chunkFirstTick,
+  chunkLastTick,
+  chunkSize,
+  chunkTimestamp,
+  playing,
+  speed,
+  loading,
+  isDemo,
+  compact,
+  bottomInset,
+  onSeekTick,
+  onStepTick,
+  onTogglePlay,
+  onCycleSpeed,
+}: RoomHistoryScrubberProps) {
+  const {palette, isDark, appearance} = useTheme();
+  const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
+  const fallbackBg = isDark ? 'rgba(22, 24, 29, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
+  const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)';
+
+  const [jumpModalOpen, setJumpModalOpen] = useState(false);
+  const [jumpInput, setJumpInput] = useState('');
+  const [jumpError, setJumpError] = useState<string | null>(null);
+
+  const trackRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const trackMetricsRef = useRef({left: 0, width: 0});
+  const lastScrubTickRef = useRef<number | null>(null);
+
+  const safeChunkSize = chunkSize > 0 ? chunkSize : HISTORY_CHUNK_SIZE;
+  const effectiveBase = chunkBase ?? (currentTick !== null ? Math.floor(currentTick / safeChunkSize) * safeChunkSize : 0);
+  const rangeStart = chunkFirstTick ?? effectiveBase;
+  const rangeEnd = chunkLastTick ?? effectiveBase + safeChunkSize - 1;
+  const rangeSpan = Math.max(1, rangeEnd - rangeStart);
+  const clampedTick =
+    currentTick !== null
+      ? Math.max(rangeStart, Math.min(rangeEnd, currentTick))
+      : rangeStart;
+  const progressRatio = Math.max(0, Math.min(1, (clampedTick - rangeStart) / rangeSpan));
+
+  const estimatedTimeLabel = useMemo(() => {
+    if (currentTick === null) return null;
+    const ms = estimateHistoryFrameTimestamp(chunkTimestamp, effectiveBase, currentTick);
+    return formatEstimatedTime(ms);
+  }, [chunkTimestamp, currentTick, effectiveBase]);
+
+  const scrubToPageX = useCallback(
+    (pageX: number) => {
+      const {left, width} = trackMetricsRef.current;
+      if (width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (pageX - left) / width));
+      const target = rangeStart + Math.round(ratio * rangeSpan);
+      if (lastScrubTickRef.current !== target) {
+        lastScrubTickRef.current = target;
+        onSeekTick(target);
+      }
+    },
+    [onSeekTick, rangeSpan, rangeStart],
+  );
+
+  const handleTrackGrant = useCallback(
+    (evt: GestureResponderEvent) => {
+      const pageX = evt.nativeEvent.pageX;
+      lastScrubTickRef.current = null;
+      const node = trackRef.current;
+      if (node && typeof node.measureInWindow === 'function') {
+        node.measureInWindow((x: number, _y: number, width: number) => {
+          if (width > 0) {
+            trackMetricsRef.current = {left: x, width};
+          }
+          scrubToPageX(pageX);
+        });
+      } else {
+        scrubToPageX(pageX);
+      }
+    },
+    [scrubToPageX],
+  );
+
+  const handleTrackMove = useCallback(
+    (evt: GestureResponderEvent) => {
+      scrubToPageX(evt.nativeEvent.pageX);
+    },
+    [scrubToPageX],
+  );
+
+  const handleOpenJumpModal = useCallback(() => {
+    void Haptics.selectionAsync();
+    setJumpInput(currentTick !== null ? String(currentTick) : '');
+    setJumpError(null);
+    setJumpModalOpen(true);
+  }, [currentTick]);
+
+  const handleConfirmJump = useCallback(() => {
+    const cleaned = jumpInput.trim().replace(/,/g, '');
+    if (!/^\d+$/.test(cleaned)) {
+      setJumpError('请输入有效的非负整数 tick');
+      return;
+    }
+    const parsed = Number(cleaned);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      setJumpError('tick 数值超出有效范围');
+      return;
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setJumpModalOpen(false);
+    setJumpError(null);
+    onSeekTick(parsed);
+  }, [jumpInput, onSeekTick]);
+
+  const handleQuickJump = useCallback(
+    (targetTick: number) => {
+      void Haptics.selectionAsync();
+      setJumpModalOpen(false);
+      setJumpError(null);
+      onSeekTick(Math.max(0, Math.floor(targetTick)));
+    },
+    [onSeekTick],
+  );
+
+  const bottomOffset = Math.max(bottomInset, 10) + 6;
+  const activeAccent = palette.warning;
+
+  const renderContainer = (inner: React.ReactNode, shellStyle: any) =>
+    useGlass ? (
+      <GlassView
+        glassEffectStyle="regular"
+        colorScheme={appearance}
+        style={[shellStyle, {borderColor: borderCol}]}>
+        {inner}
+      </GlassView>
+    ) : (
+      <View style={[shellStyle, {backgroundColor: fallbackBg, borderColor: borderCol}]}>
+        {inner}
+      </View>
+    );
+
+  // Compact single-row transport bar when Inspector Sheet is open so user can step ticks while inspecting
+  const barContent = compact ? (
+    <View style={styles.compactRow}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="回退 1 tick"
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onStepTick(-1);
+        }}
+        style={({pressed}) => [styles.compactBtn, {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1}]}>
+        <ChevronLeft size={16} color={palette.textPrimary} />
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={playing ? '暂停历史回放' : '播放历史回放'}
+        onPress={() => {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          onTogglePlay();
+        }}
+        style={({pressed}) => [
+          styles.compactPlayBtn,
+          {backgroundColor: activeAccent, opacity: pressed ? 0.8 : 1},
+        ]}>
+        {playing ? <Pause size={15} color="#111317" /> : <Play size={15} color="#111317" />}
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="前进 1 tick"
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onStepTick(1);
+        }}
+        style={({pressed}) => [styles.compactBtn, {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1}]}>
+        <ChevronRight size={16} color={palette.textPrimary} />
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="跳转到指定 tick"
+        onPress={handleOpenJumpModal}
+        style={({pressed}) => [styles.compactTickPill, {backgroundColor: subtleBg, opacity: pressed ? 0.72 : 1}]}>
+        <Text style={[styles.compactTickText, {color: palette.textPrimary}]} numberOfLines={1}>
+          {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
+        </Text>
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`切换倍速，当前 ${speed}x`}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onCycleSpeed();
+        }}
+        style={({pressed}) => [styles.speedPill, {backgroundColor: subtleBg, opacity: pressed ? 0.7 : 1}]}>
+        <Text style={[styles.speedText, {color: activeAccent}]}>{speed}x</Text>
+      </Pressable>
+    </View>
+  ) : (
+    <View style={styles.fullInner}>
+      {/* Row 1: Current Tick (tap to jump) + Chunk Range + Timestamp / Demo badge */}
+      <View style={styles.metaRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="点击跳转到指定 tick"
+          onPress={handleOpenJumpModal}
+          style={({pressed}) => [
+            styles.tickJumpPill,
+            {backgroundColor: subtleBg, opacity: pressed ? 0.72 : 1},
+          ]}>
+          <Clock size={12} color={activeAccent} />
+          <Text style={[styles.tickJumpText, {color: palette.textPrimary}]}>
+            {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
+          </Text>
+          {loading ? <ActivityIndicator size="small" color={activeAccent} style={styles.miniSpinner} /> : null}
+        </Pressable>
+
+        <View style={styles.chunkInfoGroup}>
+          <Text style={[styles.chunkRangeText, {color: palette.textSecondary}]} numberOfLines={1}>
+            {formatNumber(rangeStart, 'full')} ~ {formatNumber(rangeEnd, 'full')}
+          </Text>
+          {isDemo ? (
+            <View style={[styles.demoTag, {backgroundColor: palette.accentSoft}]}>
+              <Text style={[styles.demoTagText, {color: palette.accent}]}>演示回放</Text>
+            </View>
+          ) : estimatedTimeLabel ? (
+            <Text style={[styles.timeText, {color: palette.textMuted}]} numberOfLines={1}>
+              {estimatedTimeLabel}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      {/* Row 2: Smooth Tap & Drag Chunk Scrubber */}
+      <View
+        ref={trackRef}
+        onLayout={evt => {
+          const width = evt.nativeEvent.layout.width;
+          if (width > 0) {
+            trackMetricsRef.current.width = width;
+          }
+          trackRef.current?.measureInWindow((x: number, _y: number, measuredWidth: number) => {
+            if (measuredWidth > 0) {
+              trackMetricsRef.current = {left: x, width: measuredWidth};
+            }
+          });
+        }}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
+        onResponderGrant={handleTrackGrant}
+        onResponderMove={handleTrackMove}
+        accessibilityRole="adjustable"
+        accessibilityLabel="历史回放进度条"
+        style={styles.scrubberHitArea}>
+        <View style={[styles.scrubberTrack, {backgroundColor: subtleBg}]}>
+          <View
+            style={[
+              styles.scrubberFill,
+              {
+                width: `${progressRatio * 100}%`,
+                backgroundColor: activeAccent,
+              },
+            ]}
+          />
+        </View>
+        <View
+          pointerEvents="none"
+          style={[
+            styles.scrubberThumb,
+            {
+              left: `${progressRatio * 100}%`,
+              backgroundColor: '#FFFFFF',
+              borderColor: activeAccent,
+            },
+          ]}
+        />
+      </View>
+
+      {/* Row 3: Centered Transport Controls + Speed Cycle */}
+      <View style={styles.controlsRow}>
+        <View style={styles.sideSlot}>
+          <Text style={[styles.offsetBadge, {color: palette.textMuted}]}>
+            +{Math.max(0, clampedTick - rangeStart)}/{rangeSpan}
+          </Text>
+        </View>
+
+        <View style={styles.transportCenter}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`后退 ${safeChunkSize} tick`}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onStepTick(-safeChunkSize);
+            }}
+            style={({pressed}) => [
+              styles.stepBtn,
+              {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <ChevronsLeft size={14} color={palette.textPrimary} />
+            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="逐帧后退 1 tick"
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onStepTick(-1);
+            }}
+            style={({pressed}) => [
+              styles.frameBtn,
+              {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <ChevronLeft size={17} color={palette.textPrimary} />
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={playing ? '暂停回放' : '播放回放'}
+            onPress={() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onTogglePlay();
+            }}
+            style={({pressed}) => [
+              styles.playPrimaryBtn,
+              {backgroundColor: activeAccent, opacity: pressed ? 0.8 : 1},
+            ]}>
+            <AppIcon
+              sf={playing ? 'pause.fill' : 'play.fill'}
+              size={16}
+              color="#111317"
+              fallback={
+                playing ? (
+                  <Pause size={18} color="#111317" />
+                ) : (
+                  <Play size={18} color="#111317" />
+                )
+              }
+            />
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="逐帧前进 1 tick"
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onStepTick(1);
+            }}
+            style={({pressed}) => [
+              styles.frameBtn,
+              {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <ChevronRight size={17} color={palette.textPrimary} />
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`前进 ${safeChunkSize} tick`}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onStepTick(safeChunkSize);
+            }}
+            style={({pressed}) => [
+              styles.stepBtn,
+              {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
+            <ChevronsRight size={14} color={palette.textPrimary} />
+          </Pressable>
+        </View>
+
+        <View style={[styles.sideSlot, styles.sideSlotRight]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`切换播放倍速，当前 ${speed}x`}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onCycleSpeed();
+            }}
+            style={({pressed}) => [
+              styles.speedPill,
+              {backgroundColor: subtleBg, opacity: pressed ? 0.68 : 1},
+            ]}>
+            <Text style={[styles.speedText, {color: activeAccent}]}>{speed}x</Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+
+  const modalCardBg = isDark ? palette.bgElevated : palette.bgCard;
+  const inputBg = isDark ? palette.bgTertiary : palette.bgMuted;
+
+  return (
+    <>
+      <View style={[styles.dockWrap, {bottom: bottomOffset}]} pointerEvents="box-none">
+        {renderContainer(barContent, compact ? styles.compactShell : styles.fullShell)}
+      </View>
+
+      {/* Lightweight Jump-to-Tick Modal */}
+      <Modal
+        visible={jumpModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setJumpModalOpen(false)}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.jumpBackdrop}>
+          <Pressable style={styles.jumpBackdropTap} onPress={() => setJumpModalOpen(false)} />
+          <View
+            style={[
+              styles.jumpCard,
+              {
+                backgroundColor: modalCardBg,
+                borderColor: borderCol,
+              },
+            ]}>
+            <View style={styles.jumpHeader}>
+              <Text style={[styles.jumpTitle, {color: palette.textPrimary}]}>跳转到指定 Tick</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭跳转弹窗"
+                onPress={() => setJumpModalOpen(false)}
+                style={[styles.jumpCloseBtn, {backgroundColor: inputBg}]}>
+                <X size={15} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+
+            <Text style={[styles.jumpSubtitle, {color: palette.textSecondary}]}>
+              {isDemo
+                ? '演示回放范围：#10,000 ~ #10,299（#10,120 起触发入侵战斗）'
+                : latestTick !== null
+                  ? `最新完整可回放 tick：#${formatNumber(latestTick, 'full')}（约保留近 19 天）`
+                  : '输入目标 tick 编号即可加载对应 100-tick 历史块'}
+            </Text>
+
+            <View style={styles.jumpInputRow}>
+              <TextInput
+                value={jumpInput}
+                onChangeText={txt => {
+                  setJumpInput(txt);
+                  if (jumpError) setJumpError(null);
+                }}
+                keyboardType="number-pad"
+                returnKeyType="go"
+                onSubmitEditing={handleConfirmJump}
+                placeholder="例如 5012300"
+                placeholderTextColor={palette.textMuted}
+                autoFocus
+                style={[
+                  styles.jumpInput,
+                  {
+                    backgroundColor: inputBg,
+                    color: palette.textPrimary,
+                    borderColor: jumpError ? palette.danger : palette.separator,
+                  },
+                ]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleConfirmJump}
+                style={({pressed}) => [
+                  styles.jumpGoBtn,
+                  {backgroundColor: palette.accent, opacity: pressed ? 0.8 : 1},
+                ]}>
+                <Text style={[styles.jumpGoBtnText, {color: palette.accentText}]}>跳转</Text>
+              </Pressable>
+            </View>
+
+            {jumpError ? (
+              <Text style={[styles.jumpErrorText, {color: palette.danger}]}>{jumpError}</Text>
+            ) : null}
+
+            <View style={styles.quickChipsRow}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => handleQuickJump((currentTick ?? latestTick ?? 0) - 1000)}
+                style={({pressed}) => [
+                  styles.quickChip,
+                  {backgroundColor: inputBg, opacity: pressed ? 0.7 : 1},
+                ]}>
+                <Text style={[styles.quickChipText, {color: palette.textPrimary}]}>-1000</Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => handleQuickJump((currentTick ?? latestTick ?? 0) - 100)}
+                style={({pressed}) => [
+                  styles.quickChip,
+                  {backgroundColor: inputBg, opacity: pressed ? 0.7 : 1},
+                ]}>
+                <Text style={[styles.quickChipText, {color: palette.textPrimary}]}>-100</Text>
+              </Pressable>
+
+              {isDemo ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => handleQuickJump(10_145)}
+                  style={({pressed}) => [
+                    styles.quickChip,
+                    {backgroundColor: palette.dangerSoft, opacity: pressed ? 0.75 : 1},
+                  ]}>
+                  <Text style={[styles.quickChipText, {color: palette.danger}]}>入侵战 #10145</Text>
+                </Pressable>
+              ) : null}
+
+              {latestTick !== null ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => handleQuickJump(latestTick)}
+                  style={({pressed}) => [
+                    styles.quickChip,
+                    {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
+                  ]}>
+                  <Text style={[styles.quickChipText, {color: palette.accent}]}>最新完整块</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  dockWrap: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    zIndex: 42,
+  },
+  fullShell: {
+    borderRadius: RADIUS.xl,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowRadius: 16,
+    shadowOffset: {width: 0, height: 6},
+    elevation: 9,
+  },
+  compactShell: {
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 8,
+  },
+  fullInner: {
+    paddingHorizontal: 14,
+    paddingTop: 11,
+    paddingBottom: 11,
+    gap: 8,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  tickJumpPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  tickJumpText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  miniSpinner: {
+    transform: [{scale: 0.72}],
+  },
+  chunkInfoGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 7,
+  },
+  chunkRangeText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  timeText: {
+    fontSize: 11,
+    fontWeight: '500',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  demoTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  demoTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  scrubberHitArea: {
+    height: 28,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  scrubberTrack: {
+    height: 6,
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  scrubberFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  scrubberThumb: {
+    position: 'absolute',
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2.5,
+    marginLeft: -9,
+    top: 5,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: {width: 0, height: 1},
+    elevation: 4,
+  },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  sideSlot: {
+    width: 56,
+    justifyContent: 'center',
+  },
+  sideSlotRight: {
+    alignItems: 'flex-end',
+  },
+  offsetBadge: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  transportCenter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  stepBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    height: 34,
+    paddingHorizontal: 9,
+    borderRadius: RADIUS.pill,
+  },
+  stepBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  frameBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playPrimaryBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedPill: {
+    height: 30,
+    minWidth: 44,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedText: {
+    fontSize: 12,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  compactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 44,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  compactBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactPlayBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactTickPill: {
+    flex: 1,
+    height: 30,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  compactTickText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  jumpBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.48)',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xl,
+  },
+  jumpBackdropTap: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  jumpCard: {
+    borderRadius: RADIUS.xl,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: SPACING.lg,
+    gap: SPACING.md,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 20,
+    shadowOffset: {width: 0, height: 8},
+    elevation: 12,
+  },
+  jumpHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  jumpTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  jumpCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jumpSubtitle: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontVariant: ['tabular-nums'],
+  },
+  jumpInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  jumpInput: {
+    flex: 1,
+    height: 42,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    fontSize: 15,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  jumpGoBtn: {
+    height: 42,
+    paddingHorizontal: 18,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jumpGoBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  jumpErrorText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  quickChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  quickChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: RADIUS.pill,
+  },
+  quickChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+});
