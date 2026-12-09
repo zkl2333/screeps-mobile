@@ -35,6 +35,11 @@ function bookKey(shard: string, resourceType: string): string {
   return `${shard}:${resourceType}`;
 }
 
+let indexReqSeq = 0;
+let detailReqSeq = 0;
+let myOrdersReqSeq = 0;
+let moneyHistoryReqSeq = 0;
+
 interface MarketState {
   activeTab: MarketTabKey;
   selectedShard: string;
@@ -120,8 +125,12 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       return;
     }
 
+    const reqSeq = ++indexReqSeq;
+    const isStale = () => reqSeq !== indexReqSeq || get().selectedShard !== shard;
+
     if (params.mode === 'demo') {
       const items = createDemoMarketOrdersIndex(shard);
+      if (isStale()) return;
       set(state => ({
         indexByShard: {...state.indexByShard, [shard]: items},
         indexLoading: false,
@@ -137,6 +146,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         token: params.token ?? undefined,
       });
       const payload = await api.getMarketOrdersIndex(shard);
+      if (isStale()) return;
       const items = normalizeMarketOrdersIndex(payload, shard);
       set(state => ({
         indexByShard: {...state.indexByShard, [shard]: items},
@@ -144,6 +154,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         indexError: null,
       }));
     } catch (err: any) {
+      if (isStale()) return;
       set({
         indexLoading: false,
         indexError: err?.message ? String(err.message) : '拉取全服行情失败',
@@ -152,8 +163,10 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   },
 
   openResourceDetail: async (params, resourceType, shard) => {
+    detailReqSeq += 1;
     set({
       selectedResource: {resourceType, shard},
+      detailLoading: false,
       detailError: null,
     });
     await get().refreshResourceDetail(params, resourceType, shard);
@@ -161,11 +174,22 @@ export const useMarketStore = create<MarketState>((set, get) => ({
 
   refreshResourceDetail: async (params, resourceType, shard) => {
     if (params.mode === 'unauthenticated') return;
+    const reqSeq = ++detailReqSeq;
     const key = bookKey(shard, resourceType);
+    const isStale = () => {
+      const current = get().selectedResource;
+      return (
+        reqSeq !== detailReqSeq ||
+        !current ||
+        current.resourceType !== resourceType ||
+        current.shard !== shard
+      );
+    };
 
     if (params.mode === 'demo') {
       const book = createDemoMarketOrderBook(resourceType, shard);
       const history = createDemoMarketStats(resourceType, shard);
+      if (isStale()) return;
       set(state => ({
         orderBookByKey: {...state.orderBookByKey, [key]: book},
         statsByKey: {...state.statsByKey, [key]: history},
@@ -185,6 +209,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         api.getMarketOrders(resourceType, shard),
         api.getMarketStats(resourceType, shard).catch(() => null),
       ]);
+      if (isStale()) return;
       const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
       const history = normalizeMarketStats(statsPayload, resourceType, shard);
       set(state => ({
@@ -194,6 +219,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         detailError: null,
       }));
     } catch (err: any) {
+      if (isStale()) return;
       set({
         detailLoading: false,
         detailError: err?.message ? String(err.message) : '拉取盘口深度失败',
@@ -201,19 +227,23 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     }
   },
 
-  closeResourceDetail: () =>
+  closeResourceDetail: () => {
+    detailReqSeq += 1;
     set({
       selectedResource: null,
       detailLoading: false,
       detailError: null,
-    }),
+    });
+  },
 
   fetchMyOrders: async (params, force = false) => {
     if (params.mode === 'unauthenticated') return;
     if (!force && get().myOrdersLoaded) return;
 
+    const reqSeq = ++myOrdersReqSeq;
     if (params.mode === 'demo') {
       const {groups} = createDemoMyMarketOrders();
+      if (reqSeq !== myOrdersReqSeq) return;
       set({
         myOrderGroups: groups,
         myOrdersLoaded: true,
@@ -230,6 +260,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         token: params.token ?? undefined,
       });
       const payload = await api.getMyMarketOrders();
+      if (reqSeq !== myOrdersReqSeq) return;
       const {groups} = normalizeMyMarketOrders(payload, params.defaultShard ?? 'shard0');
       set({
         myOrderGroups: groups,
@@ -238,6 +269,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         myOrdersError: null,
       });
     } catch (err: any) {
+      if (reqSeq !== myOrdersReqSeq) return;
       set({
         myOrdersLoading: false,
         myOrdersError: err?.message ? String(err.message) : '拉取我的挂单失败',
@@ -254,8 +286,10 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       return;
     }
 
+    const reqSeq = ++moneyHistoryReqSeq;
     if (params.mode === 'demo') {
       const res = createDemoMoneyHistory(nextPage);
+      if (reqSeq !== moneyHistoryReqSeq) return;
       set(state => {
         const merged = loadMore
           ? [...state.moneyHistory, ...res.entries.filter(e => !state.moneyHistory.some(x => x.id === e.id))]
@@ -284,6 +318,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         token: params.token ?? undefined,
       });
       const payload = await api.getMoneyHistory(nextPage);
+      if (reqSeq !== moneyHistoryReqSeq) return;
       const entries = normalizeMoneyHistory(payload);
       const hasMore =
         typeof payload?.hasMore === 'boolean' ? payload.hasMore : entries.length >= 20;
@@ -303,6 +338,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         };
       });
     } catch (err: any) {
+      if (reqSeq !== moneyHistoryReqSeq) return;
       set({
         moneyHistoryLoading: false,
         moneyHistoryLoadingMore: false,
@@ -311,7 +347,11 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     }
   },
 
-  reset: () =>
+  reset: () => {
+    indexReqSeq += 1;
+    detailReqSeq += 1;
+    myOrdersReqSeq += 1;
+    moneyHistoryReqSeq += 1;
     set({
       activeTab: 'all',
       selectedShard: 'shard0',
@@ -336,5 +376,6 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       moneyHistoryLoading: false,
       moneyHistoryLoadingMore: false,
       moneyHistoryError: null,
-    }),
+    });
+  },
 }));

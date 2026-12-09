@@ -80,6 +80,17 @@ export function pickLatestSeasonId(seasons: LeaderboardSeason[]): string | null 
   return seasons[0]?.id ?? null;
 }
 
+function parseZeroBasedRank(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
 export function normalizeLeaderboardEntries(
   payload: ScreepsLeaderboardListResponse | ScreepsScoreboardListResponse | null | undefined,
   offset = 0,
@@ -93,8 +104,8 @@ export function normalizeLeaderboardEntries(
   const entries: LeaderboardEntry[] = rawList.map((item, idx) => {
     const userId = String(item?.user || item?._id || `unknown_${offset + idx}`);
     const userMeta = users[userId];
-    const rawRank = Number(item?.rank);
-    const rank = Number.isFinite(rawRank) && rawRank >= 0 ? rawRank + 1 : offset + idx + 1;
+    const rawRank = parseZeroBasedRank(item?.rank);
+    const rank = rawRank !== null ? rawRank + 1 : offset + idx + 1;
     const score = Number(item?.score ?? 0) || 0;
 
     return {
@@ -135,17 +146,19 @@ export function normalizeLeaderboardFindRank(
     );
     const matched =
       (preferredSeason ? sorted.find(item => item.season === preferredSeason) : null) ?? sorted[0];
-    if (!matched || !Number.isFinite(Number(matched.rank))) return null;
+    const matchedRank = matched ? parseZeroBasedRank(matched.rank) : null;
+    if (!matched || matchedRank === null) return null;
     return {
-      rank: Math.max(1, Number(matched.rank) + 1),
+      rank: matchedRank + 1,
       score: Number(matched.score ?? 0) || 0,
       season: matched.season ? String(matched.season) : null,
     };
   }
 
-  if (Number.isFinite(Number(payload.rank))) {
+  const payloadRank = parseZeroBasedRank(payload.rank);
+  if (payloadRank !== null) {
     return {
-      rank: Math.max(1, Number(payload.rank) + 1),
+      rank: payloadRank + 1,
       score: Number(payload.score ?? 0) || 0,
       season: payload.season ? String(payload.season) : preferredSeason ?? null,
     };

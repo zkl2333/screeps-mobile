@@ -31,6 +31,10 @@ export interface LeaderboardClientParams {
 
 const PAGE_SIZE = 20;
 const activePlayerTerrainReqs = new Set<string>();
+let initReqSeq = 0;
+let listReqSeq = 0;
+let myRankReqSeq = 0;
+let profileReqSeq = 0;
 
 async function mapLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
   let cursor = 0;
@@ -112,13 +116,32 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
   playerProfileError: null,
   playerTerrains: {},
 
-  setTabMode: tabMode => set({tabMode}),
-  setSelectedSeason: selectedSeason => set({selectedSeason}),
+  setTabMode: tabMode => {
+    listReqSeq += 1;
+    myRankReqSeq += 1;
+    set({
+      tabMode,
+      listLoading: false,
+      loadingMore: false,
+      myRankLoading: false,
+    });
+  },
+  setSelectedSeason: selectedSeason => {
+    listReqSeq += 1;
+    myRankReqSeq += 1;
+    set({
+      selectedSeason,
+      listLoading: false,
+      loadingMore: false,
+      myRankLoading: false,
+    });
+  },
 
   loadInitialLeaderboard: async (params, force = false) => {
     if (params.mode === 'unauthenticated') return;
 
     if (params.mode === 'demo') {
+      initReqSeq += 1;
       const seasons = createDemoLeaderboardSeasons();
       const currentSeason = get().selectedSeason ?? pickLatestSeasonId(seasons);
       set({seasons, selectedSeason: currentSeason, seasonsLoading: false});
@@ -133,6 +156,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
       return;
     }
 
+    const reqSeq = ++initReqSeq;
     set({seasonsLoading: true, listError: null});
     try {
       const api = new ScreepsApiClient({
@@ -140,6 +164,8 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         token: params.token ?? undefined,
       });
       const seasonsPayload = await api.getLeaderboardSeasons().catch(() => null);
+      if (reqSeq !== initReqSeq) return;
+
       const seasons = normalizeLeaderboardSeasons(seasonsPayload);
       const fallbackMonth = new Date().toISOString().slice(0, 7);
       const nextSeason = get().selectedSeason ?? pickLatestSeasonId(seasons) ?? fallbackMonth;
@@ -154,6 +180,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         get().fetchMyRank(params),
       ]);
     } catch (err: any) {
+      if (reqSeq !== initReqSeq) return;
       set({
         seasonsLoading: false,
         listError: err?.message ? String(err.message) : '初始化排行榜失败',
@@ -164,16 +191,29 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
   fetchLeaderboardPage: async (params, options = {}) => {
     if (params.mode === 'unauthenticated') return;
     const {loadMore = false, search = ''} = options;
-    const tabMode = get().tabMode;
-    const season = get().selectedSeason ?? new Date().toISOString().slice(0, 7);
-    const offset = loadMore ? get().entries.length : 0;
-
     if (loadMore && (!get().hasMore || get().loadingMore)) {
       return;
     }
 
+    const reqSeq = ++listReqSeq;
+    const tabMode = get().tabMode;
+    const season = get().selectedSeason ?? new Date().toISOString().slice(0, 7);
+    const offset = loadMore ? get().entries.length : 0;
+
+    const isStale = () => {
+      const current = get();
+      return (
+        reqSeq !== listReqSeq ||
+        current.tabMode !== tabMode ||
+        (tabMode !== 'scoreboard' &&
+          current.selectedSeason !== null &&
+          current.selectedSeason !== season)
+      );
+    };
+
     if (params.mode === 'demo') {
       const demo = createDemoLeaderboardData(tabMode, season, offset, 10);
+      if (isStale()) return;
       set(state => {
         const merged = loadMore
           ? [...state.entries, ...demo.entries.filter(e => !state.entries.some(x => x.userId === e.userId))]
@@ -207,6 +247,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
       if (tabMode === 'scoreboard') {
         try {
           const payload = await api.getScoreboardList(PAGE_SIZE, offset, search.trim());
+          if (isStale()) return;
           const {entries, totalCount} = normalizeLeaderboardEntries(payload, offset);
           set(state => {
             const merged = loadMore
@@ -224,6 +265,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
           });
           return;
         } catch (err: any) {
+          if (isStale()) return;
           if (err instanceof ScreepsApiError && (err.status === 404 || err.status === 400 || err.status === 501)) {
             set({
               entries: [],
@@ -241,6 +283,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
       }
 
       const payload = await api.getLeaderboardList(tabMode, season, PAGE_SIZE, offset);
+      if (isStale()) return;
       const {entries, totalCount} = normalizeLeaderboardEntries(payload, offset);
       set(state => {
         const merged = loadMore
@@ -257,6 +300,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         };
       });
     } catch (err: any) {
+      if (isStale()) return;
       set({
         listLoading: false,
         loadingMore: false,
@@ -267,6 +311,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
 
   fetchMyRank: async params => {
     if (params.mode === 'unauthenticated' || !params.username) return;
+    const reqSeq = ++myRankReqSeq;
     const tabMode = get().tabMode;
     if (tabMode === 'scoreboard') {
       set({myRank: null, myRankLoading: false});
@@ -274,9 +319,18 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
     }
 
     const season = get().selectedSeason ?? new Date().toISOString().slice(0, 7);
+    const isStale = () => {
+      const current = get();
+      return (
+        reqSeq !== myRankReqSeq ||
+        current.tabMode !== tabMode ||
+        (current.selectedSeason !== null && current.selectedSeason !== season)
+      );
+    };
 
     if (params.mode === 'demo') {
       const demo = createDemoLeaderboardData(tabMode, season, 0, 10);
+      if (isStale()) return;
       set({myRank: demo.myRank, myRankLoading: false});
       return;
     }
@@ -288,11 +342,13 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         token: params.token ?? undefined,
       });
       const payload = await api.findLeaderboardRank(tabMode, season, params.username);
+      if (isStale()) return;
       set({
         myRank: normalizeLeaderboardFindRank(payload, season),
         myRankLoading: false,
       });
     } catch {
+      if (isStale()) return;
       set({myRank: null, myRankLoading: false});
     }
   },
@@ -302,8 +358,12 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
     const cleanUserId = query.userId?.trim();
     if (!cleanUsername && !cleanUserId) return;
 
+    const reqSeq = ++profileReqSeq;
+    const isStale = () => reqSeq !== profileReqSeq || !get().playerProfileOpen;
+
     set({
       playerProfileOpen: true,
+      playerProfile: null,
       playerProfileLoading: true,
       playerProfileError: null,
     });
@@ -312,6 +372,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
 
     if (params.mode === 'demo') {
       const profile = createDemoPlayerProfile(cleanUsername || cleanUserId || '', season);
+      if (isStale()) return;
       if (!profile) {
         set({
           playerProfile: null,
@@ -342,6 +403,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
       const userPayload = cleanUsername
         ? await api.findUserByUsername(cleanUsername)
         : await api.findUserById(cleanUserId!);
+      if (isStale()) return;
 
       const user = userPayload?.user;
       if (!user?._id) {
@@ -358,6 +420,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         api.findLeaderboardRank('world', season, user.username).catch(() => null),
         api.findLeaderboardRank('power', season, user.username).catch(() => null),
       ]);
+      if (isStale()) return;
 
       const profile = buildPlayerProfileSummary({
         user,
@@ -382,6 +445,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         void get().ensurePlayerTerrains(params, rooms.slice(0, 18));
       }
     } catch (err: any) {
+      if (isStale()) return;
       set({
         playerProfile: null,
         playerProfileLoading: false,
@@ -390,12 +454,14 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
     }
   },
 
-  closePlayerProfile: () =>
+  closePlayerProfile: () => {
+    profileReqSeq += 1;
     set({
       playerProfileOpen: false,
       playerProfileLoading: false,
       playerProfileError: null,
-    }),
+    });
+  },
 
   ensurePlayerTerrains: async (params, rooms) => {
     if (!rooms.length) return;
@@ -445,6 +511,10 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
   },
 
   reset: () => {
+    initReqSeq += 1;
+    listReqSeq += 1;
+    myRankReqSeq += 1;
+    profileReqSeq += 1;
     activePlayerTerrainReqs.clear();
     set({
       tabMode: 'world',

@@ -54,6 +54,30 @@ test('normalizeLeaderboardEntries merges users map and converts 0-based rank to 
   );
 });
 
+test('normalizeLeaderboardEntries falls back to offset + idx + 1 when rank is null, empty, or undefined', () => {
+  const result = normalizeLeaderboardEntries(
+    {
+      ok: 1,
+      total: 50,
+      list: [
+        {_id: 's1', user: 'u1', username: 'Alpha', score: 900, rank: null as unknown as number},
+        {_id: 's2', user: 'u2', username: 'Beta', score: 800, rank: '' as unknown as number},
+        {_id: 's3', user: 'u3', username: 'Gamma', score: 700},
+      ],
+    },
+    20,
+  );
+
+  assert.deepEqual(
+    result.entries.map(e => ({rank: e.rank, username: e.username})),
+    [
+      {rank: 21, username: 'Alpha'},
+      {rank: 22, username: 'Beta'},
+      {rank: 23, username: 'Gamma'},
+    ],
+  );
+});
+
 test('normalizeLeaderboardFindRank handles both single object and multi-season list', () => {
   const single = normalizeLeaderboardFindRank({
     ok: 1,
@@ -62,6 +86,7 @@ test('normalizeLeaderboardFindRank handles both single object and multi-season l
     score: 95000,
   });
   assert.deepEqual(single, {rank: 1, score: 95000, season: '2026-12'});
+  assert.equal(normalizeLeaderboardFindRank({ok: 1, rank: null as unknown as number}), null);
 
   const listResult = normalizeLeaderboardFindRank(
     {
