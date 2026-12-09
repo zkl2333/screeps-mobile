@@ -9,11 +9,16 @@ import {
   bootstrapRoomStateFromObjects,
   createEmptyLiveRoomState,
   formatRoomChannel,
+  resolveLiveRoomWsStateChange,
+  resolveRestSnapshotFinally,
+  type LiveRoomConnectionStatus,
   type LiveRoomState,
 } from '@core/live-room-state';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
+
+export type {LiveRoomConnectionStatus};
 
 export interface LiveRoomConnectionParams {
   serverUrl: string;
@@ -21,14 +26,6 @@ export interface LiveRoomConnectionParams {
   mode: 'live' | 'demo' | 'unauthenticated';
   userId?: string | null;
 }
-
-export type LiveRoomConnectionStatus =
-  | 'idle'
-  | 'connecting'
-  | 'live'
-  | 'demo'
-  | 'reconnecting'
-  | 'error';
 
 export interface LiveRoomLayerOptions {
   visuals: boolean;
@@ -51,6 +48,7 @@ let activeUnsubscribe: (() => void) | null = null;
 let demoTimer: ReturnType<typeof setInterval> | null = null;
 let latestLiveState: LiveRoomState = createEmptyLiveRoomState();
 let hasReceivedWsFrame = false;
+let activeChannelError: string | null = null;
 let activeRoomParams: LiveRoomConnectionParams | null = null;
 
 function roomCacheKey(shard: string, roomName: string): string {
@@ -93,6 +91,7 @@ function teardownActiveConnections(): void {
     activeWsClient = null;
   }
   hasReceivedWsFrame = false;
+  activeChannelError = null;
   latestLiveState = createEmptyLiveRoomState();
 }
 
@@ -279,11 +278,17 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         });
       }
 
+      let restSnapshotSettled = false;
+      let restSnapshotError: string | null = null;
+      let wsAuthenticated = false;
+
       // 2. Cold-start REST snapshot so canvas renders immediately before first WS frame
       void api
         .getRoomObjects(cleanRoom, cleanShard || undefined)
         .then(res => {
-          if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
+          if (currentSeq !== sessionSeq) return;
+          restSnapshotError = null;
+          if (hasReceivedWsFrame) return;
           const bootstrapped = bootstrapRoomStateFromObjects(res.objects, res.users, null);
           latestLiveState = bootstrapped;
           if (!get().paused) {
@@ -295,8 +300,33 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
             set({loading: false});
           }
         })
-        .catch(() => {
-          // Non-fatal: live WS stream will still deliver objects
+        .catch(err => {
+          if (currentSeq !== sessionSeq) return;
+          restSnapshotError =
+            err instanceof Error && err.message ? err.message : '房间快照加载失败';
+        })
+        .finally(() => {
+          if (currentSeq !== sessionSeq) return;
+          restSnapshotSettled = true;
+          set(state => {
+            const next = resolveRestSnapshotFinally(
+              {status: state.status, loading: state.loading, error: state.error},
+              {
+                channelError: activeChannelError,
+                hasReceivedWsFrame,
+                wsAuthenticated,
+                restSnapshotError,
+              },
+            );
+            if (
+              next.status === state.status &&
+              next.loading === state.loading &&
+              next.error === state.error
+            ) {
+              return state;
+            }
+            return next;
+          });
         });
 
       // 3. Dedicated on-demand Room WebSocket (subscribeUserStreams: false)
@@ -308,20 +338,32 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         subscribeUserStreams: false,
         onStateChange: wsStatus => {
           if (currentSeq !== sessionSeq) return;
-          if (wsStatus.authenticated) {
-            set(state => ({
-              status: 'live',
-              error: state.error && wsStatus.lastError === null ? null : state.error,
-            }));
-          } else if (wsStatus.lastError) {
-            set(state => ({
-              status: wsStatus.reconnectAttempts > 0 ? 'reconnecting' : 'error',
-              error: wsStatus.lastError,
-              loading: state.loading && !hasReceivedWsFrame ? false : state.loading,
-            }));
-          } else if (!wsStatus.connected && wsStatus.reconnectAttempts > 0) {
-            set({status: 'reconnecting'});
-          }
+          wsAuthenticated = Boolean(wsStatus.authenticated);
+          set(state => {
+            const next = resolveLiveRoomWsStateChange(
+              {status: state.status, loading: state.loading, error: state.error},
+              {
+                connected: wsStatus.connected,
+                authenticated: wsStatus.authenticated,
+                reconnectAttempts: wsStatus.reconnectAttempts,
+                lastError: wsStatus.lastError,
+              },
+              {
+                channelError: activeChannelError,
+                hasReceivedWsFrame,
+                restSnapshotSettled,
+                restSnapshotError,
+              },
+            );
+            if (
+              next.status === state.status &&
+              next.loading === state.loading &&
+              next.error === state.error
+            ) {
+              return state;
+            }
+            return next;
+          });
         },
       });
 
@@ -346,10 +388,12 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
               subscribeToRoomChannel(formatRoomChannel('', cleanRoom));
               return;
             }
+            const channelErrMsg = frame.error || '房间频道订阅失败';
+            activeChannelError = channelErrMsg;
             set({
               status: 'error',
               loading: false,
-              error: frame.error || '房间频道订阅失败',
+              error: channelErrMsg,
             });
             return;
           }
@@ -361,6 +405,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           const baseState = hasReceivedWsFrame ? latestLiveState : createEmptyLiveRoomState();
           const nextState = applyRoomDelta(baseState, frame.payload);
           hasReceivedWsFrame = true;
+          activeChannelError = null;
           latestLiveState = nextState;
 
           const nowIso = new Date().toISOString();
@@ -454,11 +499,13 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
     reconnect: () => {
       const {roomName, shard} = get();
       if (!roomName || !activeRoomParams) return;
-      if (activeRoomParams.mode === 'live' && activeWsClient) {
+      if (activeRoomParams.mode === 'live' && activeWsClient && !activeChannelError) {
+        activeChannelError = null;
         set({status: 'reconnecting', error: null});
         activeWsClient.reconnect();
         return;
       }
+      activeChannelError = null;
       get().openRoom(activeRoomParams, roomName, shard);
     },
 

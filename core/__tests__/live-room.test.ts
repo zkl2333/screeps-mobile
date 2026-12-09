@@ -24,6 +24,8 @@ import {
   normalizeRoomObjects,
   parseRoomFlags,
   parseRoomVisuals,
+  resolveLiveRoomWsStateChange,
+  resolveRestSnapshotFinally,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
 
@@ -150,6 +152,128 @@ test('parseRoomVisuals parses c/r/l/p/t NDJSON, skips broken lines, and respects
   ).join('\n');
   assert.equal(parseRoomVisuals(manyLines).length, 250);
   assert.equal(parseRoomVisuals(manyLines, 10).length, 10);
+});
+
+test('parseRoomVisuals normalizes negative rect dimensions and drops zero/negative rect or circle sizes', () => {
+  const ndjson = [
+    // Negative width & height -> normalized origin + positive dimensions
+    '{"t":"r","x":10,"y":12,"w":-4,"h":-3,"s":{"stroke":"#00ff00","strokeWidth":-0.5}}',
+    // Negative width only
+    '{"t":"r","x":8,"y":5,"w":-2,"h":3}',
+    // Zero width or height -> dropped
+    '{"t":"r","x":1,"y":1,"w":0,"h":4}',
+    '{"t":"r","x":1,"y":1,"w":4,"h":0}',
+    // Negative / zero radius circles -> dropped
+    '{"t":"c","x":5,"y":5,"s":{"radius":-1.5}}',
+    '{"t":"c","x":6,"y":6,"s":{"radius":0}}',
+    // Valid circle with default radius and valid circle with explicit positive radius
+    '{"t":"c","x":7,"y":7,"s":{"fill":"#ff0000"}}',
+    '{"t":"c","x":8,"y":8,"s":{"radius":0.02,"strokeWidth":-1}}',
+  ].join('\n');
+
+  const items = parseRoomVisuals(ndjson);
+  assert.equal(items.length, 4);
+
+  const rectBothNeg = items[0];
+  assert.equal(rectBothNeg.t, 'r');
+  if (rectBothNeg.t === 'r') {
+    assert.equal(rectBothNeg.x, 6);
+    assert.equal(rectBothNeg.y, 9);
+    assert.equal(rectBothNeg.w, 4);
+    assert.equal(rectBothNeg.h, 3);
+    assert.equal(rectBothNeg.strokeWidth, 0);
+  }
+
+  const rectNegW = items[1];
+  assert.equal(rectNegW.t, 'r');
+  if (rectNegW.t === 'r') {
+    assert.equal(rectNegW.x, 6);
+    assert.equal(rectNegW.y, 5);
+    assert.equal(rectNegW.w, 2);
+    assert.equal(rectNegW.h, 3);
+  }
+
+  const circleDefault = items[2];
+  assert.equal(circleDefault.t, 'c');
+  if (circleDefault.t === 'c') {
+    assert.equal(circleDefault.radius, 0.15);
+  }
+
+  const circleSmall = items[3];
+  assert.equal(circleSmall.t, 'c');
+  if (circleSmall.t === 'c') {
+    assert.ok(circleSmall.radius > 0);
+    assert.equal(circleSmall.radius, 0.05);
+    assert.equal(circleSmall.strokeWidth, 0);
+  }
+});
+
+test('resolveLiveRoomWsStateChange preserves channelError and resolveRestSnapshotFinally clears stuck loading', () => {
+  // 1. After channel_error, subsequent authenticated onStateChange must NOT overwrite status back to live or clear error
+  const afterChannelErr = resolveLiveRoomWsStateChange(
+    {status: 'error', loading: false, error: 'invalid room'},
+    {connected: true, authenticated: true, reconnectAttempts: 0, lastError: null},
+    {
+      channelError: 'invalid room',
+      hasReceivedWsFrame: false,
+      restSnapshotSettled: true,
+      restSnapshotError: null,
+    },
+  );
+  assert.deepEqual(afterChannelErr, {
+    status: 'error',
+    loading: false,
+    error: 'invalid room',
+  });
+
+  // 2. REST snapshot failed while WS is authenticated (no WS frame yet) -> loading must become false
+  const afterRestFailedAuthed = resolveRestSnapshotFinally(
+    {status: 'live', loading: true, error: null},
+    {
+      channelError: null,
+      hasReceivedWsFrame: false,
+      wsAuthenticated: true,
+      restSnapshotError: 'HTTP 502',
+    },
+  );
+  assert.deepEqual(afterRestFailedAuthed, {
+    status: 'live',
+    loading: false,
+    error: null,
+  });
+
+  // 3. WS authenticated after REST already settled -> loading also clears to false
+  const afterAuthWhenRestSettled = resolveLiveRoomWsStateChange(
+    {status: 'connecting', loading: true, error: null},
+    {connected: true, authenticated: true, reconnectAttempts: 0, lastError: null},
+    {
+      channelError: null,
+      hasReceivedWsFrame: false,
+      restSnapshotSettled: true,
+      restSnapshotError: 'timeout',
+    },
+  );
+  assert.deepEqual(afterAuthWhenRestSettled, {
+    status: 'live',
+    loading: false,
+    error: null,
+  });
+
+  // 4. REST snapshot failed and WS is already in error without message -> surface REST error and end loading
+  const afterBothFailed = resolveRestSnapshotFinally(
+    {status: 'error', loading: true, error: null},
+    {
+      channelError: null,
+      hasReceivedWsFrame: false,
+      wsAuthenticated: false,
+      restSnapshotError: '房间快照加载失败',
+    },
+  );
+  assert.deepEqual(afterBothFailed, {
+    status: 'error',
+    loading: false,
+    error: '房间快照加载失败',
+  });
 });
 
 test('getObjectsAtTile and normalizeRoomObjects prioritize user-relevant objects and extract action beams', () => {

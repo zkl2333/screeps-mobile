@@ -696,7 +696,16 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
       const x = Number(parsed.x);
       const y = Number(parsed.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      const radius = Number.isFinite(Number(style.radius)) ? Math.max(0.05, Number(style.radius)) : 0.15;
+      let radius = 0.15;
+      if (style.radius !== undefined && style.radius !== null) {
+        const rawRadius = Number(style.radius);
+        if (!Number.isFinite(rawRadius) || rawRadius <= 0) continue;
+        radius = Math.max(0.05, rawRadius);
+      }
+      const rawStrokeWidth =
+        style.strokeWidth !== undefined && style.strokeWidth !== null
+          ? Number(style.strokeWidth)
+          : 0.1;
       items.push({
         t: 'c',
         x,
@@ -704,18 +713,34 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         radius,
         fill: typeof style.fill === 'string' ? style.fill : '#ffffff',
         stroke: typeof style.stroke === 'string' ? style.stroke : undefined,
-        strokeWidth: Number.isFinite(Number(style.strokeWidth)) ? Number(style.strokeWidth) : 0.1,
+        strokeWidth: Number.isFinite(rawStrokeWidth) ? Math.max(0, rawStrokeWidth) : 0.1,
         opacity: clampOpacity(style.opacity, 0.5),
         lineStyle: typeof style.lineStyle === 'string' ? style.lineStyle : undefined,
       });
     } else if (parsed.t === 'r') {
-      const x = Number(parsed.x);
-      const y = Number(parsed.y);
-      const w = Number(parsed.w);
-      const h = Number(parsed.h);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+      const rawX = Number(parsed.x);
+      const rawY = Number(parsed.y);
+      const rawW = Number(parsed.w);
+      const rawH = Number(parsed.h);
+      if (
+        !Number.isFinite(rawX) ||
+        !Number.isFinite(rawY) ||
+        !Number.isFinite(rawW) ||
+        !Number.isFinite(rawH) ||
+        rawW === 0 ||
+        rawH === 0
+      ) {
         continue;
       }
+      const x = rawW < 0 ? rawX + rawW : rawX;
+      const y = rawH < 0 ? rawY + rawH : rawY;
+      const w = Math.abs(rawW);
+      const h = Math.abs(rawH);
+      if (!(w > 0) || !(h > 0)) continue;
+      const rawStrokeWidth =
+        style.strokeWidth !== undefined && style.strokeWidth !== null
+          ? Number(style.strokeWidth)
+          : 0.1;
       items.push({
         t: 'r',
         x,
@@ -724,7 +749,7 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         h,
         fill: typeof style.fill === 'string' ? style.fill : '#ffffff',
         stroke: typeof style.stroke === 'string' ? style.stroke : undefined,
-        strokeWidth: Number.isFinite(Number(style.strokeWidth)) ? Number(style.strokeWidth) : 0.1,
+        strokeWidth: Number.isFinite(rawStrokeWidth) ? Math.max(0, rawStrokeWidth) : 0.1,
         opacity: clampOpacity(style.opacity, 0.5),
         lineStyle: typeof style.lineStyle === 'string' ? style.lineStyle : undefined,
       });
@@ -769,7 +794,9 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         points,
         fill: typeof style.fill === 'string' ? style.fill : undefined,
         stroke: typeof style.stroke === 'string' ? style.stroke : '#ffffff',
-        strokeWidth: Number.isFinite(Number(style.strokeWidth)) ? Number(style.strokeWidth) : 0.1,
+        strokeWidth: Number.isFinite(Number(style.strokeWidth))
+          ? Math.max(0, Number(style.strokeWidth))
+          : 0.1,
         opacity: clampOpacity(style.opacity, 0.5),
         lineStyle: typeof style.lineStyle === 'string' ? style.lineStyle : undefined,
       });
@@ -792,7 +819,7 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 250): LiveRoomVi
         backgroundColor:
           typeof style.backgroundColor === 'string' ? style.backgroundColor : undefined,
         backgroundPadding: Number.isFinite(Number(style.backgroundPadding))
-          ? Number(style.backgroundPadding)
+          ? Math.max(0, Number(style.backgroundPadding))
           : undefined,
       });
     }
@@ -1059,5 +1086,110 @@ export function computeNeighborRooms(roomName: string): {
     south: formatRoomName(parsed.wx, parsed.wy + 1),
     west: formatRoomName(parsed.wx - 1, parsed.wy),
     east: formatRoomName(parsed.wx + 1, parsed.wy),
+  };
+}
+
+export type LiveRoomConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'live'
+  | 'demo'
+  | 'reconnecting'
+  | 'error';
+
+export interface LiveRoomWsStatusSnapshot {
+  connected: boolean;
+  authenticated: boolean;
+  reconnectAttempts: number;
+  lastError: string | null;
+}
+
+export interface LiveRoomSessionUiState {
+  status: LiveRoomConnectionStatus;
+  loading: boolean;
+  error: string | null;
+}
+
+export function resolveLiveRoomWsStateChange(
+  prev: LiveRoomSessionUiState,
+  wsStatus: LiveRoomWsStatusSnapshot,
+  context: {
+    channelError: string | null;
+    hasReceivedWsFrame: boolean;
+    restSnapshotSettled: boolean;
+    restSnapshotError: string | null;
+  },
+): LiveRoomSessionUiState {
+  if (context.channelError) {
+    return {
+      status: 'error',
+      loading: false,
+      error: context.channelError,
+    };
+  }
+
+  if (wsStatus.authenticated) {
+    return {
+      status: 'live',
+      loading: context.restSnapshotSettled || context.hasReceivedWsFrame ? false : prev.loading,
+      error: prev.error && wsStatus.lastError === null ? null : prev.error,
+    };
+  }
+
+  if (wsStatus.lastError) {
+    return {
+      status: wsStatus.reconnectAttempts > 0 ? 'reconnecting' : 'error',
+      error: wsStatus.lastError || context.restSnapshotError,
+      loading: prev.loading && !context.hasReceivedWsFrame ? false : prev.loading,
+    };
+  }
+
+  if (!wsStatus.connected && wsStatus.reconnectAttempts > 0) {
+    return {
+      status: 'reconnecting',
+      loading: context.restSnapshotSettled ? false : prev.loading,
+      error: prev.error ?? context.restSnapshotError,
+    };
+  }
+
+  return prev;
+}
+
+export function resolveRestSnapshotFinally(
+  prev: LiveRoomSessionUiState,
+  context: {
+    channelError: string | null;
+    hasReceivedWsFrame: boolean;
+    wsAuthenticated: boolean;
+    restSnapshotError: string | null;
+  },
+): LiveRoomSessionUiState {
+  if (context.channelError) {
+    return {
+      status: 'error',
+      loading: false,
+      error: context.channelError,
+    };
+  }
+
+  if (context.hasReceivedWsFrame) {
+    return prev.loading ? {...prev, loading: false} : prev;
+  }
+
+  if (context.restSnapshotError && !context.wsAuthenticated) {
+    return {
+      status: prev.status,
+      loading: false,
+      error:
+        prev.error ??
+        (prev.status === 'error' || prev.status === 'reconnecting'
+          ? context.restSnapshotError
+          : null),
+    };
+  }
+
+  return {
+    ...prev,
+    loading: false,
   };
 }
