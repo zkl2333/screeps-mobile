@@ -84,6 +84,7 @@ export default function CodeBranchesScreen() {
 
   const [cloneSourceBranch, setCloneSourceBranch] = useState<string | null>(null);
   const [cloneNewName, setCloneNewName] = useState('');
+  const [actionBranch, setActionBranch] = useState<BranchSummary | null>(null);
 
   const clientParams = useMemo(
     () => ({serverUrl, token, mode}),
@@ -220,49 +221,12 @@ export default function CodeBranchesScreen() {
 
   const handleOpenBranchActions = (item: BranchSummary) => {
     void Haptics.selectionAsync();
-    const buttons: Array<{
-      text: string;
-      style?: 'default' | 'cancel' | 'destructive';
-      onPress?: () => void;
-    }> = [];
+    setActionBranch(item);
+  };
 
-    if (!item.activeWorld) {
-      buttons.push({
-        text: '设为 World 运行分支',
-        onPress: () => handleConfirmSwitchActive(item, 'activeWorld'),
-      });
-    }
-
-    if (!item.activeSim) {
-      buttons.push({
-        text: '设为 Sim 运行分支',
-        onPress: () => handleConfirmSwitchActive(item, 'activeSim'),
-      });
-    }
-
-    buttons.push({
-      text: '克隆此分支',
-      onPress: () => handleOpenCloneModal(item.branch),
-    });
-
-    const delGuard = canDeleteBranch(item);
-    buttons.push({
-      text: delGuard.ok ? '删除分支' : '删除分支（活跃分支不可删）',
-      style: delGuard.ok ? 'destructive' : 'default',
-      onPress: () => handleConfirmDeleteBranch(item),
-    });
-
-    buttons.push({text: '取消', style: 'cancel'});
-
-    const statusDesc = [
-      item.activeWorld ? 'World 运行中' : null,
-      item.activeSim ? 'Sim 运行中' : null,
-      formatBranchTimestamp(item.timestamp),
-    ]
-      .filter(Boolean)
-      .join(' · ');
-
-    Alert.alert(`分支：${item.branch}`, statusDesc, buttons);
+  const runBranchAction = (fn: () => void) => {
+    setActionBranch(null);
+    setTimeout(fn, Platform.OS === 'ios' ? 180 : 60);
   };
 
   const handleOpenModule = (mod: CodeModuleItem) => {
@@ -806,6 +770,128 @@ export default function CodeBranchesScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+      {/* Cross-platform Branch Action Sheet (supports >3 actions cleanly on iOS & Android) */}
+      <Modal
+        visible={actionBranch !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionBranch(null)}>
+        <Pressable style={styles.sheetBackdrop} onPress={() => setActionBranch(null)}>
+          <SafeAreaView edges={['bottom']} style={styles.sheetSafeWrap}>
+            {actionBranch ? (
+              <Pressable onPress={() => {}} style={styles.sheetContainer}>
+                <View style={[styles.sheetCard, {backgroundColor: palette.bgElevated}]}>
+                  <View style={styles.sheetHeader}>
+                    <Text style={[styles.sheetTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+                      分支：{actionBranch.branch}
+                    </Text>
+                    <Text style={[styles.sheetSubtitle, {color: palette.textSecondary}]} numberOfLines={1}>
+                      {[
+                        actionBranch.activeWorld ? 'World 运行中' : null,
+                        actionBranch.activeSim ? 'Sim 运行中' : null,
+                        formatBranchTimestamp(actionBranch.timestamp),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+
+                  {!actionBranch.activeWorld ? (
+                    <>
+                      <View style={[styles.sheetDivider, {backgroundColor: palette.separator}]} />
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={mutating}
+                        onPress={() =>
+                          runBranchAction(() => handleConfirmSwitchActive(actionBranch, 'activeWorld'))
+                        }
+                        style={({pressed}) => [
+                          styles.sheetOptionBtn,
+                          {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
+                        ]}>
+                        <Text style={[styles.sheetOptionText, {color: palette.accent}]}>
+                          设为 World 运行分支
+                        </Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+
+                  {!actionBranch.activeSim ? (
+                    <>
+                      <View style={[styles.sheetDivider, {backgroundColor: palette.separator}]} />
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={mutating}
+                        onPress={() =>
+                          runBranchAction(() => handleConfirmSwitchActive(actionBranch, 'activeSim'))
+                        }
+                        style={({pressed}) => [
+                          styles.sheetOptionBtn,
+                          {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
+                        ]}>
+                        <Text style={[styles.sheetOptionText, {color: palette.accent}]}>
+                          设为 Sim 运行分支
+                        </Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+
+                  <View style={[styles.sheetDivider, {backgroundColor: palette.separator}]} />
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={mutating}
+                    onPress={() =>
+                      runBranchAction(() => handleOpenCloneModal(actionBranch.branch))
+                    }
+                    style={({pressed}) => [
+                      styles.sheetOptionBtn,
+                      {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
+                    ]}>
+                    <Text style={[styles.sheetOptionText, {color: palette.textPrimary}]}>
+                      克隆此分支
+                    </Text>
+                  </Pressable>
+
+                  <View style={[styles.sheetDivider, {backgroundColor: palette.separator}]} />
+                  {(() => {
+                    const delGuard = canDeleteBranch(actionBranch);
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={mutating}
+                        onPress={() =>
+                          runBranchAction(() => handleConfirmDeleteBranch(actionBranch))
+                        }
+                        style={({pressed}) => [
+                          styles.sheetOptionBtn,
+                          {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
+                        ]}>
+                        <Text
+                          style={[
+                            styles.sheetOptionText,
+                            {color: delGuard.ok ? palette.danger : palette.textMuted},
+                          ]}>
+                          {delGuard.ok ? '删除分支' : '删除分支（活跃分支不可删）'}
+                        </Text>
+                      </Pressable>
+                    );
+                  })()}
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setActionBranch(null)}
+                  style={({pressed}) => [
+                    styles.sheetCancelBtn,
+                    {backgroundColor: palette.bgElevated, opacity: pressed ? 0.72 : 1},
+                  ]}>
+                  <Text style={[styles.sheetCancelText, {color: palette.accent}]}>取消</Text>
+                </Pressable>
+              </Pressable>
+            ) : null}
+          </SafeAreaView>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1146,5 +1232,63 @@ const styles = StyleSheet.create({
   dialogBtnText: {
     fontSize: 15,
     fontWeight: '600',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.48)',
+    justifyContent: 'flex-end',
+    paddingHorizontal: SPACING.md,
+    paddingBottom: SPACING.sm,
+  },
+  sheetSafeWrap: {
+    width: '100%',
+  },
+  sheetContainer: {
+    width: '100%',
+    gap: SPACING.sm,
+  },
+  sheetCard: {
+    borderRadius: RADIUS.xl,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  sheetHeader: {
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+    alignItems: 'center',
+    gap: 3,
+  },
+  sheetTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+  },
+  sheetSubtitle: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  sheetDivider: {
+    height: StyleSheet.hairlineWidth,
+  },
+  sheetOptionBtn: {
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
+  },
+  sheetOptionText: {
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  sheetCancelBtn: {
+    height: 50,
+    borderRadius: RADIUS.xl,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetCancelText: {
+    fontSize: 16,
+    fontWeight: '700',
   },
 });
