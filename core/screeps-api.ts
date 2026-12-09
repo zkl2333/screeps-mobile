@@ -131,6 +131,188 @@ export interface ScreepsConsolePostResponse {
   [key: string]: unknown;
 }
 
+export interface ScreepsMarketOrderIndexItem {
+  _id: string;
+  count: number;
+  resourceType?: string;
+}
+
+export interface ScreepsMarketOrdersIndexResponse {
+  ok?: number;
+  list?: ScreepsMarketOrderIndexItem[];
+}
+
+export interface ScreepsMarketOrderRaw {
+  _id: string;
+  created?: number;
+  createdTimestamp?: number;
+  user?: string;
+  active?: boolean;
+  type: 'buy' | 'sell';
+  amount: number;
+  remainingAmount: number;
+  totalAmount?: number;
+  resourceType: string;
+  price: number;
+  roomName?: string;
+  shard?: string;
+}
+
+export interface ScreepsMarketOrdersResponse {
+  ok?: number;
+  list?: ScreepsMarketOrderRaw[];
+}
+
+export interface ScreepsMarketStatRaw {
+  _id?: string;
+  resourceType?: string;
+  date: string;
+  transactions?: number;
+  volume?: number;
+  totalVolume?: number;
+  avgPrice?: number;
+  stddevPrice?: number;
+}
+
+export interface ScreepsMarketStatsResponse {
+  ok?: number;
+  stats?: ScreepsMarketStatRaw[];
+  list?: ScreepsMarketStatRaw[];
+}
+
+export interface ScreepsMyMarketOrdersResponse {
+  ok?: number;
+  shards?: Record<string, ScreepsMarketOrderRaw[]>;
+  list?: ScreepsMarketOrderRaw[];
+}
+
+export interface ScreepsMoneyHistoryItemRaw {
+  _id: string;
+  date: string;
+  tick?: number;
+  user?: string;
+  type: string;
+  balance: number;
+  change: number;
+  market?: {
+    resourceType?: string;
+    amount?: number;
+    price?: number;
+    roomName?: string;
+    targetRoomName?: string;
+    dealer?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface ScreepsMoneyHistoryResponse {
+  ok?: number;
+  page?: number;
+  hasMore?: boolean;
+  list?: ScreepsMoneyHistoryItemRaw[];
+}
+
+export type ScreepsLeaderboardMode = 'world' | 'power';
+
+export interface ScreepsLeaderboardSeasonRaw {
+  _id: string;
+  name?: string;
+  date?: string;
+}
+
+export interface ScreepsLeaderboardSeasonsResponse {
+  ok?: number;
+  seasons?: ScreepsLeaderboardSeasonRaw[];
+}
+
+export interface ScreepsLeaderboardEntryRaw {
+  _id?: string;
+  season?: string;
+  user: string;
+  username?: string;
+  score: number;
+  rank?: number;
+}
+
+export interface ScreepsLeaderboardUserMeta {
+  _id: string;
+  username: string;
+  badge?: OfficialBadgeParams | null;
+  gcl?: number;
+  power?: number;
+}
+
+export interface ScreepsLeaderboardListResponse {
+  ok?: number;
+  list?: ScreepsLeaderboardEntryRaw[];
+  count?: number;
+  users?: Record<string, ScreepsLeaderboardUserMeta>;
+}
+
+export interface ScreepsLeaderboardFindResponse {
+  ok?: number;
+  _id?: string;
+  season?: string;
+  user?: string;
+  score?: number;
+  rank?: number;
+  list?: ScreepsLeaderboardEntryRaw[];
+}
+
+export interface ScreepsScoreboardListResponse {
+  ok?: number;
+  list?: ScreepsLeaderboardEntryRaw[];
+  total?: number;
+  count?: number;
+  users?: Record<string, ScreepsLeaderboardUserMeta>;
+}
+
+export interface ScreepsUserFindResponse {
+  ok?: number;
+  user?: ScreepsLeaderboardUserMeta & {
+    cpu?: number;
+    active?: number;
+    [key: string]: unknown;
+  };
+}
+
+export interface ScreepsMessageRaw {
+  _id: string;
+  user?: string;
+  respondent?: string;
+  date: string;
+  type: 'in' | 'out' | number;
+  text: string;
+  unread?: boolean;
+}
+
+export interface ScreepsMessageIndexItemRaw {
+  _id: string;
+  message: ScreepsMessageRaw;
+}
+
+export interface ScreepsMessageUserMeta {
+  _id: string;
+  username: string;
+  badge?: OfficialBadgeParams | null;
+}
+
+export interface ScreepsMessageUnreadCountResponse {
+  ok?: number;
+  count?: number;
+}
+
+export interface ScreepsMessageIndexResponse {
+  ok?: number;
+  messages?: ScreepsMessageIndexItemRaw[];
+  users?: Record<string, ScreepsMessageUserMeta>;
+}
+
+export interface ScreepsMessageListResponse {
+  ok?: number;
+  messages?: ScreepsMessageRaw[];
+}
+
 export class ScreepsApiClient {
   readonly serverUrl: string;
   readonly token?: string;
@@ -333,6 +515,111 @@ export class ScreepsApiClient {
     const body: Record<string, string> = {expression};
     if (shard) body.shard = shard;
     return this.post<ScreepsConsolePostResponse>('/api/user/console', body, {}, {shard});
+  }
+
+  getMarketOrdersIndex(shard?: string): Promise<ScreepsMarketOrdersIndexResponse> {
+    return this.get<ScreepsMarketOrdersIndexResponse>(
+      '/api/game/market/orders-index',
+      shard ? {shard} : {},
+      {shard},
+    );
+  }
+
+  getMarketOrders(resourceType: string, shard?: string): Promise<ScreepsMarketOrdersResponse> {
+    return this.get<ScreepsMarketOrdersResponse>(
+      '/api/game/market/orders',
+      {resourceType, shard},
+      {shard},
+    );
+  }
+
+  getMarketStats(resourceType: string, shard?: string): Promise<ScreepsMarketStatsResponse> {
+    return this.get<ScreepsMarketStatsResponse>(
+      '/api/game/market/stats',
+      {resourceType, shard},
+      {shard},
+    );
+  }
+
+  getMyMarketOrders(): Promise<ScreepsMyMarketOrdersResponse> {
+    return this.get<ScreepsMyMarketOrdersResponse>('/api/game/market/my-orders');
+  }
+
+  getMoneyHistory(page = 0): Promise<ScreepsMoneyHistoryResponse> {
+    return this.get<ScreepsMoneyHistoryResponse>('/api/user/money-history', {page});
+  }
+
+  getLeaderboardSeasons(): Promise<ScreepsLeaderboardSeasonsResponse> {
+    return this.get<ScreepsLeaderboardSeasonsResponse>('/api/leaderboard/seasons');
+  }
+
+  getLeaderboardList(
+    mode: ScreepsLeaderboardMode,
+    season: string,
+    limit = 20,
+    offset = 0,
+  ): Promise<ScreepsLeaderboardListResponse> {
+    return this.get<ScreepsLeaderboardListResponse>('/api/leaderboard/list', {
+      limit,
+      mode,
+      offset,
+      season,
+    });
+  }
+
+  findLeaderboardRank(
+    mode: ScreepsLeaderboardMode,
+    season: string | undefined,
+    username: string,
+  ): Promise<ScreepsLeaderboardFindResponse> {
+    return this.get<ScreepsLeaderboardFindResponse>('/api/leaderboard/find', {
+      mode,
+      ...(season ? {season} : {}),
+      username,
+    });
+  }
+
+  getScoreboardList(limit = 20, offset = 0, search = ''): Promise<ScreepsScoreboardListResponse> {
+    return this.get<ScreepsScoreboardListResponse>('/api/scoreboard/list', {
+      limit,
+      offset,
+      ...(search ? {search} : {}),
+    });
+  }
+
+  findUserByUsername(username: string): Promise<ScreepsUserFindResponse> {
+    return this.get<ScreepsUserFindResponse>('/api/user/find', {username});
+  }
+
+  findUserById(id: string): Promise<ScreepsUserFindResponse> {
+    return this.get<ScreepsUserFindResponse>('/api/user/find', {id});
+  }
+
+  getUnreadMessageCount(): Promise<ScreepsMessageUnreadCountResponse> {
+    return this.get<ScreepsMessageUnreadCountResponse>('/api/user/messages/unread-count');
+  }
+
+  getMessageIndex(): Promise<ScreepsMessageIndexResponse> {
+    return this.get<ScreepsMessageIndexResponse>('/api/user/messages/index');
+  }
+
+  getMessagesWithRespondent(respondentId: string): Promise<ScreepsMessageListResponse> {
+    return this.get<ScreepsMessageListResponse>('/api/user/messages/list', {
+      respondent: respondentId,
+    });
+  }
+
+  sendMessage(respondentId: string, text: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/messages/send', {
+      respondent: respondentId,
+      text,
+    });
+  }
+
+  markMessageRead(messageId: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/messages/mark-read', {
+      id: messageId,
+    });
   }
 }
 

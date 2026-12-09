@@ -1,6 +1,6 @@
-import {useIsFocused} from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import {Globe, Search} from 'lucide-react-native';
+import {usePathname, useRouter} from 'expo-router';
+import {Globe, Search, Trophy} from 'lucide-react-native';
 import React, {useMemo, useState} from 'react';
 import {
   ActivityIndicator,
@@ -28,7 +28,9 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function WorldScreen() {
   const {palette} = useTheme();
-  const isFocused = useIsFocused();
+  const router = useRouter();
+  const pathname = usePathname();
+  const isFocused = pathname === '/world';
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
@@ -177,6 +179,27 @@ export default function WorldScreen() {
               <Text style={[styles.errorHint, {color: palette.danger}]}>{inputError}</Text>
             ) : null}
           </View>
+        </GroupedSection>
+
+        <GroupedSection title="排行榜与玩家搜索">
+          <GroupedRow
+            label="排行榜 / 搜玩家"
+            subtitle="浏览 GCL、Power 与赛季榜单，查询任意玩家主页与领地缩略图"
+            left={
+              <AppIcon
+                sf="trophy.fill"
+                size={18}
+                color={palette.accent}
+                fallback={<Trophy size={18} color={palette.accent} />}
+              />
+            }
+            showChevron
+            isLast
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/leaderboard');
+            }}
+          />
         </GroupedSection>
 
         {quickRooms.length > 0 ? (

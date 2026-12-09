@@ -36,6 +36,7 @@ import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import type {AccountProfile} from '@/storage/secure-storage';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
+import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
@@ -80,6 +81,7 @@ export default function AccountScreen() {
   const lastServerTime = useConsoleStore(s => s.lastServerTime);
   const logs = useConsoleStore(s => s.logs);
   const reconnectWs = useConsoleStore(s => s.reconnectWs);
+  const unreadCount = useMessagesStore(s => s.unreadCount);
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
@@ -349,32 +351,37 @@ export default function AccountScreen() {
           ) : null}
         </GroupedSection>
 
-        <GroupedSection title="社区与指挥能力（后续阶段）">
+        <GroupedSection title="社区与指挥能力">
           <GroupedRow
             label="站内信（Messages）"
-            value="阶段 1.5B"
-            showChevron
-            onPress={() =>
-              showFeaturePreviewAlert(
-                '站内信（Messages）',
-                '将在后续版本接入官方 /api/user/messages 接口，支持在移动端收发玩家私信与系统通知。',
-              )
+            value={unreadCount > 0 ? undefined : '查看对话'}
+            right={
+              unreadCount > 0 ? (
+                <View style={[styles.unreadBadge, {backgroundColor: palette.danger}]}>
+                  <Text style={styles.unreadBadgeText}>
+                    {unreadCount > 99 ? '99+' : String(unreadCount)}
+                  </Text>
+                </View>
+              ) : undefined
             }
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/messages');
+            }}
           />
           <GroupedRow
-            label="全球排行榜（Leaderboard）"
-            value="阶段 1.5B"
+            label="全球排行榜与玩家搜索"
+            value="GCL · Power"
             showChevron
-            onPress={() =>
-              showFeaturePreviewAlert(
-                '全球排行榜（Leaderboard）',
-                '将在后续版本支持按赛季查看 GCL、Power 与全球排名变化。',
-              )
-            }
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/leaderboard');
+            }}
           />
           <GroupedRow
             label="超能系统（Power Creeps）"
-            value="阶段 1.5B"
+            value="后续阶段"
             showChevron
             isLast
             onPress={() =>
@@ -565,5 +572,19 @@ const styles = StyleSheet.create({
   },
   themeSegWrap: {
     padding: SPACING.md,
+  },
+  unreadBadge: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

@@ -173,3 +173,74 @@ test('ScreepsApiClient supports private server version, password signin, badge S
   // Never calls /api/user/memory
   assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
 });
+
+test('ScreepsApiClient supports market, leaderboard, user lookup, and messages endpoints with auth headers', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    calls.push({url: String(input), init});
+    return new Response(JSON.stringify({ok: 1, list: [], seasons: [], messages: [], count: 2}), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok-stage15b',
+    fetch: fakeFetch,
+  });
+
+  await client.getMarketOrdersIndex('shard0');
+  await client.getMarketOrders('energy', 'shardSeason');
+  await client.getMarketStats('XLH2O', 'shard1');
+  await client.getMyMarketOrders();
+  await client.getMoneyHistory(2);
+  await client.getLeaderboardSeasons();
+  await client.getLeaderboardList('world', '2026-12', 20, 40);
+  await client.findLeaderboardRank('power', '2026-12', 'Alice');
+  await client.getScoreboardList(20, 0, 'Alice');
+  await client.findUserByUsername('Alice');
+  await client.findUserById('u1');
+  await client.getUnreadMessageCount();
+  await client.getMessageIndex();
+  await client.getMessagesWithRespondent('u2');
+  await client.sendMessage('u2', 'hello');
+  await client.markMessageRead('m1');
+
+  assert.equal(calls[0].url, 'https://screeps.com/api/game/market/orders-index?shard=shard0');
+  assert.equal(
+    calls[1].url,
+    'https://screeps.com/season/api/game/market/orders?resourceType=energy&shard=shardSeason',
+  );
+  assert.equal(calls[2].url, 'https://screeps.com/api/game/market/stats?resourceType=XLH2O&shard=shard1');
+  assert.equal(calls[3].url, 'https://screeps.com/api/game/market/my-orders');
+  assert.equal(calls[4].url, 'https://screeps.com/api/user/money-history?page=2');
+  assert.equal(calls[5].url, 'https://screeps.com/api/leaderboard/seasons');
+  assert.equal(
+    calls[6].url,
+    'https://screeps.com/api/leaderboard/list?limit=20&mode=world&offset=40&season=2026-12',
+  );
+  assert.equal(
+    calls[7].url,
+    'https://screeps.com/api/leaderboard/find?mode=power&season=2026-12&username=Alice',
+  );
+  assert.equal(calls[8].url, 'https://screeps.com/api/scoreboard/list?limit=20&offset=0&search=Alice');
+  assert.equal(calls[9].url, 'https://screeps.com/api/user/find?username=Alice');
+  assert.equal(calls[10].url, 'https://screeps.com/api/user/find?id=u1');
+  assert.equal(calls[11].url, 'https://screeps.com/api/user/messages/unread-count');
+  assert.equal(calls[12].url, 'https://screeps.com/api/user/messages/index');
+  assert.equal(calls[13].url, 'https://screeps.com/api/user/messages/list?respondent=u2');
+  assert.equal(calls[14].url, 'https://screeps.com/api/user/messages/send');
+  assert.equal(calls[14].init.method, 'POST');
+  assert.equal(calls[14].init.body, JSON.stringify({respondent: 'u2', text: 'hello'}));
+  assert.equal(calls[15].url, 'https://screeps.com/api/user/messages/mark-read');
+  assert.equal(calls[15].init.method, 'POST');
+  assert.equal(calls[15].init.body, JSON.stringify({id: 'm1'}));
+
+  for (const call of calls) {
+    const hdrs = call.init.headers as Record<string, string>;
+    assert.equal(hdrs['X-Token'], 'tok-stage15b');
+    assert.equal(hdrs['X-Username'], 'tok-stage15b');
+  }
+  assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
+});

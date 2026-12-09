@@ -1,10 +1,12 @@
 import {NativeTabs} from 'expo-router/native-tabs';
 import React from 'react';
 
+import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useTheme} from '@/theme/useTheme';
 
 export default function TabsLayout() {
   const {palette, isDark} = useTheme();
+  const unreadCount = useMessagesStore(s => s.unreadCount);
 
   return (
     <NativeTabs
@@ -57,6 +59,11 @@ export default function TabsLayout() {
           sf={{default: 'person.crop.circle', selected: 'person.crop.circle.fill'}}
           md="account_circle"
         />
+        {unreadCount > 0 ? (
+          <NativeTabs.Trigger.Badge>
+            {unreadCount > 99 ? '99+' : String(unreadCount)}
+          </NativeTabs.Trigger.Badge>
+        ) : null}
       </NativeTabs.Trigger>
     </NativeTabs>
   );

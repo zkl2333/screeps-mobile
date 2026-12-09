@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildMarketOrderBook,
+  buildMarketPricePaths,
+  classifyMarketResource,
+  formatCreditPrice,
+  formatCreditsDelta,
+  normalizeMarketOrdersIndex,
+  normalizeMarketStats,
+  normalizeMoneyHistory,
+  normalizeMyMarketOrders,
+} from '../market.ts';
+
+test('classifyMarketResource categorizes base, compound, commodity, and account resources', () => {
+  assert.equal(classifyMarketResource('energy'), 'base');
+  assert.equal(classifyMarketResource('H'), 'base');
+  assert.equal(classifyMarketResource('XLH2O'), 'compound');
+  assert.equal(classifyMarketResource('OH'), 'compound');
+  assert.equal(classifyMarketResource('utrium_bar'), 'commodity');
+  assert.equal(classifyMarketResource('wire'), 'commodity');
+  assert.equal(classifyMarketResource('pixel'), 'account');
+  assert.equal(classifyMarketResource('cpuUnlock'), 'account');
+});
+
+test('normalizeMarketOrdersIndex merges counts and prioritizes common resources', () => {
+  const result = normalizeMarketOrdersIndex(
+    {
+      ok: 1,
+      list: [
+        {_id: 'wire', count: 12},
+        {_id: 'energy', count: 180},
+        {_id: 'pixel', count: 95},
+        {_id: 'wire', count: 8},
+      ],
+    },
+    'shard0',
+  );
+
+  assert.equal(result[0].code, 'energy');
+  assert.equal(result[0].orderCount, 180);
+  assert.equal(result[1].code, 'pixel');
+  assert.equal(result[2].code, 'wire');
+  assert.equal(result[2].orderCount, 20);
+  assert.equal(result[2].shard, 'shard0');
+});
+
+test('buildMarketOrderBook sorts sell ascending, buy descending, and computes spread & totals', () => {
+  const book = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: 's1', type: 'sell', resourceType: 'energy', price: 15.0, amount: 1000, remainingAmount: 1000},
+        {_id: 's2', type: 'sell', resourceType: 'energy', price: 12.5, amount: 2500, remainingAmount: 2500},
+        {_id: 'b1', type: 'buy', resourceType: 'energy', price: 10.0, amount: 3000, remainingAmount: 3000},
+        {_id: 'b2', type: 'buy', resourceType: 'energy', price: 11.5, amount: 1500, remainingAmount: 1500},
+        {_id: 'zero', type: 'sell', resourceType: 'energy', price: 9.0, amount: 0, remainingAmount: 0},
+        {_id: 'other', type: 'sell', resourceType: 'H', price: 2.0, amount: 500, remainingAmount: 500},
+      ],
+    },
+    'energy',
+    'shard1',
+  );
+
+  assert.deepEqual(
+    book.sellOrders.map(o => o.id),
+    ['s2', 's1'],
+  );
+  assert.deepEqual(
+    book.buyOrders.map(o => o.id),
+    ['b2', 'b1'],
+  );
+  assert.equal(book.bestSell, 12.5);
+  assert.equal(book.bestBuy, 11.5);
+  assert.equal(book.spread, 1);
+  assert.equal(book.spreadPercent, 8);
+  assert.equal(book.totalSellVolume, 3500);
+  assert.equal(book.totalBuyVolume, 4500);
+});
+
+test('normalizeMyMarketOrders groups multi-shard and list payloads cleanly', () => {
+  const fromShards = normalizeMyMarketOrders({
+    ok: 1,
+    shards: {
+      shard1: [
+        {_id: 'o2', type: 'buy', resourceType: 'H', price: 1.5, amount: 100, remainingAmount: 100, active: false},
+        {_id: 'o1', type: 'sell', resourceType: 'X', price: 6.2, amount: 500, remainingAmount: 500, active: true},
+      ],
+      shard0: [
+        {_id: 'o0', type: 'sell', resourceType: 'pixel', price: 18000, amount: 10, remainingAmount: 10, active: true},
+      ],
+    },
+  });
+
+  assert.deepEqual(
+    fromShards.groups.map(g => g.shard),
+    ['shard0', 'shard1'],
+  );
+  assert.deepEqual(
+    fromShards.groups[1].orders.map(o => o.id),
+    ['o1', 'o2'],
+  );
+  assert.equal(fromShards.allOrders.length, 3);
+});
+
+test('normalizeMarketStats slices last 14 days and buildMarketPricePaths produces valid SVG paths', () => {
+  const stats = Array.from({length: 16}, (_, i) => ({
+    date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+    avgPrice: 10 + i,
+    volume: 1000 + i * 100,
+    transactions: 5,
+  }));
+
+  const history = normalizeMarketStats({ok: 1, stats}, 'XLH2O', 'shard0');
+  assert.equal(history.points.length, 14);
+  assert.equal(history.points[0].date, '2026-11-03');
+  assert.equal(history.latestPrice, 25);
+  assert.equal(history.prevPrice, 24);
+  assert.equal(history.lowPrice, 12);
+  assert.equal(history.highPrice, 25);
+
+  const paths = buildMarketPricePaths(history.points, 300, 120);
+  assert.ok(paths.linePath.startsWith('M'));
+  assert.ok(paths.areaPath.endsWith('Z'));
+  assert.equal(paths.coords.length, 14);
+});
+
+test('normalizeMoneyHistory sorts descending and formats deltas & details', () => {
+  const entries = normalizeMoneyHistory({
+    ok: 1,
+    list: [
+      {
+        _id: 'm1',
+        date: '2026-12-08T10:00:00.000Z',
+        tick: 100,
+        type: 'market.buy',
+        change: -1250.5,
+        balance: 8749.5,
+        market: {resourceType: 'energy', amount: 100, price: 12.505, roomName: 'W1N1', targetRoomName: 'W2N2'},
+      },
+      {
+        _id: 'm2',
+        date: '2026-12-09T10:00:00.000Z',
+        tick: 200,
+        type: 'market.sell',
+        change: 3000,
+        balance: 11749.5,
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    entries.map(e => e.id),
+    ['m2', 'm1'],
+  );
+  assert.equal(entries[0].direction, 'in');
+  assert.equal(entries[0].typeLabel, '市场卖出');
+  assert.equal(entries[1].direction, 'out');
+  assert.ok(entries[1].detail?.includes('energy'));
+  assert.equal(formatCreditPrice(12.5), '12.5');
+  assert.equal(formatCreditsDelta(45.2), '+45.2');
+  assert.equal(formatCreditsDelta(-12.5), '-12.5');
+});

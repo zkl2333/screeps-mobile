@@ -1,0 +1,340 @@
+import {create} from 'zustand';
+
+import {
+  buildMarketOrderBook,
+  normalizeMarketOrdersIndex,
+  normalizeMarketStats,
+  normalizeMoneyHistory,
+  normalizeMyMarketOrders,
+  type MarketOrderBookSummary,
+  type MarketResourceCategory,
+  type MarketResourceIndexItem,
+  type MoneyHistoryEntry,
+  type MyMarketOrderGroup,
+  type NormalizedMarketHistory,
+} from '@core/market';
+import {
+  createDemoMarketOrderBook,
+  createDemoMarketOrdersIndex,
+  createDemoMarketStats,
+  createDemoMoneyHistory,
+  createDemoMyMarketOrders,
+} from '@core/mock-data';
+import {ScreepsApiClient} from '@core/screeps-api';
+
+export type MarketTabKey = 'all' | 'my' | 'history';
+
+export interface MarketClientParams {
+  serverUrl: string;
+  token: string | null;
+  mode: 'live' | 'demo' | 'unauthenticated';
+  defaultShard?: string;
+}
+
+function bookKey(shard: string, resourceType: string): string {
+  return `${shard}:${resourceType}`;
+}
+
+interface MarketState {
+  activeTab: MarketTabKey;
+  selectedShard: string;
+  searchQuery: string;
+  selectedCategory: MarketResourceCategory;
+
+  indexByShard: Record<string, MarketResourceIndexItem[]>;
+  indexLoading: boolean;
+  indexError: string | null;
+
+  selectedResource: {resourceType: string; shard: string} | null;
+  orderBookByKey: Record<string, MarketOrderBookSummary>;
+  statsByKey: Record<string, NormalizedMarketHistory>;
+  detailLoading: boolean;
+  detailError: string | null;
+
+  myOrderGroups: MyMarketOrderGroup[];
+  myOrdersLoaded: boolean;
+  myOrdersLoading: boolean;
+  myOrdersError: string | null;
+
+  moneyHistory: MoneyHistoryEntry[];
+  moneyHistoryPage: number;
+  moneyHistoryHasMore: boolean;
+  moneyHistoryLoaded: boolean;
+  moneyHistoryLoading: boolean;
+  moneyHistoryLoadingMore: boolean;
+  moneyHistoryError: string | null;
+
+  setActiveTab: (tab: MarketTabKey) => void;
+  setSelectedShard: (shard: string) => void;
+  setSearchQuery: (query: string) => void;
+  setSelectedCategory: (category: MarketResourceCategory) => void;
+
+  fetchMarketIndex: (params: MarketClientParams, shard?: string, force?: boolean) => Promise<void>;
+  openResourceDetail: (params: MarketClientParams, resourceType: string, shard: string) => Promise<void>;
+  refreshResourceDetail: (params: MarketClientParams, resourceType: string, shard: string) => Promise<void>;
+  closeResourceDetail: () => void;
+
+  fetchMyOrders: (params: MarketClientParams, force?: boolean) => Promise<void>;
+  fetchMoneyHistory: (params: MarketClientParams, options?: {loadMore?: boolean}) => Promise<void>;
+  reset: () => void;
+}
+
+export const useMarketStore = create<MarketState>((set, get) => ({
+  activeTab: 'all',
+  selectedShard: 'shard0',
+  searchQuery: '',
+  selectedCategory: 'all',
+
+  indexByShard: {},
+  indexLoading: false,
+  indexError: null,
+
+  selectedResource: null,
+  orderBookByKey: {},
+  statsByKey: {},
+  detailLoading: false,
+  detailError: null,
+
+  myOrderGroups: [],
+  myOrdersLoaded: false,
+  myOrdersLoading: false,
+  myOrdersError: null,
+
+  moneyHistory: [],
+  moneyHistoryPage: 0,
+  moneyHistoryHasMore: true,
+  moneyHistoryLoaded: false,
+  moneyHistoryLoading: false,
+  moneyHistoryLoadingMore: false,
+  moneyHistoryError: null,
+
+  setActiveTab: activeTab => set({activeTab}),
+  setSelectedShard: selectedShard => set({selectedShard}),
+  setSearchQuery: searchQuery => set({searchQuery}),
+  setSelectedCategory: selectedCategory => set({selectedCategory}),
+
+  fetchMarketIndex: async (params, shardOverride, force = false) => {
+    if (params.mode === 'unauthenticated') return;
+    const shard = shardOverride ?? get().selectedShard;
+    if (!force && get().indexByShard[shard]?.length) {
+      return;
+    }
+
+    if (params.mode === 'demo') {
+      const items = createDemoMarketOrdersIndex(shard);
+      set(state => ({
+        indexByShard: {...state.indexByShard, [shard]: items},
+        indexLoading: false,
+        indexError: null,
+      }));
+      return;
+    }
+
+    set({indexLoading: true, indexError: null});
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token ?? undefined,
+      });
+      const payload = await api.getMarketOrdersIndex(shard);
+      const items = normalizeMarketOrdersIndex(payload, shard);
+      set(state => ({
+        indexByShard: {...state.indexByShard, [shard]: items},
+        indexLoading: false,
+        indexError: null,
+      }));
+    } catch (err: any) {
+      set({
+        indexLoading: false,
+        indexError: err?.message ? String(err.message) : '拉取全服行情失败',
+      });
+    }
+  },
+
+  openResourceDetail: async (params, resourceType, shard) => {
+    set({
+      selectedResource: {resourceType, shard},
+      detailError: null,
+    });
+    await get().refreshResourceDetail(params, resourceType, shard);
+  },
+
+  refreshResourceDetail: async (params, resourceType, shard) => {
+    if (params.mode === 'unauthenticated') return;
+    const key = bookKey(shard, resourceType);
+
+    if (params.mode === 'demo') {
+      const book = createDemoMarketOrderBook(resourceType, shard);
+      const history = createDemoMarketStats(resourceType, shard);
+      set(state => ({
+        orderBookByKey: {...state.orderBookByKey, [key]: book},
+        statsByKey: {...state.statsByKey, [key]: history},
+        detailLoading: false,
+        detailError: null,
+      }));
+      return;
+    }
+
+    set({detailLoading: true, detailError: null});
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token ?? undefined,
+      });
+      const [ordersPayload, statsPayload] = await Promise.all([
+        api.getMarketOrders(resourceType, shard),
+        api.getMarketStats(resourceType, shard).catch(() => null),
+      ]);
+      const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
+      const history = normalizeMarketStats(statsPayload, resourceType, shard);
+      set(state => ({
+        orderBookByKey: {...state.orderBookByKey, [key]: book},
+        statsByKey: {...state.statsByKey, [key]: history},
+        detailLoading: false,
+        detailError: null,
+      }));
+    } catch (err: any) {
+      set({
+        detailLoading: false,
+        detailError: err?.message ? String(err.message) : '拉取盘口深度失败',
+      });
+    }
+  },
+
+  closeResourceDetail: () =>
+    set({
+      selectedResource: null,
+      detailLoading: false,
+      detailError: null,
+    }),
+
+  fetchMyOrders: async (params, force = false) => {
+    if (params.mode === 'unauthenticated') return;
+    if (!force && get().myOrdersLoaded) return;
+
+    if (params.mode === 'demo') {
+      const {groups} = createDemoMyMarketOrders();
+      set({
+        myOrderGroups: groups,
+        myOrdersLoaded: true,
+        myOrdersLoading: false,
+        myOrdersError: null,
+      });
+      return;
+    }
+
+    set({myOrdersLoading: true, myOrdersError: null});
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token ?? undefined,
+      });
+      const payload = await api.getMyMarketOrders();
+      const {groups} = normalizeMyMarketOrders(payload, params.defaultShard ?? 'shard0');
+      set({
+        myOrderGroups: groups,
+        myOrdersLoaded: true,
+        myOrdersLoading: false,
+        myOrdersError: null,
+      });
+    } catch (err: any) {
+      set({
+        myOrdersLoading: false,
+        myOrdersError: err?.message ? String(err.message) : '拉取我的挂单失败',
+      });
+    }
+  },
+
+  fetchMoneyHistory: async (params, options = {}) => {
+    if (params.mode === 'unauthenticated') return;
+    const {loadMore = false} = options;
+    const nextPage = loadMore ? get().moneyHistoryPage + 1 : 0;
+
+    if (loadMore && (!get().moneyHistoryHasMore || get().moneyHistoryLoadingMore)) {
+      return;
+    }
+
+    if (params.mode === 'demo') {
+      const res = createDemoMoneyHistory(nextPage);
+      set(state => {
+        const merged = loadMore
+          ? [...state.moneyHistory, ...res.entries.filter(e => !state.moneyHistory.some(x => x.id === e.id))]
+          : res.entries;
+        return {
+          moneyHistory: merged,
+          moneyHistoryPage: nextPage,
+          moneyHistoryHasMore: res.hasMore,
+          moneyHistoryLoaded: true,
+          moneyHistoryLoading: false,
+          moneyHistoryLoadingMore: false,
+          moneyHistoryError: null,
+        };
+      });
+      return;
+    }
+
+    set({
+      moneyHistoryLoading: !loadMore,
+      moneyHistoryLoadingMore: loadMore,
+      moneyHistoryError: null,
+    });
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token ?? undefined,
+      });
+      const payload = await api.getMoneyHistory(nextPage);
+      const entries = normalizeMoneyHistory(payload);
+      const hasMore =
+        typeof payload?.hasMore === 'boolean' ? payload.hasMore : entries.length >= 20;
+
+      set(state => {
+        const merged = loadMore
+          ? [...state.moneyHistory, ...entries.filter(e => !state.moneyHistory.some(x => x.id === e.id))]
+          : entries;
+        return {
+          moneyHistory: merged,
+          moneyHistoryPage: nextPage,
+          moneyHistoryHasMore: hasMore,
+          moneyHistoryLoaded: true,
+          moneyHistoryLoading: false,
+          moneyHistoryLoadingMore: false,
+          moneyHistoryError: null,
+        };
+      });
+    } catch (err: any) {
+      set({
+        moneyHistoryLoading: false,
+        moneyHistoryLoadingMore: false,
+        moneyHistoryError: err?.message ? String(err.message) : '拉取资金流水失败',
+      });
+    }
+  },
+
+  reset: () =>
+    set({
+      activeTab: 'all',
+      selectedShard: 'shard0',
+      searchQuery: '',
+      selectedCategory: 'all',
+      indexByShard: {},
+      indexLoading: false,
+      indexError: null,
+      selectedResource: null,
+      orderBookByKey: {},
+      statsByKey: {},
+      detailLoading: false,
+      detailError: null,
+      myOrderGroups: [],
+      myOrdersLoaded: false,
+      myOrdersLoading: false,
+      myOrdersError: null,
+      moneyHistory: [],
+      moneyHistoryPage: 0,
+      moneyHistoryHasMore: true,
+      moneyHistoryLoaded: false,
+      moneyHistoryLoading: false,
+      moneyHistoryLoadingMore: false,
+      moneyHistoryError: null,
+    }),
+}));

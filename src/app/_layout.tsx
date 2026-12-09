@@ -71,6 +71,9 @@ function RootNavigator() {
       <Stack screenOptions={{headerShown: false, contentStyle: {backgroundColor: palette.bgBase}}}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="login" options={{animation: 'fade'}} />
+        <Stack.Screen name="leaderboard" />
+        <Stack.Screen name="messages/index" />
+        <Stack.Screen name="messages/[respondentId]" />
       </Stack>
       {!hydrated ? (
         <View style={[styles.splashOverlay, {backgroundColor: palette.bgBase}]}>

@@ -25,7 +25,16 @@ import {
   type ProfileAuthMode,
 } from '@/storage/secure-storage';
 import {useConsoleStore} from './useConsoleStore';
+import {useLeaderboardStore} from './useLeaderboardStore';
+import {useMarketStore} from './useMarketStore';
+import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
+
+function resetSecondaryStores() {
+  useMarketStore.getState().reset();
+  useLeaderboardStore.getState().reset();
+  useMessagesStore.getState().reset();
+}
 
 export type {AuthMode};
 
@@ -99,6 +108,13 @@ function activateLiveConnections(params: {
     token: params.token,
     userId: params.userId,
     defaultShard: params.defaultShard,
+  });
+
+  void useMessagesStore.getState().refreshUnreadCount({
+    serverUrl: params.serverUrl,
+    token: params.token,
+    userId: params.userId,
+    mode: 'live',
   });
 
   void useOverviewStore
@@ -285,6 +301,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       useConsoleStore.getState().stopAll();
       useOverviewStore.getState().reset();
+      resetSecondaryStores();
 
       set({
         hydrated: true,
@@ -395,6 +412,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       useConsoleStore.getState().stopAll();
       useOverviewStore.getState().reset();
+      resetSecondaryStores();
 
       set({
         hydrated: true,
@@ -454,6 +472,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     useConsoleStore.getState().stopAll();
     useOverviewStore.getState().reset();
+    resetSecondaryStores();
 
     const nowIso = new Date().toISOString();
     const nextProfiles = get().profiles.map(p =>
@@ -526,6 +545,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (wasActive) {
       useConsoleStore.getState().stopAll();
       useOverviewStore.getState().reset();
+      resetSecondaryStores();
       await saveAccountProfilesStore({activeProfileId: null, profiles: nextProfiles});
       set({
         mode: 'unauthenticated',
@@ -551,14 +571,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   enterDemoMode: () => {
     useConsoleStore.getState().stopAll();
     useOverviewStore.getState().reset();
+    resetSecondaryStores();
     set(createEnterDemoSessionPatch());
     useOverviewStore.getState().loadDemoOverview();
     useConsoleStore.getState().startDemoStream();
+    void useMessagesStore.getState().refreshUnreadCount({
+      serverUrl: 'https://screeps.com',
+      token: null,
+      userId: 'demo_user_001',
+      mode: 'demo',
+    });
   },
 
   switchServerOrAccount: () => {
     useConsoleStore.getState().stopAll();
     useOverviewStore.getState().reset();
+    resetSecondaryStores();
     set({
       mode: 'unauthenticated',
       activeProfileId: null,
@@ -578,6 +606,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         stopStreams: () => {
           useConsoleStore.getState().stopAll();
           useOverviewStore.getState().reset();
+          resetSecondaryStores();
         },
         deleteProfileToken,
         saveAccountProfilesStore,

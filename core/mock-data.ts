@@ -1,6 +1,36 @@
 import {buildEmpireAlerts} from './alerts.ts';
+import type {OfficialBadgeParams} from './badge.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
+import {
+  buildMarketOrderBook,
+  getMarketResourceInfo,
+  normalizeMarketOrdersIndex,
+  normalizeMarketStats,
+  normalizeMoneyHistory,
+  normalizeMyMarketOrders,
+  type MarketOrderBookSummary,
+  type MarketResourceIndexItem,
+  type MoneyHistoryEntry,
+  type MyMarketOrderGroup,
+  type NormalizedMarketHistory,
+} from './market.ts';
+import {
+  buildPlayerProfileSummary,
+  normalizeLeaderboardEntries,
+  normalizeLeaderboardSeasons,
+  type LeaderboardEntry,
+  type LeaderboardSeason,
+  type LeaderboardTabMode,
+  type PlayerProfileSummary,
+} from './leaderboard.ts';
+import {
+  normalizeConversationMessages,
+  normalizeMessageIndex,
+  type ChatMessageItem,
+  type MessageThreadSummary,
+} from './messages.ts';
 import type {OverviewSnapshot} from './overview.ts';
+import type {ScreepsMarketOrderRaw, ScreepsMoneyHistoryItemRaw} from './screeps-api.ts';
 import {
   normalizeOverviewSeries,
   type NormalizedStatSeries,
@@ -498,5 +528,814 @@ export function createDemoOverviewStatsSeries(
     },
     statName,
     interval,
+  );
+}
+
+const DEMO_MARKET_BASE: Array<{code: string; count: number; basePrice: number; dailyVolume: number}> = [
+  {code: 'energy', count: 286, basePrice: 12.45, dailyVolume: 8_420_000},
+  {code: 'pixel', count: 164, basePrice: 18_600, dailyVolume: 3_420},
+  {code: 'cpuUnlock', count: 34, basePrice: 465_000, dailyVolume: 48},
+  {code: 'accessKey', count: 18, basePrice: 1_240_000, dailyVolume: 12},
+  {code: 'power', count: 52, basePrice: 112.5, dailyVolume: 64_000},
+  {code: 'ops', count: 47, basePrice: 24.8, dailyVolume: 185_000},
+  {code: 'H', count: 84, basePrice: 1.85, dailyVolume: 420_000},
+  {code: 'O', count: 91, basePrice: 1.92, dailyVolume: 460_000},
+  {code: 'U', count: 72, basePrice: 2.15, dailyVolume: 310_000},
+  {code: 'L', count: 76, basePrice: 2.08, dailyVolume: 330_000},
+  {code: 'K', count: 68, basePrice: 2.24, dailyVolume: 295_000},
+  {code: 'Z', count: 79, basePrice: 1.98, dailyVolume: 350_000},
+  {code: 'X', count: 112, basePrice: 6.45, dailyVolume: 510_000},
+  {code: 'G', count: 64, basePrice: 8.9, dailyVolume: 190_000},
+  {code: 'XUH2O', count: 43, basePrice: 24.6, dailyVolume: 96_000},
+  {code: 'XUHO2', count: 38, basePrice: 19.2, dailyVolume: 88_000},
+  {code: 'XLH2O', count: 54, basePrice: 18.4, dailyVolume: 124_000},
+  {code: 'XLHO2', count: 46, basePrice: 26.8, dailyVolume: 82_000},
+  {code: 'XGH2O', count: 59, basePrice: 22.9, dailyVolume: 145_000},
+  {code: 'XGHO2', count: 49, basePrice: 29.4, dailyVolume: 74_000},
+  {code: 'battery', count: 63, basePrice: 96.5, dailyVolume: 110_000},
+  {code: 'utrium_bar', count: 29, basePrice: 18.2, dailyVolume: 64_000},
+  {code: 'purifier', count: 31, basePrice: 38.7, dailyVolume: 48_000},
+  {code: 'wire', count: 24, basePrice: 184.0, dailyVolume: 22_000},
+];
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+export function getDemoMarketReferencePrice(resourceType: string, shard = 'shard0'): number {
+  const found = DEMO_MARKET_BASE.find(item => item.code === resourceType);
+  const shardFactor = shard === 'shard1' ? 1.04 : shard === 'shard2' ? 0.96 : shard === 'shard3' ? 1.09 : 1;
+  if (found) return Math.round(found.basePrice * shardFactor * 1000) / 1000;
+  const seed = hashSeed(resourceType) % 400;
+  return Math.round((4 + seed * 0.15) * shardFactor * 100) / 100;
+}
+
+export function createDemoMarketOrdersIndex(shard = 'shard0'): MarketResourceIndexItem[] {
+  const shardShift = shard === 'shard1' ? 0.88 : shard === 'shard2' ? 0.74 : shard === 'shard3' ? 0.65 : 1;
+  return normalizeMarketOrdersIndex(
+    DEMO_MARKET_BASE.map(item => ({
+      _id: item.code,
+      count: Math.max(4, Math.round(item.count * (getMarketResourceInfo(item.code).isAccountItem ? 1 : shardShift))),
+    })),
+    shard,
+  );
+}
+
+const DEMO_ROOMS_BY_SHARD: Record<string, string[]> = {
+  shard0: ['W14N23', 'W15N22', 'E4S11', 'W29N8', 'E18N21', 'W2S31'],
+  shard1: ['E23S11', 'W11N19', 'E7N28', 'W19S14', 'E32S4'],
+  shard2: ['W8S4', 'E14N12', 'W22S19', 'E9S25'],
+  shard3: ['W4N17', 'E16S9', 'W13N3', 'E21N14'],
+};
+
+export function createDemoMarketOrderBook(resourceType: string, shard = 'shard0'): MarketOrderBookSummary {
+  const refPrice = getDemoMarketReferencePrice(resourceType, shard);
+  const info = getMarketResourceInfo(resourceType);
+  const rooms = DEMO_ROOMS_BY_SHARD[shard] ?? DEMO_ROOMS_BY_SHARD.shard0;
+  const seed = hashSeed(`${shard}:${resourceType}`);
+  const orders: ScreepsMarketOrderRaw[] = [];
+  const baseQty = info.isAccountItem ? (resourceType === 'pixel' ? 120 : 4) : resourceType === 'energy' ? 120_000 : 18_000;
+
+  for (let i = 0; i < 8; i++) {
+    const sellStep = 1 + (0.008 + i * 0.011) + ((seed + i) % 5) * 0.002;
+    const sellPrice = Math.round(refPrice * sellStep * 1000) / 1000;
+    const qty = Math.max(1, Math.round(baseQty * (0.4 + ((seed + i * 17) % 10) * 0.14)));
+    orders.push({
+      _id: `demo_sell_${shard}_${resourceType}_${i}`,
+      type: 'sell',
+      resourceType,
+      price: sellPrice,
+      amount: qty,
+      remainingAmount: qty,
+      totalAmount: Math.round(qty * 1.25),
+      roomName: info.isAccountItem ? undefined : rooms[(seed + i) % rooms.length],
+      shard,
+      active: true,
+    });
+
+    const buyStep = 1 - (0.012 + i * 0.013) - ((seed + i) % 4) * 0.002;
+    const buyPrice = Math.max(0.001, Math.round(refPrice * buyStep * 1000) / 1000);
+    const buyQty = Math.max(1, Math.round(baseQty * (0.35 + ((seed + i * 23) % 10) * 0.15)));
+    orders.push({
+      _id: `demo_buy_${shard}_${resourceType}_${i}`,
+      type: 'buy',
+      resourceType,
+      price: buyPrice,
+      amount: buyQty,
+      remainingAmount: buyQty,
+      totalAmount: Math.round(buyQty * 1.4),
+      roomName: info.isAccountItem ? undefined : rooms[(seed + i + 2) % rooms.length],
+      shard,
+      active: true,
+    });
+  }
+
+  return buildMarketOrderBook(orders, resourceType, shard);
+}
+
+export function createDemoMarketStats(
+  resourceType: string,
+  shard = 'shard0',
+  nowMs = Date.now(),
+): NormalizedMarketHistory {
+  const refPrice = getDemoMarketReferencePrice(resourceType, shard);
+  const found = DEMO_MARKET_BASE.find(item => item.code === resourceType);
+  const baseVolume = found?.dailyVolume ?? 45_000;
+  const seed = hashSeed(`${shard}:${resourceType}`);
+  const dayMs = 86_400_000;
+
+  const stats = Array.from({length: 14}, (_, idx) => {
+    const d = new Date(nowMs - (13 - idx) * dayMs);
+    const date = d.toISOString().slice(0, 10);
+    const trend = (idx - 6) * 0.004;
+    const wave = Math.sin(idx * 0.65 + (seed % 7)) * 0.045;
+    const avgPrice = Math.max(0.001, Math.round(refPrice * (1 + trend + wave) * 1000) / 1000);
+    const stddevPrice = Math.round(avgPrice * 0.035 * 1000) / 1000;
+    const volume = Math.max(1, Math.round(baseVolume * (0.75 + ((seed + idx * 13) % 9) * 0.07)));
+    return {
+      resourceType,
+      date,
+      avgPrice,
+      stddevPrice,
+      volume,
+      transactions: Math.max(2, 12 + ((seed + idx * 5) % 28)),
+    };
+  });
+
+  return normalizeMarketStats({ok: 1, stats}, resourceType, shard);
+}
+
+export function createDemoMyMarketOrders(): {
+  groups: MyMarketOrderGroup[];
+  allOrders: ReturnType<typeof normalizeMyMarketOrders>['allOrders'];
+} {
+  return normalizeMyMarketOrders({
+    ok: 1,
+    shards: {
+      shard0: [
+        {
+          _id: 'demo_my_order_01',
+          type: 'sell',
+          resourceType: 'XUH2O',
+          price: 24.8,
+          amount: 12_000,
+          remainingAmount: 12_000,
+          totalAmount: 20_000,
+          roomName: 'W14N23',
+          active: true,
+          created: 68_410_200,
+        },
+        {
+          _id: 'demo_my_order_02',
+          type: 'buy',
+          resourceType: 'energy',
+          price: 12.15,
+          amount: 185_000,
+          remainingAmount: 185_000,
+          totalAmount: 300_000,
+          roomName: 'W15N22',
+          active: true,
+          created: 68_419_100,
+        },
+        {
+          _id: 'demo_my_order_03',
+          type: 'sell',
+          resourceType: 'pixel',
+          price: 18_950,
+          amount: 25,
+          remainingAmount: 25,
+          totalAmount: 50,
+          active: true,
+          created: 68_405_000,
+        },
+      ],
+      shard1: [
+        {
+          _id: 'demo_my_order_04',
+          type: 'sell',
+          resourceType: 'U',
+          price: 2.22,
+          amount: 28_500,
+          remainingAmount: 28_500,
+          totalAmount: 50_000,
+          roomName: 'E23S11',
+          active: true,
+          created: 54_112_800,
+        },
+        {
+          _id: 'demo_my_order_05',
+          type: 'buy',
+          resourceType: 'XLH2O',
+          price: 17.6,
+          amount: 0,
+          remainingAmount: 4_000,
+          totalAmount: 10_000,
+          roomName: 'E23S11',
+          active: false,
+          created: 54_080_400,
+        },
+      ],
+    },
+  });
+}
+
+export function createDemoMoneyHistory(page = 0, nowMs = Date.now()): {
+  entries: MoneyHistoryEntry[];
+  hasMore: boolean;
+} {
+  const hourMs = 3_600_000;
+  const page0: ScreepsMoneyHistoryItemRaw[] = [
+    {
+      _id: 'demo_mh_01',
+      date: new Date(nowMs - 0.5 * hourMs).toISOString(),
+      tick: 68_421_880,
+      type: 'market.sell',
+      change: 198_400,
+      balance: 4_852_100,
+      market: {resourceType: 'XUH2O', amount: 8_000, price: 24.8, roomName: 'W14N23', targetRoomName: 'E8N19'},
+    },
+    {
+      _id: 'demo_mh_02',
+      date: new Date(nowMs - 2.4 * hourMs).toISOString(),
+      tick: 68_419_920,
+      type: 'market.buy',
+      change: -607_500,
+      balance: 4_653_700,
+      market: {resourceType: 'energy', amount: 50_000, price: 12.15, roomName: 'W15N22', targetRoomName: 'W21N4'},
+    },
+    {
+      _id: 'demo_mh_03',
+      date: new Date(nowMs - 5.2 * hourMs).toISOString(),
+      tick: 68_416_300,
+      type: 'market.sell',
+      change: 473_750,
+      balance: 5_261_200,
+      market: {resourceType: 'pixel', amount: 25, price: 18_950},
+    },
+    {
+      _id: 'demo_mh_04',
+      date: new Date(nowMs - 9.0 * hourMs).toISOString(),
+      tick: 68_411_400,
+      type: 'market.fee',
+      change: -24_800,
+      balance: 4_787_450,
+      market: {resourceType: 'XUH2O', amount: 20_000, price: 24.8, roomName: 'W14N23'},
+    },
+    {
+      _id: 'demo_mh_05',
+      date: new Date(nowMs - 16.5 * hourMs).toISOString(),
+      tick: 68_402_110,
+      type: 'market.sell',
+      change: 47_730,
+      balance: 4_812_250,
+      market: {resourceType: 'U', amount: 21_500, price: 2.22, roomName: 'E23S11', targetRoomName: 'E14S19'},
+    },
+  ];
+
+  const page1: ScreepsMoneyHistoryItemRaw[] = [
+    {
+      _id: 'demo_mh_06',
+      date: new Date(nowMs - 28 * hourMs).toISOString(),
+      tick: 68_389_000,
+      type: 'market.buy',
+      change: -105_600,
+      balance: 4_764_520,
+      market: {resourceType: 'XLH2O', amount: 6_000, price: 17.6, roomName: 'E23S11', targetRoomName: 'W11N19'},
+    },
+    {
+      _id: 'demo_mh_07',
+      date: new Date(nowMs - 41 * hourMs).toISOString(),
+      tick: 68_372_500,
+      type: 'market.sell',
+      change: 320_000,
+      balance: 4_870_120,
+      market: {resourceType: 'G', amount: 35_000, price: 9.14, roomName: 'W14N23', targetRoomName: 'W3N12'},
+    },
+    {
+      _id: 'demo_mh_08',
+      date: new Date(nowMs - 56 * hourMs).toISOString(),
+      tick: 68_355_800,
+      type: 'market.fee',
+      change: -5_280,
+      balance: 4_550_120,
+      market: {resourceType: 'XLH2O', amount: 10_000, price: 17.6, roomName: 'E23S11'},
+    },
+  ];
+
+  if (page === 0) {
+    return {entries: normalizeMoneyHistory(page0), hasMore: true};
+  }
+  if (page === 1) {
+    return {entries: normalizeMoneyHistory(page1), hasMore: false};
+  }
+  return {entries: [], hasMore: false};
+}
+
+interface DemoPlayerSeed {
+  userId: string;
+  username: string;
+  gcl: number;
+  power: number;
+  worldScore: number;
+  powerScore: number;
+  seasonScore: number;
+  badge: OfficialBadgeParams;
+  rooms: Record<string, string[]>;
+}
+
+const DEMO_PLAYERS: DemoPlayerSeed[] = [
+  {
+    userId: 'demo_p_01',
+    username: 'Tigga',
+    gcl: 2_840_000_000,
+    power: 19_420_000,
+    worldScore: 48_920_000,
+    powerScore: 1_842_000,
+    seasonScore: 6_420_000,
+    badge: {type: 12, color1: '#0A84FF', color2: '#1C1C1E', color3: '#FFD60A', param: 18, flip: false},
+    rooms: {shard0: ['W11N12', 'W12N12', 'W11N13', 'W13N11', 'W14N12', 'W10N14'], shard1: ['E4N9', 'E5N9', 'E4N10']},
+  },
+  {
+    userId: 'demo_p_02',
+    username: 'Geir1983',
+    gcl: 2_510_000_000,
+    power: 16_850_000,
+    worldScore: 44_310_000,
+    powerScore: 1_620_000,
+    seasonScore: 5_980_000,
+    badge: {type: 7, color1: '#30D158', color2: '#102A18', color3: '#FFFFFF', param: 12, flip: false},
+    rooms: {shard0: ['E19S21', 'E20S21', 'E19S22', 'E21S20'], shard2: ['W24N18', 'W25N18']},
+  },
+  {
+    userId: 'demo_p_03',
+    username: 'MarvinTMB',
+    gcl: 2_190_000_000,
+    power: 14_200_000,
+    worldScore: 39_650_000,
+    powerScore: 1_410_000,
+    seasonScore: 5_340_000,
+    badge: {type: 15, color1: '#FF453A', color2: '#2C1215', color3: '#FF9F0A', param: 22, flip: true},
+    rooms: {shard1: ['W18S11', 'W19S11', 'W18S12', 'W17S10'], shard3: ['E9N14', 'E10N14']},
+  },
+  {
+    userId: 'demo_p_04',
+    username: 'overmind',
+    gcl: 1_890_000_000,
+    power: 12_980_000,
+    worldScore: 36_120_000,
+    powerScore: 1_290_000,
+    seasonScore: 4_870_000,
+    badge: {type: 4, color1: '#5E5CE6', color2: '#18183A', color3: '#64D2FF', param: 9, flip: false},
+    rooms: {shard0: ['W31S6', 'W32S6', 'W31S7'], shard1: ['E12S17', 'E13S17']},
+  },
+  {
+    userId: 'demo_p_05',
+    username: 'TooAngel',
+    gcl: 1_620_000_000,
+    power: 10_400_000,
+    worldScore: 31_400_000,
+    powerScore: 1_055_000,
+    seasonScore: 4_290_000,
+    badge: {type: 9, color1: '#FF9F0A', color2: '#2A1D08', color3: '#FFF3D1', param: 14, flip: false},
+    rooms: {shard0: ['E28N33', 'E29N33', 'E28N34'], shard2: ['E6S14', 'E7S14']},
+  },
+  {
+    userId: 'demo_p_06',
+    username: 'Kasami',
+    gcl: 1_380_000_000,
+    power: 8_940_000,
+    worldScore: 28_700_000,
+    powerScore: 920_000,
+    seasonScore: 3_860_000,
+    badge: {type: 19, color1: '#64D2FF', color2: '#0F2537', color3: '#FFFFFF', param: 6, flip: false},
+    rooms: {shard1: ['W7N24', 'W8N24', 'W7N25'], shard3: ['W15S22', 'W16S22']},
+  },
+  {
+    userId: 'demo_p_07',
+    username: 'RayderBlitz',
+    gcl: 1_140_000_000,
+    power: 7_310_000,
+    worldScore: 25_180_000,
+    powerScore: 785_000,
+    seasonScore: 3_410_000,
+    badge: {type: 2, color1: '#BF5AF2', color2: '#261433', color3: '#FFD60A', param: 11, flip: false},
+    rooms: {shard0: ['W21N4', 'W22N4', 'W21N5']},
+  },
+  {
+    userId: 'demo_p_08',
+    username: 'Solstice',
+    gcl: 940_000_000,
+    power: 6_180_000,
+    worldScore: 21_950_000,
+    powerScore: 672_000,
+    seasonScore: 2_980_000,
+    badge: {type: 6, color1: '#32D74B', color2: '#13281A', color3: '#A8FFBC', param: 15, flip: true},
+    rooms: {shard2: ['E18S8', 'E19S8', 'E18S9']},
+  },
+  {
+    userId: 'demo_p_09',
+    username: 'o4kapuk',
+    gcl: 810_000_000,
+    power: 5_420_000,
+    worldScore: 19_440_000,
+    powerScore: 590_000,
+    seasonScore: 2_610_000,
+    badge: {type: 11, color1: '#0A84FF', color2: '#122238', color3: '#30D158', param: 7, flip: false},
+    rooms: {shard0: ['E8N19', 'E9N19'], shard1: ['E14S19']},
+  },
+  {
+    userId: 'demo_p_10',
+    username: 'QzarSTB',
+    gcl: 690_000_000,
+    power: 4_550_000,
+    worldScore: 16_820_000,
+    powerScore: 498_000,
+    seasonScore: 2_240_000,
+    badge: {type: 14, color1: '#FF375F', color2: '#2C0E18', color3: '#FFD60A', param: 19, flip: false},
+    rooms: {shard1: ['W27S16', 'W28S16'], shard3: ['E2N21']},
+  },
+  {
+    userId: 'demo_p_11',
+    username: 'HoPGoldy',
+    gcl: 540_000_000,
+    power: 3_620_000,
+    worldScore: 13_410_000,
+    powerScore: 412_000,
+    seasonScore: 1_890_000,
+    badge: {type: 8, color1: '#FFD60A', color2: '#2C2406', color3: '#FFFFFF', param: 5, flip: false},
+    rooms: {shard0: ['W3N12', 'W4N12']},
+  },
+  {
+    userId: 'demo_user_001',
+    username: 'Commander_CN',
+    gcl: 148_250_000,
+    power: 162_400,
+    worldScore: 9_840_000,
+    powerScore: 184_500,
+    seasonScore: 1_420_000,
+    badge: {type: 3, color1: '#1C2541', color2: '#3A86FF', color3: '#4CC9F0', param: 4, flip: false},
+    rooms: {shard0: ['W14N23', 'W15N22'], shard1: ['E23S11', 'E24S12'], shard2: ['W8S4']},
+  },
+  {
+    userId: 'demo_p_13',
+    username: 'Kageyama',
+    gcl: 112_000_000,
+    power: 98_500,
+    worldScore: 7_950_000,
+    powerScore: 128_000,
+    seasonScore: 1_120_000,
+    badge: {type: 5, color1: '#5AC8FA', color2: '#102430', color3: '#FFFFFF', param: 16, flip: false},
+    rooms: {shard0: ['E11N24', 'E12N24'], shard1: ['W9S15']},
+  },
+  {
+    userId: 'demo_p_14',
+    username: 'Scorpion',
+    gcl: 88_400_000,
+    power: 64_200,
+    worldScore: 6_320_000,
+    powerScore: 94_000,
+    seasonScore: 890_000,
+    badge: {type: 17, color1: '#FF9F0A', color2: '#23190B', color3: '#FF453A', param: 10, flip: true},
+    rooms: {shard2: ['W19N14', 'W20N14']},
+  },
+  {
+    userId: 'demo_p_15',
+    username: 'NebulaWorks',
+    gcl: 62_500_000,
+    power: 41_000,
+    worldScore: 4_810_000,
+    powerScore: 62_000,
+    seasonScore: 640_000,
+    badge: {type: 10, color1: '#30D158', color2: '#0F2616', color3: '#64D2FF', param: 8, flip: false},
+    rooms: {shard3: ['E21N14', 'E22N14']},
+  },
+];
+
+export function createDemoLeaderboardSeasons(now = new Date()): LeaderboardSeason[] {
+  const seasons: Array<{_id: string; name: string; date: string}> = [];
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    seasons.push({
+      _id: `${y}-${m}`,
+      name: `${y}-${m}`,
+      date: d.toISOString(),
+    });
+  }
+  return normalizeLeaderboardSeasons({ok: 1, seasons});
+}
+
+export function createDemoLeaderboardData(
+  mode: LeaderboardTabMode,
+  season: string,
+  offset = 0,
+  limit = 10,
+): {
+  entries: LeaderboardEntry[];
+  totalCount: number;
+  myRank: {rank: number; score: number; season: string | null};
+} {
+  const seasonIdx = Math.max(0, createDemoLeaderboardSeasons().findIndex(s => s.id === season));
+  const seasonScale = 1 - seasonIdx * 0.04;
+
+  const sorted = [...DEMO_PLAYERS].sort((a, b) => {
+    if (mode === 'power') return b.powerScore - a.powerScore;
+    if (mode === 'scoreboard') return b.seasonScore - a.seasonScore;
+    return b.worldScore - a.worldScore;
+  });
+
+  const users: Record<string, {
+    _id: string;
+    username: string;
+    badge: OfficialBadgeParams;
+    gcl: number;
+    power: number;
+  }> = {};
+
+  for (const p of sorted) {
+    users[p.userId] = {
+      _id: p.userId,
+      username: p.username,
+      badge: p.badge,
+      gcl: p.gcl,
+      power: p.power,
+    };
+  }
+
+  const allEntries = sorted.map((p, idx) => {
+    const rawScore =
+      mode === 'power' ? p.powerScore : mode === 'scoreboard' ? p.seasonScore : p.worldScore;
+    return {
+      _id: `demo_lb_${mode}_${season}_${p.userId}`,
+      season,
+      user: p.userId,
+      score: Math.round(rawScore * seasonScale),
+      rank: idx,
+    };
+  });
+
+  const myIndex = sorted.findIndex(p => p.userId === 'demo_user_001');
+  const myItem = myIndex >= 0 ? allEntries[myIndex] : null;
+  const pageSlice = allEntries.slice(offset, offset + limit);
+
+  const {entries, totalCount} = normalizeLeaderboardEntries(
+    {
+      ok: 1,
+      list: pageSlice,
+      count: allEntries.length,
+      users,
+    },
+    offset,
+  );
+
+  return {
+    entries,
+    totalCount,
+    myRank: {
+      rank: myItem ? myItem.rank + 1 : 12,
+      score: myItem ? myItem.score : 0,
+      season,
+    },
+  };
+}
+
+export function createDemoPlayerProfile(query: string, season?: string | null): PlayerProfileSummary | null {
+  const cleaned = query.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  const matched =
+    DEMO_PLAYERS.find(
+      p => p.username.toLowerCase() === cleaned || p.userId.toLowerCase() === cleaned,
+    ) ??
+    DEMO_PLAYERS.find(p => p.username.toLowerCase().includes(cleaned));
+
+  const target: DemoPlayerSeed = matched ?? {
+    userId: `demo_lookup_${hashSeed(cleaned)}`,
+    username: query.trim(),
+    gcl: 48_000_000 + (hashSeed(cleaned) % 300_000_000),
+    power: 120_000 + (hashSeed(cleaned) % 900_000),
+    worldScore: 4_200_000 + (hashSeed(cleaned) % 9_000_000),
+    powerScore: 85_000 + (hashSeed(cleaned) % 180_000),
+    seasonScore: 520_000,
+    badge: {
+      type: (hashSeed(cleaned) % 20) + 1,
+      color1: '#0A84FF',
+      color2: '#1C1C1E',
+      color3: '#64D2FF',
+      param: (hashSeed(cleaned) % 18) + 2,
+      flip: false,
+    },
+    rooms: {
+      shard0: [`W${(hashSeed(cleaned) % 25) + 2}N${(hashSeed(cleaned + 'y') % 25) + 2}`],
+      shard1: [`E${(hashSeed(cleaned + 'x') % 25) + 2}S${(hashSeed(cleaned) % 25) + 2}`],
+    },
+  };
+
+  const activeSeason = season ?? createDemoLeaderboardSeasons()[0]?.id ?? null;
+  const worldIdx = [...DEMO_PLAYERS]
+    .sort((a, b) => b.worldScore - a.worldScore)
+    .findIndex(p => p.userId === target.userId);
+  const powerIdx = [...DEMO_PLAYERS]
+    .sort((a, b) => b.powerScore - a.powerScore)
+    .findIndex(p => p.userId === target.userId);
+
+  return buildPlayerProfileSummary({
+    user: {
+      _id: target.userId,
+      username: target.username,
+      badge: target.badge,
+      gcl: target.gcl,
+      power: target.power,
+    },
+    worldFind: {
+      rank: worldIdx >= 0 ? worldIdx + 1 : (hashSeed(target.username) % 240) + 25,
+      score: target.worldScore,
+      season: activeSeason,
+    },
+    powerFind: {
+      rank: powerIdx >= 0 ? powerIdx + 1 : (hashSeed(target.username) % 180) + 30,
+      score: target.powerScore,
+      season: activeSeason,
+    },
+    roomsPayload: {shards: target.rooms},
+    season: activeSeason,
+  });
+}
+
+export function createDemoMessageThreads(nowMs = Date.now()): {
+  threads: MessageThreadSummary[];
+  totalUnread: number;
+} {
+  const minMs = 60_000;
+  const hourMs = 3_600_000;
+  return normalizeMessageIndex(
+    {
+      ok: 1,
+      messages: [
+        {
+          _id: 'demo_p_09',
+          message: {
+            _id: 'dm_01',
+            respondent: 'demo_p_09',
+            date: new Date(nowMs - 4 * minMs).toISOString(),
+            type: 'in',
+            text: 'W14N23 那批 XUH2O 已经挂到终端了，需要的话直接拍单即可。',
+            unread: true,
+          },
+        },
+        {
+          _id: 'demo_p_04',
+          message: {
+            _id: 'dm_02',
+            respondent: 'demo_p_04',
+            date: new Date(nowMs - 38 * minMs).toISOString(),
+            type: 'in',
+            text: 'shard1 E23S11 附近的 Invader 要塞已经清理完毕，边界安全。',
+            unread: true,
+          },
+        },
+        {
+          _id: 'demo_p_02',
+          message: {
+            _id: 'dm_03',
+            respondent: 'demo_p_02',
+            date: new Date(nowMs - 3 * hourMs).toISOString(),
+            type: 'out',
+            text: '收到，今晚 shard0 能量过剩我可以按 12.15 出 200k。',
+            unread: false,
+          },
+        },
+        {
+          _id: 'demo_p_06',
+          message: {
+            _id: 'dm_04',
+            respondent: 'demo_p_06',
+            date: new Date(nowMs - 26 * hourMs).toISOString(),
+            type: 'in',
+            text: '周末一起测一下 Power Bank 协同采集脚本？',
+            unread: false,
+          },
+        },
+      ],
+      users: {
+        demo_p_09: {
+          _id: 'demo_p_09',
+          username: 'o4kapuk',
+          badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_09')?.badge ?? null,
+        },
+        demo_p_04: {
+          _id: 'demo_p_04',
+          username: 'overmind',
+          badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_04')?.badge ?? null,
+        },
+        demo_p_02: {
+          _id: 'demo_p_02',
+          username: 'Geir1983',
+          badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_02')?.badge ?? null,
+        },
+        demo_p_06: {
+          _id: 'demo_p_06',
+          username: 'Kasami',
+          badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_06')?.badge ?? null,
+        },
+      },
+    },
+    'demo_user_001',
+  );
+}
+
+export function createDemoConversation(respondentId: string, nowMs = Date.now()): ChatMessageItem[] {
+  const minMs = 60_000;
+  const hourMs = 3_600_000;
+
+  if (respondentId === 'demo_p_09') {
+    return normalizeConversationMessages(
+      [
+        {
+          _id: 'dm_c1_1',
+          date: new Date(nowMs - 4 * hourMs).toISOString(),
+          type: 'out',
+          text: '这周 shard0 还有多余的 T3 攻击强化化合物吗？',
+          unread: false,
+        },
+        {
+          _id: 'dm_c1_2',
+          date: new Date(nowMs - 3.6 * hourMs).toISOString(),
+          type: 'in',
+          text: '实验室刚产出一批 XUH2O，大概 20k 左右，我一会儿调配到 E8N19 终端。',
+          unread: false,
+        },
+        {
+          _id: 'dm_c1_3',
+          date: new Date(nowMs - 6 * minMs).toISOString(),
+          type: 'out',
+          text: '太好了，价格挂 24.8 我在市场直接吃单。',
+          unread: false,
+        },
+        {
+          _id: 'dm_c1_4',
+          date: new Date(nowMs - 4 * minMs).toISOString(),
+          type: 'in',
+          text: 'W14N23 那批 XUH2O 已经挂到终端了，需要的话直接拍单即可。',
+          unread: true,
+        },
+      ],
+      'demo_user_001',
+    );
+  }
+
+  if (respondentId === 'demo_p_04') {
+    return normalizeConversationMessages(
+      [
+        {
+          _id: 'dm_c2_1',
+          date: new Date(nowMs - 2 * hourMs).toISOString(),
+          type: 'in',
+          text: '提醒一下，E23S11 南侧刚刷了 Stronghold 巡逻队。',
+          unread: false,
+        },
+        {
+          _id: 'dm_c2_2',
+          date: new Date(nowMs - 1.5 * hourMs).toISOString(),
+          type: 'out',
+          text: '收到，已经切防卫模式并补充了 Tower 能量。',
+          unread: false,
+        },
+        {
+          _id: 'dm_c2_3',
+          date: new Date(nowMs - 38 * minMs).toISOString(),
+          type: 'in',
+          text: 'shard1 E23S11 附近的 Invader 要赛已经清理完毕，边界安全。',
+          unread: true,
+        },
+      ],
+      'demo_user_001',
+    );
+  }
+
+  return normalizeConversationMessages(
+    [
+      {
+        _id: `dm_gen_${respondentId}_1`,
+        date: new Date(nowMs - 3.2 * hourMs).toISOString(),
+        type: 'in',
+        text: '你好！已收到通信请求，随时同步多 shard 协同状态。',
+        unread: false,
+      },
+      {
+        _id: `dm_gen_${respondentId}_2`,
+        date: new Date(nowMs - 3 * hourMs).toISOString(),
+        type: 'out',
+        text: '收到，今晚 shard0 能量过剩我可以按 12.15 出 200k。',
+        unread: false,
+      },
+    ],
+    'demo_user_001',
   );
 }
