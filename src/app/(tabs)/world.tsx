@@ -1,4 +1,4 @@
-import {useIsFocused} from '@react-navigation/native';
+import {usePathname} from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import {Globe, Search} from 'lucide-react-native';
 import React, {useMemo, useState} from 'react';
@@ -28,7 +28,8 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function WorldScreen() {
   const {palette} = useTheme();
-  const isFocused = useIsFocused();
+  const pathname = usePathname();
+  const isFocused = pathname === '/world';
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
