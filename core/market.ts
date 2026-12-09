@@ -21,6 +21,13 @@ export interface MarketResourceInfo {
   isAccountItem: boolean;
 }
 
+export interface MarketResourceVisualBadge {
+  symbol: string;
+  tint: string;
+  softBg: string;
+  tierLabel: string;
+}
+
 export interface MarketResourceIndexItem extends MarketResourceInfo {
   orderCount: number;
   shard: string;
@@ -75,6 +82,7 @@ export interface NormalizedMarketHistory {
   latestPrice: number | null;
   prevPrice: number | null;
   changePercent: number | null;
+  periodChangePercent: number | null;
   highPrice: number;
   lowPrice: number;
   totalVolume: number;
@@ -97,10 +105,10 @@ export interface MoneyHistoryEntry {
 
 export const MARKET_CATEGORY_OPTIONS: ReadonlyArray<{value: MarketResourceCategory; label: string}> = [
   {value: 'all', label: '全部'},
-  {value: 'base', label: '能量与基础矿'},
-  {value: 'compound', label: '强化化合物'},
-  {value: 'commodity', label: '商品与压缩'},
-  {value: 'account', label: '账号物品'},
+  {value: 'base', label: '常用'},
+  {value: 'compound', label: '化合物'},
+  {value: 'commodity', label: '商品'},
+  {value: 'account', label: '账号'},
 ];
 
 const ACCOUNT_RESOURCES = new Set(['token', 'pixel', 'cpuUnlock', 'accessKey']);
@@ -126,6 +134,26 @@ const RESOURCE_LABELS: Record<string, {name: string; shortName?: string}> = {
   OH: {name: '氢氧根 (OH)', shortName: 'OH'},
   ZK: {name: '锌钾合剂 (ZK)', shortName: 'ZK'},
   UL: {name: '铀莱合剂 (UL)', shortName: 'UL'},
+  UH: {name: 'T1 攻击强化', shortName: 'T1 攻击'},
+  UO: {name: 'T1 采集强化', shortName: 'T1 采集'},
+  KH: {name: 'T1 运载强化', shortName: 'T1 运载'},
+  KO: {name: 'T1 远程强化', shortName: 'T1 远程'},
+  LH: {name: 'T1 建造/维修强化', shortName: 'T1 建造'},
+  LO: {name: 'T1 治疗强化', shortName: 'T1 治疗'},
+  ZH: {name: 'T1 拆除强化', shortName: 'T1 拆除'},
+  ZO: {name: 'T1 移动强化', shortName: 'T1 移动'},
+  GH: {name: 'T1 升级强化', shortName: 'T1 升级'},
+  GO: {name: 'T1 减伤强化', shortName: 'T1 减伤'},
+  UH2O: {name: 'T2 攻击强化', shortName: 'T2 攻击'},
+  UHO2: {name: 'T2 采集强化', shortName: 'T2 采集'},
+  KH2O: {name: 'T2 运载强化', shortName: 'T2 运载'},
+  KHO2: {name: 'T2 远程强化', shortName: 'T2 远程'},
+  LH2O: {name: 'T2 建造/维修强化', shortName: 'T2 建造'},
+  LHO2: {name: 'T2 治疗强化', shortName: 'T2 治疗'},
+  ZH2O: {name: 'T2 拆除强化', shortName: 'T2 拆除'},
+  ZHO2: {name: 'T2 移动强化', shortName: 'T2 移动'},
+  GH2O: {name: 'T2 升级强化', shortName: 'T2 升级'},
+  GHO2: {name: 'T2 减伤强化', shortName: 'T2 减伤'},
   XUH2O: {name: 'T3 攻击强化', shortName: 'T3 攻击'},
   XUHO2: {name: 'T3 采集强化', shortName: 'T3 采集'},
   XKH2O: {name: 'T3 运载强化', shortName: 'T3 运载'},
@@ -158,6 +186,24 @@ const RESOURCE_LABELS: Record<string, {name: string; shortName?: string}> = {
   microchip: {name: '微芯片', shortName: '微芯片'},
   circuit: {name: '电路板', shortName: '电路板'},
   device: {name: '精密设备', shortName: '精密设备'},
+  alloy: {name: '合金 (Alloy)', shortName: '合金'},
+  tube: {name: '导管 (Tube)', shortName: '导管'},
+  fixtures: {name: '固定件 (Fixtures)', shortName: '固定件'},
+  frame: {name: '框架 (Frame)', shortName: '框架'},
+  hydraulics: {name: '液压件', shortName: '液压件'},
+  machine: {name: '机械装置', shortName: '机械装置'},
+  cell: {name: '细胞 (Cell)', shortName: '细胞'},
+  phlegm: {name: '黏液 (Phlegm)', shortName: '黏液'},
+  tissue: {name: '组织 (Tissue)', shortName: '组织'},
+  muscle: {name: '肌肉 (Muscle)', shortName: '肌肉'},
+  organoid: {name: '类器官', shortName: '类器官'},
+  organism: {name: '有机体', shortName: '有机体'},
+  condensate: {name: '冷凝液', shortName: '冷凝液'},
+  concentrate: {name: '浓缩液', shortName: '浓缩液'},
+  extract: {name: '萃取液', shortName: '萃取液'},
+  spirit: {name: '精粹 (Spirit)', shortName: '精粹'},
+  emanation: {name: '流溢 (Emanation)', shortName: '流溢'},
+  essence: {name: '本源 (Essence)', shortName: '本源'},
 };
 
 const POPULAR_PRIORITY = [
@@ -260,6 +306,227 @@ export function getMarketResourceInfo(resourceType: string): MarketResourceInfo 
     shortName: mapped?.shortName ?? code,
     category,
     isAccountItem: ACCOUNT_RESOURCES.has(code),
+  };
+}
+
+const COMPRESSED_COMMODITIES = new Set([
+  'utrium_bar',
+  'lemergium_bar',
+  'zynthium_bar',
+  'keanium_bar',
+  'ghodium_melt',
+  'oxidant',
+  'reductant',
+  'purifier',
+  'battery',
+]);
+
+const DEPOSIT_COMMODITIES = new Set(['metal', 'biomass', 'silicon', 'mist']);
+
+const RESOURCE_BADGE_SYMBOLS: Record<string, string> = {
+  energy: 'E',
+  power: 'P',
+  ops: 'OPS',
+  pixel: 'PX',
+  cpuUnlock: 'CPU',
+  accessKey: 'KEY',
+  token: 'TKN',
+  XUH2O: 'XUH',
+  XUHO2: 'XUO',
+  XKH2O: 'XKH',
+  XKHO2: 'XKO',
+  XLH2O: 'XLH',
+  XLHO2: 'XLO',
+  XZH2O: 'XZH',
+  XZHO2: 'XZO',
+  XGH2O: 'XGH',
+  XGHO2: 'XGO',
+  battery: 'BAT',
+  utrium_bar: 'UB',
+  lemergium_bar: 'LB',
+  zynthium_bar: 'ZB',
+  keanium_bar: 'KB',
+  ghodium_melt: 'GM',
+  oxidant: 'OX',
+  reductant: 'RED',
+  purifier: 'PUR',
+  composite: 'CMP',
+  crystal: 'CRY',
+  liquid: 'LIQ',
+  metal: 'MTL',
+  biomass: 'BIO',
+  silicon: 'SIL',
+  mist: 'MST',
+  wire: 'WIR',
+  switch: 'SW',
+  transistor: 'TRN',
+  microchip: 'CHP',
+  circuit: 'CRC',
+  device: 'DEV',
+  alloy: 'ALY',
+  tube: 'TUB',
+  fixtures: 'FIX',
+  frame: 'FRM',
+  hydraulics: 'HYD',
+  machine: 'MCH',
+  cell: 'CEL',
+  phlegm: 'PHL',
+  tissue: 'TIS',
+  muscle: 'MSC',
+  organoid: 'ORG',
+  organism: 'OSM',
+  condensate: 'CND',
+  concentrate: 'CNC',
+  extract: 'EXT',
+  spirit: 'SPR',
+  emanation: 'EMN',
+  essence: 'ESS',
+};
+
+function resolveBadgeSymbol(code: string): string {
+  if (!code) return '?';
+  const mapped = RESOURCE_BADGE_SYMBOLS[code];
+  if (mapped) return mapped;
+  if (code.length <= 4) return code.toUpperCase();
+  if (code.includes('_')) {
+    const parts = code.split('_').filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0].slice(0, 2)}${parts[1][0]}`.toUpperCase().slice(0, 4);
+    }
+  }
+  const compact = code.replace(/[^a-zA-Z0-9]/g, '');
+  return (compact || code).slice(0, 3).toUpperCase();
+}
+
+function resolveTierLabel(code: string, category: MarketResourceGroup): string {
+  if (category === 'account') return '账号';
+  if (code === 'energy') return '基础';
+  if (code === 'power' || code === 'ops') return '超能';
+  if (BASE_RESOURCES.has(code)) return '原矿';
+  if (category === 'compound') {
+    if (code === 'OH' || code === 'ZK' || code === 'UL') return '合剂';
+    if (code.startsWith('X') && code.length >= 5) return 'T3';
+    if (code.length === 4) return 'T2';
+    if (code.length === 2) return 'T1';
+    return '化合物';
+  }
+  if (COMPRESSED_COMMODITIES.has(code)) return '压缩';
+  if (DEPOSIT_COMMODITIES.has(code)) return '沉积';
+  return '商品';
+}
+
+export function getResourceVisualBadge(
+  resourceType: string,
+  appearance: 'dark' | 'light' = 'dark',
+): MarketResourceVisualBadge {
+  const code = String(resourceType || '').trim();
+  const category = classifyMarketResource(code);
+  const symbol = resolveBadgeSymbol(code);
+  const tierLabel = resolveTierLabel(code, category);
+  const isLight = appearance === 'light';
+
+  if (code === 'energy') {
+    return {
+      symbol,
+      tint: isLight ? '#B45309' : '#F59E0B',
+      softBg: isLight ? 'rgba(245, 158, 11, 0.15)' : 'rgba(245, 158, 11, 0.16)',
+      tierLabel,
+    };
+  }
+  if (code === 'power') {
+    return {
+      symbol,
+      tint: isLight ? '#DC2626' : '#EF4444',
+      softBg: isLight ? 'rgba(239, 68, 68, 0.13)' : 'rgba(239, 68, 68, 0.16)',
+      tierLabel,
+    };
+  }
+  if (code === 'ops') {
+    return {
+      symbol,
+      tint: isLight ? '#0891B2' : '#06B6D4',
+      softBg: isLight ? 'rgba(6, 182, 212, 0.14)' : 'rgba(6, 182, 212, 0.16)',
+      tierLabel,
+    };
+  }
+  if (ACCOUNT_RESOURCES.has(code)) {
+    return {
+      symbol,
+      tint: isLight ? '#4F46E5' : '#6366F1',
+      softBg: isLight ? 'rgba(99, 102, 241, 0.13)' : 'rgba(99, 102, 241, 0.18)',
+      tierLabel,
+    };
+  }
+  if (code === 'H' || code === 'O' || code === 'OH') {
+    return {
+      symbol,
+      tint: isLight ? '#475569' : '#94A3B8',
+      softBg: isLight ? 'rgba(100, 116, 139, 0.13)' : 'rgba(148, 163, 184, 0.16)',
+      tierLabel,
+    };
+  }
+  if (category === 'commodity') {
+    return {
+      symbol,
+      tint: isLight ? '#C2410C' : '#EA580C',
+      softBg: isLight ? 'rgba(234, 88, 12, 0.12)' : 'rgba(234, 88, 12, 0.17)',
+      tierLabel,
+    };
+  }
+  if (code === 'X' || code.startsWith('X')) {
+    return {
+      symbol,
+      tint: isLight ? '#E11D48' : '#F43F5E',
+      softBg: isLight ? 'rgba(244, 63, 94, 0.12)' : 'rgba(244, 63, 94, 0.17)',
+      tierLabel,
+    };
+  }
+  if (code === 'U' || code.startsWith('U')) {
+    return {
+      symbol,
+      tint: isLight ? '#2563EB' : '#3B82F6',
+      softBg: isLight ? 'rgba(59, 130, 246, 0.13)' : 'rgba(59, 130, 246, 0.17)',
+      tierLabel,
+    };
+  }
+  if (code === 'L' || code.startsWith('L')) {
+    return {
+      symbol,
+      tint: isLight ? '#059669' : '#10B981',
+      softBg: isLight ? 'rgba(16, 185, 129, 0.13)' : 'rgba(16, 185, 129, 0.16)',
+      tierLabel,
+    };
+  }
+  if (code === 'K' || code.startsWith('K')) {
+    return {
+      symbol,
+      tint: isLight ? '#9333EA' : '#A855F7',
+      softBg: isLight ? 'rgba(168, 85, 247, 0.13)' : 'rgba(168, 85, 247, 0.17)',
+      tierLabel,
+    };
+  }
+  if (code === 'Z' || code.startsWith('Z')) {
+    return {
+      symbol,
+      tint: isLight ? '#A16207' : '#EAB308',
+      softBg: isLight ? 'rgba(234, 179, 8, 0.15)' : 'rgba(234, 179, 8, 0.16)',
+      tierLabel,
+    };
+  }
+  if (code === 'G' || code.startsWith('G')) {
+    return {
+      symbol,
+      tint: isLight ? '#B45309' : '#D4D4D8',
+      softBg: isLight ? 'rgba(245, 158, 11, 0.14)' : 'rgba(212, 212, 216, 0.15)',
+      tierLabel,
+    };
+  }
+
+  return {
+    symbol,
+    tint: isLight ? '#C2410C' : '#EA580C',
+    softBg: isLight ? 'rgba(234, 88, 12, 0.12)' : 'rgba(234, 88, 12, 0.17)',
+    tierLabel,
   };
 }
 
@@ -470,11 +737,16 @@ export function normalizeMarketStats(
   const recent = points.slice(-14);
 
   const prices = recent.map(p => p.avgPrice);
+  const firstPrice = recent.length > 0 ? recent[0].avgPrice : null;
   const latestPrice = recent.length > 0 ? recent[recent.length - 1].avgPrice : null;
   const prevPrice = recent.length > 1 ? recent[recent.length - 2].avgPrice : null;
   const changePercent =
     latestPrice !== null && prevPrice !== null && prevPrice > 0
       ? Math.round(((latestPrice - prevPrice) / prevPrice) * 10_000) / 100
+      : null;
+  const periodChangePercent =
+    recent.length > 1 && latestPrice !== null && firstPrice !== null && firstPrice > 0
+      ? Math.round(((latestPrice - firstPrice) / firstPrice) * 10_000) / 100
       : null;
 
   return {
@@ -484,6 +756,7 @@ export function normalizeMarketStats(
     latestPrice,
     prevPrice,
     changePercent,
+    periodChangePercent,
     highPrice: prices.length > 0 ? Math.max(...prices) : 0,
     lowPrice: prices.length > 0 ? Math.min(...prices) : 0,
     totalVolume: recent.reduce((acc, p) => acc + p.volume, 0),
@@ -520,6 +793,22 @@ export function formatCreditPrice(price: number | null | undefined): string {
     return price.toFixed(3).replace(/\.?0+$/, '');
   }
   return price.toFixed(4).replace(/\.?0+$/, '');
+}
+
+export function formatCompactCredits(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) return '0';
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  if (abs >= 1_000_000_000) {
+    return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 10_000) {
+    return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return `${sign}${numberFormatter.format(Math.round(abs))}`;
 }
 
 export function formatCreditsDelta(change: number): string {

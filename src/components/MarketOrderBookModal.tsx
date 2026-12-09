@@ -19,6 +19,7 @@ import {
   buildMarketPricePaths,
   formatCreditPrice,
   getMarketResourceInfo,
+  getResourceVisualBadge,
   type MarketOrderBookSummary,
   type MarketOrderEntry,
   type NormalizedMarketHistory,
@@ -44,6 +45,12 @@ interface MarketOrderBookModalProps {
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
+function getHeaderBadgeFontSize(symbol: string): number {
+  if (symbol.length <= 2) return 16;
+  if (symbol.length === 3) return 13;
+  return 11;
+}
+
 export function MarketOrderBookModal({
   visible,
   resourceType,
@@ -55,7 +62,7 @@ export function MarketOrderBookModal({
   onClose,
   onRefresh,
 }: MarketOrderBookModalProps) {
-  const {palette, isDark} = useTheme();
+  const {palette, appearance, isDark} = useTheme();
   const [side, setSide] = useState<OrderSideTab>('sell');
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
@@ -63,6 +70,11 @@ export function MarketOrderBookModal({
   const info = useMemo(
     () => (resourceType ? getMarketResourceInfo(resourceType) : null),
     [resourceType],
+  );
+
+  const badge = useMemo(
+    () => (resourceType ? getResourceVisualBadge(resourceType, appearance) : null),
+    [appearance, resourceType],
   );
 
   const chartPaths = useMemo(
@@ -78,33 +90,59 @@ export function MarketOrderBookModal({
 
   const sideOptions = useMemo<ReadonlyArray<SegmentOption<OrderSideTab>>>(
     () => [
-      {value: 'sell', label: `卖单 (${orderBook?.sellOrders.length ?? 0})`},
-      {value: 'buy', label: `买单 (${orderBook?.buyOrders.length ?? 0})`},
+      {value: 'sell', label: `卖盘 (${orderBook?.sellOrders.length ?? 0})`},
+      {value: 'buy', label: `买盘 (${orderBook?.buyOrders.length ?? 0})`},
     ],
     [orderBook?.buyOrders.length, orderBook?.sellOrders.length],
   );
 
-  if (!resourceType || !info) return null;
+  const activeOrders: MarketOrderEntry[] = useMemo(
+    () => (side === 'sell' ? orderBook?.sellOrders ?? [] : orderBook?.buyOrders ?? []),
+    [orderBook?.buyOrders, orderBook?.sellOrders, side],
+  );
+
+  const topOrders = useMemo(() => activeOrders.slice(0, 60), [activeOrders]);
+
+  const maxOrderQty = useMemo(() => {
+    let max = 1;
+    for (const order of topOrders) {
+      const qty = order.remainingAmount || order.amount;
+      if (qty > max) max = qty;
+    }
+    return max;
+  }, [topOrders]);
+
+  if (!resourceType || !info || !badge) return null;
 
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const actionBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
 
-  const activeOrders: MarketOrderEntry[] =
-    side === 'sell' ? orderBook?.sellOrders ?? [] : orderBook?.buyOrders ?? [];
-  const topOrders = activeOrders.slice(0, 60);
-
   const firstDate = history?.points[0]?.date?.slice(5) ?? '—';
   const lastDate = history?.points[history.points.length - 1]?.date?.slice(5) ?? '—';
 
-  const changeToneColor =
-    history?.changePercent === null || history?.changePercent === undefined
-      ? palette.textSecondary
-      : history.changePercent > 0
-        ? palette.success
-        : history.changePercent < 0
-          ? palette.danger
-          : palette.textSecondary;
+  const periodDelta = history?.periodChangePercent ?? history?.changePercent ?? null;
+  const isUp = periodDelta !== null && periodDelta > 0;
+  const isDown = periodDelta !== null && periodDelta < 0;
+
+  const trendColor = isUp ? palette.success : isDown ? palette.danger : palette.accent;
+  const deltaPillBg = isUp ? palette.successSoft : isDown ? palette.dangerSoft : palette.bgMuted;
+  const deltaTextColor = isUp ? palette.success : isDown ? palette.danger : palette.textSecondary;
+
+  const heroPrice = history?.latestPrice ?? orderBook?.bestSell ?? orderBook?.bestBuy ?? null;
+  const heroPriceLabel =
+    history?.latestPrice !== null && history?.latestPrice !== undefined ? '最新均价' : '盘口参考价';
+
+  const depthBarColor =
+    side === 'buy'
+      ? isDark
+        ? 'rgba(48, 209, 88, 0.16)'
+        : 'rgba(52, 199, 89, 0.12)'
+      : isDark
+        ? 'rgba(255, 69, 58, 0.16)'
+        : 'rgba(255, 59, 48, 0.10)';
+
+  const orderSideColor = side === 'sell' ? palette.danger : palette.success;
 
   return (
     <Modal
@@ -118,24 +156,36 @@ export function MarketOrderBookModal({
         </View>
 
         <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <View style={styles.titleRow}>
-              <Text style={[styles.title, {color: palette.textPrimary}]} numberOfLines={1}>
-                {info.shortName}
+          <View style={styles.headerIdentity}>
+            <View style={[styles.headerBadge, {backgroundColor: badge.softBg}]}>
+              <Text
+                style={[
+                  styles.headerBadgeText,
+                  {color: badge.tint, fontSize: getHeaderBadgeFontSize(badge.symbol)},
+                ]}
+                numberOfLines={1}>
+                {badge.symbol}
               </Text>
-              <View style={[styles.pill, {backgroundColor: palette.accentSoft}]}>
-                <Text style={[styles.pillMonoText, {color: palette.accent}]}>{info.code}</Text>
-              </View>
-              <View style={[styles.pill, {backgroundColor: actionBtnBg}]}>
-                <Text style={[styles.pillText, {color: palette.textSecondary}]}>
-                  {info.isAccountItem ? '全局市场' : shard}
-                </Text>
-              </View>
             </View>
-            <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={1}>
-              {info.name} · 卖盘总量 {formatNumber(orderBook?.totalSellVolume ?? 0)} · 买盘总量{' '}
-              {formatNumber(orderBook?.totalBuyVolume ?? 0)}
-            </Text>
+
+            <View style={styles.headerLeft}>
+              <View style={styles.titleRow}>
+                <Text style={[styles.title, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {info.shortName}
+                </Text>
+                <View style={[styles.pill, {backgroundColor: badge.softBg}]}>
+                  <Text style={[styles.pillMonoText, {color: badge.tint}]}>{info.code}</Text>
+                </View>
+                <View style={[styles.pill, {backgroundColor: actionBtnBg}]}>
+                  <Text style={[styles.pillText, {color: palette.textSecondary}]}>
+                    {info.isAccountItem ? '全局市场' : shard}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={1}>
+                {info.name} · {badge.tierLabel}
+              </Text>
+            </View>
           </View>
 
           <View style={styles.headerActions}>
@@ -146,6 +196,7 @@ export function MarketOrderBookModal({
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 onRefresh();
               }}
+              hitSlop={4}
               style={({pressed}) => [
                 styles.iconBtn,
                 {backgroundColor: actionBtnBg, opacity: pressed ? 0.7 : 1},
@@ -155,10 +206,10 @@ export function MarketOrderBookModal({
               ) : (
                 <AppIcon
                   sf="arrow.clockwise"
-                  size={16}
+                  size={15}
                   weight="semibold"
                   color={palette.accent}
-                  fallback={<RefreshCw size={17} color={palette.accent} />}
+                  fallback={<RefreshCw size={16} color={palette.accent} />}
                 />
               )}
             </Pressable>
@@ -166,16 +217,17 @@ export function MarketOrderBookModal({
               accessibilityRole="button"
               accessibilityLabel="关闭"
               onPress={onClose}
+              hitSlop={4}
               style={({pressed}) => [
                 styles.iconBtn,
                 {backgroundColor: actionBtnBg, opacity: pressed ? 0.7 : 1},
               ]}>
               <AppIcon
                 sf="xmark"
-                size={15}
+                size={14}
                 weight="semibold"
                 color={palette.textSecondary}
-                fallback={<X size={18} color={palette.textSecondary} />}
+                fallback={<X size={17} color={palette.textSecondary} />}
               />
             </Pressable>
           </View>
@@ -188,49 +240,77 @@ export function MarketOrderBookModal({
             </View>
           ) : null}
 
-          <View style={styles.kpiRow}>
-            <View style={[styles.kpiCard, {backgroundColor: cardBg}]}>
+          <View style={styles.heroPriceRow}>
+            <View style={styles.heroPriceLeft}>
+              <Text style={[styles.heroPriceCaption, {color: palette.textMuted}]}>
+                {heroPriceLabel}
+              </Text>
+              <View style={styles.heroPriceValueLine}>
+                <Text style={[styles.heroPriceValue, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {formatCreditPrice(heroPrice)}
+                </Text>
+                <Text style={[styles.heroPriceUnit, {color: palette.textMuted}]}>Cr</Text>
+              </View>
+            </View>
+
+            <View style={styles.heroPriceRight}>
+              {periodDelta !== null ? (
+                <View style={[styles.deltaPill, {backgroundColor: deltaPillBg}]}>
+                  <Text style={[styles.deltaPillText, {color: deltaTextColor}]}>
+                    {periodDelta > 0 ? '+' : ''}
+                    {periodDelta.toFixed(2)}%
+                  </Text>
+                  <Text style={[styles.deltaPillSub, {color: deltaTextColor}]}>14日</Text>
+                </View>
+              ) : null}
+              <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
+                14日成交 {formatNumber(history?.totalVolume ?? 0)}
+              </Text>
+            </View>
+          </View>
+
+          <View style={[styles.kpiStrip, {backgroundColor: cardBg}]}>
+            <View style={styles.kpiCell}>
               <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>最优卖价</Text>
-              <Text style={[styles.kpiValue, {color: palette.warning}]}>
+              <Text style={[styles.kpiValue, {color: palette.danger}]} numberOfLines={1}>
                 {formatCreditPrice(orderBook?.bestSell)}
               </Text>
-            </View>
-            <View style={[styles.kpiCard, {backgroundColor: cardBg}]}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>最优买价</Text>
-              <Text style={[styles.kpiValue, {color: palette.success}]}>
-                {formatCreditPrice(orderBook?.bestBuy)}
+              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+                量 {formatNumber(orderBook?.totalSellVolume ?? 0)}
               </Text>
             </View>
-            <View style={[styles.kpiCard, {backgroundColor: cardBg}]}>
+            <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
+            <View style={styles.kpiCell}>
+              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>最优买价</Text>
+              <Text style={[styles.kpiValue, {color: palette.success}]} numberOfLines={1}>
+                {formatCreditPrice(orderBook?.bestBuy)}
+              </Text>
+              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+                量 {formatNumber(orderBook?.totalBuyVolume ?? 0)}
+              </Text>
+            </View>
+            <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
+            <View style={styles.kpiCell}>
               <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>买卖价差</Text>
-              <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
                 {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
                   ? `${orderBook.spreadPercent.toFixed(1)}%`
                   : '—'}
+              </Text>
+              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+                {orderBook?.spread !== null && orderBook?.spread !== undefined
+                  ? `${formatCreditPrice(orderBook.spread)} Cr`
+                  : '暂无价差'}
               </Text>
             </View>
           </View>
 
           <View style={[styles.chartCard, {backgroundColor: cardBg}]}>
             <View style={styles.chartHeader}>
-              <View>
-                <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>14 天均价走势</Text>
-                <Text style={[styles.chartPrice, {color: palette.textPrimary}]}>
-                  {formatCreditPrice(history?.latestPrice)}
-                  <Text style={[styles.chartUnit, {color: palette.textMuted}]}> Cr</Text>
-                </Text>
-              </View>
-              <View style={styles.chartRightMeta}>
-                {history?.changePercent !== null && history?.changePercent !== undefined ? (
-                  <Text style={[styles.changeText, {color: changeToneColor}]}>
-                    {history.changePercent > 0 ? '+' : ''}
-                    {history.changePercent.toFixed(2)}%
-                  </Text>
-                ) : null}
-                <Text style={[styles.volumeMeta, {color: palette.textMuted}]}>
-                  14日成交 {formatNumber(history?.totalVolume ?? 0)}
-                </Text>
-              </View>
+              <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>14 天均价走势</Text>
+              <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
+                低 {formatCreditPrice(history?.lowPrice)} · 高 {formatCreditPrice(history?.highPrice)}
+              </Text>
             </View>
 
             <View
@@ -255,8 +335,8 @@ export function MarketOrderBookModal({
                 <Svg width={chartWidth} height={chartHeight}>
                   <Defs>
                     <LinearGradient id="marketPriceArea" x1="0" y1="0" x2="0" y2="1">
-                      <Stop offset="0" stopColor={palette.accent} stopOpacity="0.28" />
-                      <Stop offset="1" stopColor={palette.accent} stopOpacity="0.01" />
+                      <Stop offset="0" stopColor={trendColor} stopOpacity="0.26" />
+                      <Stop offset="1" stopColor={trendColor} stopOpacity="0.01" />
                     </LinearGradient>
                   </Defs>
                   <Line
@@ -285,11 +365,13 @@ export function MarketOrderBookModal({
                     stroke={palette.separator}
                     strokeWidth={1}
                   />
-                  {chartPaths.areaPath ? <Path d={chartPaths.areaPath} fill="url(#marketPriceArea)" /> : null}
+                  {chartPaths.areaPath ? (
+                    <Path d={chartPaths.areaPath} fill="url(#marketPriceArea)" />
+                  ) : null}
                   {chartPaths.linePath ? (
                     <Path
                       d={chartPaths.linePath}
-                      stroke={palette.accent}
+                      stroke={trendColor}
                       strokeWidth={2.2}
                       fill="none"
                       strokeLinecap="round"
@@ -302,15 +384,17 @@ export function MarketOrderBookModal({
 
             <View style={styles.axisRow}>
               <Text style={[styles.axisText, {color: palette.textMuted}]}>{firstDate}</Text>
-              <Text style={[styles.axisText, {color: palette.textSecondary}]}>
-                低 {formatCreditPrice(history?.lowPrice)} · 高 {formatCreditPrice(history?.highPrice)}
-              </Text>
               <Text style={[styles.axisText, {color: palette.textMuted}]}>{lastDate}</Text>
             </View>
           </View>
 
           <View style={styles.bookSection}>
-            <SegmentedControl options={sideOptions} value={side} onChange={setSide} />
+            <SegmentedControl
+              options={sideOptions}
+              value={side}
+              onChange={setSide}
+              size="compact"
+            />
 
             <View style={[styles.bookCard, {backgroundColor: cardBg}]}>
               <View style={[styles.bookHeadRow, {borderBottomColor: palette.separator}]}>
@@ -332,25 +416,38 @@ export function MarketOrderBookModal({
                 topOrders.map((order, idx) => {
                   const qty = order.remainingAmount || order.amount;
                   const totalValue = order.price * qty;
-                  const priceColor = side === 'sell' ? palette.warning : palette.success;
+                  const depthPct = Math.min(100, Math.max(4, Math.round((qty / maxOrderQty) * 100)));
+
                   return (
                     <View key={order.id}>
-                      <View style={styles.orderRow}>
-                        <View style={styles.orderPriceCol}>
-                          <Text style={[styles.orderPrice, {color: priceColor}]}>
-                            {formatCreditPrice(order.price)}
-                          </Text>
-                          <Text style={[styles.orderTotalValue, {color: palette.textMuted}]}>
-                            总额 {formatNumber(Math.round(totalValue))} Cr
-                          </Text>
-                        </View>
-                        <View style={styles.orderMetaCol}>
-                          <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
-                            {formatNumber(qty, 'full')}
-                          </Text>
-                          <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
-                            {order.roomName ? `${order.roomName} · ${order.shard}` : '全局账号物品'}
-                          </Text>
+                      <View style={styles.orderRowWrap}>
+                        <View
+                          pointerEvents="none"
+                          style={[
+                            styles.depthBar,
+                            {
+                              width: `${depthPct}%`,
+                              backgroundColor: depthBarColor,
+                            },
+                          ]}
+                        />
+                        <View style={styles.orderRow}>
+                          <View style={styles.orderPriceCol}>
+                            <Text style={[styles.orderPrice, {color: orderSideColor}]}>
+                              {formatCreditPrice(order.price)}
+                            </Text>
+                            <Text style={[styles.orderTotalValue, {color: palette.textMuted}]}>
+                              总额 {formatNumber(Math.round(totalValue))} Cr
+                            </Text>
+                          </View>
+                          <View style={styles.orderMetaCol}>
+                            <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
+                              {formatNumber(qty, 'full')}
+                            </Text>
+                            <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
+                              {order.roomName ? `${order.roomName} · ${order.shard}` : '全局账号物品'}
+                            </Text>
+                          </View>
                         </View>
                       </View>
                       {idx < topOrders.length - 1 ? (
@@ -384,63 +481,81 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.sm,
     paddingBottom: SPACING.md,
-    gap: SPACING.md,
+    gap: SPACING.sm,
+  },
+  headerIdentity: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  headerBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerBadgeText: {
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    letterSpacing: -0.2,
   },
   headerLeft: {
     flex: 1,
-    gap: 4,
+    gap: 3,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 6,
   },
   title: {
-    fontSize: 26,
+    fontSize: 21,
     fontWeight: '700',
-    letterSpacing: -0.4,
+    letterSpacing: -0.3,
   },
   pill: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
     borderRadius: RADIUS.pill,
   },
   pillMonoText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
   },
   pillText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   subtitle: {
     ...TYPOGRAPHY.footnote,
-    fontVariant: ['tabular-nums'],
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 8,
   },
   iconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   scrollContent: {
     paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.xs,
+    paddingTop: 2,
     paddingBottom: 40,
-    gap: SPACING.lg,
+    gap: SPACING.md,
   },
   errorBanner: {
     padding: SPACING.md,
@@ -451,63 +566,110 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  kpiRow: {
+  heroPriceRow: {
     flexDirection: 'row',
-    gap: SPACING.sm,
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: SPACING.md,
+    paddingHorizontal: 2,
   },
-  kpiCard: {
-    flex: 1,
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-    padding: SPACING.md,
+  heroPriceLeft: {
+    gap: 2,
+  },
+  heroPriceCaption: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  heroPriceValueLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 5,
+  },
+  heroPriceValue: {
+    fontSize: 30,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+    fontVariant: ['tabular-nums'],
+  },
+  heroPriceUnit: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  heroPriceRight: {
+    alignItems: 'flex-end',
+    gap: 5,
+  },
+  deltaPill: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
     gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  deltaPillText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  deltaPillSub: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    opacity: 0.85,
+  },
+  heroVolumeText: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  kpiStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+  },
+  kpiCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 4,
+  },
+  kpiDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 36,
   },
   kpiLabel: {
     fontSize: 11,
     fontWeight: '600',
   },
   kpiValue: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  kpiSub: {
+    fontSize: 10.5,
     fontVariant: ['tabular-nums'],
   },
   chartCard: {
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
-    padding: SPACING.lg,
-    gap: SPACING.sm,
+    padding: SPACING.md,
+    gap: 6,
   },
   chartHeader: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: SPACING.md,
+    paddingHorizontal: 4,
   },
   chartTitle: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
   },
-  chartPrice: {
-    fontSize: 22,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-    marginTop: 2,
-  },
-  chartUnit: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  chartRightMeta: {
-    alignItems: 'flex-end',
-    gap: 2,
-  },
-  changeText: {
-    fontSize: 13,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  volumeMeta: {
-    fontSize: 11,
+  chartRangeMeta: {
+    fontSize: 11.5,
     fontVariant: ['tabular-nums'],
   },
   chartBox: {
@@ -528,13 +690,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingHorizontal: 4,
   },
   axisText: {
     fontSize: 11,
     fontVariant: ['tabular-nums'],
   },
   bookSection: {
-    gap: SPACING.md,
+    gap: SPACING.sm,
   },
   bookCard: {
     borderRadius: RADIUS.lg,
@@ -558,19 +721,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  orderRowWrap: {
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  depthBar: {
+    position: 'absolute',
+    right: 0,
+    top: 2,
+    bottom: 2,
+    borderTopLeftRadius: 6,
+    borderBottomLeftRadius: 6,
+  },
   orderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: 12,
+    paddingVertical: 11,
     gap: SPACING.md,
   },
   orderPriceCol: {
     gap: 2,
   },
   orderPrice: {
-    fontSize: 16,
+    fontSize: 15.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -588,7 +763,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   orderLocation: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontFamily: MONO_FONT,
   },
   separator: {

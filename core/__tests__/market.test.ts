@@ -5,8 +5,10 @@ import {
   buildMarketOrderBook,
   buildMarketPricePaths,
   classifyMarketResource,
+  formatCompactCredits,
   formatCreditPrice,
   formatCreditsDelta,
+  getResourceVisualBadge,
   normalizeMarketOrdersIndex,
   normalizeMarketStats,
   normalizeMoneyHistory,
@@ -119,6 +121,7 @@ test('normalizeMarketStats slices last 14 days and buildMarketPricePaths produce
   assert.equal(history.prevPrice, 24);
   assert.equal(history.lowPrice, 12);
   assert.equal(history.highPrice, 25);
+  assert.equal(history.periodChangePercent, 108.33);
 
   const paths = buildMarketPricePaths(history.points, 300, 120);
   assert.ok(paths.linePath.startsWith('M'));
@@ -161,4 +164,54 @@ test('normalizeMoneyHistory sorts descending and formats deltas & details', () =
   assert.equal(formatCreditPrice(12.5), '12.5');
   assert.equal(formatCreditsDelta(45.2), '+45.2');
   assert.equal(formatCreditsDelta(-12.5), '-12.5');
+});
+
+test('getResourceVisualBadge maps Screeps official element colors and compact 1-4 char symbols', () => {
+  const energy = getResourceVisualBadge('energy');
+  assert.equal(energy.symbol, 'E');
+  assert.equal(energy.tint, '#F59E0B');
+  assert.ok(energy.softBg.startsWith('rgba('));
+  assert.equal(energy.tierLabel, '基础');
+
+  assert.equal(getResourceVisualBadge('power').tint, '#EF4444');
+  assert.equal(getResourceVisualBadge('power').symbol, 'P');
+  assert.equal(getResourceVisualBadge('ops').tint, '#06B6D4');
+  assert.equal(getResourceVisualBadge('ops').symbol, 'OPS');
+  assert.equal(getResourceVisualBadge('H').tint, '#94A3B8');
+  assert.equal(getResourceVisualBadge('OH').tint, '#94A3B8');
+  assert.equal(getResourceVisualBadge('U').tint, '#3B82F6');
+  assert.equal(getResourceVisualBadge('UH2O').tint, '#3B82F6');
+  assert.equal(getResourceVisualBadge('L').tint, '#10B981');
+  assert.equal(getResourceVisualBadge('LH2O').tint, '#10B981');
+  assert.equal(getResourceVisualBadge('K').tint, '#A855F7');
+  assert.equal(getResourceVisualBadge('KHO2').tint, '#A855F7');
+  assert.equal(getResourceVisualBadge('Z').tint, '#EAB308');
+  assert.equal(getResourceVisualBadge('ZHO2').tint, '#EAB308');
+  assert.equal(getResourceVisualBadge('G').tint, '#D4D4D8');
+  assert.equal(getResourceVisualBadge('G', 'light').tint, '#B45309');
+  assert.equal(getResourceVisualBadge('X').tint, '#F43F5E');
+
+  const xlh2o = getResourceVisualBadge('XLH2O');
+  assert.equal(xlh2o.tint, '#F43F5E');
+  assert.equal(xlh2o.tierLabel, 'T3');
+  assert.ok(xlh2o.symbol.length >= 1 && xlh2o.symbol.length <= 4);
+
+  const pixel = getResourceVisualBadge('pixel');
+  assert.equal(pixel.tint, '#6366F1');
+  assert.equal(pixel.symbol, 'PX');
+  assert.equal(pixel.tierLabel, '账号');
+
+  const commoditySamples = ['battery', 'utrium_bar', 'alloy', 'composite', 'compressed_custom_bar'];
+  for (const code of commoditySamples) {
+    const badge = getResourceVisualBadge(code);
+    assert.equal(badge.tint, '#EA580C');
+    assert.ok(
+      badge.symbol.length >= 1 && badge.symbol.length <= 4,
+      `expected 1-4 char symbol for ${code}, got ${badge.symbol}`,
+    );
+  }
+
+  assert.equal(formatCompactCredits(4_852_100), '4.85M');
+  assert.equal(formatCompactCredits(125_400), '125.4K');
+  assert.equal(formatCompactCredits(8_500), '8,500');
 });
