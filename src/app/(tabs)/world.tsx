@@ -32,6 +32,8 @@ import type {PlayerProfileSummary} from '@core/leaderboard';
 import {isValidRoomName} from '@core/screeps-routing';
 import {
   getWorldBoundsFromSize,
+  isWithinWorldBounds,
+  parseRoomName,
   type VisibleRoomWindow,
 } from '@core/world-coords';
 import {getDisplayModeMeta, type MapRoomUser} from '@core/world-map';
@@ -288,8 +290,14 @@ export default function WorldScreen() {
       Keyboard.dismiss();
       return;
     }
-    if (!isValidRoomName(normalized)) {
+    const parsed = parseRoomName(normalized);
+    if (!isValidRoomName(normalized) || !parsed) {
       setSearchError('请输入有效坐标（如 W14N23）');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      return;
+    }
+    if (!isWithinWorldBounds(parsed.wx, parsed.wy, activeBounds)) {
+      setSearchError(`${normalized} 超出 ${shard} 世界边界`);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       return;
     }
