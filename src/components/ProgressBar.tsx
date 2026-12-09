@@ -9,12 +9,12 @@ interface ProgressBarProps {
   height?: number;
 }
 
-export function ProgressBar({percent, color, height = 6}: ProgressBarProps) {
+export function ProgressBar({percent, color, height = 4}: ProgressBarProps) {
   const {palette} = useTheme();
   const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
 
   return (
-    <View style={[styles.track, {height, backgroundColor: palette.bgMuted}]}>
+    <View style={[styles.track, {height, backgroundColor: palette.progressTrack}]}>
       <View
         style={[
           styles.fill,

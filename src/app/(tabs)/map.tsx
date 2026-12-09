@@ -1,6 +1,7 @@
 import {Map as MapIcon} from 'lucide-react-native';
 import React from 'react';
 
+import {AppIcon} from '@/components/AppIcon';
 import {PlaceholderStageScreen} from '@/components/PlaceholderStageScreen';
 import {useTheme} from '@/theme/useTheme';
 
@@ -13,7 +14,15 @@ export default function MapPlaceholderScreen() {
       stageLabel="阶段 2 规划"
       headline="高帧率 Skia 大地图与 1:1 房间实时画布"
       summary="阶段 2 将基于官方地形、roomMap2 与 WebSocket 房间订阅流，在移动端原生呈现可双指缩放的世界扇区图与 50×50 实时房间视图。"
-      icon={<MapIcon size={30} color={palette.accent} />}
+      icon={
+        <AppIcon
+          sf="map"
+          size={44}
+          weight="light"
+          color={palette.textSecondary}
+          fallback={<MapIcon size={44} strokeWidth={1.6} color={palette.textSecondary} />}
+        />
+      }
       features={[
         {
           title: 'Skia GPU 世界大地图',

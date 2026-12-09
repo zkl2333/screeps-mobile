@@ -11,12 +11,12 @@ export default function TabsLayout() {
       backgroundColor={palette.tabBarBg}
       tintColor={palette.accent}
       iconColor={{
-        default: palette.textMuted,
+        default: palette.textSecondary,
         selected: palette.accent,
       }}
       labelStyle={{
-        default: {color: palette.textMuted, fontSize: 11, fontWeight: '500'},
-        selected: {color: palette.accent, fontSize: 11, fontWeight: '700'},
+        default: {color: palette.textSecondary, fontSize: 11, fontWeight: '500'},
+        selected: {color: palette.accent, fontSize: 11, fontWeight: '600'},
       }}
       blurEffect={isDark ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight'}>
       <NativeTabs.Trigger name="index">

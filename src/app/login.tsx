@@ -1,15 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import {
-  AlertCircle,
-  ClipboardPaste,
-  Cpu,
-  Eye,
-  EyeOff,
-  Lock,
-  Play,
-  Server,
-} from 'lucide-react-native';
+import {AlertCircle, ClipboardPaste, Cpu, Eye, EyeOff} from 'lucide-react-native';
 import React, {useMemo, useState} from 'react';
 import {
   ActivityIndicator,
@@ -32,16 +23,21 @@ import {
   resolveWsUrl,
   type ServerPresetId,
 } from '@core/screeps-routing';
+import {AppIcon} from '@/components/AppIcon';
+import {GroupedSection} from '@/components/GroupedSection';
+import {SegmentedControl} from '@/components/SegmentedControl';
 import {useAuthStore} from '@/stores/useAuthStore';
-import {RADIUS, SPACING} from '@/theme/tokens';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-const SERVER_SEGMENTS: Array<{id: ServerPresetId; label: string}> = [
-  {id: 'official', label: '正式服'},
-  {id: 'season', label: '赛季服'},
-  {id: 'ptr', label: 'PTR'},
-  {id: 'custom', label: '自定义'},
+const SERVER_SEGMENTS: Array<{value: ServerPresetId; label: string}> = [
+  {value: 'official', label: '正式服'},
+  {value: 'season', label: '赛季服'},
+  {value: 'ptr', label: 'PTR'},
+  {value: 'custom', label: '自定义'},
 ];
+
+const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function LoginScreen() {
   const {palette} = useTheme();
@@ -80,7 +76,6 @@ export default function LoginScreen() {
   }, [activeServerUrl, preset]);
 
   const handleSelectPreset = (nextPreset: ServerPresetId) => {
-    void Haptics.selectionAsync();
     clearError();
     setPreset(nextPreset);
   };
@@ -123,146 +118,142 @@ export default function LoginScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}>
           <View style={styles.brandHeader}>
-            <View style={[styles.logoBox, {backgroundColor: palette.accentSoft, borderColor: `${palette.accent}55`}]}>
-              <Cpu size={28} color={palette.accent} />
+            <View style={[styles.logoBox, {backgroundColor: palette.accentSoft}]}>
+              <AppIcon
+                sf="cpu"
+                size={28}
+                weight="semibold"
+                color={palette.accent}
+                fallback={<Cpu size={28} color={palette.accent} />}
+              />
             </View>
-            <View style={styles.brandTextWrap}>
-              <Text style={[styles.title, {color: palette.textPrimary}]}>Screeps Mobile</Text>
-              <Text style={[styles.subtitle, {color: palette.textMuted}]}>
-                纯官方直连战术指挥终端 · 零第三方中转
-              </Text>
-            </View>
+            <Text style={[styles.title, {color: palette.textPrimary}]}>Screeps Mobile</Text>
+            <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
+              直连官方或自建服务器，安全掌控帝国实时状态
+            </Text>
           </View>
 
-          <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-            <View style={styles.sectionHeader}>
-              <Server size={16} color={palette.accent} />
-              <Text style={[styles.sectionTitle, {color: palette.textPrimary}]}>选择官方或自建服务器</Text>
-            </View>
+          <View style={styles.segmentWrap}>
+            <Text style={[styles.sectionHeader, {color: palette.textSecondary}]}>服务器</Text>
+            <SegmentedControl
+              options={SERVER_SEGMENTS}
+              value={preset}
+              onChange={handleSelectPreset}
+            />
+          </View>
 
-            <View style={[styles.segmentedRow, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-              {SERVER_SEGMENTS.map(seg => {
-                const selected = preset === seg.id;
-                return (
-                  <Pressable
-                    key={seg.id}
-                    accessibilityRole="button"
-                    accessibilityState={{selected}}
-                    onPress={() => handleSelectPreset(seg.id)}
-                    style={[
-                      styles.segmentItem,
-                      selected && {backgroundColor: palette.accent, shadowColor: palette.accent},
-                    ]}>
-                    <Text
-                      style={[
-                        styles.segmentLabel,
-                        {color: selected ? palette.accentText : palette.textSecondary},
-                      ]}
-                      numberOfLines={1}>
-                      {seg.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
+          <GroupedSection
+            title="鉴权凭据"
+            footer="Token 仅加密保存在本机系统钥匙串中，直接连接目标服务器，绝不经过第三方中转或消耗 Memory 额度。">
             {preset === 'custom' ? (
-              <View style={styles.inputGroup}>
-                <Text style={[styles.fieldLabel, {color: palette.textSecondary}]}>服务器 URL</Text>
-                <TextInput
-                  value={customUrl}
-                  onChangeText={text => {
-                    setCustomUrl(text);
-                    clearError();
-                  }}
-                  placeholder="https://screeps.com 或自建私服地址"
-                  placeholderTextColor={palette.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: palette.bgInput,
-                      borderColor: palette.borderStrong,
-                      color: palette.textPrimary,
-                    },
-                  ]}
-                />
+              <View>
+                <View style={styles.formRow}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>服务器地址</Text>
+                  <TextInput
+                    value={customUrl}
+                    onChangeText={text => {
+                      setCustomUrl(text);
+                      clearError();
+                    }}
+                    placeholder="https://screeps.com"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    style={[styles.inlineInput, {color: palette.textPrimary}]}
+                  />
+                </View>
+                <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
               </View>
             ) : null}
 
             {endpointPreview ? (
-              <View style={[styles.previewBox, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.previewText, {color: palette.textMuted}]} numberOfLines={1}>
-                  REST: {endpointPreview.apiRoot}
-                </Text>
-                <Text style={[styles.previewText, {color: palette.textMuted}]} numberOfLines={1}>
-                  WS: {endpointPreview.wsUrl}
-                </Text>
+              <View>
+                <View style={styles.endpointRow}>
+                  <Text style={[styles.endpointLabel, {color: palette.textSecondary}]}>REST</Text>
+                  <Text style={[styles.endpointValue, {color: palette.textMuted}]} numberOfLines={1}>
+                    {endpointPreview.apiRoot}
+                  </Text>
+                </View>
+                <View style={styles.endpointRow}>
+                  <Text style={[styles.endpointLabel, {color: palette.textSecondary}]}>WS</Text>
+                  <Text style={[styles.endpointValue, {color: palette.textMuted}]} numberOfLines={1}>
+                    {endpointPreview.wsUrl}
+                  </Text>
+                </View>
+                <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
               </View>
             ) : null}
 
-            <View style={styles.inputGroup}>
-              <View style={styles.labelRow}>
-                <Text style={[styles.fieldLabel, {color: palette.textSecondary}]}>Auth Token</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handlePasteToken}
-                  style={styles.pasteBtn}>
-                  <ClipboardPaste size={14} color={palette.accent} />
-                  <Text style={[styles.pasteBtnText, {color: palette.accent}]}>粘贴</Text>
-                </Pressable>
-              </View>
-
-              <View
-                style={[
-                  styles.tokenInputWrap,
-                  {backgroundColor: palette.bgInput, borderColor: palette.borderStrong},
-                ]}>
-                <TextInput
-                  value={token}
-                  onChangeText={text => {
-                    setToken(text);
-                    clearError();
-                  }}
-                  placeholder="输入官方 Account -> Auth Tokens 令牌"
-                  placeholderTextColor={palette.textMuted}
-                  secureTextEntry={!showToken}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  returnKeyType="go"
-                  onSubmitEditing={handleConnect}
-                  style={[styles.tokenInput, {color: palette.textPrimary}]}
+            <View style={styles.tokenHeaderRow}>
+              <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>Auth Token</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={handlePasteToken}
+                style={({pressed}) => [styles.pasteBtn, {opacity: pressed ? 0.6 : 1}]}>
+                <AppIcon
+                  sf="doc.on.clipboard"
+                  size={14}
+                  color={palette.accent}
+                  fallback={<ClipboardPaste size={14} color={palette.accent} />}
                 />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={showToken ? '隐藏 Token' : '显示 Token'}
-                  onPress={() => setShowToken(v => !v)}
-                  style={styles.eyeBtn}>
-                  {showToken ? (
-                    <EyeOff size={18} color={palette.textMuted} />
-                  ) : (
-                    <Eye size={18} color={palette.textMuted} />
-                  )}
-                </Pressable>
-              </View>
+                <Text style={[styles.pasteBtnText, {color: palette.accent}]}>粘贴</Text>
+              </Pressable>
             </View>
 
-            <View style={[styles.securityNote, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-              <Lock size={14} color={palette.success} />
-              <Text style={[styles.securityText, {color: palette.textMuted}]}>
-                Token 仅加密保存在本机系统钥匙串中，直接连接官方服务器；绝不经过第三方中转，也绝不读取 Memory 额度。
-              </Text>
+            <View style={styles.tokenInputRow}>
+              <TextInput
+                value={token}
+                onChangeText={text => {
+                  setToken(text);
+                  clearError();
+                }}
+                placeholder="输入官方 Account · Auth Tokens 令牌"
+                placeholderTextColor={palette.textMuted}
+                secureTextEntry={!showToken}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="go"
+                onSubmitEditing={handleConnect}
+                style={[styles.tokenInput, {color: palette.textPrimary}]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showToken ? '隐藏 Token' : '显示 Token'}
+                onPress={() => setShowToken(v => !v)}
+                style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
+                {showToken ? (
+                  <AppIcon
+                    sf="eye.slash"
+                    size={17}
+                    color={palette.textSecondary}
+                    fallback={<EyeOff size={18} color={palette.textSecondary} />}
+                  />
+                ) : (
+                  <AppIcon
+                    sf="eye"
+                    size={17}
+                    color={palette.textSecondary}
+                    fallback={<Eye size={18} color={palette.textSecondary} />}
+                  />
+                )}
+              </Pressable>
             </View>
+          </GroupedSection>
 
-            {error ? (
-              <View style={[styles.errorBox, {backgroundColor: palette.dangerSoft, borderColor: palette.danger}]}>
-                <AlertCircle size={16} color={palette.danger} />
-                <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
-              </View>
-            ) : null}
+          {error ? (
+            <View style={[styles.errorBox, {backgroundColor: palette.dangerSoft}]}>
+              <AppIcon
+                sf="exclamationmark.circle"
+                size={16}
+                color={palette.danger}
+                fallback={<AlertCircle size={16} color={palette.danger} />}
+              />
+              <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
+            </View>
+          ) : null}
 
+          <View style={styles.actionsWrap}>
             <Pressable
               accessibilityRole="button"
               disabled={connecting}
@@ -271,7 +262,7 @@ export default function LoginScreen() {
                 styles.connectBtn,
                 {
                   backgroundColor: palette.accent,
-                  opacity: connecting ? 0.72 : pressed ? 0.88 : 1,
+                  opacity: connecting ? 0.72 : pressed ? 0.85 : 1,
                 },
               ]}>
               {connecting ? (
@@ -280,25 +271,12 @@ export default function LoginScreen() {
                 <Text style={[styles.connectBtnText, {color: palette.accentText}]}>连接官方服</Text>
               )}
             </Pressable>
-          </View>
 
-          <View style={styles.demoFooter}>
-            <Text style={[styles.demoHint, {color: palette.textMuted}]}>
-              手头暂时没有 Auth Token？可先使用内置多 shard 模拟数据预览界面
-            </Text>
             <Pressable
               accessibilityRole="button"
               onPress={handleEnterDemo}
-              style={({pressed}) => [
-                styles.demoBtn,
-                {
-                  backgroundColor: palette.bgCard,
-                  borderColor: palette.borderStrong,
-                  opacity: pressed ? 0.8 : 1,
-                },
-              ]}>
-              <Play size={16} color={palette.violet} />
-              <Text style={[styles.demoBtnText, {color: palette.textPrimary}]}>先用演示数据体验</Text>
+              style={({pressed}) => [styles.demoTextBtn, {opacity: pressed ? 0.6 : 1}]}>
+              <Text style={[styles.demoTextBtnLabel, {color: palette.accent}]}>先用演示数据体验</Text>
             </Pressable>
           </View>
         </ScrollView>
@@ -322,107 +300,108 @@ const styles = StyleSheet.create({
     gap: SPACING.xl,
   },
   brandHeader: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.md,
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
   },
   logoBox: {
-    width: 56,
-    height: 56,
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
+    width: 60,
+    height: 60,
+    borderRadius: 16,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  brandTextWrap: {
-    flex: 1,
-    gap: 4,
+    marginBottom: 4,
   },
   title: {
-    fontSize: 26,
-    fontWeight: '800',
-    letterSpacing: -0.4,
+    ...TYPOGRAPHY.largeTitle,
+    fontSize: 30,
+    textAlign: 'center',
   },
   subtitle: {
-    fontSize: 13,
-    fontWeight: '500',
+    ...TYPOGRAPHY.subhead,
+    textAlign: 'center',
   },
-  card: {
-    borderRadius: RADIUS.xl,
-    borderWidth: 1,
-    padding: SPACING.lg,
-    gap: SPACING.md,
+  segmentWrap: {
+    gap: SPACING.sm,
   },
   sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    ...TYPOGRAPHY.sectionHeader,
+    paddingHorizontal: SPACING.lg,
   },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  segmentedRow: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    gap: 4,
-  },
-  segmentItem: {
-    flex: 1,
-    minHeight: 38,
-    borderRadius: RADIUS.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-  },
-  segmentLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  inputGroup: {
-    gap: 6,
-  },
-  labelRow: {
+  formRow: {
+    minHeight: 48,
+    paddingHorizontal: SPACING.lg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.md,
   },
-  fieldLabel: {
-    fontSize: 13,
+  rowLabel: {
+    ...TYPOGRAPHY.body,
+    fontWeight: '500',
+  },
+  inlineInput: {
+    flex: 1,
+    fontSize: 15,
+    textAlign: 'right',
+    paddingVertical: 10,
+  },
+  endpointRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.lg,
+    paddingTop: 10,
+    paddingBottom: 2,
+    gap: SPACING.md,
+  },
+  endpointLabel: {
+    fontSize: 12,
     fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  endpointValue: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: MONO_FONT,
+    textAlign: 'right',
+  },
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: SPACING.lg,
+    marginTop: 8,
+  },
+  tokenHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: SPACING.lg,
+    paddingRight: SPACING.sm,
+    paddingTop: 6,
   },
   pasteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    minHeight: 32,
-    paddingHorizontal: 8,
+    gap: 5,
+    minHeight: 44,
+    paddingHorizontal: SPACING.sm,
   },
   pasteBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '500',
   },
-  input: {
-    minHeight: 46,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    paddingHorizontal: SPACING.md,
-    fontSize: 14,
-  },
-  tokenInputWrap: {
+  tokenInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 48,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    paddingLeft: SPACING.md,
+    paddingLeft: SPACING.lg,
     paddingRight: 4,
+    paddingBottom: 6,
+    minHeight: 48,
   },
   tokenInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
     paddingVertical: 10,
   },
   eyeBtn: {
@@ -431,74 +410,40 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  previewBox: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    gap: 2,
-  },
-  previewText: {
-    fontSize: 11,
-    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'}),
-  },
-  securityNote: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-  },
-  securityText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-  },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SPACING.sm,
     padding: SPACING.md,
     borderRadius: RADIUS.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
   },
   errorText: {
     flex: 1,
     fontSize: 13,
     fontWeight: '600',
   },
+  actionsWrap: {
+    gap: SPACING.sm,
+  },
   connectBtn: {
     minHeight: 50,
-    borderRadius: RADIUS.md,
+    borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
   },
   connectBtnText: {
-    fontSize: 16,
-    fontWeight: '700',
+    fontSize: 17,
+    fontWeight: '600',
   },
-  demoFooter: {
-    gap: SPACING.sm,
-    alignItems: 'center',
-  },
-  demoHint: {
-    fontSize: 12,
-    textAlign: 'center',
-  },
-  demoBtn: {
-    width: '100%',
-    minHeight: 48,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    flexDirection: 'row',
+  demoTextBtn: {
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
   },
-  demoBtnText: {
+  demoTextBtnLabel: {
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '500',
   },
 });

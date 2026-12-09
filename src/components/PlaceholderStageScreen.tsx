@@ -1,10 +1,12 @@
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
 import React from 'react';
-import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
-import {RADIUS, SPACING} from '@/theme/tokens';
+import {GroupedRow} from '@/components/GroupedRow';
+import {GroupedSection} from '@/components/GroupedSection';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 interface PlaceholderFeature {
@@ -34,33 +36,33 @@ export function PlaceholderStageScreen({
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
-      <View style={[styles.topBar, {borderBottomColor: palette.border}]}>
-        <Text style={[styles.screenTitle, {color: palette.textPrimary}]}>{title}</Text>
-        <View style={[styles.stageBadge, {backgroundColor: palette.accentSoft, borderColor: `${palette.accent}44`}]}>
-          <Text style={[styles.stageBadgeText, {color: palette.accent}]}>{stageLabel}</Text>
-        </View>
-      </View>
-
       <ScrollView
         contentContainerStyle={styles.content}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}>
-        <View style={[styles.heroCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={[styles.iconWrap, {backgroundColor: palette.accentSoft}]}>{icon}</View>
+        <View style={styles.largeHeader}>
+          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>{title}</Text>
+          <View style={[styles.stageBadge, {backgroundColor: palette.bgMuted}]}>
+            <Text style={[styles.stageBadgeText, {color: palette.textSecondary}]}>{stageLabel}</Text>
+          </View>
+        </View>
+
+        <View style={styles.unavailableView}>
+          <View style={styles.unavailableIcon}>{icon}</View>
           <Text style={[styles.headline, {color: palette.textPrimary}]}>{headline}</Text>
           <Text style={[styles.summary, {color: palette.textSecondary}]}>{summary}</Text>
         </View>
 
-        <View style={styles.list}>
-          {features.map(item => (
-            <View
+        <GroupedSection title="能力规划">
+          {features.map((item, idx) => (
+            <GroupedRow
               key={item.title}
-              style={[styles.featureCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-              <Text style={[styles.featureTitle, {color: palette.textPrimary}]}>{item.title}</Text>
-              <Text style={[styles.featureDesc, {color: palette.textMuted}]}>{item.description}</Text>
-            </View>
+              label={item.title}
+              subtitle={item.description}
+              isLast={idx === features.length - 1}
+            />
           ))}
-        </View>
+        </GroupedSection>
 
         <View style={styles.actions}>
           <Pressable
@@ -69,17 +71,21 @@ export function PlaceholderStageScreen({
               void Haptics.selectionAsync();
               router.navigate('/(tabs)');
             }}
-            style={[styles.primaryBtn, {backgroundColor: palette.accent}]}>
+            style={({pressed}) => [
+              styles.primaryBtn,
+              {backgroundColor: palette.accent, opacity: pressed ? 0.85 : 1},
+            ]}>
             <Text style={[styles.primaryBtnText, {color: palette.accentText}]}>返回指挥总览</Text>
           </Pressable>
+
           <Pressable
             accessibilityRole="button"
             onPress={() => {
               void Haptics.selectionAsync();
               router.navigate('/(tabs)/console');
             }}
-            style={[styles.secondaryBtn, {backgroundColor: palette.bgCard, borderColor: palette.borderStrong}]}>
-            <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>前往实时终端</Text>
+            style={({pressed}) => [styles.secondaryTextBtn, {opacity: pressed ? 0.6 : 1}]}>
+            <Text style={[styles.secondaryTextBtnLabel, {color: palette.accent}]}>前往实时终端</Text>
           </Pressable>
         </View>
       </ScrollView>
@@ -91,96 +97,69 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  topBar: {
+  content: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.xs,
+    gap: SPACING.xl,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+  },
+  largeHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
+    paddingTop: SPACING.xs,
   },
-  screenTitle: {
-    fontSize: 22,
-    fontWeight: '700',
+  largeTitle: {
+    ...TYPOGRAPHY.largeTitle,
   },
   stageBadge: {
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: RADIUS.pill,
-    borderWidth: 1,
   },
   stageBadgeText: {
     fontSize: 12,
     fontWeight: '600',
   },
-  content: {
-    padding: SPACING.lg,
-    gap: SPACING.lg,
-    paddingBottom: 110,
-  },
-  heroCard: {
-    borderRadius: RADIUS.xl,
-    borderWidth: 1,
-    padding: SPACING.xl,
+  unavailableView: {
     alignItems: 'center',
-    gap: SPACING.md,
+    paddingVertical: SPACING.lg,
+    paddingHorizontal: SPACING.md,
+    gap: SPACING.sm,
   },
-  iconWrap: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
+  unavailableIcon: {
+    marginBottom: 4,
   },
   headline: {
-    fontSize: 19,
-    fontWeight: '700',
+    ...TYPOGRAPHY.title2,
     textAlign: 'center',
   },
   summary: {
-    fontSize: 14,
-    lineHeight: 21,
+    ...TYPOGRAPHY.subhead,
     textAlign: 'center',
-  },
-  list: {
-    gap: SPACING.sm,
-  },
-  featureCard: {
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.lg,
-    gap: 4,
-  },
-  featureTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  featureDesc: {
-    fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 22,
   },
   actions: {
     gap: SPACING.sm,
   },
   primaryBtn: {
-    minHeight: 48,
-    borderRadius: RADIUS.md,
+    minHeight: 50,
+    borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryBtnText: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 17,
+    fontWeight: '600',
   },
-  secondaryBtn: {
-    minHeight: 48,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
+  secondaryTextBtn: {
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondaryBtnText: {
+  secondaryTextBtnLabel: {
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '500',
   },
 });

@@ -1,15 +1,6 @@
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {
-  Activity,
-  ChevronRight,
-  Coins,
-  Cpu,
-  Layers,
-  RefreshCw,
-  ShieldAlert,
-  Sparkles,
-} from 'lucide-react-native';
+import {ChevronRight, RefreshCw} from 'lucide-react-native';
 import React, {useMemo} from 'react';
 import {
   ActivityIndicator,
@@ -33,13 +24,14 @@ import {
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {SERVER_PRESETS} from '@core/screeps-routing';
+import {AppIcon} from '@/components/AppIcon';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
-import {RADIUS, SPACING} from '@/theme/tokens';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
@@ -77,9 +69,9 @@ export default function OverviewScreen() {
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
     if (mode === 'demo') return {tone: 'demo', label: '演示模式'};
-    if (wsStatus.authenticated) return {tone: 'live', label: 'WS 已连接'};
-    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: 'WS 重连中'};
-    return {tone: 'offline', label: 'WS 未连接'};
+    if (wsStatus.authenticated) return {tone: 'live', label: '已连接'};
+    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: '重连中'};
+    return {tone: 'offline', label: '未连接'};
   }, [mode, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
 
   const gcl = useMemo(() => computeGclProgress(overview?.account.gcl ?? 0), [overview?.account.gcl]);
@@ -105,9 +97,9 @@ export default function OverviewScreen() {
     for (const r of rooms) {
       counts.set(r.shard, (counts.get(r.shard) || 0) + 1);
     }
-    const items = [{shard: 'all', label: `全部 (${rooms.length})`}];
+    const items = [{shard: 'all', label: `全部 · ${rooms.length}`}];
     for (const [shard, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      items.push({shard, label: `${shard} (${count})`});
+      items.push({shard, label: `${shard} · ${count}`});
     }
     return items;
   }, [overview?.rooms]);
@@ -145,94 +137,129 @@ export default function OverviewScreen() {
     }
   };
 
+  const cpuRatio = cpuSummary.totalLimit > 0 ? cpuSummary.totalCpu / cpuSummary.totalLimit : 0;
+  const cpuAccentColor =
+    cpuRatio > 0.85 ? palette.danger : cpuRatio > 0.65 ? palette.warning : palette.accent;
+
   const renderHeader = () => (
     <View style={styles.headerSections}>
-      {mode === 'demo' ? (
-        <View style={[styles.demoBanner, {backgroundColor: palette.violetSoft, borderColor: `${palette.violet}44`}]}>
-          <View style={styles.demoTextWrap}>
-            <Text style={[styles.demoTitle, {color: palette.violet}]}>演示模式运行中</Text>
-            <Text style={[styles.demoSubtitle, {color: palette.textSecondary}]}>
-              当前展示本地多 shard 模拟数据，可随时接入官方 Auth Token
-            </Text>
+      <View style={styles.largeHeader}>
+        <View style={styles.largeHeaderLeft}>
+          <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+            {overview?.account.username ?? username ?? '总览'}
+          </Text>
+          <View style={styles.topSubRow}>
+            <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
+              <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
+            </View>
+            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
           </View>
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="刷新总览"
+          onPress={() => void handleRefresh(false)}
+          style={({pressed}) => [
+            styles.refreshBtn,
+            {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+          ]}>
+          {loading || refreshing ? (
+            <ActivityIndicator size="small" color={palette.accent} />
+          ) : (
+            <AppIcon
+              sf="arrow.clockwise"
+              size={18}
+              weight="semibold"
+              color={palette.accent}
+              fallback={<RefreshCw size={18} color={palette.accent} />}
+            />
+          )}
+        </Pressable>
+      </View>
+
+      {mode === 'demo' ? (
+        <View style={[styles.demoStrip, {backgroundColor: palette.bgCard}]}>
+          <View style={[styles.demoDot, {backgroundColor: palette.accent}]} />
+          <Text style={[styles.demoText, {color: palette.textSecondary}]} numberOfLines={1}>
+            演示模式 · 正在展示本地多 shard 模拟数据
+          </Text>
           <Pressable
             accessibilityRole="button"
             onPress={() => {
               void Haptics.selectionAsync();
               switchServerOrAccount();
             }}
-            style={[styles.demoSwitchBtn, {backgroundColor: palette.bgCard, borderColor: palette.borderStrong}]}>
-            <Text style={[styles.demoSwitchText, {color: palette.textPrimary}]}>去登录</Text>
+            style={({pressed}) => [styles.demoActionBtn, {opacity: pressed ? 0.6 : 1}]}>
+            <Text style={[styles.demoActionText, {color: palette.accent}]}>登录</Text>
           </Pressable>
         </View>
       ) : null}
 
       {error ? (
-        <View style={[styles.errorCard, {backgroundColor: palette.dangerSoft, borderColor: palette.danger}]}>
+        <View style={[styles.errorCard, {backgroundColor: palette.dangerSoft}]}>
           <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
         </View>
       ) : null}
 
-      <View style={styles.kpiGrid}>
-        <View style={[styles.kpiCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.kpiTop}>
-            <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>GCL 等级</Text>
-            <Sparkles size={15} color={palette.accent} />
+      <View style={styles.sectionBlock}>
+        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>帝国概况</Text>
+        <View style={styles.kpiGrid}>
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL 等级</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>Lv.{gcl.level}</Text>
+            <ProgressBar percent={gcl.progressPercent} color={palette.accent} height={4} />
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              {formatPercent(gcl.progressPercent)} · {formatNumber(gcl.points)}
+            </Text>
           </View>
-          <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>GCL {gcl.level}</Text>
-          <ProgressBar percent={gcl.progressPercent} color={palette.accent} height={5} />
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-            {formatPercent(gcl.progressPercent)} · {formatNumber(gcl.points)} pts
-          </Text>
-        </View>
 
-        <View style={[styles.kpiCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.kpiTop}>
-            <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>GPL 等级</Text>
-            <Layers size={15} color={palette.violet} />
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GPL 等级</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>Lv.{gpl.level}</Text>
+            <ProgressBar percent={gpl.progressPercent} color={palette.accent} height={4} />
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              {formatPercent(gpl.progressPercent)} · {formatNumber(gpl.points)} pwr
+            </Text>
           </View>
-          <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>GPL {gpl.level}</Text>
-          <ProgressBar percent={gpl.progressPercent} color={palette.violet} height={5} />
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-            {formatPercent(gpl.progressPercent)} · {formatNumber(gpl.points)} pwr
-          </Text>
-        </View>
 
-        <View style={[styles.kpiCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.kpiTop}>
-            <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>Credits</Text>
-            <Coins size={15} color={palette.warning} />
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>Credits</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              {formatNumber(overview?.account.money ?? 0)}
+            </Text>
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              采集 {formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0)}
+            </Text>
           </View>
-          <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-            {formatNumber(overview?.account.money ?? 0)}
-          </Text>
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-            能量采集 {formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0)}
-          </Text>
-        </View>
 
-        <View style={[styles.kpiCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.kpiTop}>
-            <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>全局 CPU & 桶</Text>
-            <Cpu size={15} color={palette.success} />
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>全局 CPU</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              {cpuSummary.hasLive ? cpuSummary.totalCpu.toFixed(1) : '—'}
+              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
+                {' '}
+                / {cpuSummary.totalLimit}
+              </Text>
+            </Text>
+            {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
+              <ProgressBar
+                percent={cpuRatio * 100}
+                color={cpuAccentColor}
+                height={4}
+              />
+            ) : null}
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待同步'}
+            </Text>
           </View>
-          <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-            {cpuSummary.hasLive ? `${cpuSummary.totalCpu.toFixed(1)}` : '—'}
-            <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> / {cpuSummary.totalLimit}</Text>
-          </Text>
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-            最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待 WS'}
-          </Text>
         </View>
       </View>
 
       <View style={styles.sectionBlock}>
-        <View style={styles.sectionTitleRow}>
-          <View style={styles.sectionTitleLeft}>
-            <Activity size={16} color={palette.accent} />
-            <Text style={[styles.sectionTitle, {color: palette.textPrimary}]}>分片实时状态</Text>
-          </View>
-          <Text style={[styles.sectionMeta, {color: palette.textMuted}]}>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>分片实时状态</Text>
+          <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
             更新：{formatUpdated(overview?.collectedAt)}
           </Text>
         </View>
@@ -259,10 +286,10 @@ export default function OverviewScreen() {
               shardState.cpu !== null && shardState.cpuLimit
                 ? (shardState.cpu / shardState.cpuLimit) * 100
                 : 0;
+            const barColor =
+              cpuPct > 85 ? palette.danger : cpuPct > 65 ? palette.warning : palette.accent;
             return (
-              <View
-                key={shardState.shard}
-                style={[styles.shardCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
+              <View key={shardState.shard} style={[styles.shardCard, {backgroundColor: palette.bgCard}]}>
                 <View style={styles.shardCardHead}>
                   <Text style={[styles.shardName, {color: palette.textPrimary}]}>{shardState.shard}</Text>
                   <Text style={[styles.shardTick, {color: palette.textMuted}]}>
@@ -271,16 +298,12 @@ export default function OverviewScreen() {
                 </View>
 
                 <View style={styles.shardMetricRow}>
-                  <Text style={[styles.shardMetricLabel, {color: palette.textMuted}]}>CPU</Text>
+                  <Text style={[styles.shardMetricLabel, {color: palette.textSecondary}]}>CPU</Text>
                   <Text style={[styles.shardMetricVal, {color: palette.textPrimary}]}>
                     {shardState.cpu !== null ? shardState.cpu.toFixed(1) : '—'} / {shardState.cpuLimit ?? '—'}
                   </Text>
                 </View>
-                <ProgressBar
-                  percent={cpuPct}
-                  color={cpuPct > 85 ? palette.danger : cpuPct > 65 ? palette.warning : palette.accent}
-                  height={4}
-                />
+                <ProgressBar percent={cpuPct} color={barColor} height={4} />
 
                 <View style={styles.shardFootRow}>
                   <Text style={[styles.shardFootText, {color: palette.textSecondary}]}>
@@ -297,9 +320,9 @@ export default function OverviewScreen() {
       </View>
 
       <View style={styles.sectionBlock}>
-        <View style={styles.sectionTitleRow}>
-          <Text style={[styles.sectionTitle, {color: palette.textPrimary}]}>我的房间</Text>
-          <Text style={[styles.sectionMeta, {color: palette.textMuted}]}>点击查看房间详情</Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>我的房间</Text>
+          <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>点按查看详情</Text>
         </View>
 
         <ScrollView
@@ -317,17 +340,17 @@ export default function OverviewScreen() {
                   void Haptics.selectionAsync();
                   setSelectedShard(opt.shard);
                 }}
-                style={[
+                style={({pressed}) => [
                   styles.filterChip,
                   {
-                    backgroundColor: active ? palette.accent : palette.bgCard,
-                    borderColor: active ? palette.accent : palette.border,
+                    backgroundColor: active ? palette.accent : palette.bgMuted,
+                    opacity: pressed ? 0.78 : 1,
                   },
                 ]}>
                 <Text
                   style={[
                     styles.filterChipText,
-                    {color: active ? palette.accentText : palette.textSecondary},
+                    {color: active ? palette.accentText : palette.textPrimary},
                   ]}>
                   {opt.label}
                 </Text>
@@ -339,9 +362,11 @@ export default function OverviewScreen() {
     </View>
   );
 
-  const renderRoomItem = ({item}: {item: RoomSummary}) => {
-    const energyPct = item.energyCapacity > 0 ? (item.energyAvailable / item.energyCapacity) * 100 : 0;
+  const renderRoomItem = ({item, index}: {item: RoomSummary; index: number}) => {
+    const isFirst = index === 0;
+    const isLast = index === filteredRooms.length - 1;
     const hasAlert = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
+    const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
 
     return (
       <Pressable
@@ -351,26 +376,27 @@ export default function OverviewScreen() {
           openRoomDetail(item.name, item.shard);
         }}
         style={({pressed}) => [
-          styles.roomCard,
+          styles.roomRow,
           {
-            backgroundColor: palette.bgCard,
-            borderColor: hasAlert ? palette.danger : palette.border,
-            opacity: pressed ? 0.88 : 1,
+            backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
+            borderTopLeftRadius: isFirst ? RADIUS.lg : 0,
+            borderTopRightRadius: isFirst ? RADIUS.lg : 0,
+            borderBottomLeftRadius: isLast ? RADIUS.lg : 0,
+            borderBottomRightRadius: isLast ? RADIUS.lg : 0,
           },
         ]}>
-        <View style={styles.roomCardHead}>
+        <View style={styles.roomTopRow}>
           <View style={styles.roomIdentity}>
             <Text style={[styles.roomName, {color: palette.textPrimary}]}>{item.name}</Text>
-            <View style={[styles.pillTag, {backgroundColor: palette.accentSoft}]}>
-              <Text style={[styles.pillTagText, {color: palette.accent}]}>{item.shard}</Text>
+            <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+              <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>{item.shard}</Text>
             </View>
-            <View style={[styles.pillTag, {backgroundColor: palette.successSoft}]}>
-              <Text style={[styles.pillTagText, {color: palette.success}]}>RCL {item.rcl}</Text>
+            <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+              <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {item.rcl}</Text>
             </View>
             {hasAlert ? (
-              <View style={[styles.pillTag, {backgroundColor: palette.dangerSoft}]}>
-                <ShieldAlert size={11} color={palette.danger} />
-                <Text style={[styles.pillTagText, {color: palette.danger}]}>
+              <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
+                <Text style={[styles.metaChipText, {color: palette.danger}]}>
                   {item.incomingNukes.count > 0
                     ? `核弹 ×${item.incomingNukes.count}`
                     : `敌情 ×${item.hostileCreeps}`}
@@ -378,89 +404,62 @@ export default function OverviewScreen() {
               </View>
             ) : null}
           </View>
-          <ChevronRight size={18} color={palette.textMuted} />
-        </View>
 
-        <View style={styles.roomProgressBlock}>
-          <View style={styles.roomProgressLabels}>
-            <Text style={[styles.roomSubLabel, {color: palette.textMuted}]}>控制器进度</Text>
-            <Text style={[styles.roomSubVal, {color: palette.textSecondary}]}>
-              {item.rcl >= 8 ? '已满级' : formatPercent(item.progressPercent)}
+          <View style={styles.roomTrailing}>
+            <Text style={[styles.roomPct, {color: item.rcl >= 8 ? palette.success : palette.textSecondary}]}>
+              {item.rcl >= 8 ? '满级' : formatPercent(item.progressPercent)}
             </Text>
-          </View>
-          <ProgressBar
-            percent={item.rcl >= 8 ? 100 : item.progressPercent}
-            color={item.rcl >= 8 ? palette.success : palette.accent}
-            height={5}
-          />
-        </View>
-
-        <View style={styles.roomStatsRow}>
-          <View style={styles.roomStatCell}>
-            <Text style={[styles.roomStatLabel, {color: palette.textMuted}]}>母巢能量</Text>
-            <Text style={[styles.roomStatVal, {color: palette.textPrimary}]}>
-              {formatNumber(item.energyAvailable, 'full')} / {formatNumber(item.energyCapacity, 'full')}
-            </Text>
-            <ProgressBar percent={energyPct} color={palette.warning} height={3} />
-          </View>
-
-          <View style={styles.roomStatCell}>
-            <Text style={[styles.roomStatLabel, {color: palette.textMuted}]}>仓库能量</Text>
-            <Text style={[styles.roomStatVal, {color: palette.textPrimary}]}>
-              {formatNumber(item.storageEnergy)}
-            </Text>
-          </View>
-
-          <View style={styles.roomStatCell}>
-            <Text style={[styles.roomStatLabel, {color: palette.textMuted}]}>creep / 塔</Text>
-            <Text style={[styles.roomStatVal, {color: palette.textPrimary}]}>
-              {item.creeps} / {item.towerCount}
-            </Text>
+            <AppIcon
+              sf="chevron.right"
+              size={13}
+              weight="semibold"
+              color={palette.textMuted}
+              fallback={<ChevronRight size={16} color={palette.textMuted} />}
+            />
           </View>
         </View>
+
+        <ProgressBar
+          percent={controllerPct}
+          color={item.rcl >= 8 ? palette.success : palette.accent}
+          height={3}
+        />
+
+        <View style={styles.roomSummaryLine}>
+          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+            母巢 {formatNumber(item.energyAvailable, 'full')}/{formatNumber(item.energyCapacity, 'full')}
+          </Text>
+          <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
+          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+            仓库 {formatNumber(item.storageEnergy)}
+          </Text>
+          <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
+          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+            creep {item.creeps} / 塔 {item.towerCount}
+          </Text>
+        </View>
+
+        {!isLast ? (
+          <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+        ) : null}
       </Pressable>
     );
   };
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
-      <View style={[styles.topBar, {borderBottomColor: palette.border}]}>
-        <View style={styles.topLeft}>
-          <Text style={[styles.topTitle, {color: palette.textPrimary}]} numberOfLines={1}>
-            {overview?.account.username ?? username ?? '指挥官'}
-          </Text>
-          <View style={styles.topSubRow}>
-            <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
-            </View>
-            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
-          </View>
-        </View>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="刷新总览"
-          onPress={() => void handleRefresh(false)}
-          style={[styles.refreshBtn, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          {loading || refreshing ? (
-            <ActivityIndicator size="small" color={palette.accent} />
-          ) : (
-            <RefreshCw size={18} color={palette.textPrimary} />
-          )}
-        </Pressable>
-      </View>
-
       <FlashList
         data={filteredRooms}
+        extraData={`${selectedShard}:${filteredRooms.length}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={renderRoomItem}
         ListHeaderComponent={renderHeader}
         ListEmptyComponent={
-          <View style={[styles.emptyCard, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
+          <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
               {loading ? '正在同步官方服务器数据…' : '当前筛选下暂无控制房间'}
             </Text>
-            <Text style={[styles.emptyDesc, {color: palette.textMuted}]}>
+            <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
               {loading ? '正在拉取账号概况、shard 时间与房间摘要' : '下拉刷新或切换其他 shard 查看房间'}
             </Text>
           </View>
@@ -500,32 +499,37 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  topBar: {
+  listContent: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+  },
+  headerSections: {
+    gap: SPACING.xl,
+    marginBottom: SPACING.sm,
+  },
+  largeHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
+    gap: SPACING.md,
+    paddingTop: SPACING.xs,
   },
-  topLeft: {
+  largeHeaderLeft: {
     flex: 1,
     gap: 6,
-    marginRight: SPACING.md,
   },
-  topTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.3,
+  largeTitle: {
+    ...TYPOGRAPHY.largeTitle,
   },
   topSubRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SPACING.sm,
     flexWrap: 'wrap',
   },
   serverBadge: {
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: RADIUS.pill,
   },
@@ -537,58 +541,64 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  listContent: {
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.md,
-    paddingBottom: Platform.OS === 'ios' ? 110 : 90,
-  },
-  headerSections: {
-    gap: SPACING.lg,
-    marginBottom: SPACING.md,
-  },
-  demoBanner: {
+  demoStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.md,
-    padding: SPACING.md,
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-  },
-  demoTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  demoTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  demoSubtitle: {
-    fontSize: 12,
-  },
-  demoSwitchBtn: {
-    minHeight: 36,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
     borderRadius: RADIUS.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    gap: SPACING.sm,
+  },
+  demoDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  demoText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  demoActionBtn: {
+    minHeight: 44,
+    paddingHorizontal: SPACING.md,
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  demoSwitchText: {
-    fontSize: 12,
-    fontWeight: '700',
+  demoActionText: {
+    fontSize: 15,
+    fontWeight: '600',
   },
   errorCard: {
     padding: SPACING.md,
     borderRadius: RADIUS.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
   },
   errorText: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  sectionBlock: {
+    gap: SPACING.sm,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.xs,
+  },
+  sectionHeaderText: {
+    ...TYPOGRAPHY.sectionHeader,
+    paddingHorizontal: SPACING.xs,
+  },
+  sectionHeaderMeta: {
+    ...TYPOGRAPHY.caption,
+    fontVariant: ['tabular-nums'],
   },
   kpiGrid: {
     flexDirection: 'row',
@@ -598,60 +608,36 @@ const styles = StyleSheet.create({
   kpiCard: {
     width: '48.7%',
     borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.md,
-    gap: 6,
-  },
-  kpiTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    borderCurve: 'continuous',
+    padding: SPACING.lg,
+    gap: 8,
   },
   kpiLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  kpiValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  kpiUnit: {
     fontSize: 13,
     fontWeight: '600',
   },
-  kpiSub: {
-    fontSize: 11,
+  kpiValue: {
+    fontSize: 25,
+    fontWeight: '700',
+    letterSpacing: -0.4,
     fontVariant: ['tabular-nums'],
   },
-  sectionBlock: {
-    gap: SPACING.sm,
+  kpiUnit: {
+    fontSize: 14,
+    fontWeight: '600',
   },
-  sectionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  sectionTitleLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  sectionMeta: {
+  kpiSub: {
     fontSize: 12,
+    fontVariant: ['tabular-nums'],
   },
   shardRow: {
     gap: SPACING.sm,
-    paddingRight: SPACING.sm,
+    paddingRight: SPACING.xs,
   },
   shardCard: {
     width: 184,
     borderRadius: RADIUS.lg,
-    borderWidth: 1,
+    borderCurve: 'continuous',
     padding: SPACING.md,
     gap: 8,
   },
@@ -661,11 +647,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   shardName: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
   },
   shardTick: {
-    fontSize: 11,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
   shardMetricRow: {
@@ -674,12 +660,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   shardMetricLabel: {
-    fontSize: 11,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
   },
   shardMetricVal: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   shardFootRow: {
@@ -688,35 +674,37 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   shardFootText: {
-    fontSize: 11,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
   filterChips: {
     gap: SPACING.sm,
   },
   filterChip: {
-    minHeight: 36,
-    paddingHorizontal: 14,
+    minHeight: 44,
+    paddingHorizontal: 16,
     borderRadius: RADIUS.pill,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   filterChipText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
-  roomCard: {
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.md,
-    gap: SPACING.sm,
-    marginBottom: SPACING.sm,
+  roomRow: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: 14,
+    paddingBottom: 14,
+    borderCurve: 'continuous',
+    gap: 9,
+    position: 'relative',
   },
-  roomCardHead: {
+  roomTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.sm,
   },
   roomIdentity: {
     flex: 1,
@@ -727,63 +715,59 @@ const styles = StyleSheet.create({
   },
   roomName: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-  pillTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+  metaChip: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: RADIUS.pill,
   },
-  pillTagText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  roomProgressBlock: {
-    gap: 5,
-  },
-  roomProgressLabels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  roomSubLabel: {
-    fontSize: 11,
-  },
-  roomSubVal: {
+  metaChipText: {
     fontSize: 11,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
-  roomStatsRow: {
+  roomTrailing: {
     flexDirection: 'row',
-    gap: SPACING.sm,
-    paddingTop: 4,
+    alignItems: 'center',
+    gap: 5,
   },
-  roomStatCell: {
-    flex: 1,
-    gap: 3,
-  },
-  roomStatLabel: {
-    fontSize: 11,
-  },
-  roomStatVal: {
+  roomPct: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  roomSummaryLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  roomSummaryItem: {
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  roomSummarySep: {
+    fontSize: 13,
+  },
+  rowSeparator: {
+    position: 'absolute',
+    left: SPACING.lg,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
   },
   emptyCard: {
     borderRadius: RADIUS.lg,
-    borderWidth: 1,
+    borderCurve: 'continuous',
     padding: SPACING.xl,
     alignItems: 'center',
     gap: 6,
   },
   emptyTitle: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
   },
   emptyDesc: {
     fontSize: 13,

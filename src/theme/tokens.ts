@@ -6,8 +6,11 @@ export interface ThemePalette {
   bgBase: string;
   bgElevated: string;
   bgCard: string;
+  bgTertiary: string;
   bgInput: string;
   bgMuted: string;
+  bgPressed: string;
+  separator: string;
   border: string;
   borderStrong: string;
   textPrimary: string;
@@ -22,8 +25,10 @@ export interface ThemePalette {
   warningSoft: string;
   danger: string;
   dangerSoft: string;
-  violet: string;
-  violetSoft: string;
+  segmentedBg: string;
+  segmentedActive: string;
+  progressTrack: string;
+  grabber: string;
   terminalBg: string;
   terminalErrorBg: string;
   terminalResultBg: string;
@@ -33,62 +38,72 @@ export interface ThemePalette {
 
 export const DARK_PALETTE: ThemePalette = {
   appearance: 'dark',
-  bgBase: '#0B0E14',
-  bgElevated: '#121722',
-  bgCard: '#171E2C',
-  bgInput: '#101520',
-  bgMuted: '#1E2738',
-  border: 'rgba(148, 163, 184, 0.16)',
-  borderStrong: 'rgba(148, 163, 184, 0.30)',
-  textPrimary: '#F1F5F9',
-  textSecondary: '#CBD5E1',
-  textMuted: '#8B9BB4',
-  accent: '#38BDF8',
-  accentSoft: 'rgba(56, 189, 248, 0.15)',
-  accentText: '#082F49',
-  success: '#34D399',
-  successSoft: 'rgba(52, 211, 153, 0.15)',
-  warning: '#FBBF24',
-  warningSoft: 'rgba(251, 191, 36, 0.15)',
-  danger: '#FB7185',
-  dangerSoft: 'rgba(251, 113, 133, 0.16)',
-  violet: '#A78BFA',
-  violetSoft: 'rgba(167, 139, 250, 0.16)',
-  terminalBg: '#0E131D',
-  terminalErrorBg: 'rgba(251, 113, 133, 0.12)',
-  terminalResultBg: 'rgba(56, 189, 248, 0.10)',
-  tabBarBg: '#101520',
-  tabBarBorder: 'rgba(148, 163, 184, 0.16)',
+  bgBase: '#000000',
+  bgElevated: '#1C1C1E',
+  bgCard: '#1C1C1E',
+  bgTertiary: '#2C2C2E',
+  bgInput: 'rgba(118, 118, 128, 0.24)',
+  bgMuted: 'rgba(118, 118, 128, 0.18)',
+  bgPressed: 'rgba(255, 255, 255, 0.08)',
+  separator: 'rgba(84, 84, 88, 0.48)',
+  border: 'rgba(84, 84, 88, 0.48)',
+  borderStrong: 'rgba(84, 84, 88, 0.65)',
+  textPrimary: '#FFFFFF',
+  textSecondary: 'rgba(235, 235, 245, 0.62)',
+  textMuted: 'rgba(235, 235, 245, 0.38)',
+  accent: '#0A84FF',
+  accentSoft: 'rgba(10, 132, 255, 0.16)',
+  accentText: '#FFFFFF',
+  success: '#30D158',
+  successSoft: 'rgba(48, 209, 88, 0.16)',
+  warning: '#FF9F0A',
+  warningSoft: 'rgba(255, 159, 10, 0.16)',
+  danger: '#FF453A',
+  dangerSoft: 'rgba(255, 69, 58, 0.16)',
+  segmentedBg: 'rgba(118, 118, 128, 0.24)',
+  segmentedActive: '#3A3A3C',
+  progressTrack: 'rgba(118, 118, 128, 0.28)',
+  grabber: 'rgba(235, 235, 245, 0.30)',
+  terminalBg: '#000000',
+  terminalErrorBg: 'rgba(255, 69, 58, 0.10)',
+  terminalResultBg: 'rgba(10, 132, 255, 0.08)',
+  tabBarBg: '#1C1C1E',
+  tabBarBorder: 'rgba(84, 84, 88, 0.48)',
 };
 
 export const LIGHT_PALETTE: ThemePalette = {
   appearance: 'light',
-  bgBase: '#F2F4F8',
-  bgElevated: '#FFFFFF',
+  bgBase: '#F2F2F7',
+  bgElevated: '#F2F2F7',
   bgCard: '#FFFFFF',
-  bgInput: '#F8FAFC',
-  bgMuted: '#E6ECF5',
-  border: 'rgba(15, 23, 42, 0.10)',
-  borderStrong: 'rgba(15, 23, 42, 0.20)',
-  textPrimary: '#0F172A',
-  textSecondary: '#334155',
-  textMuted: '#64748B',
-  accent: '#0284C7',
-  accentSoft: 'rgba(2, 132, 199, 0.12)',
+  bgTertiary: '#E5E5EA',
+  bgInput: 'rgba(118, 118, 128, 0.12)',
+  bgMuted: 'rgba(118, 118, 128, 0.12)',
+  bgPressed: 'rgba(0, 0, 0, 0.05)',
+  separator: 'rgba(60, 60, 67, 0.16)',
+  border: 'rgba(60, 60, 67, 0.16)',
+  borderStrong: 'rgba(60, 60, 67, 0.26)',
+  textPrimary: '#000000',
+  textSecondary: 'rgba(60, 60, 67, 0.64)',
+  textMuted: 'rgba(60, 60, 67, 0.38)',
+  accent: '#007AFF',
+  accentSoft: 'rgba(0, 122, 255, 0.12)',
   accentText: '#FFFFFF',
-  success: '#059669',
-  successSoft: 'rgba(5, 150, 105, 0.12)',
-  warning: '#D97706',
-  warningSoft: 'rgba(217, 119, 6, 0.12)',
-  danger: '#E11D48',
-  dangerSoft: 'rgba(225, 29, 72, 0.11)',
-  violet: '#7C3AED',
-  violetSoft: 'rgba(124, 58, 237, 0.12)',
-  terminalBg: '#F8FAFC',
-  terminalErrorBg: 'rgba(225, 29, 72, 0.08)',
-  terminalResultBg: 'rgba(2, 132, 199, 0.08)',
+  success: '#34C759',
+  successSoft: 'rgba(52, 199, 89, 0.14)',
+  warning: '#FF9500',
+  warningSoft: 'rgba(255, 149, 0, 0.14)',
+  danger: '#FF3B30',
+  dangerSoft: 'rgba(255, 59, 48, 0.12)',
+  segmentedBg: 'rgba(118, 118, 128, 0.12)',
+  segmentedActive: '#FFFFFF',
+  progressTrack: 'rgba(118, 118, 128, 0.18)',
+  grabber: 'rgba(60, 60, 67, 0.28)',
+  terminalBg: '#F2F2F7',
+  terminalErrorBg: 'rgba(255, 59, 48, 0.07)',
+  terminalResultBg: 'rgba(0, 122, 255, 0.06)',
   tabBarBg: '#FFFFFF',
-  tabBarBorder: 'rgba(15, 23, 42, 0.10)',
+  tabBarBorder: 'rgba(60, 60, 67, 0.16)',
 };
 
 export const SPACING = {
@@ -101,9 +116,56 @@ export const SPACING = {
 } as const;
 
 export const RADIUS = {
-  sm: 8,
+  sm: 10,
   md: 12,
   lg: 16,
   xl: 20,
   pill: 999,
+} as const;
+
+export const TYPOGRAPHY = {
+  largeTitle: {
+    fontSize: 34,
+    fontWeight: '700' as const,
+    letterSpacing: -0.5,
+    lineHeight: 40,
+  },
+  title2: {
+    fontSize: 22,
+    fontWeight: '700' as const,
+    letterSpacing: -0.3,
+    lineHeight: 28,
+  },
+  headline: {
+    fontSize: 17,
+    fontWeight: '600' as const,
+    letterSpacing: -0.2,
+    lineHeight: 22,
+  },
+  body: {
+    fontSize: 16,
+    fontWeight: '400' as const,
+    lineHeight: 22,
+  },
+  subhead: {
+    fontSize: 15,
+    fontWeight: '400' as const,
+    lineHeight: 20,
+  },
+  footnote: {
+    fontSize: 13,
+    fontWeight: '400' as const,
+    lineHeight: 18,
+  },
+  sectionHeader: {
+    fontSize: 13,
+    fontWeight: '600' as const,
+    letterSpacing: -0.05,
+    lineHeight: 18,
+  },
+  caption: {
+    fontSize: 12,
+    fontWeight: '400' as const,
+    lineHeight: 16,
+  },
 } as const;

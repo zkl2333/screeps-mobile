@@ -1,38 +1,24 @@
 import * as Haptics from 'expo-haptics';
-import {
-  Activity,
-  LogOut,
-  Palette,
-  RefreshCw,
-  Server,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react-native';
 import React, {useMemo} from 'react';
-import {
-  Alert,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import {Alert, Platform, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatUpdated} from '@core/format';
 import {SERVER_PRESETS, resolveApiRoot, resolveWsUrl} from '@core/screeps-routing';
+import {GroupedRow} from '@/components/GroupedRow';
+import {GroupedSection} from '@/components/GroupedSection';
+import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
-import {RADIUS, SPACING, type ThemePreference} from '@/theme/tokens';
+import {SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-const THEME_OPTIONS: Array<{id: ThemePreference; label: string}> = [
-  {id: 'system', label: '跟随系统'},
-  {id: 'dark', label: '深色模式'},
-  {id: 'light', label: '浅色模式'},
+const THEME_OPTIONS: Array<{value: ThemePreference; label: string}> = [
+  {value: 'system', label: '跟随系统'},
+  {value: 'dark', label: '深色'},
+  {value: 'light', label: '浅色'},
 ];
 
 export default function SettingsScreen() {
@@ -64,7 +50,7 @@ export default function SettingsScreen() {
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
     if (mode === 'demo') return {tone: 'demo', label: '演示模式'};
-    if (wsStatus.authenticated) return {tone: 'live', label: '已认证推送'};
+    if (wsStatus.authenticated) return {tone: 'live', label: '已连接'};
     if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: '重连中'};
     return {tone: 'offline', label: '未连接'};
   }, [mode, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
@@ -85,181 +71,111 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
-      <View style={[styles.topBar, {borderBottomColor: palette.border}]}>
-        <Text style={[styles.topTitle, {color: palette.textPrimary}]}>设置</Text>
-        <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
-      </View>
-
       <ScrollView
         contentContainerStyle={styles.content}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}>
-        <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.cardHead}>
-            <Server size={16} color={palette.accent} />
-            <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>当前账号与服务器</Text>
-          </View>
+        <View style={styles.largeHeader}>
+          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>设置</Text>
+          <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+        </View>
 
-          <View style={styles.kvList}>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>指挥官</Text>
-              <Text style={[styles.kvValue, {color: palette.textPrimary}]}>
-                {username ?? '—'} {mode === 'demo' ? '(演示)' : ''}
-              </Text>
-            </View>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>服务器</Text>
-              <Text style={[styles.kvValue, {color: palette.textPrimary}]}>{serverTitle}</Text>
-            </View>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>用户 ID</Text>
-              <Text style={[styles.kvMono, {color: palette.textSecondary}]}>{userId ?? '—'}</Text>
-            </View>
-          </View>
+        <GroupedSection title="账号与服务器">
+          <GroupedRow
+            label="指挥官"
+            value={mode === 'demo' ? `${username ?? '—'} · 演示` : (username ?? '—')}
+          />
+          <GroupedRow label="服务器" value={serverTitle} />
+          <GroupedRow label="用户 ID" value={userId ?? '—'} monoValue />
+          <GroupedRow
+            label="切换服务器或账号"
+            accent
+            showChevron
+            isLast
+            onPress={() => {
+              void Haptics.selectionAsync();
+              switchServerOrAccount();
+            }}
+          />
+        </GroupedSection>
 
-          <View style={styles.actionRow}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void Haptics.selectionAsync();
-                switchServerOrAccount();
+        <GroupedSection title="外观">
+          <View style={styles.themeSegWrap}>
+            <SegmentedControl
+              options={THEME_OPTIONS}
+              value={themePreference}
+              onChange={pref => {
+                void setThemePreference(pref);
               }}
-              style={[styles.secondaryBtn, {backgroundColor: palette.bgInput, borderColor: palette.borderStrong}]}>
-              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>切换服务器 / 重登</Text>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              onPress={handleConfirmLogout}
-              style={[styles.dangerBtn, {backgroundColor: palette.dangerSoft, borderColor: `${palette.danger}55`}]}>
-              <LogOut size={15} color={palette.danger} />
-              <Text style={[styles.dangerBtnText, {color: palette.danger}]}>退出登录</Text>
-            </Pressable>
+            />
           </View>
-        </View>
+        </GroupedSection>
 
-        <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.cardHead}>
-            <Palette size={16} color={palette.violet} />
-            <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>外观主题</Text>
-          </View>
-
-          <View style={[styles.segmented, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-            {THEME_OPTIONS.map(opt => {
-              const selected = themePreference === opt.id;
-              return (
-                <Pressable
-                  key={opt.id}
-                  accessibilityRole="button"
-                  accessibilityState={{selected}}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    void setThemePreference(opt.id);
-                  }}
-                  style={[
-                    styles.segBtn,
-                    selected && {backgroundColor: palette.accent},
-                  ]}>
-                  <Text
-                    style={[
-                      styles.segLabel,
-                      {color: selected ? palette.accentText : palette.textSecondary},
-                    ]}>
-                    {opt.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.cardHead}>
-            <Activity size={16} color={palette.success} />
-            <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>连接诊断</Text>
-          </View>
-
-          <View style={styles.kvList}>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>API Root</Text>
-              <Text style={[styles.kvMono, {color: palette.textSecondary}]} numberOfLines={1}>
-                {apiRoot}
-              </Text>
-            </View>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>WS 地址</Text>
-              <Text style={[styles.kvMono, {color: palette.textSecondary}]} numberOfLines={1}>
-                {wsUrl}
-              </Text>
-            </View>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>最近消息帧</Text>
-              <Text style={[styles.kvValue, {color: palette.textPrimary}]}>
-                {formatUpdated(wsStatus.lastMessageAt)}
-              </Text>
-            </View>
-            <View style={styles.kvRow}>
-              <Text style={[styles.kvLabel, {color: palette.textMuted}]}>重连次数 / 缓存日志</Text>
-              <Text style={[styles.kvValue, {color: palette.textPrimary}]}>
-                {wsStatus.reconnectAttempts} 次 · {logs.length} / 500 条
-              </Text>
-            </View>
-            {lastServerTime ? (
-              <View style={styles.kvRow}>
-                <Text style={[styles.kvLabel, {color: palette.textMuted}]}>服务器时钟</Text>
-                <Text style={[styles.kvMono, {color: palette.textSecondary}]}>
-                  {new Date(lastServerTime).toLocaleTimeString('zh-CN')}
-                </Text>
-              </View>
-            ) : null}
-            {wsStatus.lastError ? (
-              <Text style={[styles.diagError, {color: palette.danger}]}>最近异常：{wsStatus.lastError}</Text>
-            ) : null}
-          </View>
-
+        <GroupedSection title="连接诊断">
+          <GroupedRow label="API Root" value={apiRoot} monoValue />
+          <GroupedRow label="WS 地址" value={wsUrl} monoValue />
+          <GroupedRow label="最近消息帧" value={formatUpdated(wsStatus.lastMessageAt)} />
+          <GroupedRow
+            label="重连与缓存"
+            value={`${wsStatus.reconnectAttempts} 次 · ${logs.length}/500 条`}
+            isLast={!lastServerTime && !wsStatus.lastError && mode !== 'live'}
+          />
+          {lastServerTime ? (
+            <GroupedRow
+              label="服务器时钟"
+              value={new Date(lastServerTime).toLocaleTimeString('zh-CN')}
+              monoValue
+              isLast={!wsStatus.lastError && mode !== 'live'}
+            />
+          ) : null}
+          {wsStatus.lastError ? (
+            <GroupedRow
+              label="最近异常"
+              subtitle={wsStatus.lastError}
+              destructive
+              isLast={mode !== 'live'}
+            />
+          ) : null}
           {mode === 'live' ? (
-            <Pressable
-              accessibilityRole="button"
+            <GroupedRow
+              label="手动重连 WebSocket"
+              accent
+              isLast
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 reconnectWs();
               }}
-              style={[styles.secondaryBtn, {backgroundColor: palette.bgInput, borderColor: palette.borderStrong}]}>
-              <RefreshCw size={15} color={palette.accent} />
-              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>手动重连 WebSocket</Text>
-            </Pressable>
+            />
           ) : null}
-        </View>
+        </GroupedSection>
 
-        <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-          <View style={styles.cardHead}>
-            <ShieldCheck size={16} color={palette.success} />
-            <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>安全原则与阶段路线</Text>
-          </View>
-          <Text style={[styles.noteText, {color: palette.textSecondary}]}>
-            • 纯官方通用客户端：直连 official/season/PTR 或自定义服务器，绝不调用 /api/user/memory，零消耗 Memory 额度。
-          </Text>
-          <View style={styles.roadmapList}>
-            <View style={styles.roadmapItem}>
-              <Sparkles size={14} color={palette.accent} />
-              <Text style={[styles.roadmapText, {color: palette.textSecondary}]}>
-                阶段 1（当前）：Token 钥匙串鉴权、多 shard 总览、房间详情、WS 实时终端与 REST 指令下发。
-              </Text>
-            </View>
-            <View style={styles.roadmapItem}>
-              <Sparkles size={14} color={palette.textMuted} />
-              <Text style={[styles.roadmapText, {color: palette.textMuted}]}>
-                阶段 2：1:1 实时房间画布渲染与 Skia GPU 世界大地图浏览。
-              </Text>
-            </View>
-            <View style={styles.roadmapItem}>
-              <Sparkles size={14} color={palette.textMuted} />
-              <Text style={[styles.roadmapText, {color: palette.textMuted}]}>
-                阶段 3：帝国防务告警中心、建筑墙壁/城墙耐久巡检与多服资源矩阵。
-              </Text>
-            </View>
-          </View>
-        </View>
+        <GroupedSection
+          title="关于与路线"
+          footer="纯官方通用客户端：直连 official/season/PTR 或自定义服务器，绝不调用 /api/user/memory，零消耗 Memory 额度。">
+          <GroupedRow
+            label="阶段 1 · 当前版本"
+            subtitle="Token 钥匙串鉴权、多 shard 总览、房间详情与实时终端"
+          />
+          <GroupedRow
+            label="阶段 2"
+            subtitle="1:1 实时房间画布渲染与 Skia GPU 世界大地图浏览"
+          />
+          <GroupedRow
+            label="阶段 3"
+            subtitle="帝国防务告警中心、建筑墙壁与城墙耐久巡检及库存矩阵"
+            isLast
+          />
+        </GroupedSection>
+
+        <GroupedSection>
+          <GroupedRow
+            label="退出登录"
+            destructive
+            centered
+            isLast
+            onPress={handleConfirmLogout}
+          />
+        </GroupedSection>
       </ScrollView>
     </SafeAreaView>
   );
@@ -269,132 +185,22 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
-  },
-  topTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-  },
   content: {
-    padding: SPACING.lg,
-    gap: SPACING.md,
-    paddingBottom: Platform.OS === 'ios' ? 110 : 90,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.xs,
+    gap: SPACING.xl,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
   },
-  card: {
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.lg,
-    gap: SPACING.md,
-  },
-  cardHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  cardTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  kvList: {
-    gap: 8,
-  },
-  kvRow: {
+  largeHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    paddingTop: SPACING.xs,
   },
-  kvLabel: {
-    fontSize: 13,
+  largeTitle: {
+    ...TYPOGRAPHY.largeTitle,
   },
-  kvValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-  kvMono: {
-    fontSize: 12,
-    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'}),
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-  diagError: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-  },
-  secondaryBtn: {
-    flex: 1,
-    minHeight: 44,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-  },
-  secondaryBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  dangerBtn: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  dangerBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  segmented: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    gap: 4,
-  },
-  segBtn: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: RADIUS.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  noteText: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  roadmapList: {
-    gap: 8,
-  },
-  roadmapItem: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-  },
-  roadmapText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 18,
+  themeSegWrap: {
+    padding: SPACING.md,
   },
 });

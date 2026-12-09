@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import {RefreshCw, Shield, Sparkles, X, Zap} from 'lucide-react-native';
+import {RefreshCw, X} from 'lucide-react-native';
 import React from 'react';
 import {
   ActivityIndicator,
@@ -21,8 +21,11 @@ import {
   formatTicks,
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
+import {AppIcon} from '@/components/AppIcon';
+import {GroupedRow} from '@/components/GroupedRow';
+import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
-import {RADIUS, SPACING} from '@/theme/tokens';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 interface RoomDetailModalProps {
@@ -42,7 +45,7 @@ export function RoomDetailModal({
   onClose,
   onRefresh,
 }: RoomDetailModalProps) {
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
 
   if (!room) return null;
 
@@ -54,6 +57,8 @@ export function RoomDetailModal({
     .slice(0, 8);
 
   const energyPct = room.energyCapacity > 0 ? (room.energyAvailable / room.energyCapacity) * 100 : 0;
+  const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
+  const actionBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
 
   return (
     <Modal
@@ -61,20 +66,24 @@ export function RoomDetailModal({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={onClose}>
-      <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top', 'bottom']}>
-        <View style={[styles.header, {borderBottomColor: palette.border, backgroundColor: palette.bgElevated}]}>
+      <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
+        </View>
+
+        <View style={styles.header}>
           <View style={styles.headerTitleWrap}>
             <View style={styles.titleRow}>
               <Text style={[styles.roomTitle, {color: palette.textPrimary}]}>{room.name}</Text>
-              <View style={[styles.badge, {backgroundColor: palette.accentSoft}]}>
-                <Text style={[styles.badgeText, {color: palette.accent}]}>{room.shard}</Text>
+              <View style={[styles.badge, {backgroundColor: actionBtnBg}]}>
+                <Text style={[styles.badgeText, {color: palette.textSecondary}]}>{room.shard}</Text>
               </View>
-              <View style={[styles.badge, {backgroundColor: palette.successSoft}]}>
-                <Text style={[styles.badgeText, {color: palette.success}]}>RCL {room.rcl}</Text>
+              <View style={[styles.badge, {backgroundColor: palette.accentSoft}]}>
+                <Text style={[styles.badgeText, {color: palette.accent}]}>RCL {room.rcl}</Text>
               </View>
             </View>
-            <Text style={[styles.subtitle, {color: palette.textMuted}]}>
-              {room.mineral?.type ? `矿物 ${room.mineral.type} (${formatNumber(room.mineral.amount)}) · ` : ''}
+            <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
+              {room.mineral?.type ? `矿物 ${room.mineral.type} · ${formatNumber(room.mineral.amount)} · ` : ''}
               {room.sources} 个能量源 · {room.creeps} 个自有 creep
             </Text>
           </View>
@@ -87,183 +96,157 @@ export function RoomDetailModal({
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 onRefresh();
               }}
-              style={[styles.iconBtn, {backgroundColor: palette.bgMuted}]}>
+              style={({pressed}) => [
+                styles.iconBtn,
+                {backgroundColor: actionBtnBg, opacity: pressed ? 0.7 : 1},
+              ]}>
               {loading ? (
                 <ActivityIndicator size="small" color={palette.accent} />
               ) : (
-                <RefreshCw size={18} color={palette.textPrimary} />
+                <AppIcon
+                  sf="arrow.clockwise"
+                  size={16}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<RefreshCw size={17} color={palette.accent} />}
+                />
               )}
             </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="关闭"
               onPress={onClose}
-              style={[styles.iconBtn, {backgroundColor: palette.bgMuted}]}>
-              <X size={20} color={palette.textPrimary} />
+              style={({pressed}) => [
+                styles.iconBtn,
+                {backgroundColor: actionBtnBg, opacity: pressed ? 0.7 : 1},
+              ]}>
+              <AppIcon
+                sf="xmark"
+                size={15}
+                weight="semibold"
+                color={palette.textSecondary}
+                fallback={<X size={18} color={palette.textSecondary} />}
+              />
             </Pressable>
           </View>
         </View>
 
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           {error ? (
-            <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft, borderColor: palette.danger}]}>
+            <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft}]}>
               <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
             </View>
           ) : null}
 
-          <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-            <View style={styles.cardHeader}>
-              <Sparkles size={16} color={palette.accent} />
-              <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>控制器与能量</Text>
-            </View>
-
-            <View style={styles.metricBlock}>
+          <GroupedSection title="控制器与能量" surface="tertiary">
+            <View style={styles.progressCell}>
               <View style={styles.rowBetween}>
-                <Text style={[styles.label, {color: palette.textSecondary}]}>控制器升级进度</Text>
-                <Text style={[styles.valueMono, {color: palette.textPrimary}]}>
+                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>控制器升级</Text>
+                <Text style={[styles.cellValue, {color: palette.textSecondary}]}>
                   {room.rcl >= 8
-                    ? '已满级 (RCL 8)'
-                    : `${formatNumber(room.progress)} / ${formatNumber(room.progressTotal)} (${formatPercent(room.progressPercent)})`}
+                    ? '已满级 · RCL 8'
+                    : `${formatNumber(room.progress)} / ${formatNumber(room.progressTotal)} · ${formatPercent(room.progressPercent)}`}
                 </Text>
               </View>
               <ProgressBar
                 percent={room.rcl >= 8 ? 100 : room.progressPercent}
                 color={room.rcl >= 8 ? palette.success : palette.accent}
-                height={7}
+                height={5}
               />
-              <Text style={[styles.caption, {color: palette.textMuted}]}>
-                降级倒计时：{formatTicks(room.ticksToDowngrade)} · 可用安全模式：{room.safeModeAvailable} 次
+              <Text style={[styles.cellCaption, {color: palette.textMuted}]}>
+                降级倒计时 {formatTicks(room.ticksToDowngrade)} · 可用安全模式 {room.safeModeAvailable} 次
               </Text>
             </View>
 
-            <View style={[styles.divider, {backgroundColor: palette.border}]} />
+            <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
 
-            <View style={styles.metricBlock}>
+            <View style={styles.progressCell}>
               <View style={styles.rowBetween}>
-                <Text style={[styles.label, {color: palette.textSecondary}]}>母巢与扩展可用能量</Text>
-                <Text style={[styles.valueMono, {color: palette.textPrimary}]}>
+                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>母巢与扩展能量</Text>
+                <Text style={[styles.cellValue, {color: palette.textSecondary}]}>
                   {formatNumber(room.energyAvailable, 'full')} / {formatNumber(room.energyCapacity, 'full')}
                 </Text>
               </View>
-              <ProgressBar percent={energyPct} color={palette.warning} height={7} />
+              <ProgressBar percent={energyPct} color={palette.warning} height={5} />
             </View>
 
-            <View style={styles.statGrid}>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>仓库能量</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>
-                  {formatNumber(room.storageEnergy)}
-                </Text>
-              </View>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>终端能量</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>
-                  {formatNumber(room.terminalEnergy)}
-                </Text>
-              </View>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>建筑工地</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>{room.constructionSites}</Text>
-              </View>
-            </View>
-          </View>
+            <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
 
-          <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-            <View style={styles.cardHeader}>
-              <Shield size={16} color={room.hostileCreeps > 0 ? palette.danger : palette.success} />
-              <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>防务与孵化</Text>
-            </View>
+            <GroupedRow label="仓库能量" value={formatNumber(room.storageEnergy)} />
+            <GroupedRow label="终端能量" value={formatNumber(room.terminalEnergy)} />
+            <GroupedRow label="建筑工地" value={String(room.constructionSites)} isLast />
+          </GroupedSection>
 
-            <View style={styles.statGrid}>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>塔数量 / 最低能量</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>
-                  {room.towerCount} / {room.towerMinEnergy ?? '—'}
-                </Text>
-              </View>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>城墙最低耐久</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>
-                  {formatHits(room.minRampartHits)}
-                </Text>
-              </View>
-              <View style={[styles.miniStat, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                <Text style={[styles.miniLabel, {color: palette.textMuted}]}>建筑墙壁最低</Text>
-                <Text style={[styles.miniValue, {color: palette.textPrimary}]}>
-                  {formatHits(room.minWallHits)}
-                </Text>
-              </View>
-            </View>
-
-            {room.spawns.length > 0 ? (
-              <View style={styles.spawnList}>
-                {room.spawns.map(sp => (
-                  <View
-                    key={sp.name}
-                    style={[styles.spawnRow, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                    <Text style={[styles.spawnName, {color: palette.textPrimary}]}>母巢 · {sp.name}</Text>
-                    <Text style={[styles.spawnState, {color: sp.spawning ? palette.accent : palette.textMuted}]}>
-                      {sp.spawning ? `正在孵化 ${sp.spawning} (${sp.remainingTicks} tick)` : '空闲待命'}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </View>
+          <GroupedSection title="防务与孵化" surface="tertiary">
+            <GroupedRow
+              label="塔数量与最低能量"
+              value={`${room.towerCount} 座 · ${room.towerMinEnergy ?? '—'}`}
+            />
+            <GroupedRow label="城墙最低耐久" value={formatHits(room.minRampartHits)} />
+            <GroupedRow
+              label="建筑墙壁最低耐久"
+              value={formatHits(room.minWallHits)}
+              isLast={room.spawns.length === 0}
+            />
+            {room.spawns.map((sp, idx) => (
+              <GroupedRow
+                key={sp.name}
+                label={`母巢 · ${sp.name}`}
+                value={sp.spawning ? `${sp.spawning} · ${sp.remainingTicks} tick` : '空闲待命'}
+                isLast={idx === room.spawns.length - 1}
+              />
+            ))}
+          </GroupedSection>
 
           {statEntries.length > 0 ? (
-            <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-              <View style={styles.cardHeader}>
-                <Zap size={16} color={palette.warning} />
-                <Text style={[styles.cardTitle, {color: palette.textPrimary}]}>官方统计摘要</Text>
-              </View>
-              <View style={styles.chipGrid}>
-                {statEntries.map(([key, val]) => (
-                  <View
-                    key={key}
-                    style={[styles.chipItem, {backgroundColor: palette.bgInput, borderColor: palette.border}]}>
-                    <Text style={[styles.miniLabel, {color: palette.textMuted}]}>
-                      {formatOfficialStatLabel(key)}
-                    </Text>
-                    <Text style={[styles.miniValue, {color: palette.textPrimary}]}>{formatNumber(val)}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
+            <GroupedSection title="官方统计摘要" surface="tertiary">
+              {statEntries.map(([key, val], idx) => (
+                <GroupedRow
+                  key={key}
+                  label={formatOfficialStatLabel(key)}
+                  value={formatNumber(val)}
+                  isLast={idx === statEntries.length - 1}
+                />
+              ))}
+            </GroupedSection>
           ) : null}
 
           {structureEntries.length > 0 || resourceEntries.length > 0 ? (
-            <View style={[styles.card, {backgroundColor: palette.bgCard, borderColor: palette.border}]}>
-              <Text style={[styles.cardTitle, {color: palette.textPrimary, marginBottom: SPACING.sm}]}>
-                建筑与库存分布
-              </Text>
+            <GroupedSection title="建筑与库存分布" surface="tertiary">
               {structureEntries.length > 0 ? (
-                <View style={styles.tagWrap}>
-                  {structureEntries.map(([key, count]) => (
-                    <View
-                      key={key}
-                      style={[styles.tag, {backgroundColor: palette.bgMuted, borderColor: palette.border}]}>
-                      <Text style={[styles.tagText, {color: palette.textSecondary}]}>
-                        {formatStructureLabel(key)} × {count}
-                      </Text>
-                    </View>
-                  ))}
+                <View style={styles.tagSection}>
+                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>建筑数量</Text>
+                  <View style={styles.tagWrap}>
+                    {structureEntries.map(([key, count]) => (
+                      <View key={key} style={[styles.tag, {backgroundColor: palette.bgMuted}]}>
+                        <Text style={[styles.tagText, {color: palette.textPrimary}]}>
+                          {formatStructureLabel(key)} × {count}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
                 </View>
               ) : null}
+
+              {structureEntries.length > 0 && resourceEntries.length > 0 ? (
+                <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
+              ) : null}
+
               {resourceEntries.length > 0 ? (
-                <View style={[styles.tagWrap, {marginTop: SPACING.sm}]}>
-                  {resourceEntries.map(([res, amount]) => (
-                    <View
-                      key={res}
-                      style={[styles.tag, {backgroundColor: palette.accentSoft, borderColor: `${palette.accent}44`}]}>
-                      <Text style={[styles.tagText, {color: palette.accent}]}>
-                        {res}: {formatNumber(amount)}
-                      </Text>
-                    </View>
-                  ))}
+                <View style={styles.tagSection}>
+                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>主要库存</Text>
+                  <View style={styles.tagWrap}>
+                    {resourceEntries.map(([res, amount]) => (
+                      <View key={res} style={[styles.tag, {backgroundColor: palette.accentSoft}]}>
+                        <Text style={[styles.tagText, {color: palette.accent}]}>
+                          {res} · {formatNumber(amount)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
                 </View>
               ) : null}
-            </View>
+            </GroupedSection>
           ) : null}
         </ScrollView>
       </SafeAreaView>
@@ -275,17 +258,28 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 36,
+    height: 5,
+    borderRadius: 2.5,
+  },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.md,
+    gap: SPACING.md,
   },
   headerTitleWrap: {
     flex: 1,
-    marginRight: SPACING.md,
+    gap: 4,
   },
   titleRow: {
     flexDirection: 'row',
@@ -294,16 +288,16 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   roomTitle: {
-    fontSize: 20,
+    fontSize: 28,
     fontWeight: '700',
+    letterSpacing: -0.4,
     fontVariant: ['tabular-nums'],
   },
   subtitle: {
-    fontSize: 13,
-    marginTop: 3,
+    ...TYPOGRAPHY.footnote,
   },
   badge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: RADIUS.pill,
   },
@@ -314,7 +308,7 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SPACING.sm,
   },
   iconBtn: {
     width: 44,
@@ -324,110 +318,57 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   scrollContent: {
-    padding: SPACING.lg,
-    gap: SPACING.md,
-    paddingBottom: 36,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.xs,
+    paddingBottom: 40,
+    gap: SPACING.xl,
   },
   errorBanner: {
     padding: SPACING.md,
     borderRadius: RADIUS.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
   },
   errorText: {
     fontSize: 13,
-    fontWeight: '500',
+    fontWeight: '600',
   },
-  card: {
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.lg,
-    gap: SPACING.md,
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  cardTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  metricBlock: {
+  progressCell: {
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 14,
     gap: 8,
   },
   rowBetween: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  valueMono: {
-    fontSize: 13,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  caption: {
-    fontSize: 12,
-  },
-  divider: {
-    height: 1,
-    width: '100%',
-  },
-  statGrid: {
-    flexDirection: 'row',
     gap: SPACING.sm,
   },
-  miniStat: {
-    flex: 1,
-    padding: SPACING.sm,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    gap: 4,
+  cellLabel: {
+    ...TYPOGRAPHY.body,
   },
-  miniLabel: {
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  miniValue: {
-    fontSize: 15,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  spawnList: {
-    gap: 6,
-  },
-  spawnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-  },
-  spawnName: {
-    fontSize: 13,
+  cellValue: {
+    fontSize: 14,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+    textAlign: 'right',
   },
-  spawnState: {
+  cellCaption: {
     fontSize: 12,
-    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
-  chipGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: SPACING.lg,
+  },
+  tagSection: {
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 14,
     gap: SPACING.sm,
   },
-  chipItem: {
-    width: '48%',
-    padding: SPACING.sm,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    gap: 3,
+  tagSectionLabel: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   tagWrap: {
     flexDirection: 'row',
@@ -438,10 +379,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: RADIUS.sm,
-    borderWidth: 1,
+    borderCurve: 'continuous',
   },
   tagText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
 });

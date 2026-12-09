@@ -16,14 +16,14 @@ export function StatusPill({tone, label}: StatusPillProps) {
   const colorMap: Record<ConnectionBadgeTone, {dot: string; bg: string; text: string}> = {
     live: {dot: palette.success, bg: palette.successSoft, text: palette.success},
     connecting: {dot: palette.warning, bg: palette.warningSoft, text: palette.warning},
-    demo: {dot: palette.violet, bg: palette.violetSoft, text: palette.violet},
+    demo: {dot: palette.accent, bg: palette.accentSoft, text: palette.accent},
     offline: {dot: palette.danger, bg: palette.dangerSoft, text: palette.danger},
   };
 
   const c = colorMap[tone];
 
   return (
-    <View style={[styles.pill, {backgroundColor: c.bg, borderColor: `${c.dot}44`}]}>
+    <View style={[styles.pill, {backgroundColor: c.bg}]}>
       <View style={[styles.dot, {backgroundColor: c.dot}]} />
       <Text style={[styles.label, {color: c.text}]} numberOfLines={1}>
         {label}
@@ -36,16 +36,15 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 4,
     borderRadius: 999,
-    borderWidth: 1,
   },
   dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   label: {
     fontSize: 12,
