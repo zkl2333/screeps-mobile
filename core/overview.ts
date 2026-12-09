@@ -12,6 +12,7 @@ export interface AccountSummary {
   cpu: number;
   badge?: OfficialBadgeParams | null;
   cpuShard: Record<string, number>;
+  cpuShardUpdatedTime?: number;
 }
 
 export interface RoomSpawnSummary {
@@ -86,6 +87,10 @@ export function sanitizeAccount(account: ScreepsMeResponse): AccountSummary {
     cpu: Number(account.cpu) || 0,
     badge: account.badge && typeof account.badge === 'object' ? (account.badge as OfficialBadgeParams) : null,
     cpuShard: account.cpuShard && typeof account.cpuShard === 'object' ? account.cpuShard : {},
+    cpuShardUpdatedTime:
+      typeof account.cpuShardUpdatedTime === 'number' && Number.isFinite(account.cpuShardUpdatedTime)
+        ? account.cpuShardUpdatedTime
+        : undefined,
   };
 }
 

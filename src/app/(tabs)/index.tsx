@@ -1,4 +1,4 @@
-import {usePathname} from 'expo-router';
+import {usePathname, useRouter} from 'expo-router';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
@@ -41,6 +41,7 @@ import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
   const {palette} = useTheme();
+  const router = useRouter();
   const pathname = usePathname();
   const isFocused = pathname === '/' || pathname === '/index';
   const {width: screenWidth} = useWindowDimensions();
@@ -314,9 +315,22 @@ export default function OverviewScreen() {
       <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>分片实时状态</Text>
-          <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
-            更新：{formatUpdated(overview?.collectedAt)}
-          </Text>
+          <View style={styles.shardHeaderRight}>
+            <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
+              更新：{formatUpdated(overview?.collectedAt)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="分配跨镜面 CPU"
+              hitSlop={8}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                router.push('/cpu-shards');
+              }}
+              style={({pressed}) => [{opacity: pressed ? 0.6 : 1}]}>
+              <Text style={[styles.sectionActionLink, {color: palette.accent}]}>分配 CPU ›</Text>
+            </Pressable>
+          </View>
         </View>
 
         <ScrollView
@@ -803,6 +817,15 @@ const styles = StyleSheet.create({
   sectionHeaderMeta: {
     ...TYPOGRAPHY.caption,
     fontVariant: ['tabular-nums'],
+  },
+  shardHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  sectionActionLink: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   kpiGrid: {
     flexDirection: 'row',

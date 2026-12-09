@@ -91,6 +91,7 @@ interface OverviewState {
     interval?: OverviewInterval,
     force?: boolean,
   ) => Promise<void>;
+  applyLocalCpuShards: (cpuShard: Record<string, number>, updatedTime?: number) => void;
   reset: () => void;
 }
 
@@ -413,6 +414,22 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         statsError: err?.message ? String(err.message) : '统计曲线拉取失败',
       });
     }
+  },
+
+  applyLocalCpuShards: (cpuShard, updatedTime = Date.now()) => {
+    set(state => {
+      if (!state.overview) return state;
+      return {
+        overview: {
+          ...state.overview,
+          account: {
+            ...state.overview.account,
+            cpuShard: {...cpuShard},
+            cpuShardUpdatedTime: updatedTime,
+          },
+        },
+      };
+    });
   },
 
   reset: () => {

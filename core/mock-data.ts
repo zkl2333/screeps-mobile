@@ -315,7 +315,7 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
       id: 'demo_user_001',
       username: 'Commander_CN',
       gcl: 148_250_000,
-      power: 162_400,
+      power: 1_325_000,
       money: 4_852_100,
       cpu: 180,
       badge: {

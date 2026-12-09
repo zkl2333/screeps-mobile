@@ -276,3 +276,63 @@ test('ScreepsApiClient supports getWorldSize and getMapStats with shard routing 
 
   assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
 });
+
+test('ScreepsApiClient supports Power Creeps, CPU Shards, and Code Branches official endpoints', async () => {
+  const calls: Array<{url: string; method: string; body?: string}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({
+      url,
+      method: String(init.method ?? 'GET'),
+      body: typeof init.body === 'string' ? init.body : undefined,
+    });
+    return new Response(JSON.stringify({ok: 1, list: [], modules: {}}), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok-3b',
+    fetch: fakeFetch,
+  });
+
+  await client.getPowerCreeps();
+  await client.createPowerCreep('Op_1', 'operator');
+  await client.renamePowerCreep('pc1', 'Op_1_New');
+  await client.upgradePowerCreep('pc1', {'1': 2});
+  await client.deletePowerCreep('pc1');
+  await client.cancelDeletePowerCreep('pc1');
+  await client.setCpuShards({shard0: 100, shard1: 80});
+  await client.getUserBranches();
+  await client.getUserCode('main');
+  await client.setActiveBranch('sim-test', 'activeWorld');
+  await client.cloneBranch('main', 'backup-1');
+  await client.deleteBranch('backup-1');
+
+  assert.deepEqual(
+    calls.map(c => `${c.method} ${c.url}`),
+    [
+      'GET https://screeps.com/api/game/power-creeps/list',
+      'POST https://screeps.com/api/game/power-creeps/create',
+      'POST https://screeps.com/api/game/power-creeps/rename',
+      'POST https://screeps.com/api/game/power-creeps/upgrade',
+      'POST https://screeps.com/api/game/power-creeps/delete',
+      'POST https://screeps.com/api/game/power-creeps/cancel-delete',
+      'POST https://screeps.com/api/user/cpu-shards',
+      'GET https://screeps.com/api/user/branches',
+      'GET https://screeps.com/api/user/code?branch=main',
+      'POST https://screeps.com/api/user/set-active-branch',
+      'POST https://screeps.com/api/user/clone-branch',
+      'POST https://screeps.com/api/user/delete-branch',
+    ],
+  );
+  assert.equal(calls[1].body, JSON.stringify({name: 'Op_1', className: 'operator'}));
+  assert.equal(calls[3].body, JSON.stringify({id: 'pc1', powers: {'1': 2}}));
+  assert.equal(calls[6].body, JSON.stringify({cpu: {shard0: 100, shard1: 80}}));
+  assert.equal(calls[9].body, JSON.stringify({branch: 'sim-test', activeName: 'activeWorld'}));
+  assert.equal(calls[10].body, JSON.stringify({branch: 'main', newName: 'backup-1'}));
+  assert.equal(calls[11].body, JSON.stringify({branch: 'backup-1'}));
+  assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
+});

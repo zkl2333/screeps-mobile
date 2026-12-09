@@ -38,6 +38,9 @@ export interface ScreepsMeResponse {
   cpu?: number;
   badge?: OfficialBadgeParams | null;
   cpuShard?: Record<string, number>;
+  cpuShardUpdatedTime?: number;
+  powerExperimentations?: number;
+  powerExperimentationTime?: number;
   [key: string]: unknown;
 }
 
@@ -324,6 +327,60 @@ export interface ScreepsMessageIndexResponse {
 export interface ScreepsMessageListResponse {
   ok?: number;
   messages?: ScreepsMessageRaw[];
+}
+
+export interface ScreepsPowerCreepRaw {
+  _id: string;
+  name: string;
+  className?: string;
+  level?: number;
+  hits?: number;
+  hitsMax?: number;
+  shard?: string | null;
+  room?: string | null;
+  x?: number | null;
+  y?: number | null;
+  ticksToLive?: number | null;
+  spawnCooldownTime?: number | null;
+  deleteTime?: number | null;
+  store?: Record<string, number>;
+  storeCapacity?: number;
+  powers?: Record<string, number | {level?: number; cooldown?: number; cooldownTime?: number}>;
+  [key: string]: unknown;
+}
+
+export interface ScreepsPowerCreepsListResponse {
+  ok?: number;
+  list?: ScreepsPowerCreepRaw[];
+}
+
+export interface ScreepsPowerCreepCreateResponse {
+  ok?: number;
+  _id?: string;
+  [key: string]: unknown;
+}
+
+export interface ScreepsBranchRaw {
+  _id?: string;
+  branch: string;
+  activeWorld?: boolean;
+  activeSim?: boolean;
+  timestamp?: number;
+  modules?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ScreepsUserBranchesResponse {
+  ok?: number;
+  list?: ScreepsBranchRaw[];
+}
+
+export type ScreepsCodeModuleRaw = string | {binary: string};
+
+export interface ScreepsUserCodeResponse {
+  ok?: number;
+  branch?: string;
+  modules?: Record<string, ScreepsCodeModuleRaw>;
 }
 
 export class ScreepsApiClient {
@@ -714,6 +771,86 @@ export class ScreepsApiClient {
   markMessageRead(messageId: string): Promise<ScreepsConsolePostResponse> {
     return this.post<ScreepsConsolePostResponse>('/api/user/messages/mark-read', {
       id: messageId,
+    });
+  }
+
+  getPowerCreeps(): Promise<ScreepsPowerCreepsListResponse> {
+    return this.get<ScreepsPowerCreepsListResponse>('/api/game/power-creeps/list');
+  }
+
+  createPowerCreep(
+    name: string,
+    className = 'operator',
+  ): Promise<ScreepsPowerCreepCreateResponse> {
+    return this.post<ScreepsPowerCreepCreateResponse>('/api/game/power-creeps/create', {
+      name,
+      className,
+    });
+  }
+
+  renamePowerCreep(id: string, name: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/game/power-creeps/rename', {
+      id,
+      name,
+    });
+  }
+
+  upgradePowerCreep(
+    id: string,
+    powers: Record<string, number>,
+  ): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/game/power-creeps/upgrade', {
+      id,
+      powers,
+    });
+  }
+
+  deletePowerCreep(id: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/game/power-creeps/delete', {
+      id,
+    });
+  }
+
+  cancelDeletePowerCreep(id: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/game/power-creeps/cancel-delete', {
+      id,
+    });
+  }
+
+  setCpuShards(cpu: Record<string, number>): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/cpu-shards', {
+      cpu,
+    });
+  }
+
+  getUserBranches(): Promise<ScreepsUserBranchesResponse> {
+    return this.get<ScreepsUserBranchesResponse>('/api/user/branches');
+  }
+
+  getUserCode(branch?: string): Promise<ScreepsUserCodeResponse> {
+    return this.get<ScreepsUserCodeResponse>('/api/user/code', branch ? {branch} : {});
+  }
+
+  setActiveBranch(
+    branch: string,
+    activeName: 'activeWorld' | 'activeSim' = 'activeWorld',
+  ): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/set-active-branch', {
+      branch,
+      activeName,
+    });
+  }
+
+  cloneBranch(branch: string, newName: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/clone-branch', {
+      branch,
+      newName,
+    });
+  }
+
+  deleteBranch(branch: string): Promise<ScreepsConsolePostResponse> {
+    return this.post<ScreepsConsolePostResponse>('/api/user/delete-branch', {
+      branch,
     });
   }
 }

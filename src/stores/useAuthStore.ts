@@ -24,12 +24,14 @@ import {
   type AccountProfile,
   type ProfileAuthMode,
 } from '@/storage/secure-storage';
+import {useCodeBranchesStore} from './useCodeBranchesStore';
 import {useConsoleStore} from './useConsoleStore';
 import {useLeaderboardStore} from './useLeaderboardStore';
 import {useLiveRoomStore} from './useLiveRoomStore';
 import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
+import {usePowerCreepsStore} from './usePowerCreepsStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
 import {useWorldMapStore} from './useWorldMapStore';
 
@@ -40,6 +42,8 @@ function resetSecondaryStores() {
   useWorldMapStore.getState().reset();
   useLiveRoomStore.getState().reset();
   useRoomHistoryStore.getState().reset();
+  usePowerCreepsStore.getState().reset();
+  useCodeBranchesStore.getState().reset();
 }
 
 export type {AuthMode};

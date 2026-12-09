@@ -75,6 +75,9 @@ function RootNavigator() {
         <Stack.Screen name="leaderboard" />
         <Stack.Screen name="messages/index" />
         <Stack.Screen name="messages/[respondentId]" />
+        <Stack.Screen name="power-creeps" />
+        <Stack.Screen name="cpu-shards" />
+        <Stack.Screen name="branches" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade_from_bottom'}} />
       </Stack>
       {!hydrated ? (

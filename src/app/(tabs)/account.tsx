@@ -38,6 +38,7 @@ import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -82,6 +83,8 @@ export default function AccountScreen() {
   const logs = useConsoleStore(s => s.logs);
   const reconnectWs = useConsoleStore(s => s.reconnectWs);
   const unreadCount = useMessagesStore(s => s.unreadCount);
+  const powerCreepsCount = usePowerCreepsStore(s => s.creeps.length);
+  const powerCreepsLoaded = usePowerCreepsStore(s => s.loaded);
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
@@ -190,11 +193,6 @@ export default function AccountScreen() {
         },
       ],
     );
-  };
-
-  const showFeaturePreviewAlert = (title: string, desc: string) => {
-    void Haptics.selectionAsync();
-    Alert.alert(title, desc, [{text: '知道了'}]);
   };
 
   return (
@@ -381,15 +379,35 @@ export default function AccountScreen() {
           />
           <GroupedRow
             label="超能系统（Power Creeps）"
-            value="后续阶段"
+            value={
+              powerCreepsLoaded
+                ? `${powerCreepsCount} 台 · GPL Lv.${gpl.level}`
+                : `GPL Lv.${gpl.level}`
+            }
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/power-creeps');
+            }}
+          />
+          <GroupedRow
+            label="跨镜面 CPU 分配"
+            value={overview?.account.cpu ? `${overview.account.cpu} CPU` : '额度分配'}
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/cpu-shards');
+            }}
+          />
+          <GroupedRow
+            label="代码分支与源码"
+            value="分支管理"
             showChevron
             isLast
-            onPress={() =>
-              showFeaturePreviewAlert(
-                '超能系统（Power Creeps）',
-                '将在后续版本展示 Power Creep 等级、技能树配置与当前所在房间状态。',
-              )
-            }
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/branches');
+            }}
           />
         </GroupedSection>
 
