@@ -29,9 +29,11 @@ const OFFICIAL_RENDERER_HTML_MODULE = require('../../assets/official-renderer.ht
 
 const INIT_TIMEOUT_MS = 6_000;
 const BASE_URL = 'https://screeps.local/';
+const BADGE_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 let cachedHtmlPromise: Promise<string> | null = null;
 const officialBadgeSvgCache = new Map<string, string>();
+const officialBadgeFailureUntil = new Map<string, number>();
 const inFlightBadgeFetches = new Set<string>();
 
 async function loadOfficialRendererHtml(): Promise<string> {
@@ -125,6 +127,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const [badgeRevision, setBadgeRevision] = useState(0);
 
     const overlayOpacity = useRef(new Animated.Value(1)).current;
+    const fallbackTriggeredRef = useRef(Platform.OS === 'web');
     const hasSentInitialRoomRef = useRef(false);
     const lastSentRoomKeyRef = useRef<string | null>(null);
     const prevGameTimeRef = useRef<number | null>(null);
@@ -148,11 +151,10 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
 
     const triggerFallback = useCallback(
       (reason: string) => {
-        setFallbackReason(prev => {
-          if (prev) return prev;
-          onFallback?.(reason);
-          return reason;
-        });
+        if (fallbackTriggeredRef.current) return;
+        fallbackTriggeredRef.current = true;
+        setFallbackReason(reason);
+        onFallback?.(reason);
       },
       [onFallback],
     );
@@ -216,9 +218,15 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         token: token ?? undefined,
       });
 
+      const nowMs = Date.now();
       for (const uname of usernames) {
         const cacheKey = `${serverUrl}|${uname}`;
-        if (officialBadgeSvgCache.has(cacheKey) || inFlightBadgeFetches.has(cacheKey)) {
+        const failureUntil = officialBadgeFailureUntil.get(cacheKey) ?? 0;
+        if (
+          officialBadgeSvgCache.has(cacheKey) ||
+          inFlightBadgeFetches.has(cacheKey) ||
+          failureUntil > nowMs
+        ) {
           continue;
         }
         inFlightBadgeFetches.add(cacheKey);
@@ -226,14 +234,18 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
           .getBadgeSvg(uname)
           .then(svg => {
             if (svg) {
+              officialBadgeFailureUntil.delete(cacheKey);
               officialBadgeSvgCache.set(cacheKey, svg);
               if (!cancelled) {
                 setBadgeRevision(n => n + 1);
               }
+            } else {
+              officialBadgeFailureUntil.set(cacheKey, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
             }
           })
           .catch(() => {
-            // Keep procedural fallback badge on error
+            // Keep procedural fallback badge on error and avoid per-tick re-fetch
+            officialBadgeFailureUntil.set(cacheKey, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
           })
           .finally(() => {
             inFlightBadgeFetches.delete(cacheKey);
