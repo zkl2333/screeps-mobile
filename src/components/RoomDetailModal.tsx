@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
-import {RefreshCw, X} from 'lucide-react-native';
+import {useRouter} from 'expo-router';
+import {Eye, RefreshCw, X} from 'lucide-react-native';
 import React from 'react';
 import {
   ActivityIndicator,
@@ -38,6 +39,8 @@ interface RoomDetailModalProps {
   error: string | null;
   onClose: () => void;
   onRefresh: () => void;
+  hideLiveRoomAction?: boolean;
+  onEnterLiveRoom?: (roomName: string, shard: string) => void;
 }
 
 export function RoomDetailModal({
@@ -48,8 +51,11 @@ export function RoomDetailModal({
   error,
   onClose,
   onRefresh,
+  hideLiveRoomAction = false,
+  onEnterLiveRoom,
 }: RoomDetailModalProps) {
   const {palette, isDark} = useTheme();
+  const router = useRouter();
   const storeTerrain = useOverviewStore(s =>
     room ? s.terrainByRoom[`${room.shard}:${room.name}`] : undefined,
   );
@@ -144,6 +150,39 @@ export function RoomDetailModal({
             <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft}]}>
               <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
             </View>
+          ) : null}
+
+          {!hideLiveRoomAction ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`进入 ${room.name} 50×50 实时视图`}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onClose();
+                if (onEnterLiveRoom) {
+                  onEnterLiveRoom(room.name, room.shard);
+                } else {
+                  router.push({
+                    pathname: '/room/[roomName]',
+                    params: {roomName: room.name, shard: room.shard},
+                  });
+                }
+              }}
+              style={({pressed}) => [
+                styles.liveRoomCta,
+                {backgroundColor: palette.accent, opacity: pressed ? 0.8 : 1},
+              ]}>
+              <AppIcon
+                sf="viewfinder"
+                size={17}
+                weight="semibold"
+                color={palette.accentText}
+                fallback={<Eye size={17} color={palette.accentText} />}
+              />
+              <Text style={[styles.liveRoomCtaText, {color: palette.accentText}]}>
+                进入 50×50 实时视图
+              </Text>
+            </Pressable>
           ) : null}
 
           <View style={styles.terrainShowcaseWrap}>
@@ -374,6 +413,19 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  liveRoomCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
+  liveRoomCtaText: {
+    fontSize: 15.5,
+    fontWeight: '700',
   },
   terrainShowcaseWrap: {
     flexDirection: 'row',

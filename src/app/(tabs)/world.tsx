@@ -658,6 +658,12 @@ export default function WorldScreen() {
             onCenterRoom={() => {
               canvasRef.current?.focusRoom(selectedRoomName, 112, true);
             }}
+            onEnterLiveRoom={() => {
+              router.push({
+                pathname: '/room/[roomName]',
+                params: {roomName: selectedRoomName, shard},
+              });
+            }}
             onOpenRoomDetail={() => void handleOpenSelectedRoomDetail()}
             onOpenPlayerProfile={handleOpenOwnerProfile}
             onClose={() => selectRoom(null)}

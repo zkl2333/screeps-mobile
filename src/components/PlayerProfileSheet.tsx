@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import {useRouter} from 'expo-router';
 import {MessageSquare, X} from 'lucide-react-native';
 import React, {useMemo, useState} from 'react';
 import {
@@ -55,6 +56,7 @@ export function PlayerProfileSheet({
   onMessagePlayer,
 }: PlayerProfileSheetProps) {
   const {palette, isDark} = useTheme();
+  const router = useRouter();
   const [selectedRoomRef, setSelectedRoomRef] = useState<{name: string; shard: string} | null>(null);
 
   const overview = useOverviewStore(s => s.overview);
@@ -359,6 +361,13 @@ export function PlayerProfileSheet({
           loading={roomDetailLoading}
           error={roomDetailError}
           onClose={handleCloseRoom}
+          onEnterLiveRoom={(roomName, shard) => {
+            handleCloseSheet();
+            router.push({
+              pathname: '/room/[roomName]',
+              params: {roomName, shard},
+            });
+          }}
           onRefresh={() => {
             if (selectedRoomRef && mode !== 'unauthenticated') {
               void refreshRoomDetail(

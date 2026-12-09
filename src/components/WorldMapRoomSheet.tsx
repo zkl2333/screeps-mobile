@@ -1,6 +1,7 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import {
+  BarChart3,
   ChevronRight,
   Crosshair,
   Eye,
@@ -52,6 +53,7 @@ interface WorldMapRoomCardProps {
   mode: 'live' | 'demo' | 'unauthenticated';
   detailLoading: boolean;
   onCenterRoom: () => void;
+  onEnterLiveRoom: () => void;
   onOpenRoomDetail: () => void;
   onOpenPlayerProfile: (owner: MapRoomUser) => void;
   onClose: () => void;
@@ -107,6 +109,7 @@ export function WorldMapRoomCard({
   mode,
   detailLoading,
   onCenterRoom,
+  onEnterLiveRoom,
   onOpenRoomDetail,
   onOpenPlayerProfile,
   onClose,
@@ -261,58 +264,81 @@ export function WorldMapRoomCard({
             onCenterRoom();
           }}
           style={({pressed}) => [
-            styles.secondaryBtn,
+            styles.iconSecondaryBtn,
             {backgroundColor: innerPillBg, opacity: pressed ? 0.72 : 1},
           ]}>
           <AppIcon
             sf="scope"
-            size={15}
+            size={16}
             color={palette.textPrimary}
-            fallback={<Crosshair size={15} color={palette.textPrimary} />}
+            fallback={<Crosshair size={16} color={palette.textPrimary} />}
           />
-          <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>居中</Text>
         </Pressable>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`打开房间 ${roomName} 详情`}
+          accessibilityLabel={`打开房间 ${roomName} 统计详情`}
           disabled={detailLoading || stat?.status === 'closed'}
           onPress={() => {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            void Haptics.selectionAsync();
             onOpenRoomDetail();
+          }}
+          style={({pressed}) => [
+            styles.secondaryBtn,
+            {
+              backgroundColor: innerPillBg,
+              opacity: pressed || detailLoading || stat?.status === 'closed' ? 0.65 : 1,
+            },
+          ]}>
+          {detailLoading ? (
+            <ActivityIndicator size="small" color={palette.accent} />
+          ) : (
+            <>
+              <AppIcon
+                sf="chart.bar.fill"
+                size={14}
+                color={palette.textPrimary}
+                fallback={<BarChart3 size={14} color={palette.textPrimary} />}
+              />
+              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>房间统计</Text>
+            </>
+          )}
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`进入房间 ${roomName} 实时视图`}
+          disabled={stat?.status === 'closed'}
+          onPress={() => {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onEnterLiveRoom();
           }}
           style={({pressed}) => [
             styles.primaryBtn,
             {
               backgroundColor:
                 stat?.status === 'closed' ? palette.bgMuted : palette.accent,
-              opacity: pressed || detailLoading ? 0.78 : 1,
+              opacity: pressed ? 0.78 : 1,
             },
           ]}>
-          {detailLoading ? (
-            <ActivityIndicator size="small" color={palette.accentText} />
-          ) : (
-            <>
-              <AppIcon
-                sf="viewfinder"
+          <AppIcon
+            sf="viewfinder"
+            size={15}
+            color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
+            fallback={
+              <Eye
                 size={15}
                 color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
-                fallback={
-                  <Eye
-                    size={15}
-                    color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
-                  />
-                }
               />
-              <Text
-                style={[
-                  styles.primaryBtnText,
-                  {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
-                ]}>
-                房间详情
-              </Text>
-            </>
-          )}
+            }
+          />
+          <Text
+            style={[
+              styles.primaryBtnText,
+              {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
+            ]}>
+            进入实时房间
+          </Text>
         </Pressable>
       </View>
     </View>
@@ -601,13 +627,21 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingTop: 2,
   },
+  iconSecondaryBtn: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
   secondaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     height: 38,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
   },

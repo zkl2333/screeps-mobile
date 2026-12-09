@@ -26,6 +26,7 @@ import {
 } from '@/storage/secure-storage';
 import {useConsoleStore} from './useConsoleStore';
 import {useLeaderboardStore} from './useLeaderboardStore';
+import {useLiveRoomStore} from './useLiveRoomStore';
 import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
@@ -36,6 +37,7 @@ function resetSecondaryStores() {
   useLeaderboardStore.getState().reset();
   useMessagesStore.getState().reset();
   useWorldMapStore.getState().reset();
+  useLiveRoomStore.getState().reset();
 }
 
 export type {AuthMode};
