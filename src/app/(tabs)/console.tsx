@@ -1,4 +1,4 @@
-import {useIsFocused} from '@react-navigation/native';
+import {usePathname} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -43,7 +43,8 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function ConsoleScreen() {
   const {palette} = useTheme();
-  const isFocused = useIsFocused();
+  const pathname = usePathname();
+  const isFocused = pathname === '/console';
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlashListRef<ConsoleLogEntry> | null>(null);
 

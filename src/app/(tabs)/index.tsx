@@ -1,4 +1,4 @@
-import {useIsFocused} from '@react-navigation/native';
+import {usePathname} from 'expo-router';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
@@ -42,7 +42,8 @@ import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
   const {palette} = useTheme();
-  const isFocused = useIsFocused();
+  const pathname = usePathname();
+  const isFocused = pathname === '/' || pathname === '/index';
   const {width: screenWidth} = useWindowDimensions();
 
   const mode = useAuthStore(s => s.mode);
