@@ -70,26 +70,26 @@ export function RoomTerrainThumb({
 
           {miniPaths ? (
             <>
-              {miniPaths.roads ? <Path d={miniPaths.roads} fill="#6E737D" opacity={0.75} /> : null}
-              {miniPaths.walls ? <Path d={miniPaths.walls} fill="#3A3F4A" /> : null}
-              {miniPaths.structures ? <Path d={miniPaths.structures} fill="#E5E7EB" /> : null}
+              {miniPaths.roads ? <Path d={miniPaths.roads} fill="#6E737D" opacity={0.72} /> : null}
+              {miniPaths.walls ? <Path d={miniPaths.walls} fill="#0D0F12" /> : null}
               {miniPaths.ramparts ? (
-                <Path d={miniPaths.ramparts} fill="#34C759" opacity={0.55} />
+                <Path d={miniPaths.ramparts} fill="#22C55E" opacity={0.38} />
               ) : null}
-              {miniPaths.sources ? <Path d={miniPaths.sources} fill="#FFD60A" /> : null}
-              {miniPaths.minerals ? <Path d={miniPaths.minerals} fill="#5AC8FA" /> : null}
-              {miniPaths.controllers ? <Path d={miniPaths.controllers} fill="#FFFFFF" /> : null}
-              {miniPaths.creeps ? <Path d={miniPaths.creeps} fill="#30D158" /> : null}
+              {miniPaths.structures ? <Path d={miniPaths.structures} fill="#30D158" /> : null}
+              {miniPaths.sources ? <Path d={miniPaths.sources} fill="#FFEB3B" /> : null}
+              {miniPaths.minerals ? <Path d={miniPaths.minerals} fill="#94A3B8" /> : null}
+              {miniPaths.controllers ? <Path d={miniPaths.controllers} fill="#CBD5E1" /> : null}
+              {miniPaths.creeps ? <Path d={miniPaths.creeps} fill="#86EFAC" /> : null}
               {miniPaths.hostiles ? <Path d={miniPaths.hostiles} fill="#FF453A" /> : null}
               {miniMap?.spawns.map(([sx, sy], idx) => (
                 <React.Fragment key={`sp_${idx}_${sx}_${sy}`}>
                   <Rect
-                    x={sx - 0.3}
-                    y={sy - 0.3}
-                    width={1.6}
-                    height={1.6}
-                    rx={0.4}
-                    fill="#0A84FF"
+                    x={sx - 0.25}
+                    y={sy - 0.25}
+                    width={1.5}
+                    height={1.5}
+                    rx={0.35}
+                    fill="#86EFAC"
                   />
                   <Rect
                     x={sx + 0.15}
@@ -97,7 +97,7 @@ export function RoomTerrainThumb({
                     width={0.7}
                     height={0.7}
                     rx={0.2}
-                    fill="#FFFFFF"
+                    fill="#14532D"
                   />
                 </React.Fragment>
               ))}

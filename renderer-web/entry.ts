@@ -12,6 +12,7 @@ import {
   type OverlayTileCoord,
   type OverlayUser,
 } from './overlay-renderer.ts';
+import {TerrainArtifactTracker} from './terrain-cleanup.ts';
 
 declare global {
   interface Window {
@@ -175,67 +176,6 @@ function rasterizeSvgToCanvas(
   return {canvas, resolution};
 }
 
-function clearRendererTerrainArtifacts(renderer: any, PIXI: any): void {
-  const terrainObjects = renderer?.app?.stage?.terrainObjects;
-  if (!terrainObjects) return;
-
-  if (Array.isArray(terrainObjects.swampObjects)) {
-    for (const obj of terrainObjects.swampObjects) {
-      try {
-        obj?.destroy?.(Boolean(obj._generatedSvgTexture));
-      } catch {
-        // ignore
-      }
-    }
-    terrainObjects.swampObjects = [];
-  }
-
-  if (Array.isArray(terrainObjects.wallObjects)) {
-    for (const obj of terrainObjects.wallObjects) {
-      try {
-        const isRenderTexture = Boolean(obj?.baseTexture && !('texture' in obj));
-        obj?.destroy?.(isRenderTexture ? true : Boolean(obj._generatedSvgTexture));
-      } catch {
-        // ignore
-      }
-    }
-    terrainObjects.wallObjects = [];
-  }
-
-  if (terrainObjects.rampartsObjects && typeof terrainObjects.rampartsObjects === 'object') {
-    for (const entry of Object.values(terrainObjects.rampartsObjects) as Array<any>) {
-      try {
-        entry?.sprite?.destroy?.(Boolean(entry.sprite._generatedSvgTexture));
-      } catch {
-        // ignore
-      }
-    }
-    terrainObjects.rampartsObjects = {};
-  }
-
-  const wallMask = terrainObjects.wallMask;
-  if (wallMask) {
-    const emptyTex = PIXI?.Texture?.EMPTY || null;
-    if (wallMask._generatedSvgTexture && wallMask.texture && wallMask.texture !== emptyTex) {
-      const prevMaskTex = wallMask.texture;
-      if (emptyTex) {
-        wallMask.texture = emptyTex;
-        try {
-          prevMaskTex.destroy?.(true);
-        } catch {
-          // ignore
-        }
-      }
-    }
-    wallMask._generatedSvgTexture = false;
-  }
-
-  terrainObjects.previousSwamps = [];
-  terrainObjects.previousWalls = [];
-  terrainObjects.previousSwampsMd5 = null;
-  terrainObjects.previousWallsMd5 = null;
-}
-
 class OfficialRoomHost {
   private viewportEl: HTMLElement;
   private stageHostEl: HTMLElement;
@@ -244,6 +184,7 @@ class OfficialRoomHost {
 
   private PIXI: any = null;
   private renderer: any = null;
+  private terrainCleanup = new TerrainArtifactTracker();
   private gestures: GestureController | null = null;
   private ready = false;
   private failed = false;
@@ -872,9 +813,10 @@ class OfficialRoomHost {
       this.tweenWindowUntilMs = 0;
       this.pendingFinalTweenSync = false;
       this.lastSyncedLabelPositions.clear();
-      clearRendererTerrainArtifacts(this.renderer, this.PIXI);
+      this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
       try {
         this.renderer.applyState({objects: [], users: {}, gameTime: 0}, 0);
+        this.terrainCleanup.record(this.renderer, this.PIXI);
       } catch {
         // ignore empty reset errors
       }
@@ -897,11 +839,12 @@ class OfficialRoomHost {
         ? `${roomKey ?? ''}:${payload.terrainEncoded}`
         : `${roomKey ?? ''}:len:${payload.terrainObjects?.length ?? 0}`;
       if (sig !== this.appliedTerrainSig) {
-        clearRendererTerrainArtifacts(this.renderer, this.PIXI);
+        this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
         const terrainObjs = hasTerrainObjects
           ? payload.terrainObjects!
           : buildTerrainObjectsFromEncoded(payload.terrainEncoded, roomName);
         this.renderer.setTerrain(terrainObjs);
+        this.terrainCleanup.record(this.renderer, this.PIXI);
         this.appliedTerrainSig = sig;
       }
     }
@@ -976,6 +919,7 @@ class OfficialRoomHost {
       },
       tickDuration,
     );
+    this.terrainCleanup.record(this.renderer, this.PIXI);
   }
 }
 

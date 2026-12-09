@@ -26,6 +26,8 @@ import {
   parseRoomVisuals,
   resolveLiveRoomWsStateChange,
   resolveRestSnapshotFinally,
+  isRoomStoreMatchingActive,
+  selectActiveRoomFrameData,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
 import {drawOverlayCanvas, MAX_VISUAL_ITEMS} from '../../renderer-web/overlay-renderer.ts';
@@ -554,4 +556,120 @@ test('drawOverlayCanvas aligns RoomVisual.rect by +0.5 tile, handles negative w/
     selectedTile: null,
   });
   assert.equal(fillRectCalls.length, 2000);
+});
+
+test('selectActiveRoomFrameData blocks stale room/shard terrain and state during room switch', () => {
+  const emptyState = createEmptyLiveRoomState();
+  const roomAState = bootstrapRoomStateFromObjects(
+    [{_id: 'cw1', type: 'constructedWall', x: 10, y: 10}],
+    {},
+    500,
+  );
+  const historyAState = bootstrapRoomStateFromObjects(
+    [{_id: 'c1', type: 'creep', x: 12, y: 12, user: 'u1'}],
+    {},
+    450,
+  );
+  const terrainA = '1'.repeat(2500);
+
+  // 1. Live mode matching active room & shard (case-insensitive room name)
+  assert.equal(
+    isRoomStoreMatchingActive({
+      activeRoomName: 'W1N1',
+      activeShard: 'shard0',
+      storeRoomName: ' w1n1 ',
+      storeShard: 'shard0',
+    }),
+    true,
+  );
+  const matchedLive = selectActiveRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard0',
+    liveStoreRoomName: 'W1N1',
+    liveStoreShard: 'shard0',
+    liveTerrainEncoded: terrainA,
+    liveRoomState: roomAState,
+    historyActive: false,
+    historyStoreRoomName: null,
+    historyStoreShard: null,
+    historyRoomState: null,
+    emptyState,
+  });
+  assert.equal(matchedLive.isLiveStoreMatched, true);
+  assert.equal(matchedLive.terrainEncoded, terrainA);
+  assert.equal(matchedLive.roomState, roomAState);
+
+  // 2. Room switch frame before parent openRoom runs: active is W2N1 while store still holds W1N1
+  const switchedRoom = selectActiveRoomFrameData({
+    activeRoomName: 'W2N1',
+    activeShard: 'shard0',
+    liveStoreRoomName: 'W1N1',
+    liveStoreShard: 'shard0',
+    liveTerrainEncoded: terrainA,
+    liveRoomState: roomAState,
+    historyActive: false,
+    historyStoreRoomName: null,
+    historyStoreShard: null,
+    historyRoomState: null,
+    emptyState,
+  });
+  assert.equal(switchedRoom.isLiveStoreMatched, false);
+  assert.equal(switchedRoom.terrainEncoded, null);
+  assert.equal(switchedRoom.roomState, emptyState);
+
+  // 3. Cross-shard switch with identical roomName: shard0 -> shard1 must also block stale data
+  const switchedShard = selectActiveRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard1',
+    liveStoreRoomName: 'W1N1',
+    liveStoreShard: 'shard0',
+    liveTerrainEncoded: terrainA,
+    liveRoomState: roomAState,
+    historyActive: false,
+    historyStoreRoomName: null,
+    historyStoreShard: null,
+    historyRoomState: null,
+    emptyState,
+  });
+  assert.equal(switchedShard.isLiveStoreMatched, false);
+  assert.equal(switchedShard.terrainEncoded, null);
+  assert.equal(switchedShard.roomState, emptyState);
+
+  // 4. History mode: blocks previous room's historyRoomState & terrain during switch
+  const historySwitched = selectActiveRoomFrameData({
+    activeRoomName: 'W2N1',
+    activeShard: 'shard0',
+    liveStoreRoomName: 'W1N1',
+    liveStoreShard: 'shard0',
+    liveTerrainEncoded: terrainA,
+    liveRoomState: roomAState,
+    historyActive: true,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyRoomState: historyAState,
+    emptyState,
+  });
+  assert.equal(historySwitched.isLiveStoreMatched, false);
+  assert.equal(historySwitched.isHistoryStoreMatched, false);
+  assert.equal(historySwitched.terrainEncoded, null);
+  assert.equal(historySwitched.roomState, emptyState);
+
+  // 5. History mode matching active room & shard
+  const historyMatched = selectActiveRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard0',
+    liveStoreRoomName: 'W1N1',
+    liveStoreShard: 'shard0',
+    liveTerrainEncoded: terrainA,
+    liveRoomState: roomAState,
+    historyActive: true,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyRoomState: historyAState,
+    emptyState,
+  });
+  assert.equal(historyMatched.isLiveStoreMatched, true);
+  assert.equal(historyMatched.isHistoryStoreMatched, true);
+  assert.equal(historyMatched.terrainEncoded, terrainA);
+  assert.equal(historyMatched.roomState, historyAState);
 });

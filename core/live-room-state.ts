@@ -1199,3 +1199,87 @@ export function resolveRestSnapshotFinally(
     loading: false,
   };
 }
+
+export interface RoomStoreMatchParams {
+  activeRoomName: string | null | undefined;
+  activeShard: string | null | undefined;
+  storeRoomName: string | null | undefined;
+  storeShard: string | null | undefined;
+}
+
+/**
+ * Strictly verify that a store's loaded room/shard matches the currently active room/shard.
+ * Prevents React child effects from forwarding the previous room's terrain/objects under
+ * the newly selected room name during the render before the parent effect runs `openRoom`.
+ */
+export function isRoomStoreMatchingActive(params: RoomStoreMatchParams): boolean {
+  const activeRoom = String(params.activeRoomName ?? '').trim().toUpperCase();
+  const storeRoom = String(params.storeRoomName ?? '').trim().toUpperCase();
+  if (!activeRoom || !storeRoom || activeRoom !== storeRoom) {
+    return false;
+  }
+  const activeShard = String(params.activeShard ?? '').trim();
+  const storeShard = String(params.storeShard ?? '').trim();
+  return activeShard === storeShard;
+}
+
+export interface SelectActiveRoomFrameInput {
+  activeRoomName: string | null | undefined;
+  activeShard: string | null | undefined;
+  liveStoreRoomName: string | null | undefined;
+  liveStoreShard: string | null | undefined;
+  liveTerrainEncoded: string | null;
+  liveRoomState: LiveRoomState;
+  historyActive: boolean;
+  historyStoreRoomName: string | null | undefined;
+  historyStoreShard: string | null | undefined;
+  historyRoomState: LiveRoomState | null;
+  emptyState: LiveRoomState;
+}
+
+export interface SelectedActiveRoomFrame {
+  isLiveStoreMatched: boolean;
+  isHistoryStoreMatched: boolean;
+  terrainEncoded: string | null;
+  roomState: LiveRoomState;
+}
+
+/**
+ * Select terrain and room state belonging strictly to the active room/shard.
+ * Returns null terrain and emptyState whenever the backing store still holds another room.
+ */
+export function selectActiveRoomFrameData(
+  input: SelectActiveRoomFrameInput,
+): SelectedActiveRoomFrame {
+  const isLiveStoreMatched = isRoomStoreMatchingActive({
+    activeRoomName: input.activeRoomName,
+    activeShard: input.activeShard,
+    storeRoomName: input.liveStoreRoomName,
+    storeShard: input.liveStoreShard,
+  });
+
+  const isHistoryStoreMatched =
+    input.historyActive &&
+    isRoomStoreMatchingActive({
+      activeRoomName: input.activeRoomName,
+      activeShard: input.activeShard,
+      storeRoomName: input.historyStoreRoomName,
+      storeShard: input.historyStoreShard,
+    });
+
+  const terrainEncoded = isLiveStoreMatched ? input.liveTerrainEncoded : null;
+  const roomState = input.historyActive
+    ? isHistoryStoreMatched
+      ? (input.historyRoomState ?? input.emptyState)
+      : input.emptyState
+    : isLiveStoreMatched
+      ? input.liveRoomState
+      : input.emptyState;
+
+  return {
+    isLiveStoreMatched,
+    isHistoryStoreMatched,
+    terrainEncoded,
+    roomState,
+  };
+}

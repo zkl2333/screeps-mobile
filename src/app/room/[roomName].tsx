@@ -40,6 +40,7 @@ import {
   createEmptyLiveRoomState,
   getObjectsAtTile,
   normalizeRoomObjects,
+  selectActiveRoomFrameData,
 } from '@core/live-room-state';
 import {AppIcon} from '@/components/AppIcon';
 import {
@@ -70,7 +71,7 @@ import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
-const EMPTY_HISTORY_STATE = createEmptyLiveRoomState();
+const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
 
 type RoomRenderEngine = 'webgl' | 'svg';
 
@@ -211,11 +212,13 @@ export default function LiveRoomScreen() {
     }
   }, [routeInitialMode, routeInitialTick, routeRoomName, routeShard]);
 
+  const storeRoomName = useLiveRoomStore(s => s.roomName);
+  const storeShard = useLiveRoomStore(s => s.shard);
   const status = useLiveRoomStore(s => s.status);
   const paused = useLiveRoomStore(s => s.paused);
   const loading = useLiveRoomStore(s => s.loading);
   const error = useLiveRoomStore(s => s.error);
-  const terrainEncoded = useLiveRoomStore(s => s.terrainEncoded);
+  const liveTerrainEncoded = useLiveRoomStore(s => s.terrainEncoded);
   const liveRoomState = useLiveRoomStore(s => s.roomState);
   const selectedTile = useLiveRoomStore(s => s.selectedTile);
   const selectedObjectId = useLiveRoomStore(s => s.selectedObjectId);
@@ -230,6 +233,8 @@ export default function LiveRoomScreen() {
   const reconnect = useLiveRoomStore(s => s.reconnect);
 
   const historyActive = useRoomHistoryStore(s => s.active);
+  const historyStoreRoomName = useRoomHistoryStore(s => s.roomName);
+  const historyStoreShard = useRoomHistoryStore(s => s.shard);
   const historyIsDemo = useRoomHistoryStore(s => s.isDemo);
   const historyLatestTick = useRoomHistoryStore(s => s.latestTick);
   const historyCurrentTick = useRoomHistoryStore(s => s.currentTick);
@@ -333,7 +338,34 @@ export default function LiveRoomScreen() {
     userId,
   ]);
 
-  const roomState = historyActive ? (historyRoomState ?? EMPTY_HISTORY_STATE) : liveRoomState;
+  const {terrainEncoded, roomState, isHistoryStoreMatched} = useMemo(
+    () =>
+      selectActiveRoomFrameData({
+        activeRoomName,
+        activeShard,
+        liveStoreRoomName: storeRoomName,
+        liveStoreShard: storeShard,
+        liveTerrainEncoded,
+        liveRoomState,
+        historyActive,
+        historyStoreRoomName,
+        historyStoreShard,
+        historyRoomState,
+        emptyState: EMPTY_LIVE_STATE,
+      }),
+    [
+      activeRoomName,
+      activeShard,
+      historyActive,
+      historyRoomState,
+      historyStoreRoomName,
+      historyStoreShard,
+      liveRoomState,
+      liveTerrainEncoded,
+      storeRoomName,
+      storeShard,
+    ],
+  );
   const effectiveUserId = mode === 'demo' ? 'demo_user_001' : userId;
 
   const normalized = useMemo(
@@ -552,7 +584,11 @@ export default function LiveRoomScreen() {
     status,
   ]);
 
-  const displayedTick = historyActive ? historyCurrentTick : roomState.gameTime;
+  const displayedTick = historyActive
+    ? isHistoryStoreMatched
+      ? historyCurrentTick
+      : null
+    : roomState.gameTime;
   const rendererTickDuration = historyActive
     ? historyPlaying
       ? (HISTORY_TICK_DURATION_SEC[historySpeed] ?? 0.38)
