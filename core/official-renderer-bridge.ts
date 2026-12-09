@@ -4,6 +4,27 @@ import {
   type LiveRoomFlag,
   type LiveRoomState,
 } from './live-room-state.ts';
+import type {
+  SeamlessFocusChangeReason,
+  SeamlessInitWorldPayload,
+  SeamlessPauseLiveStagePayload,
+  SeamlessUpdateWorldDataPayload,
+  SeamlessWorldCameraCommand,
+  SeamlessWorldInboundMessage,
+  SeamlessWorldOutboundMessage,
+} from './seamless-map.ts';
+import {isValidRoomName} from './screeps-routing.ts';
+import type {MapLodLevel} from './world-coords.ts';
+
+export type {
+  SeamlessFocusChangeReason,
+  SeamlessInitWorldPayload,
+  SeamlessPauseLiveStagePayload,
+  SeamlessUpdateWorldDataPayload,
+  SeamlessWorldCameraCommand,
+  SeamlessWorldInboundMessage,
+  SeamlessWorldOutboundMessage,
+} from './seamless-map.ts';
 
 export interface OfficialRendererLayerOptions {
   visuals: boolean;
@@ -61,11 +82,12 @@ export type OfficialRendererInboundMessage =
         | {action: 'zoomBy'; factor: number}
         | {action: 'reset'; animate?: boolean}
         | {action: 'focusTile'; x: number; y: number; zoomMultiplier?: number};
-    };
+    }
+  | SeamlessWorldInboundMessage;
 
 export type OfficialRendererOutboundMessage =
   | {type: 'ready'}
-  | {type: 'tileTap'; x: number; y: number}
+  | {type: 'tileTap'; x: number; y: number; roomName?: string}
   | {
       type: 'cameraChanged';
       tilePx: number;
@@ -73,7 +95,8 @@ export type OfficialRendererOutboundMessage =
       offsetY: number;
       zoomPercent: number;
     }
-  | {type: 'rendererError'; message: string};
+  | {type: 'rendererError'; message: string}
+  | SeamlessWorldOutboundMessage;
 
 export interface PrepareOfficialRendererPayloadParams {
   roomName: string;
@@ -700,7 +723,109 @@ export function parseOfficialRendererMessage(
       ) {
         return null;
       }
+      if (typeof parsed.roomName === 'string' && parsed.roomName.trim()) {
+        const cleanRoom = parsed.roomName.trim().toUpperCase();
+        if (isValidRoomName(cleanRoom)) {
+          return {type: 'tileTap', x, y, roomName: cleanRoom};
+        }
+      }
       return {type: 'tileTap', x, y};
+    }
+
+    case 'worldReady':
+      return {type: 'worldReady'};
+
+    case 'visibleWindowChanged': {
+      const startWx = Number(parsed.startWx);
+      const endWx = Number(parsed.endWx);
+      const startWy = Number(parsed.startWy);
+      const endWy = Number(parsed.endWy);
+      const cols = Number(parsed.cols);
+      const rows = Number(parsed.rows);
+      const cellPx = Number(parsed.cellPx);
+      const lod = parsed.lod;
+      if (
+        !Number.isInteger(startWx) ||
+        !Number.isInteger(endWx) ||
+        !Number.isInteger(startWy) ||
+        !Number.isInteger(endWy) ||
+        !Number.isInteger(cols) ||
+        cols < 0 ||
+        !Number.isInteger(rows) ||
+        rows < 0 ||
+        !Number.isFinite(cellPx) ||
+        cellPx <= 0 ||
+        (lod !== 'detail' && lod !== 'standard' && lod !== 'overview') ||
+        !Array.isArray(parsed.rooms)
+      ) {
+        return null;
+      }
+      const rooms: string[] = [];
+      for (const rawRoom of parsed.rooms) {
+        if (typeof rawRoom !== 'string') return null;
+        const cleanRoom = rawRoom.trim().toUpperCase();
+        if (!isValidRoomName(cleanRoom)) return null;
+        rooms.push(cleanRoom);
+      }
+      return {
+        type: 'visibleWindowChanged',
+        startWx,
+        endWx,
+        startWy,
+        endWy,
+        cols,
+        rows,
+        rooms,
+        lod: lod as MapLodLevel,
+        cellPx,
+      };
+    }
+
+    case 'seamlessFocusChanged': {
+      const rawFocused = parsed.focusedRoom;
+      let focusedRoom: string | null = null;
+      if (rawFocused !== null && rawFocused !== undefined) {
+        if (typeof rawFocused !== 'string') return null;
+        const cleanRoom = rawFocused.trim().toUpperCase();
+        if (!isValidRoomName(cleanRoom)) return null;
+        focusedRoom = cleanRoom;
+      }
+      const shard = typeof parsed.shard === 'string' ? parsed.shard.trim() : '';
+      const cellPx = Number(parsed.cellPx);
+      const reason = parsed.reason;
+      if (
+        !Number.isFinite(cellPx) ||
+        cellPx <= 0 ||
+        (reason !== 'zoom' && reason !== 'pan' && reason !== 'command' && reason !== 'shard')
+      ) {
+        return null;
+      }
+      return {
+        type: 'seamlessFocusChanged',
+        focusedRoom,
+        shard,
+        cellPx,
+        reason: reason as SeamlessFocusChangeReason,
+      };
+    }
+
+    case 'worldRoomTap':
+    case 'worldRoomDoubleTap': {
+      const wx = parsed.wx;
+      const wy = parsed.wy;
+      const rawRoom = parsed.roomName;
+      if (
+        typeof rawRoom !== 'string' ||
+        typeof wx !== 'number' ||
+        typeof wy !== 'number' ||
+        !Number.isInteger(wx) ||
+        !Number.isInteger(wy)
+      ) {
+        return null;
+      }
+      const roomName = rawRoom.trim().toUpperCase();
+      if (!isValidRoomName(roomName)) return null;
+      return {type: parsed.type, roomName, wx, wy};
     }
 
     case 'cameraChanged': {

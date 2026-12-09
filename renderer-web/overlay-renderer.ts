@@ -46,6 +46,7 @@ export interface DrawOverlayParams {
   currentUserId: string | null;
   selectedTile: OverlayTileCoord | null;
   livePositions?: Map<string, OverlayTileCoord>;
+  clipRect?: {x: number; y: number; width: number; height: number} | null;
 }
 
 const DEFAULT_FONT_SIZE = 0.7;
@@ -598,9 +599,17 @@ export function drawOverlayCanvas(
     currentUserId,
     selectedTile,
     livePositions,
+    clipRect,
   } = params;
   ctx.clearRect(0, 0, width, height);
   if (!Number.isFinite(camera.tilePx) || camera.tilePx <= 0) return;
+
+  if (clipRect) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clipRect.x, clipRect.y, clipRect.width, clipRect.height);
+    ctx.clip();
+  }
 
   if (layers.grid) {
     drawGridLayer(ctx, camera);
@@ -613,5 +622,9 @@ export function drawOverlayCanvas(
   }
   if (selectedTile) {
     drawSelectedTile(ctx, selectedTile, camera);
+  }
+
+  if (clipRect) {
+    ctx.restore();
   }
 }

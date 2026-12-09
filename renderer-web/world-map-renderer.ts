@@ -1,0 +1,1094 @@
+import {formatNumber} from '../core/format.ts';
+import {ROOM_MAP2_COLORS, type RoomMap2Data} from '../core/room-map2.ts';
+import {
+  computeRoomScreenRect,
+  computeSeamlessVisibleWindow,
+  type SeamlessCamera,
+  type SeamlessDisplayMode,
+  type SeamlessInitWorldPayload,
+  type SeamlessUpdateWorldDataPayload,
+  type SeamlessViewport,
+  type SeamlessVisibleWindow,
+  type SeamlessWorldRoomData,
+  type SeamlessWorldUserData,
+} from '../core/seamless-map.ts';
+import {
+  getWorldBoundsFromSize,
+  type RoomSectorKind,
+  type WorldBounds,
+} from '../core/world-coords.ts';
+import {
+  buildOfficialMapTileUrl,
+  getMineralColor,
+  getPlayerColor,
+  isZoneActive,
+} from '../core/world-map.ts';
+
+const TILE_CACHE_MAX = 180;
+const TERRAIN_CANVAS_CACHE_MAX = 240;
+const BADGE_CACHE_MAX = 240;
+const OVERVIEW_TERRAIN_THRESHOLD_PX = 36;
+const ROOM_MAP2_MIN_CELL_PX = 28;
+const FONT_SANS =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Roboto, Arial, sans-serif';
+const FONT_MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+
+const TERRAIN_PLAIN_COLOR = '#2B2B2B';
+const TERRAIN_SWAMP_COLOR = '#232917';
+const TERRAIN_WALL_COLOR = '#000000';
+
+interface CachedTileEntry {
+  status: 'loading' | 'ready' | 'error';
+  img: HTMLImageElement | null;
+}
+
+interface CachedBadgeEntry {
+  status: 'loading' | 'ready' | 'error';
+  uri: string;
+  img: HTMLImageElement | null;
+}
+
+interface StatModeVisualConfig {
+  accent: string;
+  rgb: [number, number, number];
+}
+
+function resolveStatModeConfig(mode: string): StatModeVisualConfig | null {
+  if (mode.startsWith('energyHarvested')) {
+    return {accent: '#F59E0B', rgb: [245, 158, 11]};
+  }
+  if (mode.startsWith('energyControl')) {
+    return {accent: '#38BDF8', rgb: [56, 189, 248]};
+  }
+  if (mode.startsWith('energyConstruction')) {
+    return {accent: '#4ADE80', rgb: [74, 222, 128]};
+  }
+  if (mode.startsWith('energyCreeps')) {
+    return {accent: '#FB923C', rgb: [251, 146, 60]};
+  }
+  if (mode.startsWith('creepsProduced')) {
+    return {accent: '#A78BFA', rgb: [167, 139, 250]};
+  }
+  if (mode.startsWith('creepsLost')) {
+    return {accent: '#F43F5E', rgb: [244, 63, 94]};
+  }
+  if (mode.startsWith('powerProcessed')) {
+    return {accent: '#EF4444', rgb: [239, 68, 68]};
+  }
+  return null;
+}
+
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value !== undefined) {
+    map.delete(key);
+    map.set(key, value);
+  }
+  return value;
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function drawOutlinedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillColor: string,
+  strokeWidth = 3,
+  maxWidth?: number,
+): void {
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = strokeWidth;
+  ctx.strokeStyle = 'rgba(8, 11, 17, 0.92)';
+  if (maxWidth !== undefined) {
+    ctx.strokeText(text, x, y, maxWidth);
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y, maxWidth);
+  } else {
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y);
+  }
+}
+
+function computeOfficialBadgeRadius(cellPx: number, level: number, isReserved: boolean): number {
+  if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
+  const smallScale = cellPx < 24 ? 0.86 : 1;
+  if (isReserved || level <= 0) {
+    const diameter = Math.max(4.5, cellPx * 0.18 * smallScale);
+    return Math.min(cellPx * 0.16, diameter / 2);
+  }
+  const clampedLevel = Math.max(1, Math.min(8, Math.round(level)));
+  const diameterRatio = 0.28 + ((clampedLevel - 1) / 7) * 0.18;
+  const diameter = Math.max(6, cellPx * diameterRatio * smallScale);
+  return Math.min(cellPx * 0.29, diameter / 2);
+}
+
+function buildTerrainCanvas(encoded: string): HTMLCanvasElement | null {
+  if (typeof encoded !== 'string' || encoded.length !== 2500) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 50;
+  canvas.height = 50;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = TERRAIN_PLAIN_COLOR;
+  ctx.fillRect(0, 0, 50, 50);
+
+  // Batch contiguous runs per row for fast rasterization
+  for (let y = 0; y < 50; y++) {
+    const rowOff = y * 50;
+    let x = 0;
+    while (x < 50) {
+      const ch = encoded[rowOff + x];
+      const isWall = ch === '1' || ch === '3';
+      const isSwamp = ch === '2';
+      if (!isWall && !isSwamp) {
+        x++;
+        continue;
+      }
+      const startX = x;
+      while (x < 50) {
+        const nextCh = encoded[rowOff + x];
+        const same = isWall ? nextCh === '1' || nextCh === '3' : nextCh === '2';
+        if (!same) break;
+        x++;
+      }
+      ctx.fillStyle = isWall ? TERRAIN_WALL_COLOR : TERRAIN_SWAMP_COLOR;
+      ctx.fillRect(startX, y, x - startX, 1);
+    }
+  }
+  return canvas;
+}
+
+export interface WorldMapRendererOptions {
+  canvas: HTMLCanvasElement;
+  onAssetLoaded: () => void;
+}
+
+export interface WorldMapRenderParams {
+  viewport: SeamlessViewport;
+  dpr: number;
+  camera: SeamlessCamera;
+  focusedRoom: string | null;
+  liveStageVisible: boolean;
+}
+
+export class WorldMapRenderer {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D | null;
+  private onAssetLoaded: () => void;
+
+  public shard = 'shard0';
+  public bounds: WorldBounds = getWorldBoundsFromSize();
+  public serverUrl = '';
+  public authMode: 'live' | 'demo' | 'unauthenticated' = 'demo';
+  public currentUserId: string | null = null;
+  public displayMode: SeamlessDisplayMode = 'owner0';
+  public tileBaseUrl: string | null | undefined = undefined;
+  public isDark = true;
+  public selectedRoomName: string | null = null;
+
+  private rooms = new Map<string, SeamlessWorldRoomData>();
+  private users = new Map<string, SeamlessWorldUserData>();
+  private terrains = new Map<string, string>();
+  private roomMap2 = new Map<string, RoomMap2Data>();
+  private badgeUris = new Map<string, string>();
+  private statsMaxByMode = new Map<string, number>();
+  private fallbackStatsMax = 0;
+
+  private tileImageCache = new Map<string, CachedTileEntry>();
+  private terrainCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
+  private badgeImageCache = new Map<string, CachedBadgeEntry>();
+
+  constructor(options: WorldMapRendererOptions) {
+    this.canvas = options.canvas;
+    this.ctx = options.canvas.getContext('2d');
+    this.onAssetLoaded = options.onAssetLoaded;
+  }
+
+  public initWorld(payload: SeamlessInitWorldPayload): void {
+    const nextShard = String(payload.shard || 'shard0').trim() || 'shard0';
+    if (nextShard !== this.shard) {
+      this.clearShardData();
+    }
+    this.shard = nextShard;
+    if (payload.bounds) {
+      this.bounds = {...payload.bounds};
+    }
+    if (payload.serverUrl !== undefined) {
+      this.serverUrl = payload.serverUrl;
+    }
+    if (payload.authMode !== undefined) {
+      this.authMode = payload.authMode;
+    }
+    this.currentUserId = payload.currentUserId ?? null;
+    this.displayMode = payload.displayMode || 'owner0';
+    if (payload.tileBaseUrl !== undefined) {
+      this.tileBaseUrl = payload.tileBaseUrl;
+    }
+    if (payload.isDark !== undefined) {
+      this.isDark = Boolean(payload.isDark);
+    }
+  }
+
+  public clearShardData(): void {
+    this.rooms.clear();
+    this.terrains.clear();
+    this.roomMap2.clear();
+    this.statsMaxByMode.clear();
+    this.fallbackStatsMax = 0;
+    this.terrainCanvasCache.clear();
+    this.tileImageCache.clear();
+  }
+
+  public applyWorldData(payload: SeamlessUpdateWorldDataPayload): void {
+    if (!payload || typeof payload !== 'object') return;
+
+    const shardChanged =
+      typeof payload.shard === 'string' &&
+      payload.shard.trim().length > 0 &&
+      payload.shard.trim() !== this.shard;
+
+    if (payload.resetShardData || shardChanged) {
+      this.clearShardData();
+    }
+
+    if (typeof payload.shard === 'string' && payload.shard.trim()) {
+      this.shard = payload.shard.trim();
+    }
+    if (payload.bounds) {
+      this.bounds = {...payload.bounds};
+    }
+    if (payload.displayMode !== undefined) {
+      this.displayMode = payload.displayMode;
+    }
+    if (payload.currentUserId !== undefined) {
+      this.currentUserId = payload.currentUserId;
+    }
+    if (payload.tileBaseUrl !== undefined) {
+      this.tileBaseUrl = payload.tileBaseUrl;
+    }
+    if (payload.isDark !== undefined) {
+      this.isDark = Boolean(payload.isDark);
+    }
+    if (payload.selectedRoomName !== undefined) {
+      this.selectedRoomName = payload.selectedRoomName
+        ? String(payload.selectedRoomName).trim().toUpperCase()
+        : null;
+    }
+
+    if (typeof payload.statsMax === 'number' && Number.isFinite(payload.statsMax)) {
+      this.fallbackStatsMax = Math.max(0, payload.statsMax);
+      this.statsMaxByMode.set(this.displayMode, Math.max(0, payload.statsMax));
+    } else if (payload.statsMax && typeof payload.statsMax === 'object') {
+      for (const [modeKey, rawVal] of Object.entries(payload.statsMax)) {
+        const num = Number(rawVal);
+        if (Number.isFinite(num) && num >= 0) {
+          this.statsMaxByMode.set(modeKey, num);
+        }
+      }
+    }
+
+    if (payload.users && typeof payload.users === 'object') {
+      for (const [uid, rawUser] of Object.entries(payload.users)) {
+        if (!rawUser || typeof rawUser !== 'object') continue;
+        const userId = String(rawUser.id ?? (rawUser as SeamlessWorldUserData)._id ?? uid).trim();
+        if (!userId) continue;
+        const prev = this.users.get(userId);
+        const merged: SeamlessWorldUserData = {
+          ...(prev ?? {}),
+          ...rawUser,
+          id: userId,
+          username: rawUser.username || prev?.username || userId,
+        };
+        this.users.set(userId, merged);
+        if (uid !== userId) {
+          this.users.set(uid, merged);
+        }
+        if (typeof merged.badgeDataUri === 'string' && merged.badgeDataUri.startsWith('data:image/')) {
+          this.registerBadgeUri(merged.username, merged.badgeDataUri);
+          this.registerBadgeUri(userId, merged.badgeDataUri);
+        }
+      }
+    }
+
+    if (payload.badges && typeof payload.badges === 'object') {
+      for (const [key, uri] of Object.entries(payload.badges)) {
+        if (typeof uri === 'string' && uri.startsWith('data:image/')) {
+          this.registerBadgeUri(key, uri);
+        }
+      }
+    }
+
+    if (payload.rooms && typeof payload.rooms === 'object') {
+      for (const [rawRoom, stat] of Object.entries(payload.rooms)) {
+        if (!stat || typeof stat !== 'object') continue;
+        const roomName = String(stat.roomName || rawRoom).trim().toUpperCase();
+        if (!roomName) continue;
+        const prev = this.rooms.get(roomName);
+        this.rooms.set(roomName, {
+          ...(prev ?? {}),
+          ...stat,
+          roomName,
+          metrics: {
+            ...(prev?.metrics ?? {}),
+            ...(stat.metrics ?? {}),
+          },
+          loadedModes: {
+            ...(prev?.loadedModes ?? {}),
+            ...(stat.loadedModes ?? {}),
+          },
+        });
+      }
+    }
+
+    if (payload.terrains && typeof payload.terrains === 'object') {
+      for (const [rawRoom, encoded] of Object.entries(payload.terrains)) {
+        const roomName = rawRoom.trim().toUpperCase();
+        if (!roomName || typeof encoded !== 'string' || encoded.length !== 2500) continue;
+        this.terrains.set(roomName, encoded);
+      }
+    }
+
+    if (payload.roomMap2 && typeof payload.roomMap2 === 'object') {
+      for (const [rawRoom, data] of Object.entries(payload.roomMap2)) {
+        const roomName = rawRoom.trim().toUpperCase();
+        if (!roomName || !data || typeof data !== 'object') continue;
+        this.roomMap2.set(roomName, data);
+      }
+    }
+  }
+
+  public getRoomStat(roomName: string): SeamlessWorldRoomData | undefined {
+    return this.rooms.get(roomName.trim().toUpperCase());
+  }
+
+  private registerBadgeUri(key: string, uri: string): void {
+    const cleanKey = key.trim();
+    if (!cleanKey) return;
+    const prevUri = this.badgeUris.get(cleanKey);
+    this.badgeUris.set(cleanKey, uri);
+    if (prevUri !== uri) {
+      this.badgeImageCache.delete(cleanKey);
+    }
+  }
+
+  private resolveTileUrl(roomName: string): string | null {
+    if (this.tileBaseUrl === null) return null;
+    if (typeof this.tileBaseUrl === 'string' && this.tileBaseUrl.trim()) {
+      const base = this.tileBaseUrl.trim();
+      if (base.includes('{shard}') || base.includes('{room}')) {
+        return base
+          .replace(/\{shard\}/g, encodeURIComponent(this.shard))
+          .replace(/\{room\}/g, encodeURIComponent(roomName));
+      }
+      const trimmed = base.replace(/\/+$/, '');
+      return `${trimmed}/${encodeURIComponent(this.shard)}/${encodeURIComponent(roomName)}.png`;
+    }
+    if (this.authMode === 'demo') return null;
+    return buildOfficialMapTileUrl(this.serverUrl, this.shard, roomName);
+  }
+
+  private getOrRequestTileImage(roomName: string): HTMLImageElement | null {
+    const url = this.resolveTileUrl(roomName);
+    if (!url) return null;
+
+    const cacheKey = `${this.shard}:${roomName}:${url}`;
+    const cached = lruGet(this.tileImageCache, cacheKey);
+    if (cached) {
+      return cached.status === 'ready' ? cached.img : null;
+    }
+
+    const entry: CachedTileEntry = {status: 'loading', img: null};
+    lruSet(this.tileImageCache, cacheKey, entry, TILE_CACHE_MAX);
+
+    const img = new Image();
+    // Do NOT set crossOrigin so WKWebView loads CloudFront PNGs without CORS rejection
+    img.decoding = 'async';
+    img.onload = () => {
+      entry.status = 'ready';
+      entry.img = img;
+      this.onAssetLoaded();
+    };
+    img.onerror = () => {
+      entry.status = 'error';
+      entry.img = null;
+    };
+    img.src = url;
+    return null;
+  }
+
+  private getOrBuildTerrainCanvas(roomName: string): HTMLCanvasElement | null {
+    const encoded = this.terrains.get(roomName);
+    if (!encoded) return null;
+    const cached = lruGet(this.terrainCanvasCache, roomName);
+    if (cached && cached.encoded === encoded) {
+      return cached.canvas;
+    }
+    const built = buildTerrainCanvas(encoded);
+    if (!built) return null;
+    lruSet(this.terrainCanvasCache, roomName, {encoded, canvas: built}, TERRAIN_CANVAS_CACHE_MAX);
+    return built;
+  }
+
+  private getOrLoadBadgeImage(key: string): HTMLImageElement | null {
+    const cleanKey = key.trim();
+    if (!cleanKey) return null;
+    const uri = this.badgeUris.get(cleanKey);
+    if (!uri) return null;
+
+    const cached = lruGet(this.badgeImageCache, cleanKey);
+    if (cached && cached.uri === uri) {
+      return cached.status === 'ready' ? cached.img : null;
+    }
+
+    const entry: CachedBadgeEntry = {status: 'loading', uri, img: null};
+    lruSet(this.badgeImageCache, cleanKey, entry, BADGE_CACHE_MAX);
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      entry.status = 'ready';
+      entry.img = img;
+      this.onAssetLoaded();
+    };
+    img.onerror = () => {
+      entry.status = 'error';
+      entry.img = null;
+    };
+    img.src = uri;
+    return null;
+  }
+
+  private resolveStatsMax(mode: string): number {
+    const explicit = this.statsMaxByMode.get(mode);
+    if (explicit !== undefined && explicit > 0) return explicit;
+    if (this.fallbackStatsMax > 0) return this.fallbackStatsMax;
+
+    let maxVal = 0;
+    for (const room of this.rooms.values()) {
+      const val = this.resolveRoomMetricValue(room, mode);
+      if (val > maxVal) maxVal = val;
+    }
+    return maxVal > 0 ? maxVal : 1;
+  }
+
+  private resolveRoomMetricValue(room: SeamlessWorldRoomData | undefined, mode: string): number {
+    if (!room) return 0;
+    const fromMetrics = room.metrics?.[mode];
+    if (typeof fromMetrics === 'number' && Number.isFinite(fromMetrics)) {
+      return fromMetrics;
+    }
+    if (typeof room.statValue === 'number' && Number.isFinite(room.statValue)) {
+      return room.statValue;
+    }
+    return 0;
+  }
+
+  public render(params: WorldMapRenderParams): SeamlessVisibleWindow {
+    const {viewport, dpr, camera, focusedRoom} = params;
+    const width = Math.max(1, Math.round(viewport.width));
+    const height = Math.max(1, Math.round(viewport.height));
+
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+      this.canvas.style.width = `${width}px`;
+      this.canvas.style.height = `${height}px`;
+    }
+
+    const visibleWindow = computeSeamlessVisibleWindow(viewport, camera, this.bounds, 1);
+    const ctx = this.ctx;
+    if (!ctx) return visibleWindow;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Background fill & world boundary backdrop
+    ctx.fillStyle = this.isDark ? '#0B0E14' : '#161A22';
+    ctx.fillRect(0, 0, width, height);
+
+    const cellPx = camera.cellPx;
+    const worldX0 = camera.offsetX + this.bounds.minWx * cellPx;
+    const worldY0 = camera.offsetY + this.bounds.minWy * cellPx;
+    const worldW = (this.bounds.maxWx - this.bounds.minWx + 1) * cellPx;
+    const worldH = (this.bounds.maxWy - this.bounds.minWy + 1) * cellPx;
+
+    ctx.fillStyle = '#1B1F27';
+    ctx.fillRect(
+      Math.max(0, worldX0),
+      Math.max(0, worldY0),
+      Math.min(width, worldX0 + worldW) - Math.max(0, worldX0),
+      Math.min(height, worldY0 + worldH) - Math.max(0, worldY0),
+    );
+
+    const nowMs = Date.now();
+    const isOverview = cellPx < OVERVIEW_TERRAIN_THRESHOLD_PX;
+    const showRoomMap2 = cellPx >= ROOM_MAP2_MIN_CELL_PX;
+    const statConfig = resolveStatModeConfig(this.displayMode);
+    const statsMax = statConfig ? this.resolveStatsMax(this.displayMode) : 0;
+
+    // 2. Render each visible room cell
+    for (let i = 0; i < visibleWindow.cells.length; i++) {
+      const cell = visibleWindow.cells[i];
+      const rx = camera.offsetX + cell.wx * cellPx;
+      const ry = camera.offsetY + cell.wy * cellPx;
+      if (rx + cellPx < -2 || rx > width + 2 || ry + cellPx < -2 || ry > height + 2) {
+        continue;
+      }
+
+      const stat = this.rooms.get(cell.roomName);
+      this.drawRoomTerrain(ctx, cell.roomName, cell.sectorKind, stat, rx, ry, cellPx, isOverview);
+
+      if (showRoomMap2) {
+        const map2 = this.roomMap2.get(cell.roomName);
+        if (map2) {
+          this.drawRoomMap2(ctx, map2, rx, ry, cellPx);
+        }
+      }
+
+      this.drawDisplayModeOverlay(
+        ctx,
+        cell.roomName,
+        cell.sectorKind,
+        stat,
+        rx,
+        ry,
+        cellPx,
+        isOverview,
+        nowMs,
+        statConfig,
+        statsMax,
+      );
+
+      this.drawRoomLabelAndBorders(
+        ctx,
+        cell.roomName,
+        stat,
+        rx,
+        ry,
+        cellPx,
+        nowMs,
+        focusedRoom,
+      );
+    }
+
+    // 3. Subtle grid lines and world border frame
+    if (cellPx >= 18) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let wx = visibleWindow.startWx; wx <= visibleWindow.endWx + 1; wx++) {
+        const x = Math.round(camera.offsetX + wx * cellPx) + 0.5;
+        ctx.moveTo(x, Math.max(0, worldY0));
+        ctx.lineTo(x, Math.min(height, worldY0 + worldH));
+      }
+      for (let wy = visibleWindow.startWy; wy <= visibleWindow.endWy + 1; wy++) {
+        const y = Math.round(camera.offsetY + wy * cellPx) + 0.5;
+        ctx.moveTo(Math.max(0, worldX0), y);
+        ctx.lineTo(Math.min(width, worldX0 + worldW), y);
+      }
+      ctx.stroke();
+    }
+
+    // World outer border
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(worldX0, worldY0, worldW, worldH);
+
+    // 4. Selected room highlight & live focus frame on top so borders never get clipped
+    if (this.selectedRoomName) {
+      this.drawSpecialRoomFrame(ctx, this.selectedRoomName, camera, '#38BDF8', 2.4, false);
+    }
+    if (focusedRoom) {
+      this.drawSpecialRoomFrame(
+        ctx,
+        focusedRoom,
+        camera,
+        'rgba(96, 165, 250, 0.72)',
+        1.8,
+        true,
+      );
+    }
+
+    ctx.restore();
+    return visibleWindow;
+  }
+
+  private drawRoomTerrain(
+    ctx: CanvasRenderingContext2D,
+    roomName: string,
+    sectorKind: RoomSectorKind,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    isOverview: boolean,
+  ): void {
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') {
+      ctx.fillStyle = '#0D1016';
+      ctx.fillRect(rx, ry, cellPx, cellPx);
+      return;
+    }
+
+    // Base fallback color by sector kind so there is never an unstyled black hole
+    if (sectorKind === 'highway') {
+      ctx.fillStyle = '#22262E';
+    } else if (sectorKind === 'center') {
+      ctx.fillStyle = '#2C2436';
+    } else if (sectorKind === 'sk') {
+      ctx.fillStyle = '#2E2921';
+    } else {
+      ctx.fillStyle = TERRAIN_PLAIN_COLOR;
+    }
+    ctx.fillRect(rx, ry, cellPx, cellPx);
+
+    if (isOverview) {
+      return;
+    }
+
+    // Priority 1: Official static PNG tile
+    const tileImg = this.getOrRequestTileImage(roomName);
+    if (tileImg) {
+      ctx.imageSmoothingEnabled = cellPx < 100;
+      ctx.drawImage(tileImg, rx, ry, cellPx, cellPx);
+      return;
+    }
+
+    // Priority 2: Cached 50x50 offscreen terrain canvas from 2500-char terrainEncoded
+    const terrainCanvas = this.getOrBuildTerrainCanvas(roomName);
+    if (terrainCanvas) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(terrainCanvas, rx, ry, cellPx, cellPx);
+    }
+  }
+
+  private drawRoomMap2(
+    ctx: CanvasRenderingContext2D,
+    map2: RoomMap2Data,
+    rx: number,
+    ry: number,
+    cellPx: number,
+  ): void {
+    const scale = cellPx / 50;
+
+    const drawPixels = (
+      points: ReadonlyArray<readonly [number, number]> | undefined,
+      color: string,
+      minSize = 1,
+      factor = 1,
+    ) => {
+      if (!points || points.length === 0) return;
+      ctx.fillStyle = color;
+      const pw = Math.max(minSize, scale * factor);
+      const ph = Math.max(minSize, scale * factor);
+      const off = (scale - pw) / 2;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        ctx.fillRect(rx + pt[0] * scale + off, ry + pt[1] * scale + off, pw, ph);
+      }
+    };
+
+    drawPixels(map2.r, ROOM_MAP2_COLORS.road, 1, 0.92);
+    drawPixels(map2.w, ROOM_MAP2_COLORS.wall, 1, 1);
+    drawPixels(map2.s, ROOM_MAP2_COLORS.source, 1.4, 1.2);
+    drawPixels(map2.m, ROOM_MAP2_COLORS.mineral, 1.25, 1.1);
+    drawPixels(map2.k, ROOM_MAP2_COLORS.keeperLair, 1.25, 1.15);
+    drawPixels(map2.p, ROOM_MAP2_COLORS.portal, 1.4, 1.2);
+    drawPixels(map2.pb, ROOM_MAP2_COLORS.powerBank, 1.35, 1.15);
+
+    if (map2.c && map2.c.length > 0) {
+      const cw = Math.max(1.6, scale * 1.25);
+      const off = (scale - cw) / 2;
+      ctx.strokeStyle = ROOM_MAP2_COLORS.controller;
+      ctx.lineWidth = Math.max(1, Math.min(2, scale * 0.45));
+      for (let i = 0; i < map2.c.length; i++) {
+        const pt = map2.c[i];
+        ctx.strokeRect(rx + pt[0] * scale + off, ry + pt[1] * scale + off, cw, cw);
+      }
+    }
+
+    if (map2.users && typeof map2.users === 'object') {
+      for (const [uid, points] of Object.entries(map2.users)) {
+        if (!points || points.length === 0) continue;
+        const isSelf = Boolean(this.currentUserId && uid === this.currentUserId);
+        const isNpc = uid === '2' || uid === '3';
+        const color = isSelf
+          ? ROOM_MAP2_COLORS.own
+          : isNpc
+            ? ROOM_MAP2_COLORS.npc
+            : ROOM_MAP2_COLORS.other;
+        drawPixels(points, color, 1.25, 1.05);
+      }
+    }
+  }
+
+  private drawDisplayModeOverlay(
+    ctx: CanvasRenderingContext2D,
+    _roomName: string,
+    sectorKind: RoomSectorKind,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    isOverview: boolean,
+    nowMs: number,
+    statConfig: StatModeVisualConfig | null,
+    statsMax: number,
+  ): void {
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') {
+      return;
+    }
+
+    const mode = this.displayMode;
+    const isMe = Boolean(
+      stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
+    );
+    const isClaimed = Boolean(stat?.isClaimed || (stat?.ownerUserId && (stat.ownerLevel ?? 0) > 0));
+    const isReserved = Boolean(stat?.isReserved || (stat?.ownerUserId && !isClaimed));
+    const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
+    const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
+    const cx = rx + cellPx / 2;
+    const cy = ry + cellPx / 2;
+
+    if (mode === 'none') {
+      return;
+    }
+
+    if (mode === 'owner0') {
+      if (sectorKind === 'highway') {
+        ctx.fillStyle = isOverview ? 'rgba(38, 42, 50, 0.55)' : 'rgba(18, 22, 28, 0.22)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (sectorKind === 'center') {
+        ctx.fillStyle = isOverview ? 'rgba(147, 51, 234, 0.34)' : 'rgba(147, 51, 234, 0.14)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (sectorKind === 'sk') {
+        ctx.fillStyle = isOverview ? 'rgba(217, 119, 6, 0.28)' : 'rgba(217, 119, 6, 0.11)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (stat?.ownerUserId) {
+        const base = getPlayerColor(stat.ownerUserId, isMe);
+        const alpha = isOverview
+          ? isClaimed
+            ? isMe
+              ? '78'
+              : '64'
+            : '36'
+          : isClaimed
+            ? isMe
+              ? '26'
+              : '21'
+            : '17';
+        ctx.fillStyle = `${base}${alpha}`;
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      }
+
+      if (ownerUsername && (isClaimed || isReserved)) {
+        const radius = computeOfficialBadgeRadius(cellPx, stat?.ownerLevel ?? 0, isReserved);
+        this.drawPlayerBadge(
+          ctx,
+          cx,
+          cy,
+          radius,
+          ownerUsername,
+          stat?.ownerUserId ?? ownerUsername,
+          isMe,
+          isReserved ? 0.84 : 1,
+          null,
+        );
+      }
+      return;
+    }
+
+    if (mode === 'claim0') {
+      const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
+      const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
+      if (sectorKind === 'highway') {
+        ctx.fillStyle = 'rgba(20, 24, 30, 0.35)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (sectorKind === 'center' || sectorKind === 'sk') {
+        ctx.fillStyle = 'rgba(120, 53, 15, 0.24)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (isClaimed) {
+        ctx.fillStyle = isMe ? 'rgba(48, 209, 88, 0.26)' : 'rgba(255, 69, 58, 0.22)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (isReserved) {
+        ctx.fillStyle = 'rgba(255, 159, 10, 0.22)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else {
+        const claimable = stat?.claimable ?? true;
+        if (claimable) {
+          ctx.fillStyle = isNovice
+            ? 'rgba(52, 199, 89, 0.20)'
+            : isRespawn
+              ? 'rgba(255, 214, 10, 0.20)'
+              : 'rgba(56, 189, 248, 0.18)';
+          ctx.fillRect(rx, ry, cellPx, cellPx);
+          if (cellPx >= 26) {
+            const r = Math.max(3.5, Math.min(9, cellPx * 0.13));
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        }
+      }
+      return;
+    }
+
+    if (mode === 'minerals0') {
+      if (sectorKind === 'highway') {
+        ctx.fillStyle = 'rgba(20, 24, 30, 0.34)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+        return;
+      }
+      const mineralType = stat?.mineral?.type;
+      if (!mineralType) return;
+      const mColor = getMineralColor(mineralType);
+      ctx.fillStyle = `${mColor}${isOverview ? '59' : '2A'}`;
+      ctx.fillRect(rx, ry, cellPx, cellPx);
+
+      const radius = Math.max(5, Math.min(18, cellPx * 0.2));
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(13, 16, 23, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.2, radius * 0.18);
+      ctx.strokeStyle = mColor;
+      ctx.stroke();
+      if (cellPx >= 18) {
+        ctx.fillStyle = mColor;
+        ctx.font = `700 ${Math.max(8, Math.round(radius * 1.15))}px ${FONT_MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(mineralType, cx, cy + 0.5);
+      }
+      return;
+    }
+
+    if (mode === 'power0') {
+      const powerVal = this.resolveRoomMetricValue(stat, 'power0');
+      const isPowerEnabled = Boolean(stat?.isPowerEnabled || powerVal > 0);
+      if (sectorKind === 'highway') {
+        ctx.fillStyle = powerVal > 10 ? 'rgba(255, 55, 95, 0.32)' : 'rgba(255, 69, 58, 0.16)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (sectorKind === 'center') {
+        ctx.fillStyle = 'rgba(191, 90, 242, 0.24)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else if (sectorKind === 'sk') {
+        ctx.fillStyle = 'rgba(255, 159, 10, 0.16)';
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      }
+
+      if (isPowerEnabled && cellPx >= 22) {
+        const radius = Math.max(5, Math.min(16, cellPx * 0.2));
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.9)';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.4, radius * 0.2);
+        ctx.strokeStyle = '#FF375F';
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius * 0.42, 0, Math.PI * 2);
+        ctx.fillStyle = '#FCA5A5';
+        ctx.fill();
+      }
+      return;
+    }
+
+    // Stat heatmap modes (energyControl*, energyHarvested*, energyConstruction*, energyCreeps*, creepsProduced*, creepsLost*, powerProcessed*)
+    if (statConfig) {
+      const val = this.resolveRoomMetricValue(stat, mode);
+      if (val <= 0) {
+        if (sectorKind === 'highway') {
+          ctx.fillStyle = 'rgba(20, 24, 30, 0.28)';
+          ctx.fillRect(rx, ry, cellPx, cellPx);
+        }
+        return;
+      }
+
+      const denom = Math.max(1, statsMax);
+      const ratio = Math.max(
+        0.15,
+        Math.min(1, Math.log10(val + 1) / Math.log10(denom + 1)),
+      );
+      const [r, g, b] = statConfig.rgb;
+      const alpha = (isOverview ? 0.26 : 0.18) + ratio * (isOverview ? 0.56 : 0.44);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+      ctx.fillRect(rx, ry, cellPx, cellPx);
+
+      if (ownerUsername && cellPx >= 28) {
+        const radius = Math.max(5, Math.min(cellPx * 0.22, cellPx * (0.1 + 0.11 * ratio)));
+        this.drawPlayerBadge(
+          ctx,
+          cx,
+          cy - (cellPx >= 46 ? 5 : 0),
+          radius,
+          ownerUsername,
+          stat?.ownerUserId ?? ownerUsername,
+          isMe,
+          0.95,
+          statConfig.accent,
+        );
+      }
+
+      if (cellPx >= 36) {
+        ctx.font = `700 ${Math.max(8, Math.min(12, Math.round(cellPx * 0.16)))}px ${FONT_MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const labelY = Math.min(ry + cellPx - 8, cy + Math.min(cellPx * 0.26, 22));
+        drawOutlinedText(ctx, formatNumber(val), cx, labelY, statConfig.accent, 2.8, cellPx - 6);
+      }
+    }
+  }
+
+  private drawPlayerBadge(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    username: string,
+    userId: string,
+    isMe: boolean,
+    alpha: number,
+    haloColor: string | null,
+  ): void {
+    if (!Number.isFinite(radius) || radius <= 1) return;
+
+    const badgeImg =
+      this.getOrLoadBadgeImage(username) ?? this.getOrLoadBadgeImage(userId);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    const ringWidth = Math.max(1.4, Math.min(3, radius * 0.16));
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
+    ctx.fillStyle = haloColor || (isMe ? '#30D158' : 'rgba(0, 0, 0, 0.88)');
+    ctx.fill();
+
+    if (badgeImg) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#09090B';
+      ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+      ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fillStyle = getPlayerColor(userId, isMe);
+      ctx.fill();
+      if (radius >= 6) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.max(8, Math.round(radius * 1.05))}px ${FONT_SANS}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(username.slice(0, 1).toUpperCase(), cx, cy + 0.5);
+      }
+    }
+
+    if (haloColor) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + ringWidth * 0.35, 0, Math.PI * 2);
+      ctx.strokeStyle = haloColor;
+      ctx.lineWidth = Math.max(1.4, ringWidth * 0.85);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawRoomLabelAndBorders(
+    ctx: CanvasRenderingContext2D,
+    roomName: string,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    nowMs: number,
+    focusedRoom: string | null,
+  ): void {
+    // Novice (green) & Respawn (yellow) zone borders
+    const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
+    const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
+    if (isNovice || isRespawn) {
+      ctx.strokeStyle = isNovice ? '#34C759' : '#FFD60A';
+      ctx.lineWidth = cellPx >= 64 ? 2 : 1.25;
+      ctx.strokeRect(rx + 1, ry + 1, Math.max(1, cellPx - 2), Math.max(1, cellPx - 2));
+    }
+
+    // Room name label (avoid cluttering tiny overview cells or the active live room)
+    if (cellPx >= 42 && roomName !== focusedRoom) {
+      const fontSize = Math.max(8.5, Math.min(12, Math.round(cellPx * 0.13)));
+      ctx.font = `700 ${fontSize}px ${FONT_MONO}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      const pad = Math.max(3, Math.min(6, cellPx * 0.05));
+      drawOutlinedText(ctx, roomName, rx + pad, ry + pad, 'rgba(241, 245, 249, 0.92)', 2.6);
+
+      if (
+        this.displayMode === 'owner0' &&
+        stat?.ownerLevel &&
+        stat.ownerLevel > 0 &&
+        cellPx >= 64
+      ) {
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        drawOutlinedText(
+          ctx,
+          `RCL ${stat.ownerLevel}`,
+          rx + cellPx - pad,
+          ry + cellPx - pad,
+          '#E2E8F0',
+          2.6,
+        );
+      }
+    }
+  }
+
+  private drawSpecialRoomFrame(
+    ctx: CanvasRenderingContext2D,
+    roomName: string,
+    camera: SeamlessCamera,
+    strokeStyle: string,
+    lineWidth: number,
+    dashed: boolean,
+  ): void {
+    const rect = computeRoomScreenRect(roomName, camera);
+    if (!rect) return;
+
+    ctx.save();
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    if (dashed) {
+      ctx.setLineDash([6, 4]);
+    }
+    ctx.strokeRect(
+      rect.x + lineWidth / 2,
+      rect.y + lineWidth / 2,
+      Math.max(1, rect.width - lineWidth),
+      Math.max(1, rect.height - lineWidth),
+    );
+    ctx.restore();
+  }
+}
