@@ -447,31 +447,44 @@ export function mergeMapRoomStat(
   incoming: MapRoomStat,
 ): MapRoomStat {
   if (!existing) return incoming;
+
+  const hasOwnershipSnapshot = Boolean(
+    incoming.loadedModes.owner0 || incoming.loadedModes.claim0,
+  );
+  const hasMineralSnapshot = Boolean(incoming.loadedModes.minerals0);
+
+  const ownerUserId = hasOwnershipSnapshot
+    ? incoming.ownerUserId
+    : (incoming.ownerUserId ?? existing.ownerUserId);
+  const useIncomingOwnership = hasOwnershipSnapshot || incoming.ownerUserId !== null;
+
+  const nextMetrics: Partial<Record<WorldMapDisplayMode, number>> = {
+    ...existing.metrics,
+    ...incoming.metrics,
+  };
+  for (const metricMode of ['power0', 'energyHarvested8', 'energyControl8'] as const) {
+    if (incoming.loadedModes[metricMode] && incoming.metrics[metricMode] === undefined) {
+      delete nextMetrics[metricMode];
+    }
+  }
+
   return {
     ...existing,
     ...incoming,
-    ownerUserId: incoming.ownerUserId ?? existing.ownerUserId,
-    ownerLevel:
-      incoming.ownerUserId !== null
-        ? incoming.ownerLevel
-        : existing.ownerLevel,
-    isClaimed:
-      incoming.ownerUserId !== null
-        ? incoming.isClaimed
-        : existing.isClaimed,
-    isReserved:
-      incoming.ownerUserId !== null
-        ? incoming.isReserved
-        : existing.isReserved,
-    sign: incoming.sign ?? existing.sign,
-    mineral: incoming.mineral ?? existing.mineral,
-    noviceUntil: incoming.noviceUntil ?? existing.noviceUntil,
-    respawnUntil: incoming.respawnUntil ?? existing.respawnUntil,
-    openTime: incoming.openTime ?? existing.openTime,
-    metrics: {
-      ...existing.metrics,
-      ...incoming.metrics,
-    },
+    ownerUserId,
+    ownerLevel: useIncomingOwnership ? incoming.ownerLevel : existing.ownerLevel,
+    isClaimed: useIncomingOwnership ? incoming.isClaimed : existing.isClaimed,
+    isReserved: useIncomingOwnership ? incoming.isReserved : existing.isReserved,
+    sign: hasOwnershipSnapshot ? incoming.sign : (incoming.sign ?? existing.sign),
+    mineral: hasMineralSnapshot ? incoming.mineral : (incoming.mineral ?? existing.mineral),
+    noviceUntil: hasOwnershipSnapshot
+      ? incoming.noviceUntil
+      : (incoming.noviceUntil ?? existing.noviceUntil),
+    respawnUntil: hasOwnershipSnapshot
+      ? incoming.respawnUntil
+      : (incoming.respawnUntil ?? existing.respawnUntil),
+    openTime: hasOwnershipSnapshot ? incoming.openTime : (incoming.openTime ?? existing.openTime),
+    metrics: nextMetrics,
     loadedModes: {
       ...existing.loadedModes,
       ...incoming.loadedModes,

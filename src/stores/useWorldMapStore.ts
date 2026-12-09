@@ -31,8 +31,9 @@ export function mapRoomKey(shard: string, roomName: string): string {
 const DEFAULT_BOUNDS = getWorldBoundsFromSize();
 const MAX_CACHED_TERRAINS = 120;
 
+let sessionEpoch = 0;
 let statsReqSeq = 0;
-let sizeReqSeq = 0;
+const sizeReqSeqByShard = new Map<string, number>();
 const activeSizeShards = new Set<string>();
 const activeTerrainReqs = new Set<string>();
 
@@ -138,8 +139,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       return DEFAULT_BOUNDS;
     }
 
-    const seq = ++sizeReqSeq;
+    const epoch = sessionEpoch;
+    const seq = (sizeReqSeqByShard.get(shard) ?? 0) + 1;
+    sizeReqSeqByShard.set(shard, seq);
     activeSizeShards.add(shard);
+    const isCurrentSizeReq = () =>
+      epoch === sessionEpoch && sizeReqSeqByShard.get(shard) === seq;
     try {
       const api = new ScreepsApiClient({
         serverUrl: params.serverUrl,
@@ -147,7 +152,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       });
       const res = await api.getWorldSize(shard);
       const bounds = getWorldBoundsFromSize(res.width, res.height);
-      if (seq <= sizeReqSeq) {
+      if (isCurrentSizeReq()) {
         set(state => ({
           worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
         }));
@@ -155,14 +160,18 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       return bounds;
     } catch {
       const fallback = DEFAULT_BOUNDS;
-      set(state => ({
-        worldSizeByShard: state.worldSizeByShard[shard]
-          ? state.worldSizeByShard
-          : {...state.worldSizeByShard, [shard]: fallback},
-      }));
+      if (isCurrentSizeReq()) {
+        set(state => ({
+          worldSizeByShard: state.worldSizeByShard[shard]
+            ? state.worldSizeByShard
+            : {...state.worldSizeByShard, [shard]: fallback},
+        }));
+      }
       return fallback;
     } finally {
-      activeSizeShards.delete(shard);
+      if (isCurrentSizeReq()) {
+        activeSizeShards.delete(shard);
+      }
     }
   },
 
@@ -221,8 +230,10 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       return;
     }
 
+    const epoch = sessionEpoch;
     const reqSeq = ++statsReqSeq;
     const isStale = () =>
+      epoch !== sessionEpoch ||
       reqSeq !== statsReqSeq ||
       get().shard !== targetShard ||
       get().displayMode !== targetMode;
@@ -322,6 +333,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       token: params.token ?? undefined,
     });
 
+    const epoch = sessionEpoch;
     for (const roomName of missing) {
       activeTerrainReqs.add(mapRoomKey(shard, roomName));
     }
@@ -330,7 +342,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
       const key = mapRoomKey(shard, roomName);
       try {
         const encoded = await api.getRoomTerrainEncoded(roomName, shard);
-        if (encoded) {
+        if (encoded && epoch === sessionEpoch) {
           set(state => ({
             terrainsByKey: trimCache(
               {...state.terrainsByKey, [key]: encoded},
@@ -339,14 +351,17 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => ({
           }));
         }
       } finally {
-        activeTerrainReqs.delete(key);
+        if (epoch === sessionEpoch) {
+          activeTerrainReqs.delete(key);
+        }
       }
     });
   },
 
   reset: () => {
+    sessionEpoch += 1;
     statsReqSeq += 1;
-    sizeReqSeq += 1;
+    sizeReqSeqByShard.clear();
     activeSizeShards.clear();
     activeTerrainReqs.clear();
     set({

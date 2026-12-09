@@ -222,6 +222,107 @@ test('normalizeMapStatsResponse and mergeMapRoomStat normalize official payloads
   assert.equal(merged.loadedModes.minerals0, true);
 });
 
+test('mergeMapRoomStat clears stale ownership, sign, zone, mineral, and metric fields on mode refresh', () => {
+  const initialOwned = normalizeMapStatsResponse(
+    {
+      ok: 1,
+      stats: {
+        W14N23: {
+          status: 'normal',
+          own: {user: 'u1', level: 8},
+          sign: {user: 'u1', text: 'Owned sector', time: 12345},
+          novice: 1_900_000_000_000,
+          respawnArea: 1_900_000_100_000,
+          openTime: 1_900_000_200_000,
+          minerals0: {type: 'X', density: 4},
+          energyHarvested8: [{user: 'u1', value: 420_000}],
+        },
+      },
+    },
+    'shard0',
+    'owner0',
+  ).rooms.W14N23;
+
+  // Refreshing owner0 when the room loses ownership, sign, and zone timestamps clears them
+  const refreshedUnowned = mergeMapRoomStat(
+    initialOwned,
+    normalizeMapStatsResponse(
+      {ok: 1, stats: {W14N23: {status: 'normal'}}},
+      'shard0',
+      'owner0',
+    ).rooms.W14N23,
+  );
+  assert.equal(refreshedUnowned.ownerUserId, null);
+  assert.equal(refreshedUnowned.ownerLevel, 0);
+  assert.equal(refreshedUnowned.isClaimed, false);
+  assert.equal(refreshedUnowned.isReserved, false);
+  assert.equal(refreshedUnowned.sign, null);
+  assert.equal(refreshedUnowned.noviceUntil, null);
+  assert.equal(refreshedUnowned.respawnUntil, null);
+  assert.equal(refreshedUnowned.openTime, null);
+  // Fields belonging to other display modes remain intact on owner0 refresh
+  assert.deepEqual(refreshedUnowned.mineral, {type: 'X', density: 4});
+  assert.equal(refreshedUnowned.metrics.energyHarvested8, 420_000);
+
+  // Refreshing claim0 also clears stale reservation, sign, and zone fields
+  const initialReserved = normalizeMapStatsResponse(
+    {
+      ok: 1,
+      stats: {
+        W14N22: {
+          status: 'normal',
+          own: {user: 'u1', level: 0},
+          sign: {user: 'u1', text: 'Keep out', time: 54321},
+          novice: 1_900_000_000_000,
+          respawnArea: 1_900_000_100_000,
+          openTime: 1_900_000_200_000,
+        },
+      },
+    },
+    'shard0',
+    'claim0',
+  ).rooms.W14N22;
+  const refreshedClaimCleared = mergeMapRoomStat(
+    initialReserved,
+    normalizeMapStatsResponse(
+      {ok: 1, stats: {W14N22: {status: 'normal'}}},
+      'shard0',
+      'claim0',
+    ).rooms.W14N22,
+  );
+  assert.equal(refreshedClaimCleared.ownerUserId, null);
+  assert.equal(refreshedClaimCleared.isReserved, false);
+  assert.equal(refreshedClaimCleared.sign, null);
+  assert.equal(refreshedClaimCleared.noviceUntil, null);
+  assert.equal(refreshedClaimCleared.respawnUntil, null);
+  assert.equal(refreshedClaimCleared.openTime, null);
+
+  // Refreshing minerals0 clears mineral if incoming payload has none, while keeping ownership untouched
+  const refreshedMineralCleared = mergeMapRoomStat(
+    initialOwned,
+    normalizeMapStatsResponse(
+      {ok: 1, stats: {W14N23: {status: 'normal'}}},
+      'shard0',
+      'minerals0',
+    ).rooms.W14N23,
+  );
+  assert.equal(refreshedMineralCleared.mineral, null);
+  assert.equal(refreshedMineralCleared.ownerUserId, 'u1');
+  assert.equal(refreshedMineralCleared.sign?.text, 'Owned sector');
+
+  // Refreshing energyHarvested8 clears stale metric if the room has no activity in the latest window
+  const refreshedMetricCleared = mergeMapRoomStat(
+    initialOwned,
+    normalizeMapStatsResponse(
+      {ok: 1, stats: {W14N23: {status: 'normal'}}},
+      'shard0',
+      'energyHarvested8',
+    ).rooms.W14N23,
+  );
+  assert.equal(refreshedMetricCleared.metrics.energyHarvested8, undefined);
+  assert.equal(refreshedMetricCleared.ownerUserId, 'u1');
+});
+
 test('color helpers and createDemoWorldMapState produce deterministic rich world data', () => {
   assert.equal(getPlayerColor('demo_user_001', true), '#30D158');
   assert.equal(getPlayerColor('other_u1', false), getPlayerColor('other_u1', false));

@@ -467,9 +467,17 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
     const boundsMinWy = useSharedValue(bounds.minWy);
     const boundsMaxWy = useSharedValue(bounds.maxWy);
 
-    const initializedRef = useRef<string | null>(null);
+    const initializedShardRef = useRef<string | null>(null);
+    const appliedInitialFocusRef = useRef<string | null>(null);
+    const userInteractedRef = useRef<boolean>(false);
+    const lastSyncedBoundsKeyRef = useRef<string | null>(null);
+    const lastSyncedViewportKeyRef = useRef<string | null>(null);
     const lastWindowKeyRef = useRef<string>('');
     const [nowMs] = useState(() => Date.now());
+
+    const markUserInteracted = useCallback(() => {
+      userInteractedRef.current = true;
+    }, []);
 
     useEffect(() => {
       boundsMinWx.value = bounds.minWx;
@@ -530,23 +538,84 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       [bounds, commitCameraToRender, scale, tx, ty, viewport],
     );
 
-    // Initial focus when layout is measured or shard changes
+    // Initial focus when layout is measured, shard changes, or initialFocusRoom resolves
+    // before the user has manually interacted on the current shard.
     useEffect(() => {
       if (viewport.width <= 0 || viewport.height <= 0) return;
-      const initKey = `${shard}:${initialFocusRoom}`;
-      if (initializedRef.current === initKey) return;
-      initializedRef.current = initKey;
-      lastWindowKeyRef.current = '';
+
+      const shardChanged = initializedShardRef.current !== shard;
+      if (shardChanged) {
+        initializedShardRef.current = shard;
+        userInteractedRef.current = false;
+        appliedInitialFocusRef.current = null;
+        lastWindowKeyRef.current = '';
+      }
+
+      const focusKey = `${shard}:${initialFocusRoom}`;
+      if (
+        !shardChanged &&
+        (userInteractedRef.current || appliedInitialFocusRef.current === focusKey)
+      ) {
+        return;
+      }
+
+      appliedInitialFocusRef.current = focusKey;
+      lastSyncedBoundsKeyRef.current = `${bounds.minWx},${bounds.maxWx},${bounds.minWy},${bounds.maxWy}`;
+      lastSyncedViewportKeyRef.current = `${viewport.width}x${viewport.height}`;
 
       const cam =
         computeCameraToCenterRoom(initialFocusRoom, viewport, DEFAULT_TILE_SCALE) ??
         computeCameraToCenterRoom('W0N0', viewport, DEFAULT_TILE_SCALE)!;
       const clamped = clampCameraToBounds(cam, viewport, bounds);
+      cancelAnimation(tx);
+      cancelAnimation(ty);
+      cancelAnimation(scale);
       tx.value = clamped.tx;
       ty.value = clamped.ty;
       scale.value = clamped.scale;
       commitCameraToRender(clamped.tx, clamped.ty, clamped.scale, viewport);
     }, [bounds, commitCameraToRender, initialFocusRoom, scale, shard, tx, ty, viewport]);
+
+    // Re-clamp camera and refresh visible window when world bounds or viewport change
+    // without moving the user's current focal area back to initialFocusRoom.
+    useEffect(() => {
+      if (viewport.width <= 0 || viewport.height <= 0) return;
+      if (initializedShardRef.current !== shard) return;
+
+      const boundsKey = `${bounds.minWx},${bounds.maxWx},${bounds.minWy},${bounds.maxWy}`;
+      const viewportKey = `${viewport.width}x${viewport.height}`;
+      const prevBoundsKey = lastSyncedBoundsKeyRef.current;
+      const prevViewportKey = lastSyncedViewportKeyRef.current;
+
+      lastSyncedBoundsKeyRef.current = boundsKey;
+      lastSyncedViewportKeyRef.current = viewportKey;
+
+      if (prevBoundsKey === boundsKey && prevViewportKey === viewportKey) {
+        return;
+      }
+
+      const curCam: MapCamera = {
+        tx: tx.value,
+        ty: ty.value,
+        scale: scale.value,
+      };
+      const clamped = clampCameraToBounds(curCam, viewport, bounds);
+      const needsClamp =
+        Math.abs(clamped.tx - curCam.tx) > 0.5 ||
+        Math.abs(clamped.ty - curCam.ty) > 0.5 ||
+        Math.abs(clamped.scale - curCam.scale) > 0.01;
+
+      if (needsClamp) {
+        cancelAnimation(tx);
+        cancelAnimation(ty);
+        cancelAnimation(scale);
+        tx.value = clamped.tx;
+        ty.value = clamped.ty;
+        scale.value = clamped.scale;
+      }
+
+      commitCameraToRender(clamped.tx, clamped.ty, clamped.scale, viewport);
+    }, [bounds, commitCameraToRender, scale, shard, tx, ty, viewport]);
 
     useLayoutEffect(() => {
       if (!renderSnapshot) return;
@@ -565,6 +634,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           if (viewport.width <= 0 || viewport.height <= 0) return false;
           const parsed = parseRoomName(roomName);
           if (!parsed) return false;
+          userInteractedRef.current = true;
           const desiredScale = targetScale ?? Math.max(scale.value, 92);
           const cam = computeCameraToCenterRoom(parsed, viewport, desiredScale);
           if (!cam) return false;
@@ -573,6 +643,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
         },
         zoomBy: (factor: number) => {
           if (viewport.width <= 0 || viewport.height <= 0) return;
+          userInteractedRef.current = true;
           const curScale = scale.value;
           const nextScale = Math.max(MIN_TILE_SCALE, Math.min(MAX_TILE_SCALE, curScale * factor));
           const cx = viewport.width / 2;
@@ -601,6 +672,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           bounds,
         );
         if (!hit) return;
+        userInteractedRef.current = true;
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         onSelectRoom(hit.roomName);
       },
@@ -616,6 +688,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           bounds,
         );
         if (!hit) return;
+        userInteractedRef.current = true;
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         onSelectRoom(hit.roomName);
         const nextScale = Math.min(MAX_TILE_SCALE, Math.max(108, curScale * 1.6));
@@ -672,6 +745,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           panStartTy.value = ty.value;
           lastPanSyncTx.value = tx.value;
           lastPanSyncTy.value = ty.value;
+          scheduleOnRN(markUserInteracted);
         })
         .onUpdate(e => {
           const nextTx = panStartTx.value + e.translationX;
@@ -754,6 +828,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           pinchStartScale.value = scale.value;
           pinchStartFocalX.value = e.focalX;
           pinchStartFocalY.value = e.focalY;
+          scheduleOnRN(markUserInteracted);
         })
         .onUpdate(e => {
           const nextScale = Math.max(
@@ -808,6 +883,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       handleSingleTapAt,
       lastPanSyncTx,
       lastPanSyncTy,
+      markUserInteracted,
       panStartTx,
       panStartTy,
       pinchStartFocalX,
