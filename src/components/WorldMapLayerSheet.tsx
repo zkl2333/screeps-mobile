@@ -1,0 +1,254 @@
+import * as Haptics from 'expo-haptics';
+import {Check, Layers, X} from 'lucide-react-native';
+import React from 'react';
+import {Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
+
+import {
+  WORLD_MAP_DISPLAY_MODES,
+  type WorldMapDisplayMode,
+} from '@core/world-map';
+import {AppIcon} from '@/components/AppIcon';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
+import {useTheme} from '@/theme/useTheme';
+
+interface WorldMapLayerSheetProps {
+  visible: boolean;
+  displayMode: WorldMapDisplayMode;
+  onSelectMode: (mode: WorldMapDisplayMode) => void;
+  onClose: () => void;
+}
+
+export function WorldMapLayerSheet({
+  visible,
+  displayMode,
+  onSelectMode,
+  onClose,
+}: WorldMapLayerSheetProps) {
+  const {palette, isDark} = useTheme();
+  const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
+  const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
+  const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={onClose}>
+      <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
+        </View>
+
+        <View style={styles.header}>
+          <View style={styles.headerTitleRow}>
+            <AppIcon
+              sf="square.3.layers.3d"
+              size={18}
+              color={palette.accent}
+              fallback={<Layers size={18} color={palette.accent} />}
+            />
+            <Text style={[styles.headerTitle, {color: palette.textPrimary}]}>地图显示模式</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭图层面板"
+            onPress={onClose}
+            style={({pressed}) => [
+              styles.closeBtn,
+              {backgroundColor: closeBtnBg, opacity: pressed ? 0.72 : 1},
+            ]}>
+            <AppIcon
+              sf="xmark"
+              size={15}
+              weight="semibold"
+              color={palette.textSecondary}
+              fallback={<X size={17} color={palette.textSecondary} />}
+            />
+          </Pressable>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
+            基于官方 /api/game/map-stats 实时统计维度，切换世界地图着色与图例。
+          </Text>
+
+          <View style={styles.modeList}>
+            {WORLD_MAP_DISPLAY_MODES.map(item => {
+              const active = item.id === displayMode;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: active}}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onSelectMode(item.id);
+                    onClose();
+                  }}
+                  style={({pressed}) => [
+                    styles.modeCard,
+                    {
+                      backgroundColor: cardBg,
+                      borderColor: active ? palette.accent : palette.separator,
+                      borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}>
+                  <View style={styles.modeTopRow}>
+                    <View style={styles.modeTitleWrap}>
+                      <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
+                        {item.label}
+                      </Text>
+                      <Text style={[styles.modeCode, {color: palette.textMuted}]}>
+                        {item.statName}
+                      </Text>
+                    </View>
+                    {active ? (
+                      <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
+                        <AppIcon
+                          sf="checkmark"
+                          size={13}
+                          weight="bold"
+                          color={palette.accentText}
+                          fallback={<Check size={14} color={palette.accentText} />}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
+                    {item.description}
+                  </Text>
+
+                  <View style={styles.legendRow}>
+                    {item.legend.map(entry => (
+                      <View
+                        key={`${item.id}_${entry.label}`}
+                        style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
+                        <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
+                        <Text style={[styles.legendText, {color: palette.textPrimary}]}>
+                          {entry.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 36,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
+  },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerTitle: {
+    ...TYPOGRAPHY.headline,
+  },
+  closeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  content: {
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: 36,
+    gap: SPACING.md,
+  },
+  subtitle: {
+    ...TYPOGRAPHY.footnote,
+    lineHeight: 19,
+  },
+  modeList: {
+    gap: SPACING.md,
+  },
+  modeCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    padding: SPACING.md,
+    gap: 8,
+  },
+  modeTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  modeTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+    flex: 1,
+  },
+  modeLabel: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  modeCode: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  checkCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeDesc: {
+    ...TYPOGRAPHY.footnote,
+  },
+  legendRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingTop: 2,
+  },
+  legendChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+});

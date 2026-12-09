@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  chunkRoomNames,
+  classifyRoomSector,
+  computeCameraToCenterRoom,
+  computeVisibleRoomWindow,
+  formatRoomName,
+  getWorldBoundsFromSize,
+  isCenterNineRoom,
+  isCenterRoom,
+  isHighwayRoom,
+  isSourceKeeperRoom,
+  parseRoomName,
+  screenPointToRoomCoords,
+} from '../world-coords.ts';
+import {
+  buildOfficialMapTileUrl,
+  createDemoWorldMapState,
+  getMineralColor,
+  getPlayerColor,
+  mergeMapRoomStat,
+  normalizeMapStatsResponse,
+  WORLD_MAP_DISPLAY_MODES,
+} from '../world-map.ts';
+
+test('parseRoomName and formatRoomName handle quadrant zero boundaries without gaps', () => {
+  const cases: Array<[string, number, number]> = [
+    ['W1N1', -2, -2],
+    ['W0N0', -1, -1],
+    ['E0N0', 0, -1],
+    ['W0S0', -1, 0],
+    ['E0S0', 0, 0],
+    ['E1S1', 1, 1],
+    ['W14N23', -15, -24],
+    ['E23S11', 23, 11],
+    ['W8S4', -9, 4],
+  ];
+
+  for (const [name, expectedWx, expectedWy] of cases) {
+    const parsed = parseRoomName(name);
+    assert.ok(parsed, `Expected ${name} to parse`);
+    assert.equal(parsed.wx, expectedWx);
+    assert.equal(parsed.wy, expectedWy);
+    assert.equal(formatRoomName(parsed.wx, parsed.wy), name);
+  }
+
+  // Case-insensitive & whitespace tolerant
+  assert.equal(parseRoomName('  w0n0 ')?.roomName, 'W0N0');
+  assert.equal(parseRoomName('invalid'), null);
+  assert.equal(parseRoomName('W-1N0'), null);
+});
+
+test('world bounds, highway, center, and source keeper room classification', () => {
+  const officialBounds = getWorldBoundsFromSize(122, 122);
+  assert.deepEqual(officialBounds, {
+    width: 122,
+    height: 122,
+    minWx: -61,
+    maxWx: 60,
+    minWy: -61,
+    maxWy: 60,
+  });
+  assert.equal(formatRoomName(officialBounds.minWx, officialBounds.minWy), 'W60N60');
+  assert.equal(formatRoomName(officialBounds.maxWx, officialBounds.maxWy), 'E60S60');
+
+  const smallBounds = getWorldBoundsFromSize(22, 22);
+  assert.equal(formatRoomName(smallBounds.minWx, smallBounds.minWy), 'W10N10');
+  assert.equal(formatRoomName(smallBounds.maxWx, smallBounds.maxWy), 'E10S10');
+
+  // Highways at x%10===0 or y%10===0 across all quadrants
+  for (const room of ['W0N0', 'E0S0', 'W10N5', 'E20S3', 'W14N20']) {
+    const p = parseRoomName(room)!;
+    assert.equal(isHighwayRoom(p.wx, p.wy), true, `${room} should be highway`);
+    assert.equal(classifyRoomSector(p.wx, p.wy), 'highway');
+  }
+
+  // Center portal rooms
+  for (const room of ['W5N5', 'E5S5', 'W15N25', 'E25S15']) {
+    const p = parseRoomName(room)!;
+    assert.equal(isCenterRoom(p.wx, p.wy), true, `${room} should be center`);
+    assert.equal(isSourceKeeperRoom(p.wx, p.wy), false);
+    assert.equal(isCenterNineRoom(p.wx, p.wy), true);
+    assert.equal(classifyRoomSector(p.wx, p.wy), 'center');
+  }
+
+  // Source keeper rooms surrounding center
+  for (const room of ['W4N4', 'W6N6', 'E14S16', 'W16N24']) {
+    const p = parseRoomName(room)!;
+    assert.equal(isSourceKeeperRoom(p.wx, p.wy), true, `${room} should be SK`);
+    assert.equal(isCenterRoom(p.wx, p.wy), false);
+    assert.equal(isCenterNineRoom(p.wx, p.wy), true);
+    assert.equal(classifyRoomSector(p.wx, p.wy), 'sk');
+  }
+
+  // Normal controller rooms
+  const normal = parseRoomName('W14N23')!;
+  assert.equal(classifyRoomSector(normal.wx, normal.wy), 'normal');
+});
+
+test('computeVisibleRoomWindow clips to world bounds, computes LOD, and round-trips screen taps', () => {
+  const bounds = getWorldBoundsFromSize(122, 122);
+  const viewport = {width: 400, height: 800};
+
+  const detailCam = computeCameraToCenterRoom('W14N23', viewport, 100)!;
+  const detailWin = computeVisibleRoomWindow(viewport, detailCam, bounds, 1);
+  assert.equal(detailWin.lod, 'detail');
+  assert.ok(detailWin.rooms.includes('W14N23'));
+  assert.equal(detailWin.cols, detailWin.endWx - detailWin.startWx + 1);
+  assert.equal(detailWin.rows, detailWin.endWy - detailWin.startWy + 1);
+  assert.equal(detailWin.rooms.length, detailWin.cols * detailWin.rows);
+
+  // Tapping exact center of viewport resolves back to W14N23
+  const hit = screenPointToRoomCoords(viewport.width / 2, viewport.height / 2, detailCam, bounds);
+  assert.equal(hit?.roomName, 'W14N23');
+
+  // Standard and overview LOD thresholds
+  const standardCam = computeCameraToCenterRoom('W14N23', viewport, 60)!;
+  assert.equal(computeVisibleRoomWindow(viewport, standardCam, bounds, 1).lod, 'standard');
+
+  const overviewCam = computeCameraToCenterRoom('W14N23', viewport, 32)!;
+  assert.equal(computeVisibleRoomWindow(viewport, overviewCam, bounds, 1).lod, 'overview');
+
+  // Clamping at extreme world corner (W60N60)
+  const cornerCam = computeCameraToCenterRoom('W60N60', viewport, 80)!;
+  const cornerWin = computeVisibleRoomWindow(viewport, cornerCam, bounds, 1);
+  assert.equal(cornerWin.startWx, bounds.minWx);
+  assert.equal(cornerWin.startWy, bounds.minWy);
+});
+
+test('chunkRoomNames deduplicates, validates, and respects 250-room batch limit', () => {
+  const rooms: string[] = [];
+  for (let i = 0; i < 520; i++) {
+    rooms.push(`E${i % 60}S${Math.floor(i / 60)}`);
+  }
+  rooms.push('E0S0', 'invalid-room', '  e1s0 ');
+
+  const chunks = chunkRoomNames(rooms, 250);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].length, 250);
+  assert.equal(chunks[1].length, 250);
+  assert.equal(chunks[2].length, 20);
+  assert.ok(chunks[0].includes('E0S0'));
+  assert.ok(!chunks.flat().includes('invalid-room'));
+});
+
+test('buildOfficialMapTileUrl only returns CloudFront URL for official main server shards', () => {
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'W14N23'),
+    'https://d3os7yery2usni.cloudfront.net/map/shard0/W14N23.png',
+  );
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com/api', 'shard3', 'e2s4'),
+    'https://d3os7yery2usni.cloudfront.net/map/shard3/E2S4.png',
+  );
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shardSeason', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/ptr', 'shard0', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('http://192.168.1.10:21025', 'shard0', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'bad'), null);
+});
+
+test('normalizeMapStatsResponse and mergeMapRoomStat normalize official payloads cleanly', () => {
+  assert.equal(WORLD_MAP_DISPLAY_MODES.length, 6);
+
+  const ownerPayload = {
+    ok: 1,
+    stats: {
+      W14N23: {
+        status: 'normal',
+        own: {user: 'u1', level: 8},
+        sign: {user: 'u1', text: 'Hello World', time: 12345},
+      },
+      W14N22: {
+        status: 'normal',
+        own: {user: 'u1', level: 0},
+        novice: 1_900_000_000_000,
+      },
+      W14N21: {
+        status: 'closed',
+      },
+    },
+    users: {
+      u1: {_id: 'u1', username: 'Alice', badge: {type: 3, color1: '#0A84FF'}},
+    },
+  };
+
+  const normalizedOwner = normalizeMapStatsResponse(ownerPayload, 'shard0', 'owner0');
+  assert.equal(normalizedOwner.users.u1.username, 'Alice');
+  assert.equal(normalizedOwner.rooms.W14N23.ownerUserId, 'u1');
+  assert.equal(normalizedOwner.rooms.W14N23.ownerLevel, 8);
+  assert.equal(normalizedOwner.rooms.W14N23.isClaimed, true);
+  assert.equal(normalizedOwner.rooms.W14N23.isReserved, false);
+  assert.equal(normalizedOwner.rooms.W14N22.isReserved, true);
+  assert.equal(normalizedOwner.rooms.W14N22.isClaimed, false);
+  assert.equal(normalizedOwner.rooms.W14N22.noviceUntil, 1_900_000_000_000);
+  assert.equal(normalizedOwner.rooms.W14N21.status, 'closed');
+
+  const mineralPayload = {
+    ok: 1,
+    stats: {
+      W14N23: {
+        status: 'normal',
+        minerals0: {type: 'X', density: 4},
+        energyHarvested8: [{user: 'u1', value: 420_000}],
+      },
+    },
+    statsMax: 500_000,
+  };
+
+  const normalizedMineral = normalizeMapStatsResponse(mineralPayload, 'shard0', 'minerals0');
+  const merged = mergeMapRoomStat(
+    normalizedOwner.rooms.W14N23,
+    normalizedMineral.rooms.W14N23,
+  );
+  assert.equal(merged.ownerUserId, 'u1');
+  assert.equal(merged.ownerLevel, 8);
+  assert.deepEqual(merged.mineral, {type: 'X', density: 4});
+  assert.equal(merged.metrics.energyHarvested8, 420_000);
+  assert.equal(merged.loadedModes.owner0, true);
+  assert.equal(merged.loadedModes.minerals0, true);
+});
+
+test('color helpers and createDemoWorldMapState produce deterministic rich world data', () => {
+  assert.equal(getPlayerColor('demo_user_001', true), '#30D158');
+  assert.equal(getPlayerColor('other_u1', false), getPlayerColor('other_u1', false));
+  assert.equal(getMineralColor('X'), '#EF5350');
+  assert.equal(getMineralColor('u'), '#4FC3F7');
+
+  const demoRooms = ['W14N23', 'W15N22', 'W14N22', 'W10N20', 'W15N25', 'W18N27', 'W11N28'];
+  const demo = createDemoWorldMapState('shard0', demoRooms, 1_700_000_000_000);
+
+  assert.equal(demo.rooms.W14N23.ownerUserId, 'demo_user_001');
+  assert.equal(demo.rooms.W14N23.ownerLevel, 8);
+  assert.equal(demo.rooms.W14N23.mineral?.type, 'X');
+  assert.equal(demo.rooms.W14N22.isReserved, true);
+  assert.equal(demo.rooms.W10N20.mineral, null);
+  assert.ok((demo.rooms.W18N27.noviceUntil ?? 0) > 1_700_000_000_000);
+  assert.ok((demo.rooms.W11N28.respawnUntil ?? 0) > 1_700_000_000_000);
+  assert.equal(demo.terrains.W14N23.length, 2500);
+  assert.ok(demo.users.demo_user_001.username === 'Commander_CN');
+});

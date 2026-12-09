@@ -1,0 +1,712 @@
+import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
+import * as Haptics from 'expo-haptics';
+import {
+  ChevronRight,
+  Crosshair,
+  Eye,
+  Home,
+  X,
+} from 'lucide-react-native';
+import React from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
+
+import {formatNumber} from '@core/format';
+import type {RoomSummary} from '@core/overview';
+import {classifyRoomSector, parseRoomName} from '@core/world-coords';
+import {
+  getDisplayModeMeta,
+  getMineralColor,
+  getMineralDensityLabel,
+  isZoneActive,
+  MINERAL_LABELS,
+  type MapRoomStat,
+  type MapRoomUser,
+  type WorldMapDisplayMode,
+} from '@core/world-map';
+import {AppIcon} from '@/components/AppIcon';
+import {PlayerBadge} from '@/components/PlayerBadge';
+import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
+import {useTheme} from '@/theme/useTheme';
+
+const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+
+interface WorldMapRoomCardProps {
+  roomName: string;
+  shard: string;
+  stat: MapRoomStat | undefined;
+  owner: MapRoomUser | undefined;
+  displayMode: WorldMapDisplayMode;
+  currentUserId: string | null;
+  serverUrl: string;
+  token: string | null;
+  mode: 'live' | 'demo' | 'unauthenticated';
+  detailLoading: boolean;
+  onCenterRoom: () => void;
+  onOpenRoomDetail: () => void;
+  onOpenPlayerProfile: (owner: MapRoomUser) => void;
+  onClose: () => void;
+}
+
+function getRoomBadges(
+  roomName: string,
+  stat: MapRoomStat | undefined,
+  nowMs: number,
+): Array<{label: string; bg: string; color: string}> {
+  const parsed = parseRoomName(roomName);
+  const sectorKind = parsed ? classifyRoomSector(parsed.wx, parsed.wy) : 'normal';
+  const tags: Array<{label: string; bg: string; color: string}> = [];
+
+  if (stat?.status === 'closed') {
+    tags.push({label: '已关闭', bg: 'rgba(142,142,147,0.22)', color: '#8E8E93'});
+    return tags;
+  }
+
+  if (sectorKind === 'highway') {
+    tags.push({label: '高速公路', bg: 'rgba(142,142,147,0.22)', color: '#A1A1AA'});
+  } else if (sectorKind === 'center') {
+    tags.push({label: '中心传送门', bg: 'rgba(191,90,242,0.2)', color: '#BF5AF2'});
+  } else if (sectorKind === 'sk') {
+    tags.push({label: '守卫房 (SK)', bg: 'rgba(255,159,10,0.2)', color: '#FF9F0A'});
+  } else if (stat?.isClaimed) {
+    tags.push({label: '控制房间', bg: 'rgba(48,209,88,0.18)', color: '#30D158'});
+  } else if (stat?.isReserved) {
+    tags.push({label: '预订中', bg: 'rgba(255,159,10,0.2)', color: '#FF9F0A'});
+  } else {
+    tags.push({label: '未占领', bg: 'rgba(56,189,248,0.18)', color: '#38BDF8'});
+  }
+
+  if (isZoneActive(stat?.noviceUntil, nowMs)) {
+    tags.push({label: '新手区', bg: 'rgba(52,199,89,0.2)', color: '#34C759'});
+  }
+  if (isZoneActive(stat?.respawnUntil, nowMs)) {
+    tags.push({label: '重生区', bg: 'rgba(255,214,10,0.22)', color: '#FFD60A'});
+  }
+
+  return tags;
+}
+
+export function WorldMapRoomCard({
+  roomName,
+  shard,
+  stat,
+  owner,
+  displayMode,
+  currentUserId,
+  serverUrl,
+  token,
+  mode,
+  detailLoading,
+  onCenterRoom,
+  onOpenRoomDetail,
+  onOpenPlayerProfile,
+  onClose,
+}: WorldMapRoomCardProps) {
+  const {palette, isDark, appearance} = useTheme();
+  const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
+  const nowMs = Date.now();
+  const tags = getRoomBadges(roomName, stat, nowMs);
+  const modeMeta = getDisplayModeMeta(displayMode);
+  const isMe = Boolean(stat?.ownerUserId && currentUserId && stat.ownerUserId === currentUserId);
+
+  const metricLabel =
+    displayMode === 'energyHarvested8'
+      ? `1h 能量采集 ${formatNumber(stat?.metrics.energyHarvested8 ?? 0)}`
+      : displayMode === 'energyControl8'
+        ? `1h 控制器升级 ${formatNumber(stat?.metrics.energyControl8 ?? 0)}`
+        : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
+          ? `超能指标 ${formatNumber(stat?.metrics.power0 ?? 0)}`
+          : null;
+
+  const fallbackBg = isDark ? 'rgba(28, 28, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
+  const innerPillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
+
+  const content = (
+    <View style={styles.cardInner}>
+      {/* Top row: Room name + tags + close */}
+      <View style={styles.headerRow}>
+        <View style={styles.titleBlock}>
+          <View style={styles.titleLine}>
+            <Text style={[styles.roomTitle, {color: palette.textPrimary}]}>{roomName}</Text>
+            <Text style={[styles.shardText, {color: palette.textSecondary}]}>· {shard}</Text>
+          </View>
+          <View style={styles.tagRow}>
+            {tags.map(tag => (
+              <View key={tag.label} style={[styles.tagPill, {backgroundColor: tag.bg}]}>
+                <Text style={[styles.tagText, {color: tag.color}]}>{tag.label}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="取消选中房间"
+          onPress={onClose}
+          style={({pressed}) => [
+            styles.closeIconBtn,
+            {backgroundColor: innerPillBg, opacity: pressed ? 0.65 : 1},
+          ]}>
+          <AppIcon
+            sf="xmark"
+            size={13}
+            weight="semibold"
+            color={palette.textSecondary}
+            fallback={<X size={15} color={palette.textSecondary} />}
+          />
+        </Pressable>
+      </View>
+
+      {/* Owner / Reserver clickable row -> opens PlayerProfileSheet */}
+      {owner && stat?.ownerUserId ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`查看玩家 ${owner.username} 主页`}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onOpenPlayerProfile(owner);
+          }}
+          style={({pressed}) => [
+            styles.ownerRow,
+            {backgroundColor: innerPillBg, opacity: pressed ? 0.75 : 1},
+          ]}>
+          <PlayerBadge
+            username={owner.username}
+            badge={owner.badge}
+            serverUrl={serverUrl}
+            token={token}
+            mode={mode}
+            size={30}
+          />
+          <View style={styles.ownerInfo}>
+            <View style={styles.ownerNameLine}>
+              <Text style={[styles.ownerName, {color: palette.textPrimary}]} numberOfLines={1}>
+                {owner.username}
+              </Text>
+              {isMe ? (
+                <View style={[styles.meBadge, {backgroundColor: palette.successSoft}]}>
+                  <Text style={[styles.meBadgeText, {color: palette.success}]}>己方</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
+              {stat.isClaimed ? `控制器 RCL ${stat.ownerLevel}` : '控制器预订中'}
+            </Text>
+          </View>
+          <AppIcon
+            sf="chevron.right"
+            size={13}
+            weight="semibold"
+            color={palette.textMuted}
+            fallback={<ChevronRight size={16} color={palette.textMuted} />}
+          />
+        </Pressable>
+      ) : null}
+
+      {/* Mineral + Metric + Sign chips */}
+      {stat?.mineral || metricLabel || stat?.sign?.text ? (
+        <View style={styles.metaRow}>
+          {stat?.mineral ? (
+            <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
+              <View
+                style={[
+                  styles.mineralDot,
+                  {backgroundColor: getMineralColor(stat.mineral.type)},
+                ]}
+              />
+              <Text style={[styles.metaChipText, {color: palette.textPrimary}]}>
+                {MINERAL_LABELS[stat.mineral.type] ?? stat.mineral.type} ·{' '}
+                {getMineralDensityLabel(stat.mineral.density)}
+              </Text>
+            </View>
+          ) : null}
+          {metricLabel ? (
+            <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
+              <Text style={[styles.metaChipText, {color: palette.textPrimary}]}>
+                {metricLabel}
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
+              <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>
+                模式：{modeMeta.label}
+              </Text>
+            </View>
+          )}
+        </View>
+      ) : null}
+
+      {stat?.sign?.text ? (
+        <Text style={[styles.signText, {color: palette.textSecondary}]} numberOfLines={1}>
+          控制器签名：「{stat.sign.text}」
+        </Text>
+      ) : null}
+
+      {/* Action Buttons */}
+      <View style={styles.actionRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`居中定位房间 ${roomName}`}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onCenterRoom();
+          }}
+          style={({pressed}) => [
+            styles.secondaryBtn,
+            {backgroundColor: innerPillBg, opacity: pressed ? 0.72 : 1},
+          ]}>
+          <AppIcon
+            sf="scope"
+            size={15}
+            color={palette.textPrimary}
+            fallback={<Crosshair size={15} color={palette.textPrimary} />}
+          />
+          <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>居中</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`打开房间 ${roomName} 详情`}
+          disabled={detailLoading || stat?.status === 'closed'}
+          onPress={() => {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onOpenRoomDetail();
+          }}
+          style={({pressed}) => [
+            styles.primaryBtn,
+            {
+              backgroundColor:
+                stat?.status === 'closed' ? palette.bgMuted : palette.accent,
+              opacity: pressed || detailLoading ? 0.78 : 1,
+            },
+          ]}>
+          {detailLoading ? (
+            <ActivityIndicator size="small" color={palette.accentText} />
+          ) : (
+            <>
+              <AppIcon
+                sf="viewfinder"
+                size={15}
+                color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
+                fallback={
+                  <Eye
+                    size={15}
+                    color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
+                  />
+                }
+              />
+              <Text
+                style={[
+                  styles.primaryBtnText,
+                  {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
+                ]}>
+                房间详情
+              </Text>
+            </>
+          )}
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  if (useGlass) {
+    return (
+      <GlassView
+        glassEffectStyle="regular"
+        colorScheme={appearance}
+        style={[
+          styles.cardShell,
+          {borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'},
+        ]}>
+        {content}
+      </GlassView>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.cardShell,
+        {
+          backgroundColor: fallbackBg,
+          borderColor: palette.border,
+        },
+      ]}>
+      {content}
+    </View>
+  );
+}
+
+interface WorldMapMyRoomsModalProps {
+  visible: boolean;
+  rooms: RoomSummary[];
+  currentShard: string;
+  onSelectRoom: (roomName: string, shard: string) => void;
+  onClose: () => void;
+}
+
+export function WorldMapMyRoomsModal({
+  visible,
+  rooms,
+  currentShard,
+  onSelectRoom,
+  onClose,
+}: WorldMapMyRoomsModalProps) {
+  const {palette, isDark} = useTheme();
+  const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
+  const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
+  const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={onClose}>
+      <SafeAreaView style={[styles.modalContainer, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
+        </View>
+
+        <View style={styles.modalHeader}>
+          <View style={styles.modalTitleRow}>
+            <AppIcon
+              sf="house.fill"
+              size={17}
+              color={palette.accent}
+              fallback={<Home size={17} color={palette.accent} />}
+            />
+            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>我的房间</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭我的房间列表"
+            onPress={onClose}
+            style={({pressed}) => [
+              styles.closeIconBtn,
+              {backgroundColor: closeBtnBg, opacity: pressed ? 0.7 : 1},
+            ]}>
+            <AppIcon
+              sf="xmark"
+              size={15}
+              weight="semibold"
+              color={palette.textSecondary}
+              fallback={<X size={16} color={palette.textSecondary} />}
+            />
+          </Pressable>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
+          {rooms.length === 0 ? (
+            <View style={[styles.emptyCard, {backgroundColor: cardBg}]}>
+              <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
+                当前账号名下暂无已占领房间，可在顶部搜索栏输入任意坐标跳转。
+              </Text>
+            </View>
+          ) : (
+            rooms.map(room => {
+              const sameShard = room.shard === currentShard;
+              return (
+                <Pressable
+                  key={`${room.shard}:${room.name}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onSelectRoom(room.name, room.shard);
+                    onClose();
+                  }}
+                  style={({pressed}) => [
+                    styles.myRoomRow,
+                    {
+                      backgroundColor: cardBg,
+                      opacity: pressed ? 0.76 : 1,
+                    },
+                  ]}>
+                  <View style={styles.myRoomMain}>
+                    <View style={styles.myRoomTop}>
+                      <Text style={[styles.myRoomName, {color: palette.textPrimary}]}>
+                        {room.name}
+                      </Text>
+                      <View
+                        style={[
+                          styles.myRoomShardPill,
+                          {backgroundColor: sameShard ? palette.accentSoft : palette.bgMuted},
+                        ]}>
+                        <Text
+                          style={[
+                            styles.myRoomShardText,
+                            {color: sameShard ? palette.accent : palette.textSecondary},
+                          ]}>
+                          {room.shard}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.myRoomMeta, {color: palette.textSecondary}]}>
+                      RCL {room.rcl} · 能量源 {room.sources} · 储能 {formatNumber(room.storedEnergy)}
+                    </Text>
+                  </View>
+                  <AppIcon
+                    sf="location.fill"
+                    size={16}
+                    color={palette.accent}
+                    fallback={<Crosshair size={16} color={palette.accent} />}
+                  />
+                </Pressable>
+              );
+            })
+          )}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  cardShell: {
+    borderRadius: RADIUS.xl,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOpacity: 0.28,
+    shadowRadius: 16,
+    shadowOffset: {width: 0, height: 6},
+    elevation: 8,
+  },
+  cardInner: {
+    padding: 14,
+    gap: 10,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  titleBlock: {
+    flex: 1,
+    gap: 5,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  roomTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    letterSpacing: -0.3,
+  },
+  shardText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  tagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  tagPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  tagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  closeIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ownerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
+  ownerInfo: {
+    flex: 1,
+    gap: 1,
+  },
+  ownerNameLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ownerName: {
+    fontSize: 14,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  meBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: RADIUS.pill,
+  },
+  meBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  ownerMeta: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  metaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  mineralDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  metaChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  signText: {
+    fontSize: 11.5,
+    fontStyle: 'italic',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 2,
+  },
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
+  secondaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  primaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+  },
+  primaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  modalContainer: {
+    flex: 1,
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 36,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
+  },
+  modalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  modalTitle: {
+    ...TYPOGRAPHY.headline,
+  },
+  modalScroll: {
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: 32,
+    gap: SPACING.sm,
+  },
+  emptyCard: {
+    borderRadius: RADIUS.lg,
+    padding: SPACING.xl,
+    alignItems: 'center',
+  },
+  emptyText: {
+    ...TYPOGRAPHY.subhead,
+    textAlign: 'center',
+  },
+  myRoomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: SPACING.md,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    gap: SPACING.sm,
+  },
+  myRoomMain: {
+    flex: 1,
+    gap: 3,
+  },
+  myRoomTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  myRoomName: {
+    fontSize: 16,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+  },
+  myRoomShardPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  myRoomShardText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  myRoomMeta: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+});

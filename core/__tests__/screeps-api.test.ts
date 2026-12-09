@@ -226,3 +226,53 @@ test('ScreepsApiClient supports market, leaderboard, user lookup, and messages e
   }
   assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
 });
+
+test('ScreepsApiClient supports getWorldSize and getMapStats with shard routing and zero memory calls', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({url, init});
+    if (url.includes('/game/world-size')) {
+      return new Response(JSON.stringify({ok: 1, width: 122, height: 122}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/game/map-stats')) {
+      return new Response(
+        JSON.stringify({
+          ok: 1,
+          stats: {W14N23: {status: 'normal', own: {user: 'u1', level: 8}}},
+          users: {u1: {_id: 'u1', username: 'Alice'}},
+        }),
+        {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        },
+      );
+    }
+    return new Response(JSON.stringify({error: 'not found'}), {status: 404});
+  };
+
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok-world-map',
+    fetch: fakeFetch,
+  });
+
+  const size = await client.getWorldSize('shard1');
+  assert.equal(size.width, 122);
+  assert.equal(size.height, 122);
+  assert.equal(calls[0].url, 'https://screeps.com/api/game/world-size?shard=shard1');
+
+  const stats = await client.getMapStats(['W14N23', 'W15N22'], 'owner0', 'shardSeason');
+  assert.equal(stats.stats?.W14N23?.own?.level, 8);
+  assert.equal(calls[1].url, 'https://screeps.com/season/api/game/map-stats');
+  assert.equal(calls[1].init.method, 'POST');
+  assert.equal(
+    calls[1].init.body,
+    JSON.stringify({rooms: ['W14N23', 'W15N22'], statName: 'owner0', shard: 'shardSeason'}),
+  );
+
+  assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
+});

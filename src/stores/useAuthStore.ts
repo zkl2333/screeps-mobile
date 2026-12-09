@@ -29,11 +29,13 @@ import {useLeaderboardStore} from './useLeaderboardStore';
 import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
+import {useWorldMapStore} from './useWorldMapStore';
 
 function resetSecondaryStores() {
   useMarketStore.getState().reset();
   useLeaderboardStore.getState().reset();
   useMessagesStore.getState().reset();
+  useWorldMapStore.getState().reset();
 }
 
 export type {AuthMode};
