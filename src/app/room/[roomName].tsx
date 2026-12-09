@@ -47,9 +47,11 @@ import {
   type LiveRoomCanvasHandle,
 } from '@/components/LiveRoomCanvas';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
+import {OfficialRoomWebView} from '@/components/OfficialRoomWebView';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
+import {SegmentedControl} from '@/components/SegmentedControl';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
@@ -59,13 +61,30 @@ import {
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
-import {useRoomHistoryStore} from '@/stores/useRoomHistoryStore';
+import {
+  useRoomHistoryStore,
+  type HistoryPlaybackSpeed,
+} from '@/stores/useRoomHistoryStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const EMPTY_HISTORY_STATE = createEmptyLiveRoomState();
+
+type RoomRenderEngine = 'webgl' | 'svg';
+
+const RENDER_ENGINE_OPTIONS = [
+  {value: 'webgl' as const, label: '官方 WebGL'},
+  {value: 'svg' as const, label: '极速 SVG'},
+];
+
+const HISTORY_TICK_DURATION_SEC: Record<HistoryPlaybackSpeed, number> = {
+  1: 0.95,
+  2: 0.38,
+  5: 0.16,
+  10: 0.08,
+};
 
 interface FloatingGlassProps {
   children: React.ReactNode;
@@ -217,8 +236,14 @@ export default function LiveRoomScreen() {
   const closePlayerProfile = useLeaderboardStore(s => s.closePlayerProfile);
 
   const canvasRef = useRef<LiveRoomCanvasHandle | null>(null);
+  const [renderEngine, setRenderEngine] = useState<RoomRenderEngine>('webgl');
+  const [webglFallbackBanner, setWebglFallbackBanner] = useState<string | null>(null);
   const [layerModalOpen, setLayerModalOpen] = useState(false);
   const [roomsModalOpen, setRoomsModalOpen] = useState(false);
+
+  const handleWebglFallback = useCallback((reason: string) => {
+    setWebglFallbackBanner(reason);
+  }, []);
 
   // Subscribe on mount / room change; unsubscribe and teardown immediately on leave
   useEffect(() => {
@@ -499,6 +524,11 @@ export default function LiveRoomScreen() {
   ]);
 
   const displayedTick = historyActive ? historyCurrentTick : roomState.gameTime;
+  const rendererTickDuration = historyActive
+    ? historyPlaying
+      ? (HISTORY_TICK_DURATION_SEC[historySpeed] ?? 0.38)
+      : 0
+    : undefined;
 
   const topOffset = Math.max(insets.top, 10) + 6;
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
@@ -506,18 +536,40 @@ export default function LiveRoomScreen() {
 
   return (
     <View style={styles.root}>
-      {/* Full-bleed 50x50 Interactive Live Room Canvas */}
-      <LiveRoomCanvas
-        ref={canvasRef}
-        roomName={`${activeShard}:${activeRoomName}`}
-        terrainEncoded={terrainEncoded}
-        normalized={normalized}
-        gameTime={roomState.gameTime}
-        currentUserId={effectiveUserId}
-        selectedTile={effectiveSelectedTile}
-        layers={layers}
-        onSelectTile={handleSelectTile}
-      />
+      {/* Full-bleed 50x50 Interactive Live Room Canvas (Official WebGL default, SVG fallback) */}
+      {renderEngine === 'webgl' ? (
+        <OfficialRoomWebView
+          ref={canvasRef}
+          roomName={`${activeShard}:${activeRoomName}`}
+          rawRoomName={activeRoomName}
+          shard={activeShard}
+          terrainEncoded={terrainEncoded}
+          roomState={roomState}
+          normalized={normalized}
+          gameTime={roomState.gameTime}
+          currentUserId={effectiveUserId}
+          selectedTile={effectiveSelectedTile}
+          layers={layers}
+          tickDurationSeconds={rendererTickDuration}
+          serverUrl={serverUrl}
+          token={token}
+          authMode={mode}
+          onSelectTile={handleSelectTile}
+          onFallback={handleWebglFallback}
+        />
+      ) : (
+        <LiveRoomCanvas
+          ref={canvasRef}
+          roomName={`${activeShard}:${activeRoomName}`}
+          terrainEncoded={terrainEncoded}
+          normalized={normalized}
+          gameTime={roomState.gameTime}
+          currentUserId={effectiveUserId}
+          selectedTile={effectiveSelectedTile}
+          layers={layers}
+          onSelectTile={handleSelectTile}
+        />
+      )}
 
       {/* Top Floating Glass Control Bar */}
       <View style={[styles.topOverlay, {top: topOffset}]} pointerEvents="box-none">
@@ -737,6 +789,30 @@ export default function LiveRoomScreen() {
             </View>
           </FloatingGlass>
         </View>
+
+        {/* Non-blocking WebGL automatic fallback banner */}
+        {renderEngine === 'webgl' && webglFallbackBanner ? (
+          <View style={styles.bannerRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭渲染降级提示"
+              onPress={() => setWebglFallbackBanner(null)}
+              style={[
+                styles.fallbackPill,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(245, 158, 11, 0.22)'
+                    : 'rgba(245, 158, 11, 0.16)',
+                  borderColor: 'rgba(245, 158, 11, 0.45)',
+                },
+              ]}>
+              <Text style={[styles.fallbackPillText, {color: palette.warning}]} numberOfLines={1}>
+                {webglFallbackBanner}
+              </Text>
+              <X size={12} color={palette.warning} />
+            </Pressable>
+          </View>
+        ) : null}
 
         {/* Connection / History Loading & Error Banner */}
         {historyActive ? (
@@ -1060,6 +1136,23 @@ export default function LiveRoomScreen() {
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.modalBody}>
+            <View style={[styles.modalCard, styles.engineCard, {backgroundColor: cardBg}]}>
+              <Text style={[styles.engineTitle, {color: palette.textPrimary}]}>渲染引擎</Text>
+              <SegmentedControl
+                options={RENDER_ENGINE_OPTIONS}
+                value={renderEngine}
+                onChange={next => {
+                  setRenderEngine(next);
+                  setWebglFallbackBanner(null);
+                }}
+              />
+              <Text style={[styles.engineDesc, {color: palette.textSecondary}]}>
+                {renderEngine === 'webgl'
+                  ? '离线运行官方 @screeps/renderer WebGL 引擎与全套精灵素材，支持 60fps 补间位移与官方光束特效'
+                  : '轻量化原生矢量 SVG 渲染，低功耗省电且支持无 WebGL 设备'}
+              </Text>
+            </View>
+
             <View style={[styles.modalCard, {backgroundColor: cardBg}]}>
               {LAYER_CONFIG.map((item, idx) => (
                 <View
@@ -1441,6 +1534,33 @@ const styles = StyleSheet.create({
   loadingText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  fallbackPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: '92%',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  fallbackPillText: {
+    flexShrink: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  engineCard: {
+    padding: SPACING.lg,
+    gap: SPACING.sm,
+  },
+  engineTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  engineDesc: {
+    fontSize: 12,
+    lineHeight: 17,
   },
   neighborNorthWrap: {
     position: 'absolute',

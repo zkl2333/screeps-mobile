@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import vm from 'node:vm';
+
+import {
+  buildInjectBridgeScript,
+  buildOfficialTerrainObjects,
+  encodeSvgToDataUri,
+  parseOfficialRendererMessage,
+  prepareOfficialRendererPayload,
+  type OfficialRendererInboundMessage,
+} from '../official-renderer-bridge.ts';
+import type {LiveRoomState} from '../live-room-state.ts';
+
+function makeTerrainString(overrides: Record<string, string> = {}): string {
+  const chars = Array.from({length: 2500}, () => '0');
+  for (const [coord, ch] of Object.entries(overrides)) {
+    const [xs, ys] = coord.split(',');
+    const idx = Number(ys) * 50 + Number(xs);
+    chars[idx] = ch;
+  }
+  return chars.join('');
+}
+
+test('buildOfficialTerrainObjects converts 2500-char terrain encoding and skips invalid inputs', () => {
+  assert.deepEqual(buildOfficialTerrainObjects(null, 'W1N1'), []);
+  assert.deepEqual(buildOfficialTerrainObjects('0123', 'W1N1'), []);
+
+  const terrain = makeTerrainString({
+    '0,0': '1', // wall
+    '5,10': '2', // swamp
+    '49,49': '3', // wall+swamp -> wall precedence
+  });
+  const objs = buildOfficialTerrainObjects(terrain, 'w1n1');
+  assert.deepEqual(objs, [
+    {type: 'wall', x: 0, y: 0, room: 'W1N1'},
+    {type: 'swamp', x: 5, y: 10, room: 'W1N1'},
+    {type: 'wall', x: 49, y: 49, room: 'W1N1'},
+  ]);
+});
+
+test('prepareOfficialRendererPayload packs terrain, objects, flags, badges and tolerates missing fields', () => {
+  const terrain = makeTerrainString({'2,3': '1', '4,5': '2'});
+  const roomState: LiveRoomState = {
+    gameTime: 12345,
+    objects: {
+      c1: {
+        _id: 'c1',
+        type: 'creep',
+        x: 12,
+        y: 18,
+        user: 'u1',
+        name: 'harvester_1',
+        say: {message: '⛏ 采能', isPublic: true},
+        body: [{type: 'work', hits: 100}, {type: 'invalid_part', hits: -5}],
+      },
+      s1: {
+        _id: 's1',
+        type: 'spawn',
+        x: 20,
+        y: 25,
+        user: 'u1',
+        energy: 250,
+        energyCapacity: 300,
+        spawning: {name: 'upgrader_2', needTime: 15, spawnTime: 12355},
+      },
+      r1: {
+        _id: 'r1',
+        type: 'resource',
+        x: 10,
+        y: 10,
+        resourceType: 'U',
+        amount: 420,
+      },
+      broken: {
+        _id: 'broken',
+        type: 'tower',
+        x: Number.NaN,
+        y: 10,
+      },
+    },
+    users: {
+      u1: {
+        _id: 'u1',
+        username: 'StarForge',
+        badge: {type: 2, color1: '#3A86FF', color2: '#FFBE0B', color3: '#FB5607'},
+      },
+    },
+    flags: 'Rally~3~6~15~22|Invalid~1~2~99~99',
+    visual: '{"t":"c","x":12,"y":18,"s":{"fill":"#00ff00"}}',
+    info: {},
+  };
+
+  const payload = prepareOfficialRendererPayload({
+    roomName: 'w1n1',
+    shard: 'shard3',
+    roomState,
+    encodedTerrain: terrain,
+    currentUserId: 'u1',
+    ownerBadgeMap: {
+      StarForge: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#38bdf8"/></svg>',
+    },
+    tickDuration: 1.5,
+  });
+
+  assert.equal(payload.roomName, 'W1N1');
+  assert.equal(payload.shard, 'shard3');
+  assert.equal(payload.gameTime, 12345);
+  assert.equal(payload.tickDuration, 1.5);
+  assert.equal(payload.terrainObjects.length, 2);
+
+  // User badge encoded as data:image/svg+xml;base64,... with explicit width/height
+  assert.ok(payload.users.u1);
+  assert.equal(payload.users.u1.color, '#8fbb93');
+  assert.ok(payload.users.u1.badgeDataUri?.startsWith('data:image/svg+xml;base64,'));
+  const decodedSvg = Buffer.from(
+    payload.users.u1.badgeDataUri!.replace('data:image/svg+xml;base64,', ''),
+    'base64',
+  ).toString('utf8');
+  assert.match(decodedSvg, /width="128"/);
+  assert.match(decodedSvg, /height="128"/);
+
+  // Special NPC users auto-seeded without player badges
+  assert.equal(payload.users['2'].username, 'Invader');
+  assert.equal(payload.users['2'].badgeDataUri, undefined);
+  assert.equal(payload.users['3'].username, 'Source Keeper');
+
+  // Objects sanitized & broken object dropped
+  assert.equal(payload.objects.length, 4); // c1 + s1 + r1 + Rally flag
+  const creep = payload.objects.find(o => o._id === 'c1') as any;
+  assert.equal(creep.body[1].type, 'move');
+  assert.equal(creep.body[1].hits, 0);
+  assert.equal(creep.actionLog.say.message, '⛏ 采能');
+
+  const spawn = payload.objects.find(o => o._id === 's1') as any;
+  assert.equal(spawn.store.energy, 250);
+  assert.equal(spawn.storeCapacityResource.energy, 300);
+
+  const dropped = payload.objects.find(o => o._id === 'r1') as any;
+  assert.equal(dropped.type, 'energy');
+  assert.equal(dropped.resourceType, 'U');
+  assert.equal(dropped.U, 420);
+
+  const flag = payload.objects.find(o => o.type === 'flag') as any;
+  assert.equal(flag.name, 'Rally');
+  assert.equal(flag.x, 15);
+  assert.equal(flag.y, 22);
+  assert.equal(flag.color, 3);
+  assert.equal(flag.secondaryColor, 6);
+});
+
+test('prepareOfficialRendererPayload generates fallback badge data URI when official SVG is absent', () => {
+  const payload = prepareOfficialRendererPayload({
+    roomName: 'E1S1',
+    roomState: {
+      gameTime: null,
+      objects: {
+        c1: {_id: 'c1', type: 'creep', x: 5, y: 5, user: 'u_unknown'},
+      },
+      users: {},
+      flags: '',
+      visual: '',
+      info: {},
+    },
+    encodedTerrain: null,
+    currentUserId: null,
+  });
+
+  assert.equal(payload.gameTime, 0);
+  assert.ok(payload.users.u_unknown.badgeDataUri?.startsWith('data:image/svg+xml;base64,'));
+});
+
+test('encodeSvgToDataUri strips script tags and returns empty string on invalid XML', () => {
+  assert.equal(encodeSvgToDataUri('not svg'), '');
+  const uri = encodeSvgToDataUri(
+    '<svg viewBox="0 0 100 100"><script>alert(1)</script><rect width="100" height="100"/></svg>',
+  );
+  assert.ok(uri.startsWith('data:image/svg+xml;base64,'));
+  const decoded = Buffer.from(uri.replace('data:image/svg+xml;base64,', ''), 'base64').toString(
+    'utf8',
+  );
+  assert.doesNotMatch(decoded, /<script/i);
+});
+
+test('parseOfficialRendererMessage validates ready, tileTap bounds, cameraChanged, rendererError and malformed JSON', () => {
+  assert.deepEqual(parseOfficialRendererMessage('{"type":"ready"}'), {type: 'ready'});
+  assert.deepEqual(parseOfficialRendererMessage('{"type":"tileTap","x":0,"y":49}'), {
+    type: 'tileTap',
+    x: 0,
+    y: 49,
+  });
+
+  // Out of bounds / non-integer / wrong types rejected
+  assert.equal(parseOfficialRendererMessage('{"type":"tileTap","x":-1,"y":10}'), null);
+  assert.equal(parseOfficialRendererMessage('{"type":"tileTap","x":50,"y":10}'), null);
+  assert.equal(parseOfficialRendererMessage('{"type":"tileTap","x":12.5,"y":10}'), null);
+  assert.equal(parseOfficialRendererMessage('{"type":"tileTap","x":"12","y":10}'), null);
+
+  assert.deepEqual(
+    parseOfficialRendererMessage(
+      '{"type":"cameraChanged","tilePx":12.5,"offsetX":10,"offsetY":-20,"zoomPercent":150}',
+    ),
+    {type: 'cameraChanged', tilePx: 12.5, offsetX: 10, offsetY: -20, zoomPercent: 150},
+  );
+  assert.equal(
+    parseOfficialRendererMessage('{"type":"cameraChanged","tilePx":0,"offsetX":0,"offsetY":0,"zoomPercent":100}'),
+    null,
+  );
+
+  assert.deepEqual(
+    parseOfficialRendererMessage('{"type":"rendererError","message":"WebGL context lost"}'),
+    {type: 'rendererError', message: 'WebGL context lost'},
+  );
+  assert.deepEqual(parseOfficialRendererMessage('{"type":"rendererError","message":""}'), {
+    type: 'rendererError',
+    message: 'WebGL 渲染器异常',
+  });
+
+  // Malformed or unknown
+  assert.equal(parseOfficialRendererMessage(''), null);
+  assert.equal(parseOfficialRendererMessage('{not valid json'), null);
+  assert.equal(parseOfficialRendererMessage('{"type":"unknownEvent"}'), null);
+});
+
+test('buildInjectBridgeScript safely escapes U+2028, U+2029, quotes, and script tags into executable JS', () => {
+  const trickyText = `line1\u2028line2\u2029'single' "double" </script><script>alert(1)</script>`;
+  const msg: OfficialRendererInboundMessage = {
+    type: 'updateFrame',
+    payload: {
+      roomName: 'W1N1',
+      shard: 'shard0',
+      terrainEncoded: null,
+      terrainObjects: [],
+      objects: [{_id: 'c1', type: 'creep', x: 1, y: 1, say: {message: trickyText}}],
+      users: {},
+      flags: [],
+      visual: trickyText,
+      gameTime: 100,
+      tickDuration: 1,
+      currentUserId: null,
+    },
+  };
+
+  const script = buildInjectBridgeScript(msg);
+  assert.ok(!script.includes('\u2028'));
+  assert.ok(!script.includes('\u2029'));
+  assert.ok(!/<\/script/i.test(script));
+  assert.ok(script.endsWith('true;'));
+
+  // Execute in real JS VM sandbox to prove syntax validity and lossless round-trip
+  let received: unknown = null;
+  const sandbox: any = {
+    window: {
+      __SCREEPS_RECEIVE__: (arg: unknown) => {
+        received = arg;
+      },
+    },
+  };
+  const ret = vm.runInNewContext(script, sandbox);
+  assert.equal(ret, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), msg);
+});
