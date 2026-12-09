@@ -55,6 +55,21 @@ export function estimateTickDurationText(ticks: number, secondsPerTick = 3): str
   return mins > 0 ? `约 ${hours} 小时 ${mins} 分钟` : `约 ${hours} 小时`;
 }
 
+export function compareEmpireAlerts(a: EmpireAlert, b: EmpireAlert): number {
+  const sevDiff = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+  if (sevDiff !== 0) return sevDiff;
+
+  const aTicks = a.remainingTicks ?? Number.POSITIVE_INFINITY;
+  const bTicks = b.remainingTicks ?? Number.POSITIVE_INFINITY;
+  if (aTicks !== bTicks) {
+    return aTicks - bTicks;
+  }
+
+  const roomCmp = a.roomName.localeCompare(b.roomName);
+  if (roomCmp !== 0) return roomCmp;
+  return a.id.localeCompare(b.id);
+}
+
 export function buildEmpireAlerts({
   rooms,
   shardTimes = {},
@@ -233,14 +248,7 @@ export function buildEmpireAlerts({
     }
   }
 
-  alerts.sort((a, b) => {
-    const sevDiff = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
-    if (sevDiff !== 0) return sevDiff;
-    if (a.remainingTicks !== undefined && a.remainingTicks !== null && b.remainingTicks !== undefined && b.remainingTicks !== null) {
-      return a.remainingTicks - b.remainingTicks;
-    }
-    return a.roomName.localeCompare(b.roomName);
-  });
+  alerts.sort(compareEmpireAlerts);
 
   return alerts;
 }

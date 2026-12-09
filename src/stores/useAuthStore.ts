@@ -1,5 +1,10 @@
 import {create} from 'zustand';
 
+import {
+  createEnterDemoSessionPatch,
+  performLogoutTransition,
+  type AuthMode,
+} from '@core/auth-session';
 import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
@@ -22,7 +27,7 @@ import {
 import {useConsoleStore} from './useConsoleStore';
 import {useOverviewStore} from './useOverviewStore';
 
-export type AuthMode = 'unauthenticated' | 'live' | 'demo';
+export type {AuthMode};
 
 interface AuthState {
   hydrated: boolean;
@@ -546,28 +551,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   enterDemoMode: () => {
     useConsoleStore.getState().stopAll();
     useOverviewStore.getState().reset();
-    set({
-      hydrated: true,
-      mode: 'demo',
-      addingProfile: false,
-      editingProfileId: null,
-      serverPreset: 'official',
-      serverUrl: 'https://screeps.com',
-      defaultShard: 'shard0',
-      token: null,
-      userId: 'demo_user_001',
-      username: 'Commander_CN',
-      badge: {
-        type: 3,
-        color1: '#1C2541',
-        color2: '#3A86FF',
-        color3: '#4CC9F0',
-        param: 4,
-        flip: false,
-      },
-      connecting: false,
-      error: null,
-    });
+    set(createEnterDemoSessionPatch());
     useOverviewStore.getState().loadDemoOverview();
     useConsoleStore.getState().startDemoStream();
   },
@@ -577,6 +561,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     useOverviewStore.getState().reset();
     set({
       mode: 'unauthenticated',
+      activeProfileId: null,
+      token: null,
       addingProfile: false,
       editingProfileId: null,
       connecting: false,
@@ -585,25 +571,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
-    const activeId = get().activeProfileId;
-    useConsoleStore.getState().stopAll();
-    useOverviewStore.getState().reset();
-    if (activeId) {
-      await deleteProfileToken(activeId);
-    }
-    const profiles = get().profiles;
-    await saveAccountProfilesStore({activeProfileId: null, profiles});
-    set({
-      mode: 'unauthenticated',
-      activeProfileId: null,
-      addingProfile: false,
-      editingProfileId: null,
-      token: null,
-      userId: null,
-      username: null,
-      badge: null,
-      connecting: false,
-      error: null,
-    });
+    const {mode, activeProfileId, profiles} = get();
+    const nextPatch = await performLogoutTransition(
+      {mode, activeProfileId, profiles},
+      {
+        stopStreams: () => {
+          useConsoleStore.getState().stopAll();
+          useOverviewStore.getState().reset();
+        },
+        deleteProfileToken,
+        saveAccountProfilesStore,
+      },
+    );
+    set(nextPatch);
   },
 }));
