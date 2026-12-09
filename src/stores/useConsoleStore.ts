@@ -1,0 +1,308 @@
+import {create} from 'zustand';
+
+import {
+  ConsoleStreamBuffer,
+  type ConsoleLogEntry,
+  type ShardLiveState,
+} from '@core/console-buffer';
+import {
+  createDemoInitialLogs,
+  createDemoShardLiveStates,
+  evaluateDemoCommand,
+} from '@core/mock-data';
+import {ScreepsApiClient} from '@core/screeps-api';
+import {ScreepsWsClient, type ScreepsWsStatus} from '@core/screeps-ws';
+
+const INITIAL_WS_STATUS: ScreepsWsStatus = {
+  enabled: false,
+  connected: false,
+  authenticated: false,
+  userId: null,
+  reconnectAttempts: 0,
+  lastConnectedAt: null,
+  lastMessageAt: null,
+  lastError: null,
+  disconnectedSince: null,
+  subscribedChannels: 0,
+};
+
+interface ConsoleState {
+  logs: ConsoleLogEntry[];
+  shardLiveStates: ShardLiveState[];
+  wsStatus: ScreepsWsStatus;
+  lastServerTime: number | null;
+  filterShard: string;
+  searchQuery: string;
+  errorOnly: boolean;
+  autoScroll: boolean;
+  targetShard: string;
+  commandHistory: string[];
+  sending: boolean;
+  sendError: string | null;
+
+  setFilterShard: (shard: string) => void;
+  setSearchQuery: (q: string) => void;
+  setErrorOnly: (errorOnly: boolean) => void;
+  setAutoScroll: (autoScroll: boolean) => void;
+  setTargetShard: (shard: string) => void;
+  clearLogs: () => void;
+  recordShardTimes: (shardTimes: Record<string, number>) => void;
+  startLiveWs: (params: {serverUrl: string; token: string; userId: string; defaultShard: string}) => void;
+  reconnectWs: () => void;
+  startDemoStream: () => void;
+  stopAll: () => void;
+  sendCommand: (
+    expression: string,
+    params: {mode: 'live' | 'demo'; serverUrl?: string; token?: string},
+  ) => Promise<boolean>;
+}
+
+let bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});
+let wsInstance: ScreepsWsClient | null = null;
+let demoTimer: ReturnType<typeof setInterval> | null = null;
+let demoTickCounter = 68_421_905;
+
+function syncFromBuffer(set: (partial: Partial<ConsoleState>) => void) {
+  const status = bufferInstance.getLiveStatus();
+  set({
+    logs: bufferInstance.listLogs({limit: 500}),
+    shardLiveStates: status.shards,
+  });
+}
+
+function stopDemoTimer() {
+  if (demoTimer) {
+    clearInterval(demoTimer);
+    demoTimer = null;
+  }
+}
+
+function stopWsClient() {
+  if (wsInstance) {
+    wsInstance.stop();
+    wsInstance = null;
+  }
+}
+
+export const useConsoleStore = create<ConsoleState>((set, get) => ({
+  logs: [],
+  shardLiveStates: [],
+  wsStatus: INITIAL_WS_STATUS,
+  lastServerTime: null,
+  filterShard: 'all',
+  searchQuery: '',
+  errorOnly: false,
+  autoScroll: true,
+  targetShard: 'shard0',
+  commandHistory: ['Game.time', 'Game.cpu.bucket', 'Object.keys(Game.rooms)'],
+  sending: false,
+  sendError: null,
+
+  setFilterShard: shard => set({filterShard: shard}),
+  setSearchQuery: q => set({searchQuery: q}),
+  setErrorOnly: errorOnly => set({errorOnly}),
+  setAutoScroll: autoScroll => set({autoScroll}),
+  setTargetShard: shard => set({targetShard: shard}),
+
+  clearLogs: () => {
+    bufferInstance.clearLogs(get().filterShard);
+    syncFromBuffer(set);
+  },
+
+  recordShardTimes: shardTimes => {
+    bufferInstance.recordShardTimes(shardTimes);
+    syncFromBuffer(set);
+  },
+
+  startLiveWs: ({serverUrl, token, userId, defaultShard}) => {
+    stopDemoTimer();
+    stopWsClient();
+
+    bufferInstance = new ConsoleStreamBuffer({defaultShard, maxLogs: 500});
+    set({
+      logs: [],
+      shardLiveStates: [],
+      targetShard: defaultShard,
+      filterShard: 'all',
+      lastServerTime: null,
+      sendError: null,
+    });
+
+    const api = new ScreepsApiClient({serverUrl, token});
+    wsInstance = new ScreepsWsClient({
+      serverUrl,
+      token,
+      userId,
+      defaultShard,
+      api,
+      onConsole: frame => {
+        bufferInstance.ingestConsoleFrame(frame);
+        syncFromBuffer(set);
+      },
+      onCpu: frame => {
+        bufferInstance.ingestCpuFrame(frame);
+        syncFromBuffer(set);
+      },
+      onServerTime: time => {
+        if (time !== null) {
+          set({lastServerTime: time});
+        }
+      },
+      onStateChange: wsStatus => {
+        set({wsStatus});
+      },
+    });
+
+    set({wsStatus: wsInstance.getStatus()});
+    void wsInstance.start();
+  },
+
+  reconnectWs: () => {
+    if (wsInstance) {
+      wsInstance.reconnect();
+    }
+  },
+
+  startDemoStream: () => {
+    stopDemoTimer();
+    stopWsClient();
+
+    bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});
+    const demoShards = createDemoShardLiveStates();
+    for (const s of demoShards) {
+      bufferInstance.ingestCpuFrame(s);
+    }
+    for (const entry of createDemoInitialLogs()) {
+      bufferInstance.appendEntry(entry);
+    }
+    demoTickCounter = 68_421_905;
+
+    set({
+      wsStatus: {
+        ...INITIAL_WS_STATUS,
+        enabled: false,
+        connected: true,
+        authenticated: true,
+        userId: 'demo_user_001',
+        lastConnectedAt: new Date().toISOString(),
+        lastMessageAt: new Date().toISOString(),
+      },
+      lastServerTime: Date.now(),
+      targetShard: 'shard0',
+      filterShard: 'all',
+      sendError: null,
+    });
+    syncFromBuffer(set);
+
+    demoTimer = setInterval(() => {
+      demoTickCounter += 1;
+      const nowIso = new Date().toISOString();
+      const jitter = (base: number, amp: number) =>
+        Math.round((base + (Math.random() - 0.5) * amp) * 10) / 10;
+
+      bufferInstance.ingestCpuFrame({
+        shard: 'shard0',
+        cpu: jitter(58.4, 7.2),
+        cpuLimit: 90,
+        bucket: 9842,
+        memory: 428_120,
+        memoryLimit: 2_097_152,
+        gameTick: demoTickCounter,
+        receivedAt: nowIso,
+      });
+      bufferInstance.ingestCpuFrame({
+        shard: 'shard1',
+        cpu: jitter(36.2, 5.4),
+        cpuLimit: 60,
+        bucket: 9610,
+        memory: 295_400,
+        memoryLimit: 2_097_152,
+        gameTick: demoTickCounter - 14_303_584,
+        receivedAt: nowIso,
+      });
+
+      if (demoTickCounter % 2 === 0) {
+        bufferInstance.appendEntry({
+          shard: 'shard0',
+          gameTick: demoTickCounter,
+          isError: false,
+          channel: 'console',
+          message: `<font color="#38bdf8">[主循环]</font> Tick ${demoTickCounter} 完成 · W14N23 Link 能量传输正常`,
+          createdAt: nowIso,
+        });
+      }
+      set({lastServerTime: Date.now()});
+      syncFromBuffer(set);
+    }, 6000);
+  },
+
+  stopAll: () => {
+    stopDemoTimer();
+    stopWsClient();
+    bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});
+    set({
+      logs: [],
+      shardLiveStates: [],
+      wsStatus: INITIAL_WS_STATUS,
+      lastServerTime: null,
+      sendError: null,
+    });
+  },
+
+  sendCommand: async (rawExpression, params) => {
+    const expression = rawExpression.trim();
+    if (!expression) return false;
+
+    const shard = get().targetShard || 'shard0';
+    set({sending: true, sendError: null});
+
+    const prevHistory = get().commandHistory.filter(item => item !== expression);
+    const nextHistory = [expression, ...prevHistory].slice(0, 12);
+
+    bufferInstance.appendEntry({
+      shard,
+      isError: false,
+      channel: 'command',
+      message: `> ${expression}`,
+    });
+    set({commandHistory: nextHistory});
+    syncFromBuffer(set);
+
+    if (params.mode === 'demo') {
+      const state = bufferInstance.getLiveStatus().shards.find(s => s.shard === shard);
+      const tick = state?.gameTick ?? demoTickCounter;
+      const evaluated = evaluateDemoCommand(expression, shard, tick);
+      bufferInstance.appendEntry({
+        shard,
+        gameTick: tick,
+        isError: Boolean(evaluated.error),
+        channel: evaluated.error ? 'error' : 'result',
+        message: evaluated.error ?? evaluated.result ?? 'undefined',
+      });
+      syncFromBuffer(set);
+      set({sending: false});
+      return true;
+    }
+
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl || 'https://screeps.com',
+        token: params.token,
+      });
+      await api.sendConsole(expression, shard);
+      set({sending: false, sendError: null});
+      return true;
+    } catch (err: any) {
+      const msg = err?.message ? String(err.message) : '指令发送失败';
+      bufferInstance.appendEntry({
+        shard,
+        isError: true,
+        channel: 'error',
+        message: msg,
+      });
+      syncFromBuffer(set);
+      set({sending: false, sendError: msg});
+      return false;
+    }
+  },
+}));

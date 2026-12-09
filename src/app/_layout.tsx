@@ -1,0 +1,97 @@
+import {DarkTheme, DefaultTheme, ThemeProvider} from '@react-navigation/native';
+import {Stack, useRouter, useSegments} from 'expo-router';
+import {StatusBar} from 'expo-status-bar';
+import React, {useEffect} from 'react';
+import {ActivityIndicator, Appearance, StyleSheet, View} from 'react-native';
+import {SafeAreaProvider} from 'react-native-safe-area-context';
+
+import {useAuthStore} from '@/stores/useAuthStore';
+import {useSettingsStore} from '@/stores/useSettingsStore';
+import {useTheme} from '@/theme/useTheme';
+
+function RootNavigator() {
+  const {palette, isDark} = useTheme();
+  const hydrated = useAuthStore(s => s.hydrated);
+  const mode = useAuthStore(s => s.mode);
+  const hydrateSession = useAuthStore(s => s.hydrateSession);
+  const loadSettings = useSettingsStore(s => s.loadSettings);
+  const themePreference = useSettingsStore(s => s.themePreference);
+  const segments = useSegments();
+  const router = useRouter();
+
+  useEffect(() => {
+    void loadSettings();
+    void hydrateSession();
+  }, [hydrateSession, loadSettings]);
+
+  useEffect(() => {
+    Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
+  }, [themePreference]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const inLogin = segments[0] === 'login';
+    if (mode === 'unauthenticated' && !inLogin) {
+      router.replace('/login');
+    } else if (mode !== 'unauthenticated' && inLogin) {
+      router.replace('/(tabs)');
+    }
+  }, [hydrated, mode, router, segments]);
+
+  const navTheme = isDark
+    ? {
+        ...DarkTheme,
+        colors: {
+          ...DarkTheme.colors,
+          primary: palette.accent,
+          background: palette.bgBase,
+          card: palette.bgElevated,
+          text: palette.textPrimary,
+          border: palette.border,
+          notification: palette.danger,
+        },
+      }
+    : {
+        ...DefaultTheme,
+        colors: {
+          ...DefaultTheme.colors,
+          primary: palette.accent,
+          background: palette.bgBase,
+          card: palette.bgElevated,
+          text: palette.textPrimary,
+          border: palette.border,
+          notification: palette.danger,
+        },
+      };
+
+  return (
+    <ThemeProvider value={navTheme}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Stack screenOptions={{headerShown: false, contentStyle: {backgroundColor: palette.bgBase}}}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="login" options={{animation: 'fade'}} />
+      </Stack>
+      {!hydrated ? (
+        <View style={[styles.splashOverlay, {backgroundColor: palette.bgBase}]}>
+          <ActivityIndicator size="large" color={palette.accent} />
+        </View>
+      ) : null}
+    </ThemeProvider>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <SafeAreaProvider>
+      <RootNavigator />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  splashOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
