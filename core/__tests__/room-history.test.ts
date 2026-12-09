@@ -7,6 +7,7 @@ import {
   buildRoomHistoryUrl,
   createDemoHistorySession,
   explainHistory404,
+  findTargetTickInChunk,
   getHistoryChunkBase,
   getHistoryChunkBounds,
   getLatestCompleteHistoryTick,
@@ -14,6 +15,9 @@ import {
   HISTORY_RETENTION_TICKS,
   historyFrameToLiveRoomState,
   replayChunkToTick,
+  resolveNextPlaybackTick,
+  resolvePlaybackAfterSeek,
+  resolvePreviousPlaybackTick,
   SPECIAL_HISTORY_USERS,
   type ScreepsHistoryChunk,
 } from '../room-history.ts';
@@ -383,4 +387,185 @@ test('ScreepsApiClient.getRoomHistoryChunk supports official URLs, 404 errors, a
     'http://192.168.1.50:21025/room-history?room=W3N5&time=800',
     'http://192.168.1.50:21025/api/room-history?room=W3N5&time=800',
   ]);
+});
+
+test('findTargetTickInChunk supports nearest, forward, and backward semantics on sparse chunks', () => {
+  const sparse = [8000, 8002, 8008, 8090];
+
+  // Nearest semantics (manual scrub / jump)
+  assert.equal(findTargetTickInChunk(sparse, 8000, 'nearest'), 8000);
+  assert.equal(findTargetTickInChunk(sparse, 8001, 'nearest'), 8000); // tie prefers smaller tick
+  assert.equal(findTargetTickInChunk(sparse, 8004, 'nearest'), 8002);
+  assert.equal(findTargetTickInChunk(sparse, 8006, 'nearest'), 8008);
+  assert.equal(findTargetTickInChunk(sparse, 8099, 'nearest'), 8090);
+
+  // Forward semantics (playback & +1 step)
+  assert.equal(findTargetTickInChunk(sparse, 8000, 'forward'), 8000);
+  assert.equal(findTargetTickInChunk(sparse, 8001, 'forward'), 8002);
+  assert.equal(findTargetTickInChunk(sparse, 8003, 'forward'), 8008);
+  assert.equal(findTargetTickInChunk(sparse, 8090, 'forward'), 8090);
+  assert.equal(findTargetTickInChunk(sparse, 8091, 'forward'), null);
+
+  // Leading nulls in a freshly loaded chunk
+  assert.equal(findTargetTickInChunk([8104, 8110], 8100, 'forward'), 8104);
+
+  // Backward semantics (-1 step)
+  assert.equal(findTargetTickInChunk(sparse, 8090, 'backward'), 8090);
+  assert.equal(findTargetTickInChunk(sparse, 8089, 'backward'), 8008);
+  assert.equal(findTargetTickInChunk(sparse, 8007, 'backward'), 8002);
+  assert.equal(findTargetTickInChunk(sparse, 8001, 'backward'), 8000);
+  assert.equal(findTargetTickInChunk(sparse, 7999, 'backward'), null);
+
+  // Trailing nulls in previous chunk when stepping backward across chunk boundary
+  assert.equal(findTargetTickInChunk([7900, 7950], 7999, 'backward'), 7950);
+
+  // Empty chunk
+  assert.equal(findTargetTickInChunk([], 8000, 'nearest'), null);
+  assert.equal(findTargetTickInChunk([], 8000, 'forward'), null);
+  assert.equal(findTargetTickInChunk([], 8000, 'backward'), null);
+});
+
+test('resolveNextPlaybackTick and resolvePreviousPlaybackTick traverse sparse chunks and chunk boundaries without looping', () => {
+  const sparseChunkTicks = [8000, 8002, 8008];
+
+  // Forward stepping skips 1-tick gap (8001) and multi-tick gap (8003..8007)
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8000, 8000, 100, 8299), 8002);
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8002, 8000, 100, 8299), 8008);
+  // No larger valid tick in chunk 8000 -> crosses into chunk 8100 start
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8008, 8000, 100, 8299), 8100);
+  // Custom chunkSize support
+  assert.equal(resolveNextPlaybackTick([8000, 8010], 8010, 8000, 50, 8299), 8050);
+
+  // Respects latestTick bound both within chunk and across chunk boundary
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8002, 8000, 100, 8005), null);
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8008, 8000, 100, 8099), null);
+  assert.equal(resolveNextPlaybackTick(sparseChunkTicks, 8008, 8000, 100, 8008), null);
+
+  // Backward stepping skips gaps and crosses to previous chunk end (chunkBase - 1)
+  assert.equal(resolvePreviousPlaybackTick(sparseChunkTicks, 8008, 8000, 0), 8002);
+  assert.equal(resolvePreviousPlaybackTick(sparseChunkTicks, 8002, 8000, 0), 8000);
+  assert.equal(resolvePreviousPlaybackTick(sparseChunkTicks, 8000, 8000, 0), 7999);
+  // Sparse chunk with leading nulls still crosses to chunkBase - 1
+  assert.equal(resolvePreviousPlaybackTick([8004, 8010], 8004, 8000, 0), 7999);
+
+  // Respects lower bound (minTick)
+  assert.equal(resolvePreviousPlaybackTick([0, 3], 0, 0, 0), null);
+  assert.equal(resolvePreviousPlaybackTick([3, 5], 3, 0, 0), null);
+  assert.equal(resolvePreviousPlaybackTick([10000, 10005], 10000, 10000, 10000), null);
+
+  // End-to-end simulation across two sparse chunks: strictly increasing, no infinite loop
+  const chunk8000 = buildChunkFrameCache({
+    room: 'W1N1',
+    base: 8000,
+    ticks: {
+      '8000': {c1: {_id: 'c1', type: 'creep', x: 10, y: 10}},
+      '8001': null,
+      '8002': {c1: {x: 11}},
+      '8003': null,
+      '8004': null,
+      '8005': {c1: {x: 12}},
+    },
+  });
+  const chunk8100 = buildChunkFrameCache({
+    room: 'W1N1',
+    base: 8100,
+    ticks: {
+      '8100': null,
+      '8103': {c1: {_id: 'c1', type: 'creep', x: 20, y: 20}},
+      '8104': null,
+      '8107': {c1: {x: 21}},
+    },
+  });
+  const chunksByBase: Record<number, typeof chunk8000> = {8000: chunk8000, 8100: chunk8100};
+
+  const visited: number[] = [8000];
+  let cur = 8000;
+  for (let guard = 0; guard < 20; guard += 1) {
+    const base = getHistoryChunkBase(cur, 100);
+    const next = resolveNextPlaybackTick(chunksByBase[base].recordedTicks, cur, base, 100, 8199);
+    if (next === null) break;
+    const nextBase = getHistoryChunkBase(next, 100);
+    const resolved = findTargetTickInChunk(chunksByBase[nextBase].recordedTicks, next, 'forward');
+    assert.ok(resolved !== null && resolved > cur);
+    visited.push(resolved);
+    cur = resolved;
+  }
+  assert.deepEqual(visited, [8000, 8002, 8005, 8103, 8107]);
+});
+
+test('resolvePlaybackAfterSeek distinguishes applied, superseded, failed, and stale playback epochs', () => {
+  // Normal applied frame while playing -> schedule next step
+  assert.equal(
+    resolvePlaybackAfterSeek('applied', {
+      active: true,
+      playing: true,
+      sameSession: true,
+      samePlayback: true,
+    }),
+    'schedule',
+  );
+
+  // Superseded by a manual seek while still playing in the same playback epoch -> reschedule instead of stalling
+  assert.equal(
+    resolvePlaybackAfterSeek('superseded', {
+      active: true,
+      playing: true,
+      sameSession: true,
+      samePlayback: true,
+    }),
+    'schedule',
+  );
+
+  // Superseded after manual seek or pause already rotated playbackEpoch -> noop (avoid duplicate timers)
+  assert.equal(
+    resolvePlaybackAfterSeek('superseded', {
+      active: true,
+      playing: true,
+      sameSession: true,
+      samePlayback: false,
+    }),
+    'noop',
+  );
+
+  // Superseded and playing became false (e.g. superseding seek failed) -> noop
+  assert.equal(
+    resolvePlaybackAfterSeek('superseded', {
+      active: true,
+      playing: false,
+      sameSession: true,
+      samePlayback: true,
+    }),
+    'noop',
+  );
+
+  // Real load failure -> stop timer and pause playback
+  assert.equal(
+    resolvePlaybackAfterSeek('failed', {
+      active: true,
+      playing: true,
+      sameSession: true,
+      samePlayback: true,
+    }),
+    'stop_and_pause',
+  );
+
+  // Stale session or exited history -> always noop
+  assert.equal(
+    resolvePlaybackAfterSeek('failed', {
+      active: true,
+      playing: true,
+      sameSession: false,
+      samePlayback: true,
+    }),
+    'noop',
+  );
+  assert.equal(
+    resolvePlaybackAfterSeek('applied', {
+      active: false,
+      playing: true,
+      sameSession: true,
+      samePlayback: true,
+    }),
+    'noop',
+  );
 });

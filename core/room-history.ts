@@ -50,6 +50,10 @@ export interface HistoryChunkFrameCache {
   userIds: string[];
 }
 
+export type HistoryTickResolveDirection = 'nearest' | 'forward' | 'backward';
+export type HistorySeekOutcome = 'applied' | 'superseded' | 'failed';
+export type HistoryPlaybackContinuation = 'schedule' | 'stop_and_pause' | 'noop';
+
 export interface DemoHistorySession {
   roomName: string;
   shard: string;
@@ -348,6 +352,142 @@ export function buildChunkFrameCache(chunk: ScreepsHistoryChunk): HistoryChunkFr
     frames,
     userIds: [...userIdsSet],
   };
+}
+
+export function findTargetTickInChunk(
+  recordedTicks: readonly number[],
+  targetTick: number,
+  direction: HistoryTickResolveDirection = 'nearest',
+): number | null {
+  if (!Array.isArray(recordedTicks) || recordedTicks.length === 0) {
+    return null;
+  }
+  const safeTarget = Number.isFinite(Number(targetTick)) ? Math.floor(Number(targetTick)) : null;
+  if (safeTarget === null) {
+    return null;
+  }
+
+  if (direction === 'forward') {
+    let best: number | null = null;
+    for (const tick of recordedTicks) {
+      if (!Number.isFinite(tick)) continue;
+      if (tick >= safeTarget && (best === null || tick < best)) {
+        best = tick;
+      }
+    }
+    return best;
+  }
+
+  if (direction === 'backward') {
+    let best: number | null = null;
+    for (const tick of recordedTicks) {
+      if (!Number.isFinite(tick)) continue;
+      if (tick <= safeTarget && (best === null || tick > best)) {
+        best = tick;
+      }
+    }
+    return best;
+  }
+
+  let nearest: number | null = null;
+  let bestDist = Infinity;
+  for (const tick of recordedTicks) {
+    if (!Number.isFinite(tick)) continue;
+    const dist = Math.abs(tick - safeTarget);
+    if (dist < bestDist || (dist === bestDist && nearest !== null && tick < nearest)) {
+      bestDist = dist;
+      nearest = tick;
+    }
+  }
+  return nearest;
+}
+
+export function resolveNextPlaybackTick(
+  recordedTicks: readonly number[],
+  currentTick: number,
+  chunkBase: number,
+  chunkSize = HISTORY_CHUNK_SIZE,
+  latestTick: number | null = null,
+): number | null {
+  const size = normalizeChunkSize(chunkSize);
+  const safeCurrent = Number.isFinite(Number(currentTick)) ? Math.floor(Number(currentTick)) : 0;
+  const safeBase = Number.isFinite(Number(chunkBase))
+    ? Math.floor(Number(chunkBase))
+    : getHistoryChunkBase(safeCurrent, size);
+  const maxTick =
+    latestTick !== null && latestTick !== undefined && Number.isFinite(Number(latestTick))
+      ? Math.floor(Number(latestTick))
+      : null;
+
+  if (maxTick !== null && safeCurrent >= maxTick) {
+    return null;
+  }
+
+  const nextInChunk = findTargetTickInChunk(recordedTicks, safeCurrent + 1, 'forward');
+  if (nextInChunk !== null) {
+    if (maxTick !== null && nextInChunk > maxTick) {
+      return null;
+    }
+    return nextInChunk;
+  }
+
+  const nextChunkStart = safeBase + size;
+  if (maxTick !== null && nextChunkStart > maxTick) {
+    return null;
+  }
+  return nextChunkStart;
+}
+
+export function resolvePreviousPlaybackTick(
+  recordedTicks: readonly number[],
+  currentTick: number,
+  chunkBase: number,
+  minTick = 0,
+): number | null {
+  const safeCurrent = Number.isFinite(Number(currentTick)) ? Math.floor(Number(currentTick)) : 0;
+  const safeBase = Number.isFinite(Number(chunkBase))
+    ? Math.floor(Number(chunkBase))
+    : getHistoryChunkBase(safeCurrent);
+  const safeMin = Math.max(0, Number.isFinite(Number(minTick)) ? Math.floor(Number(minTick)) : 0);
+
+  if (safeCurrent <= safeMin) {
+    return null;
+  }
+
+  const prevInChunk = findTargetTickInChunk(recordedTicks, safeCurrent - 1, 'backward');
+  if (prevInChunk !== null) {
+    if (prevInChunk < safeMin) {
+      return null;
+    }
+    return prevInChunk;
+  }
+
+  const prevChunkEnd = safeBase - 1;
+  if (prevChunkEnd < safeMin) {
+    return null;
+  }
+  return prevChunkEnd;
+}
+
+export function resolvePlaybackAfterSeek(
+  outcome: HistorySeekOutcome,
+  context: {
+    active: boolean;
+    playing: boolean;
+    sameSession: boolean;
+    samePlayback: boolean;
+  },
+): HistoryPlaybackContinuation {
+  if (!context.sameSession || !context.samePlayback || !context.active) {
+    return 'noop';
+  }
+  if (outcome === 'failed') {
+    return 'stop_and_pause';
+  }
+  if (context.playing) {
+    return 'schedule';
+  }
+  return 'noop';
 }
 
 export function historyFrameToLiveRoomState(

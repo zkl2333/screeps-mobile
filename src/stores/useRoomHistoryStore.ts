@@ -6,13 +6,19 @@ import {
   buildChunkFrameCache,
   createDemoHistorySession,
   explainHistory404,
+  findTargetTickInChunk,
   getHistoryChunkBase,
   getLatestCompleteHistoryTick,
   HISTORY_CHUNK_SIZE,
   historyFrameToLiveRoomState,
+  resolveNextPlaybackTick,
+  resolvePlaybackAfterSeek,
+  resolvePreviousPlaybackTick,
   SPECIAL_HISTORY_USERS,
   type DemoHistorySession,
   type HistoryChunkFrameCache,
+  type HistorySeekOutcome,
+  type HistoryTickResolveDirection,
 } from '@core/room-history';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
@@ -43,6 +49,7 @@ export interface RoomHistoryConnectionParams {
 
 let sessionEpoch = 0;
 let loadReqSeq = 0;
+let playbackEpoch = 0;
 let playbackTimer: ReturnType<typeof setTimeout> | null = null;
 let activeParams: RoomHistoryConnectionParams | null = null;
 let activeDemoSession: DemoHistorySession | null = null;
@@ -82,22 +89,6 @@ function clearPlaybackTimer(): void {
     clearTimeout(playbackTimer);
     playbackTimer = null;
   }
-}
-
-function findNearestTickInChunk(cache: HistoryChunkFrameCache, targetTick: number): number | null {
-  if (cache.frames[targetTick]) return targetTick;
-  if (cache.recordedTicks.length === 0) return null;
-
-  let nearest = cache.recordedTicks[0];
-  let bestDist = Math.abs(nearest - targetTick);
-  for (const tick of cache.recordedTicks) {
-    const dist = Math.abs(tick - targetTick);
-    if (dist < bestDist) {
-      bestDist = dist;
-      nearest = tick;
-    }
-  }
-  return nearest;
 }
 
 interface RoomHistoryStoreState {
@@ -267,9 +258,15 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     cache: HistoryChunkFrameCache,
     requestedTick: number,
     expectedEpoch: number,
-  ): boolean => {
-    const resolvedTick = findNearestTickInChunk(cache, requestedTick);
+    direction: HistoryTickResolveDirection = 'nearest',
+  ): HistorySeekOutcome => {
+    let resolvedTick = findTargetTickInChunk(cache.recordedTicks, requestedTick, direction);
+    if (resolvedTick === null && direction !== 'nearest' && cache.recordedTicks.length > 0) {
+      resolvedTick = findTargetTickInChunk(cache.recordedTicks, requestedTick, 'nearest');
+    }
     if (resolvedTick === null || !cache.frames[resolvedTick]) {
+      clearPlaybackTimer();
+      playbackEpoch += 1;
       set({
         chunkBase: cache.base,
         chunkFirstTick: cache.firstTick,
@@ -279,7 +276,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         playing: false,
         error: `回放块 #${cache.base} 中没有可渲染的帧数据`,
       });
-      return false;
+      return 'failed';
     }
 
     const usersCache = get().usersCache;
@@ -304,49 +301,188 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       resolveUsersInBackground(cache.userIds, activeParams, expectedEpoch);
     }
 
-    return true;
+    return 'applied';
   };
 
-  const scheduleNextPlaybackStep = (expectedEpoch: number) => {
+  const scheduleNextPlaybackStep = (
+    expectedSessionEpoch: number,
+    expectedPlaybackEpoch: number,
+  ) => {
     clearPlaybackTimer();
     const state = get();
-    if (!state.active || !state.playing || expectedEpoch !== sessionEpoch) return;
+    if (
+      !state.active ||
+      !state.playing ||
+      expectedSessionEpoch !== sessionEpoch ||
+      expectedPlaybackEpoch !== playbackEpoch
+    ) {
+      return;
+    }
 
     const delayMs = PLAYBACK_INTERVAL_MS[state.speed] ?? 1_000;
     playbackTimer = setTimeout(() => {
       playbackTimer = null;
-      void runPlaybackTick(expectedEpoch);
+      void runPlaybackTick(expectedSessionEpoch, expectedPlaybackEpoch);
     }, delayMs);
   };
 
-  const runPlaybackTick = async (expectedEpoch: number) => {
+  const performSeek = async (
+    rawTick: number,
+    direction: HistoryTickResolveDirection = 'nearest',
+    source: 'manual' | 'playback' | 'init' = 'manual',
+  ): Promise<HistorySeekOutcome> => {
     const state = get();
-    if (!state.active || !state.playing || expectedEpoch !== sessionEpoch) return;
+    if (!state.active || !state.roomName || !activeParams) return 'failed';
+
+    const myEpoch = sessionEpoch;
+    const targetTick = Math.max(0, Math.floor(Number(rawTick) || 0));
+    const roomName = state.roomName;
+    const shard = state.shard ?? '';
+    const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
+    const targetBase = getHistoryChunkBase(targetTick, chunkSize);
+    const key = chunkCacheKey(shard, roomName, targetBase);
+
+    const resumePlaybackIfNeeded = () => {
+      if (source !== 'manual' || myEpoch !== sessionEpoch) return;
+      const after = get();
+      if (after.active && after.playing) {
+        playbackEpoch += 1;
+        scheduleNextPlaybackStep(myEpoch, playbackEpoch);
+      }
+    };
+
+    // O(1) synchronous path when chunk is already in LRU cache
+    const cached = getCachedChunk(key);
+    if (cached) {
+      loadReqSeq += 1;
+      const outcome = applyFrameFromCache(cached, targetTick, myEpoch, direction);
+      if (outcome === 'applied') {
+        resumePlaybackIfNeeded();
+      }
+      return outcome;
+    }
+
+    loadReqSeq += 1;
+    const myReqSeq = loadReqSeq;
+
+    set({
+      currentTick: targetTick,
+      chunkBase: targetBase,
+      loading: true,
+      error: null,
+    });
+
+    try {
+      const frameCache = await fetchAndCacheChunk(activeParams, roomName, shard, targetBase);
+      if (myEpoch !== sessionEpoch || myReqSeq !== loadReqSeq) {
+        return 'superseded';
+      }
+      const outcome = applyFrameFromCache(frameCache, targetTick, myEpoch, direction);
+      if (outcome === 'applied') {
+        resumePlaybackIfNeeded();
+      }
+      return outcome;
+    } catch (err: any) {
+      if (myEpoch !== sessionEpoch || myReqSeq !== loadReqSeq) {
+        return 'superseded';
+      }
+
+      clearPlaybackTimer();
+      playbackEpoch += 1;
+      let errorMsg: string;
+      if (err instanceof ScreepsApiError && err.status === 404) {
+        if (get().isDemo && activeDemoSession) {
+          errorMsg = `演示回放仅包含 #${activeDemoSession.firstTick} ~ #${activeDemoSession.latestTick} 区间（共 300 tick）。`;
+        } else {
+          errorMsg = explainHistory404(
+            roomName,
+            targetBase,
+            targetTick,
+            get().currentGameTime,
+            chunkSize,
+          );
+        }
+      } else {
+        errorMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : `加载回放块 #${targetBase} 失败`;
+      }
+
+      set({
+        loading: false,
+        playing: false,
+        error: errorMsg,
+      });
+      return 'failed';
+    }
+  };
+
+  const runPlaybackTick = async (
+    expectedSessionEpoch: number,
+    expectedPlaybackEpoch: number,
+  ) => {
+    const state = get();
+    if (
+      !state.active ||
+      !state.playing ||
+      !state.roomName ||
+      expectedSessionEpoch !== sessionEpoch ||
+      expectedPlaybackEpoch !== playbackEpoch
+    ) {
+      return;
+    }
 
     if (state.loading) {
-      scheduleNextPlaybackStep(expectedEpoch);
+      scheduleNextPlaybackStep(expectedSessionEpoch, expectedPlaybackEpoch);
       return;
     }
 
     const cur = state.currentTick ?? state.chunkFirstTick ?? 0;
-    const nextTick = cur + 1;
+    const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
+    const chunkBase = state.chunkBase ?? getHistoryChunkBase(cur, chunkSize);
+    const maxTick =
+      state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
+    const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+    const nextTick = resolveNextPlaybackTick(
+      cached?.recordedTicks ?? [],
+      cur,
+      chunkBase,
+      chunkSize,
+      maxTick,
+    );
 
-    if (state.latestTick !== null && nextTick > state.latestTick) {
+    if (nextTick === null) {
       clearPlaybackTimer();
+      playbackEpoch += 1;
       set({playing: false});
       return;
     }
 
-    const ok = await get().seekToTick(nextTick);
-    if (!ok) {
+    const outcome = await performSeek(nextTick, 'forward', 'playback');
+    const after = get();
+    const continuation = resolvePlaybackAfterSeek(outcome, {
+      active: after.active,
+      playing: after.playing,
+      sameSession: expectedSessionEpoch === sessionEpoch,
+      samePlayback: expectedPlaybackEpoch === playbackEpoch,
+    });
+
+    if (continuation === 'stop_and_pause') {
       clearPlaybackTimer();
+      playbackEpoch += 1;
+      if (after.playing) {
+        set({playing: false});
+      }
       return;
     }
 
-    const after = get();
-    if (!after.active || !after.playing || expectedEpoch !== sessionEpoch) return;
+    if (continuation === 'noop') {
+      return;
+    }
 
     if (
+      outcome === 'applied' &&
       activeParams &&
       after.roomName &&
       after.shard !== null &&
@@ -362,11 +498,11 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         after.chunkLastTick,
         after.chunkSize,
         after.latestTick,
-        expectedEpoch,
+        expectedSessionEpoch,
       );
     }
 
-    scheduleNextPlaybackStep(expectedEpoch);
+    scheduleNextPlaybackStep(expectedSessionEpoch, expectedPlaybackEpoch);
   };
 
   return {
@@ -396,6 +532,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       clearPlaybackTimer();
       sessionEpoch += 1;
       loadReqSeq += 1;
+      playbackEpoch += 1;
       const myEpoch = sessionEpoch;
       activeParams = params;
       activeDemoSession = null;
@@ -477,7 +614,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           usersCache: demoUsers,
         });
 
-        await get().seekToTick(targetTick);
+        await performSeek(targetTick, 'nearest', 'init');
         return;
       }
 
@@ -545,7 +682,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           chunkBase: getHistoryChunkBase(targetTick, chunkSize),
         });
 
-        await get().seekToTick(targetTick);
+        await performSeek(targetTick, 'nearest', 'init');
       } catch (err: any) {
         if (myEpoch !== sessionEpoch) return;
         const msg =
@@ -561,89 +698,56 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     },
 
     seekToTick: async rawTick => {
-      const state = get();
-      if (!state.active || !state.roomName || !activeParams) return false;
-
-      const myEpoch = sessionEpoch;
-      const targetTick = Math.max(0, Math.floor(Number(rawTick) || 0));
-      const roomName = state.roomName;
-      const shard = state.shard ?? '';
-      const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
-      const targetBase = getHistoryChunkBase(targetTick, chunkSize);
-      const key = chunkCacheKey(shard, roomName, targetBase);
-
-      // O(1) synchronous path when chunk is already in LRU cache
-      const cached = getCachedChunk(key);
-      if (cached) {
-        loadReqSeq += 1;
-        return applyFrameFromCache(cached, targetTick, myEpoch);
-      }
-
-      loadReqSeq += 1;
-      const myReqSeq = loadReqSeq;
-
-      set({
-        currentTick: targetTick,
-        chunkBase: targetBase,
-        loading: true,
-        error: null,
-      });
-
-      try {
-        const frameCache = await fetchAndCacheChunk(activeParams, roomName, shard, targetBase);
-        if (myEpoch !== sessionEpoch || myReqSeq !== loadReqSeq) {
-          return false;
-        }
-        return applyFrameFromCache(frameCache, targetTick, myEpoch);
-      } catch (err: any) {
-        if (myEpoch !== sessionEpoch || myReqSeq !== loadReqSeq) {
-          return false;
-        }
-
-        clearPlaybackTimer();
-        let errorMsg: string;
-        if (err instanceof ScreepsApiError && err.status === 404) {
-          if (state.isDemo && activeDemoSession) {
-            errorMsg = `演示回放仅包含 #${activeDemoSession.firstTick} ~ #${activeDemoSession.latestTick} 区间（共 300 tick）。`;
-          } else {
-            errorMsg = explainHistory404(
-              roomName,
-              targetBase,
-              targetTick,
-              get().currentGameTime,
-              chunkSize,
-            );
-          }
-        } else {
-          errorMsg =
-            err instanceof Error && err.message
-              ? err.message
-              : `加载回放块 #${targetBase} 失败`;
-        }
-
-        set({
-          loading: false,
-          playing: false,
-          error: errorMsg,
-        });
-        return false;
-      }
+      const outcome = await performSeek(rawTick, 'nearest', 'manual');
+      return outcome === 'applied';
     },
 
     stepTick: async delta => {
       const state = get();
-      if (!state.active) return false;
-      const base = state.currentTick ?? state.latestTick ?? 0;
-      let nextTick = Math.max(0, Math.floor(base + delta));
-      if (state.isDemo && activeDemoSession) {
-        nextTick = Math.max(
-          activeDemoSession.firstTick,
-          Math.min(activeDemoSession.latestTick, nextTick),
+      if (!state.active || !state.roomName || !activeParams) return false;
+      const numericDelta = Math.trunc(Number(delta));
+      if (!Number.isFinite(numericDelta) || numericDelta === 0) return false;
+
+      const cur = state.currentTick ?? state.chunkFirstTick ?? state.latestTick ?? 0;
+      const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
+      const chunkBase = state.chunkBase ?? getHistoryChunkBase(cur, chunkSize);
+      const minTick = state.isDemo && activeDemoSession ? activeDemoSession.firstTick : 0;
+      const maxTick =
+        state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
+
+      if (numericDelta === 1) {
+        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const nextTick = resolveNextPlaybackTick(
+          cached?.recordedTicks ?? [],
+          cur,
+          chunkBase,
+          chunkSize,
+          maxTick,
         );
-      } else if (state.latestTick !== null) {
-        nextTick = Math.min(state.latestTick, nextTick);
+        if (nextTick === null) return false;
+        const outcome = await performSeek(nextTick, 'forward', 'manual');
+        return outcome === 'applied';
       }
-      return get().seekToTick(nextTick);
+
+      if (numericDelta === -1) {
+        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const prevTick = resolvePreviousPlaybackTick(
+          cached?.recordedTicks ?? [],
+          cur,
+          chunkBase,
+          minTick,
+        );
+        if (prevTick === null) return false;
+        const outcome = await performSeek(prevTick, 'backward', 'manual');
+        return outcome === 'applied';
+      }
+
+      let nextTick = Math.max(minTick, Math.floor(cur + numericDelta));
+      if (maxTick !== null) {
+        nextTick = Math.min(maxTick, nextTick);
+      }
+      const outcome = await performSeek(nextTick, 'nearest', 'manual');
+      return outcome === 'applied';
     },
 
     setPlaying: nextPlaying => {
@@ -652,27 +756,49 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
       if (!nextPlaying) {
         clearPlaybackTimer();
+        playbackEpoch += 1;
         if (state.playing) {
           set({playing: false});
         }
         return;
       }
 
-      // If at the very end, don't start an empty play loop
-      if (
+      // If at the very end (or no next valid frame <= latestTick), don't start an empty play loop
+      if (!state.loading && state.roomName && state.currentTick !== null) {
+        const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
+        const chunkBase = state.chunkBase ?? getHistoryChunkBase(state.currentTick, chunkSize);
+        const maxTick =
+          state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
+        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const nextPlayable = resolveNextPlaybackTick(
+          cached?.recordedTicks ?? [],
+          state.currentTick,
+          chunkBase,
+          chunkSize,
+          maxTick,
+        );
+        if (nextPlayable === null) {
+          clearPlaybackTimer();
+          playbackEpoch += 1;
+          set({playing: false});
+          return;
+        }
+      } else if (
         state.latestTick !== null &&
         state.currentTick !== null &&
         state.currentTick >= state.latestTick
       ) {
         clearPlaybackTimer();
+        playbackEpoch += 1;
         set({playing: false});
         return;
       }
 
+      playbackEpoch += 1;
       if (!state.playing) {
         set({playing: true, error: null});
       }
-      scheduleNextPlaybackStep(sessionEpoch);
+      scheduleNextPlaybackStep(sessionEpoch, playbackEpoch);
     },
 
     togglePlay: () => {
@@ -682,7 +808,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     setSpeed: nextSpeed => {
       set({speed: nextSpeed});
       if (get().active && get().playing) {
-        scheduleNextPlaybackStep(sessionEpoch);
+        playbackEpoch += 1;
+        scheduleNextPlaybackStep(sessionEpoch, playbackEpoch);
       }
     },
 
@@ -697,6 +824,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       clearPlaybackTimer();
       sessionEpoch += 1;
       loadReqSeq += 1;
+      playbackEpoch += 1;
       activeParams = null;
       activeDemoSession = null;
       set({
@@ -722,6 +850,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       clearPlaybackTimer();
       sessionEpoch += 1;
       loadReqSeq += 1;
+      playbackEpoch += 1;
       activeParams = null;
       activeDemoSession = null;
       chunkLruCache.clear();
