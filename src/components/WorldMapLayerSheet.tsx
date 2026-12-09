@@ -102,7 +102,7 @@ export function WorldMapLayerSheet({
                         {item.label}
                       </Text>
                       <Text style={[styles.modeCode, {color: palette.textMuted}]}>
-                        {item.statName}
+                        {item.id === 'none' ? 'none' : item.statName}
                       </Text>
                     </View>
                     {active ? (

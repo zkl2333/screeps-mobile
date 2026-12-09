@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  BASE_TILE_PX,
   chunkRoomNames,
   classifyRoomSector,
   computeCameraToCenterRoom,
+  computeFixedWorldTransform,
   computeVisibleRoomWindow,
   formatRoomName,
   getWorldBoundsFromSize,
@@ -18,6 +20,7 @@ import {
 import {
   buildOfficialMapTileUrl,
   createDemoWorldMapState,
+  getDisplayModeMeta,
   getMineralColor,
   getPlayerColor,
   mergeMapRoomStat,
@@ -145,7 +148,76 @@ test('chunkRoomNames deduplicates, validates, and respects 250-room batch limit'
   assert.ok(!chunks.flat().includes('invalid-room'));
 });
 
-test('buildOfficialMapTileUrl only returns CloudFront URL for official main server shards', () => {
+test('computeFixedWorldTransform projects room coordinates to exact screen coordinates and round-trips with screenPointToRoomCoords', () => {
+  const boundsList = [
+    getWorldBoundsFromSize(122, 122),
+    getWorldBoundsFromSize(62, 62),
+    getWorldBoundsFromSize(22, 22),
+  ];
+  const cameras = [
+    {tx: 180, ty: 320, scale: 88},
+    {tx: -1240.5, ty: 912.25, scale: 24},
+    {tx: 2150.75, ty: -1840.5, scale: 180},
+    {tx: 0, ty: 0, scale: 100},
+    {tx: -312.4, ty: -518.9, scale: 63.5},
+  ];
+  const sampleRooms = ['W0N0', 'E0S0', 'W14N23', 'E10S10', 'W10N10', 'E5N4'];
+
+  for (const bounds of boundsList) {
+    for (const camera of cameras) {
+      const transform = computeFixedWorldTransform(camera, bounds, BASE_TILE_PX);
+      assert.equal(transform.worldCols, bounds.maxWx - bounds.minWx + 1);
+      assert.equal(transform.worldRows, bounds.maxWy - bounds.minWy + 1);
+      assert.equal(transform.fixedWorldW, transform.worldCols * BASE_TILE_PX);
+      assert.equal(transform.fixedWorldH, transform.worldRows * BASE_TILE_PX);
+
+      const cx = transform.fixedWorldW / 2;
+      const cy = transform.fixedWorldH / 2;
+
+      for (const roomName of sampleRooms) {
+        const parsed = parseRoomName(roomName)!;
+        if (
+          parsed.wx < bounds.minWx ||
+          parsed.wx > bounds.maxWx ||
+          parsed.wy < bounds.minWy ||
+          parsed.wy > bounds.maxWy
+        ) {
+          continue;
+        }
+
+        // Apply RN default center-pivoted transform [{translateX}, {translateY}, {scale: ratio}]
+        // to top-left corner (lx, ly) and center (lx + 0.5*B, ly + 0.5*B)
+        const lx = (parsed.wx - bounds.minWx) * BASE_TILE_PX;
+        const ly = (parsed.wy - bounds.minWy) * BASE_TILE_PX;
+
+        const screenTopLeftX = cx + (lx - cx) * transform.ratio + transform.translateX;
+        const screenTopLeftY = cy + (ly - cy) * transform.ratio + transform.translateY;
+        const expectedTopLeftX = camera.tx + parsed.wx * camera.scale;
+        const expectedTopLeftY = camera.ty + parsed.wy * camera.scale;
+
+        assert.ok(
+          Math.abs(screenTopLeftX - expectedTopLeftX) < 1e-6,
+          `X mismatch for ${roomName}: got ${screenTopLeftX}, expected ${expectedTopLeftX}`,
+        );
+        assert.ok(
+          Math.abs(screenTopLeftY - expectedTopLeftY) < 1e-6,
+          `Y mismatch for ${roomName}: got ${screenTopLeftY}, expected ${expectedTopLeftY}`,
+        );
+
+        const screenCenterX =
+          cx + (lx + BASE_TILE_PX * 0.5 - cx) * transform.ratio + transform.translateX;
+        const screenCenterY =
+          cy + (ly + BASE_TILE_PX * 0.5 - cy) * transform.ratio + transform.translateY;
+        const hit = screenPointToRoomCoords(screenCenterX, screenCenterY, camera, bounds);
+        assert.equal(hit?.roomName, roomName);
+        assert.equal(hit?.wx, parsed.wx);
+        assert.equal(hit?.wy, parsed.wy);
+      }
+    }
+  }
+});
+
+test('buildOfficialMapTileUrl returns CloudFront URL for official main and seasonal shards', () => {
   assert.equal(
     buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'W14N23'),
     'https://d3os7yery2usni.cloudfront.net/map/shard0/W14N23.png',
@@ -154,15 +226,30 @@ test('buildOfficialMapTileUrl only returns CloudFront URL for official main serv
     buildOfficialMapTileUrl('https://screeps.com/api', 'shard3', 'e2s4'),
     'https://d3os7yery2usni.cloudfront.net/map/shard3/E2S4.png',
   );
-  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W1N1'), null);
-  assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shardSeason', 'W1N1'), null);
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W19N28'),
+    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
+  );
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com/season/api', 'shardSeason', 'w1n1'),
+    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W1N1.png',
+  );
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com', 'shardSeason', 'W19N28'),
+    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
+  );
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shard0', 'W1N1'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/ptr', 'shard0', 'W1N1'), null);
   assert.equal(buildOfficialMapTileUrl('http://192.168.1.10:21025', 'shard0', 'W1N1'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'bad'), null);
 });
 
 test('normalizeMapStatsResponse and mergeMapRoomStat normalize official payloads cleanly', () => {
-  assert.equal(WORLD_MAP_DISPLAY_MODES.length, 6);
+  assert.equal(WORLD_MAP_DISPLAY_MODES.length, 7);
+  const noneMeta = getDisplayModeMeta('none');
+  assert.equal(noneMeta.id, 'none');
+  assert.equal(noneMeta.label, '纯地形与建筑（无着色）');
+  assert.equal(noneMeta.statName, 'owner0');
 
   const ownerPayload = {
     ok: 1,

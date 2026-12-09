@@ -139,6 +139,7 @@ export default function WorldScreen() {
   const roomsByKey = useWorldMapStore(s => s.roomsByKey);
   const usersById = useWorldMapStore(s => s.usersById);
   const terrainsByKey = useWorldMapStore(s => s.terrainsByKey);
+  const roomMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
   const statsMaxByMode = useWorldMapStore(s => s.statsMaxByMode);
   const selectedRoomName = useWorldMapStore(s => s.selectedRoomName);
   const loadingStats = useWorldMapStore(s => s.loadingStats);
@@ -149,6 +150,7 @@ export default function WorldScreen() {
   const ensureWorldSize = useWorldMapStore(s => s.ensureWorldSize);
   const fetchViewportStats = useWorldMapStore(s => s.fetchViewportStats);
   const ensureFallbackTerrains = useWorldMapStore(s => s.ensureFallbackTerrains);
+  const syncRoomMap2Subscriptions = useWorldMapStore(s => s.syncRoomMap2Subscriptions);
 
   const canvasRef = useRef<WorldMapCanvasHandle | null>(null);
   const lastWindowRef = useRef<VisibleRoomWindow | null>(null);
@@ -230,7 +232,7 @@ export default function WorldScreen() {
           shard,
           displayMode,
         });
-        if (win.lod === 'detail' && win.rooms.length <= 36) {
+        if (win.lod !== 'overview' && win.rooms.length <= 80) {
           void ensureFallbackTerrains(mapClientParams, shard, win.rooms);
         }
       }, delay);
@@ -242,9 +244,39 @@ export default function WorldScreen() {
     (win: VisibleRoomWindow) => {
       lastWindowRef.current = win;
       scheduleViewportFetch(win, false);
+      const shouldStreamMap2 =
+        isFocused && mode !== 'unauthenticated' && win.lod !== 'overview' && win.rooms.length > 0;
+      syncRoomMap2Subscriptions(mapClientParams, shard, win.rooms, shouldStreamMap2);
     },
-    [scheduleViewportFetch],
+    [isFocused, mapClientParams, mode, scheduleViewportFetch, shard, syncRoomMap2Subscriptions],
   );
+
+  const handleTileImageError = useCallback(
+    (roomName: string) => {
+      if (mode !== 'live') return;
+      void ensureFallbackTerrains(mapClientParams, shard, [roomName], {
+        bypassOfficialCheck: true,
+      });
+    },
+    [ensureFallbackTerrains, mapClientParams, mode, shard],
+  );
+
+  // Sync on-demand roomMap2 WebSocket subscriptions with tab focus, shard, and unmount lifecycle
+  useEffect(() => {
+    const win = lastWindowRef.current;
+    const shouldStreamMap2 = Boolean(
+      isFocused && mode !== 'unauthenticated' && win && win.lod !== 'overview' && win.rooms.length > 0,
+    );
+    syncRoomMap2Subscriptions(
+      mapClientParams,
+      shard,
+      shouldStreamMap2 && win ? win.rooms : [],
+      shouldStreamMap2,
+    );
+    return () => {
+      syncRoomMap2Subscriptions(mapClientParams, shard, [], false);
+    };
+  }, [isFocused, mapClientParams, mode, shard, syncRoomMap2Subscriptions]);
 
   // Re-fetch active viewport whenever displayMode or shard changes
   useEffect(() => {
@@ -389,6 +421,7 @@ export default function WorldScreen() {
         roomsByKey={roomsByKey}
         usersById={usersById}
         terrainsByKey={terrainsByKey}
+        roomMap2ByKey={roomMap2ByKey}
         statsMaxByMode={statsMaxByMode}
         selectedRoomName={selectedRoomName}
         initialFocusRoom={initialFocusRoom}
@@ -397,6 +430,7 @@ export default function WorldScreen() {
           selectRoom(roomName);
         }}
         onVisibleWindowChange={handleVisibleWindowChange}
+        onTileImageError={handleTileImageError}
       />
 
       {/* Top floating Apple Maps control bar */}

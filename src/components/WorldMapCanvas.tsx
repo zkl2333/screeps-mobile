@@ -6,7 +6,6 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,11 +20,17 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, {Line, Rect} from 'react-native-svg';
+import Svg, {Line, Path, Rect} from 'react-native-svg';
 import {scheduleOnRN} from 'react-native-worklets';
 
 import {formatNumber} from '@core/format';
 import {
+  buildRoomMap2SvgPaths,
+  ROOM_MAP2_COLORS,
+  type RoomMap2Data,
+} from '@core/room-map2';
+import {
+  BASE_TILE_PX,
   clampCameraToBounds,
   computeCameraToCenterRoom,
   computeVisibleRoomWindow,
@@ -36,6 +41,7 @@ import {
   screenPointToRoomCoords,
   worldCoordToAxisNumber,
   type MapCamera,
+  type MapLodLevel,
   type MapViewport,
   type RoomSectorKind,
   type VisibleRoomWindow,
@@ -74,16 +80,13 @@ interface WorldMapCanvasProps {
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
   terrainsByKey: Record<string, string>;
+  roomMap2ByKey?: Record<string, RoomMap2Data>;
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
   initialFocusRoom: string;
   onSelectRoom: (roomName: string) => void;
   onVisibleWindowChange: (window: VisibleRoomWindow) => void;
-}
-
-interface RenderSnapshot {
-  window: VisibleRoomWindow;
-  tileSize: number;
+  onTileImageError?: (roomName: string) => void;
 }
 
 function resolveTileTint(params: {
@@ -93,13 +96,14 @@ function resolveTileTint(params: {
   currentUserId: string | null;
   statsMax: number;
   nowMs: number;
+  overview?: boolean;
 }): {
   fill: string;
   borderColor?: string;
   badgeText?: string;
   badgeColor?: string;
 } {
-  const {displayMode, stat, sectorKind, currentUserId, statsMax, nowMs} = params;
+  const {displayMode, stat, sectorKind, currentUserId, statsMax, nowMs, overview = false} = params;
 
   if (stat?.status === 'closed') {
     return {fill: 'rgba(10, 12, 16, 0.88)'};
@@ -110,85 +114,132 @@ function resolveTileTint(params: {
   const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
   const zoneBorder = isNovice ? '#34C759' : isRespawn ? '#FFD60A' : undefined;
 
+  if (displayMode === 'none') {
+    if (overview) {
+      if (sectorKind === 'highway') return {fill: '#23262C', borderColor: zoneBorder};
+      if (sectorKind === 'center') return {fill: '#2E2638', borderColor: zoneBorder};
+      if (sectorKind === 'sk') return {fill: '#2F2A22', borderColor: zoneBorder};
+      return {fill: '#2B2B2B', borderColor: zoneBorder};
+    }
+    return {fill: 'transparent', borderColor: zoneBorder};
+  }
+
   if (displayMode === 'owner0') {
     if (sectorKind === 'highway') {
-      return {fill: 'rgba(42, 48, 58, 0.56)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(38, 42, 50, 0.72)' : 'rgba(20, 24, 30, 0.24)',
+        borderColor: zoneBorder,
+      };
     }
     if (sectorKind === 'center') {
-      return {fill: 'rgba(147, 51, 234, 0.28)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(147, 51, 234, 0.36)' : 'rgba(147, 51, 234, 0.14)',
+        borderColor: zoneBorder ?? 'rgba(168, 85, 247, 0.45)',
+      };
     }
     if (sectorKind === 'sk') {
-      return {fill: 'rgba(217, 119, 6, 0.22)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(217, 119, 6, 0.30)' : 'rgba(217, 119, 6, 0.11)',
+        borderColor: zoneBorder ?? 'rgba(245, 158, 11, 0.38)',
+      };
     }
     if (stat?.ownerUserId) {
       const baseColor = getPlayerColor(stat.ownerUserId, isMe);
-      const alpha = stat.isClaimed ? (isMe ? '66' : '52') : '2B';
+      if (overview) {
+        const alpha = stat.isClaimed ? (isMe ? '88' : '6E') : '3B';
+        return {
+          fill: `${baseColor}${alpha}`,
+          borderColor: zoneBorder ?? (isMe ? '#30D158' : baseColor),
+        };
+      }
+      // Subtle official-style territory tint (~16% own, ~14% others, ~10% reserved)
+      const alpha = stat.isClaimed ? (isMe ? '29' : '24') : '1A';
       return {
         fill: `${baseColor}${alpha}`,
-        borderColor: zoneBorder ?? (isMe ? '#30D158' : baseColor),
+        borderColor: zoneBorder ?? (isMe ? 'rgba(48, 209, 88, 0.78)' : `${baseColor}B3`),
       };
     }
-    return {fill: 'rgba(30, 34, 42, 0.14)', borderColor: zoneBorder};
+    return {
+      fill: overview ? 'rgba(43, 43, 43, 0.65)' : 'transparent',
+      borderColor: zoneBorder,
+    };
   }
 
   if (displayMode === 'claim0') {
     if (sectorKind === 'highway') {
-      return {fill: 'rgba(34, 39, 48, 0.62)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(34, 39, 48, 0.72)' : 'rgba(20, 24, 30, 0.30)',
+        borderColor: zoneBorder,
+      };
     }
     if (sectorKind === 'center' || sectorKind === 'sk') {
-      return {fill: 'rgba(120, 53, 15, 0.34)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(120, 53, 15, 0.42)' : 'rgba(120, 53, 15, 0.18)',
+        borderColor: zoneBorder,
+      };
     }
     if (stat?.isClaimed) {
       return {
-        fill: isMe ? 'rgba(48, 209, 88, 0.44)' : 'rgba(255, 69, 58, 0.38)',
+        fill: isMe
+          ? overview
+            ? 'rgba(48, 209, 88, 0.56)'
+            : 'rgba(48, 209, 88, 0.22)'
+          : overview
+            ? 'rgba(255, 69, 58, 0.48)'
+            : 'rgba(255, 69, 58, 0.20)',
         borderColor: zoneBorder ?? (isMe ? '#30D158' : '#FF453A'),
       };
     }
     if (stat?.isReserved) {
       return {
-        fill: 'rgba(255, 159, 10, 0.34)',
+        fill: overview ? 'rgba(255, 159, 10, 0.44)' : 'rgba(255, 159, 10, 0.18)',
         borderColor: zoneBorder ?? '#FF9F0A',
       };
     }
     return {
       fill: isNovice
-        ? 'rgba(52, 199, 89, 0.22)'
+        ? 'rgba(52, 199, 89, 0.16)'
         : isRespawn
-          ? 'rgba(255, 214, 10, 0.22)'
-          : 'rgba(56, 189, 248, 0.22)',
-      borderColor: zoneBorder ?? 'rgba(56, 189, 248, 0.65)',
+          ? 'rgba(255, 214, 10, 0.16)'
+          : overview
+            ? 'rgba(56, 189, 248, 0.26)'
+            : 'rgba(56, 189, 248, 0.12)',
+      borderColor: zoneBorder ?? 'rgba(56, 189, 248, 0.55)',
     };
   }
 
   if (displayMode === 'minerals0') {
     if (sectorKind === 'highway') {
-      return {fill: 'rgba(32, 37, 45, 0.62)', borderColor: zoneBorder};
+      return {
+        fill: overview ? 'rgba(32, 37, 45, 0.70)' : 'rgba(20, 24, 30, 0.32)',
+        borderColor: zoneBorder,
+      };
     }
     if (stat?.mineral?.type) {
       const mColor = getMineralColor(stat.mineral.type);
       return {
-        fill: `${mColor}4D`,
+        fill: `${mColor}${overview ? '66' : '2E'}`,
         borderColor: zoneBorder ?? mColor,
         badgeText: stat.mineral.type,
         badgeColor: mColor,
       };
     }
-    return {fill: 'rgba(28, 32, 38, 0.22)', borderColor: zoneBorder};
+    return {fill: overview ? 'rgba(28, 32, 38, 0.52)' : 'rgba(20, 24, 30, 0.12)', borderColor: zoneBorder};
   }
 
   if (displayMode === 'power0') {
     const powerVal = stat?.metrics.power0 ?? 0;
     if (sectorKind === 'highway') {
       return {
-        fill: powerVal > 10 ? 'rgba(255, 55, 95, 0.56)' : 'rgba(255, 69, 58, 0.34)',
-        borderColor: powerVal > 10 ? '#FF375F' : 'rgba(255, 69, 58, 0.6)',
+        fill: powerVal > 10 ? 'rgba(255, 55, 95, 0.34)' : 'rgba(255, 69, 58, 0.18)',
+        borderColor: powerVal > 10 ? '#FF375F' : 'rgba(255, 69, 58, 0.52)',
         badgeText: powerVal > 10 ? formatNumber(powerVal) : undefined,
         badgeColor: '#FF375F',
       };
     }
     if (sectorKind === 'center') {
       return {
-        fill: 'rgba(191, 90, 242, 0.48)',
+        fill: 'rgba(191, 90, 242, 0.26)',
         borderColor: '#BF5AF2',
         badgeText: '传送门',
         badgeColor: '#BF5AF2',
@@ -196,17 +247,17 @@ function resolveTileTint(params: {
     }
     if (sectorKind === 'sk') {
       return {
-        fill: 'rgba(255, 159, 10, 0.30)',
-        borderColor: 'rgba(255, 159, 10, 0.65)',
+        fill: 'rgba(255, 159, 10, 0.18)',
+        borderColor: 'rgba(255, 159, 10, 0.52)',
       };
     }
     if (powerVal > 0) {
       return {
-        fill: 'rgba(255, 55, 95, 0.28)',
+        fill: 'rgba(255, 55, 95, 0.18)',
         borderColor: '#FF375F',
       };
     }
-    return {fill: 'rgba(24, 28, 36, 0.36)', borderColor: zoneBorder};
+    return {fill: overview ? 'rgba(24, 28, 36, 0.52)' : 'rgba(18, 20, 26, 0.18)', borderColor: zoneBorder};
   }
 
   if (displayMode === 'energyHarvested8' || displayMode === 'energyControl8') {
@@ -221,22 +272,69 @@ function resolveTileTint(params: {
       };
     }
     if (sectorKind === 'highway') {
-      return {fill: 'rgba(30, 34, 42, 0.54)', borderColor: zoneBorder};
+      return {fill: overview ? 'rgba(30, 34, 42, 0.66)' : 'rgba(20, 24, 30, 0.28)', borderColor: zoneBorder};
     }
-    return {fill: 'rgba(24, 28, 36, 0.32)', borderColor: zoneBorder};
+    return {fill: overview ? 'rgba(24, 28, 36, 0.48)' : 'rgba(18, 20, 26, 0.18)', borderColor: zoneBorder};
   }
 
-  return {fill: 'rgba(30, 34, 42, 0.2)', borderColor: zoneBorder};
+  return {fill: 'transparent', borderColor: zoneBorder};
 }
+
+interface RoomMap2OverlayProps {
+  data: RoomMap2Data;
+  currentUserId: string | null;
+}
+
+const RoomMap2Overlay = memo(function RoomMap2Overlay({
+  data,
+  currentUserId,
+}: RoomMap2OverlayProps) {
+  const paths = useMemo(
+    () => buildRoomMap2SvgPaths(data, currentUserId),
+    [data, currentUserId],
+  );
+
+  if (!paths.hasAny) return null;
+
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg viewBox="0 0 50 50" width="100%" height="100%">
+        {paths.roadPath ? <Path d={paths.roadPath} fill={ROOM_MAP2_COLORS.road} /> : null}
+        {paths.wallPath ? <Path d={paths.wallPath} fill={ROOM_MAP2_COLORS.wall} /> : null}
+        {paths.mineralPath ? <Path d={paths.mineralPath} fill={ROOM_MAP2_COLORS.mineral} /> : null}
+        {paths.keeperLairPath ? (
+          <Path d={paths.keeperLairPath} fill={ROOM_MAP2_COLORS.keeperLair} />
+        ) : null}
+        {paths.sourcePath ? <Path d={paths.sourcePath} fill={ROOM_MAP2_COLORS.source} /> : null}
+        {paths.portalPath ? <Path d={paths.portalPath} fill={ROOM_MAP2_COLORS.portal} /> : null}
+        {paths.powerBankPath ? (
+          <Path d={paths.powerBankPath} fill={ROOM_MAP2_COLORS.powerBank} />
+        ) : null}
+        {paths.controllerPath ? (
+          <Path
+            d={paths.controllerPath}
+            fill={ROOM_MAP2_COLORS.controller}
+            stroke="#0F172A"
+            strokeWidth={0.45}
+          />
+        ) : null}
+        {paths.otherPath ? <Path d={paths.otherPath} fill={ROOM_MAP2_COLORS.other} /> : null}
+        {paths.npcPath ? <Path d={paths.npcPath} fill={ROOM_MAP2_COLORS.npc} /> : null}
+        {paths.ownPath ? <Path d={paths.ownPath} fill={ROOM_MAP2_COLORS.own} /> : null}
+      </Svg>
+    </View>
+  );
+});
 
 interface RoomTileProps {
   roomName: string;
   left: number;
   top: number;
-  size: number;
+  lod: Exclude<MapLodLevel, 'overview'>;
   sectorKind: RoomSectorKind;
   tileUrl: string | null;
   encodedTerrain: string | null;
+  roomMap2: RoomMap2Data | undefined;
   renderSvgTerrain: boolean;
   displayMode: WorldMapDisplayMode;
   stat: MapRoomStat | undefined;
@@ -248,17 +346,18 @@ interface RoomTileProps {
   token: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
   nowMs: number;
-  isDark: boolean;
+  onTileImageError?: (roomName: string) => void;
 }
 
 const RoomTile = memo(function RoomTile({
   roomName,
   left,
   top,
-  size,
+  lod,
   sectorKind,
   tileUrl,
   encodedTerrain,
+  roomMap2,
   renderSvgTerrain,
   displayMode,
   stat,
@@ -270,8 +369,10 @@ const RoomTile = memo(function RoomTile({
   token,
   mode,
   nowMs,
-  isDark,
+  onTileImageError,
 }: RoomTileProps) {
+  const [failedTileUrl, setFailedTileUrl] = useState<string | null>(null);
+
   const visual = resolveTileTint({
     displayMode,
     stat,
@@ -279,31 +380,35 @@ const RoomTile = memo(function RoomTile({
     currentUserId,
     statsMax,
     nowMs,
+    overview: false,
   });
 
   const isClosed = stat?.status === 'closed';
-  const showDetailBadge = size >= 78 && displayMode === 'owner0' && Boolean(stat?.isClaimed && owner);
+  const isDetail = lod === 'detail';
+  const useOfficialPng = Boolean(!isClosed && tileUrl && failedTileUrl !== tileUrl);
+
+  const showDetailBadge =
+    isDetail && displayMode === 'owner0' && Boolean(stat?.isClaimed && owner);
   const showRclPill =
-    size >= 60 &&
     (displayMode === 'owner0' || displayMode === 'claim0') &&
     Boolean(stat?.isClaimed && stat.ownerLevel > 0);
   const showReservedTag =
-    size >= 66 &&
-    (displayMode === 'owner0' || displayMode === 'claim0') &&
-    Boolean(stat?.isReserved);
-  const showRoomLabel = size >= 62;
+    (displayMode === 'owner0' || displayMode === 'claim0') && Boolean(stat?.isReserved);
   const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
   const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
 
   const groundBg = isClosed
     ? '#0B0D12'
     : sectorKind === 'highway'
-      ? isDark
-        ? '#1A1E26'
-        : '#353C49'
-      : isDark
-        ? '#262A32'
-        : '#444A54';
+      ? '#21242B'
+      : '#2B2B2B';
+
+  const handleImageError = useCallback(() => {
+    if (tileUrl) {
+      setFailedTileUrl(tileUrl);
+      onTileImageError?.(roomName);
+    }
+  }, [onTileImageError, roomName, tileUrl]);
 
   return (
     <View
@@ -312,23 +417,24 @@ const RoomTile = memo(function RoomTile({
         {
           left,
           top,
-          width: size,
-          height: size,
+          width: BASE_TILE_PX,
+          height: BASE_TILE_PX,
           backgroundColor: groundBg,
           borderColor: selected
             ? '#FFFFFF'
-            : visual.borderColor ?? 'rgba(255, 255, 255, 0.08)',
-          borderWidth: selected ? 2.2 : isNovice || isRespawn ? 1.4 : StyleSheet.hairlineWidth,
+            : visual.borderColor ?? 'rgba(255, 255, 255, 0.09)',
+          borderWidth: selected ? 2.2 : isNovice || isRespawn ? 1.4 : 0.7,
           zIndex: selected ? 20 : 1,
         },
       ]}>
-      {!isClosed && tileUrl ? (
+      {useOfficialPng && tileUrl ? (
         <Image
           source={{uri: tileUrl}}
           cachePolicy="memory-disk"
           recyclingKey={tileUrl}
           contentFit="fill"
-          transition={120}
+          transition={0}
+          onError={handleImageError}
           style={StyleSheet.absoluteFill}
         />
       ) : !isClosed && renderSvgTerrain && encodedTerrain ? (
@@ -343,31 +449,35 @@ const RoomTile = memo(function RoomTile({
         </View>
       ) : null}
 
-      <View style={[StyleSheet.absoluteFill, {backgroundColor: visual.fill}]} pointerEvents="none" />
-
-      {showRoomLabel ? (
-        <View style={styles.roomNamePill} pointerEvents="none">
-          <Text
-            style={[
-              styles.roomNameText,
-              {fontSize: size >= 92 ? 10 : 8.5},
-            ]}
-            numberOfLines={1}>
-            {roomName}
-          </Text>
-        </View>
+      {visual.fill !== 'transparent' ? (
+        <View
+          style={[StyleSheet.absoluteFill, {backgroundColor: visual.fill}]}
+          pointerEvents="none"
+        />
       ) : null}
+
+      {!isClosed && roomMap2 ? (
+        <RoomMap2Overlay data={roomMap2} currentUserId={currentUserId} />
+      ) : null}
+
+      <View style={styles.roomNamePill} pointerEvents="none">
+        <Text style={styles.roomNameText} numberOfLines={1}>
+          {roomName}
+        </Text>
+      </View>
 
       {showDetailBadge && owner ? (
         <View style={styles.centerBadgeWrap} pointerEvents="none">
-          <PlayerBadge
-            username={owner.username}
-            badge={owner.badge}
-            serverUrl={serverUrl}
-            token={token}
-            mode={mode}
-            size={Math.min(34, Math.max(20, Math.round(size * 0.28)))}
-          />
+          <View style={styles.badgeHalo}>
+            <PlayerBadge
+              username={owner.username}
+              badge={owner.badge}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              size={26}
+            />
+          </View>
         </View>
       ) : null}
 
@@ -377,14 +487,14 @@ const RoomTile = memo(function RoomTile({
             style={[
               styles.centerMetricPill,
               {
-                backgroundColor: 'rgba(12, 14, 20, 0.84)',
+                backgroundColor: 'rgba(12, 14, 20, 0.80)',
                 borderColor: visual.badgeColor ?? 'rgba(255,255,255,0.28)',
               },
             ]}>
             <Text
               style={[
                 styles.centerMetricText,
-                {color: visual.badgeColor ?? '#FFFFFF', fontSize: size >= 84 ? 11 : 9.5},
+                {color: visual.badgeColor ?? '#FFFFFF'},
               ]}
               numberOfLines={1}>
               {visual.badgeText}
@@ -401,11 +511,11 @@ const RoomTile = memo(function RoomTile({
         <View style={styles.bottomRightPill} pointerEvents="none">
           <Text style={[styles.bottomRightText, {color: '#FFD60A'}]}>预订</Text>
         </View>
-      ) : isNovice && size >= 68 ? (
+      ) : isNovice ? (
         <View style={styles.bottomRightPill} pointerEvents="none">
           <Text style={[styles.bottomRightText, {color: '#34C759'}]}>新手</Text>
         </View>
-      ) : isRespawn && size >= 68 ? (
+      ) : isRespawn ? (
         <View style={styles.bottomRightPill} pointerEvents="none">
           <Text style={[styles.bottomRightText, {color: '#FFD60A'}]}>重生</Text>
         </View>
@@ -427,32 +537,46 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       roomsByKey,
       usersById,
       terrainsByKey,
+      roomMap2ByKey,
       statsMaxByMode,
       selectedRoomName,
       initialFocusRoom,
       onSelectRoom,
       onVisibleWindowChange,
+      onTileImageError,
     },
     ref,
   ) {
     const {isDark} = useTheme();
     const [viewport, setViewport] = useState<MapViewport>({width: 0, height: 0});
-    const [renderSnapshot, setRenderSnapshot] = useState<RenderSnapshot | null>(null);
+    const [renderWindow, setRenderWindow] = useState<VisibleRoomWindow | null>(null);
+
+    const worldCols = Math.max(1, bounds.maxWx - bounds.minWx + 1);
+    const worldRows = Math.max(1, bounds.maxWy - bounds.minWy + 1);
+    const fixedWorldW = worldCols * BASE_TILE_PX;
+    const fixedWorldH = worldRows * BASE_TILE_PX;
 
     const tx = useSharedValue(0);
     const ty = useSharedValue(0);
     const scale = useSharedValue(DEFAULT_TILE_SCALE);
 
-    // Anchor values synced in useLayoutEffect so transform stays invariant on re-windowing
-    const anchorWx = useSharedValue(0);
-    const anchorWy = useSharedValue(0);
-    const anchorTile = useSharedValue(DEFAULT_TILE_SCALE);
-    const anchorLayerW = useSharedValue(1);
-    const anchorLayerH = useSharedValue(1);
+    // Fixed world bounds synced only when bounds change (never mutated during pan/pinch/re-window)
+    const boundsMinWx = useSharedValue(bounds.minWx);
+    const boundsMaxWx = useSharedValue(bounds.maxWx);
+    const boundsMinWy = useSharedValue(bounds.minWy);
+    const boundsMaxWy = useSharedValue(bounds.maxWy);
+    const fixedWorldWVal = useSharedValue(fixedWorldW);
+    const fixedWorldHVal = useSharedValue(fixedWorldH);
 
-    // Gesture scratch values on UI thread
-    const panStartTx = useSharedValue(0);
-    const panStartTy = useSharedValue(0);
+    // UI-thread gesture state machine
+    const isPinching = useSharedValue(false);
+    const gestureSeq = useSharedValue(0);
+    const panAnchorTx = useSharedValue(0);
+    const panAnchorTy = useSharedValue(0);
+    const panRefTransX = useSharedValue(0);
+    const panRefTransY = useSharedValue(0);
+    const panNeedsRebase = useSharedValue(false);
+    const decayPending = useSharedValue(0);
     const lastPanSyncTx = useSharedValue(0);
     const lastPanSyncTy = useSharedValue(0);
     const pinchStartTx = useSharedValue(0);
@@ -462,10 +586,6 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
     const pinchStartFocalY = useSharedValue(0);
     const viewW = useSharedValue(0);
     const viewH = useSharedValue(0);
-    const boundsMinWx = useSharedValue(bounds.minWx);
-    const boundsMaxWx = useSharedValue(bounds.maxWx);
-    const boundsMinWy = useSharedValue(bounds.minWy);
-    const boundsMaxWy = useSharedValue(bounds.maxWy);
 
     const initializedShardRef = useRef<string | null>(null);
     const appliedInitialFocusRef = useRef<string | null>(null);
@@ -484,7 +604,22 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       boundsMaxWx.value = bounds.maxWx;
       boundsMinWy.value = bounds.minWy;
       boundsMaxWy.value = bounds.maxWy;
-    }, [bounds, boundsMaxWx, boundsMaxWy, boundsMinWx, boundsMinWy]);
+      fixedWorldWVal.value = fixedWorldW;
+      fixedWorldHVal.value = fixedWorldH;
+    }, [
+      bounds.maxWx,
+      bounds.maxWy,
+      bounds.minWx,
+      bounds.minWy,
+      boundsMaxWx,
+      boundsMaxWy,
+      boundsMinWx,
+      boundsMinWy,
+      fixedWorldH,
+      fixedWorldHVal,
+      fixedWorldW,
+      fixedWorldWVal,
+    ]);
 
     const commitCameraToRender = useCallback(
       (nextTx: number, nextTy: number, nextScale: number, vpOverride?: MapViewport) => {
@@ -492,7 +627,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
         if (vp.width <= 0 || vp.height <= 0) return;
 
         const safeScale = Math.max(MIN_TILE_SCALE, Math.min(MAX_TILE_SCALE, nextScale));
-        const overscan = safeScale < 56 ? 2 : 1;
+        const overscan = safeScale < 56 ? 3 : 2;
         const win = computeVisibleRoomWindow(
           vp,
           {tx: nextTx, ty: nextTy, scale: safeScale},
@@ -500,14 +635,13 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           overscan,
         );
 
-        const snappedTile = Math.max(MIN_TILE_SCALE, Math.min(MAX_TILE_SCALE, Math.round(safeScale)));
-        setRenderSnapshot({window: win, tileSize: snappedTile});
-
         const windowKey = `${shard}:${win.startWx},${win.endWx},${win.startWy},${win.endWy},${win.lod}`;
-        if (windowKey !== lastWindowKeyRef.current) {
-          lastWindowKeyRef.current = windowKey;
-          onVisibleWindowChange(win);
+        if (windowKey === lastWindowKeyRef.current) {
+          return;
         }
+        lastWindowKeyRef.current = windowKey;
+        setRenderWindow(win);
+        onVisibleWindowChange(win);
       },
       [bounds, onVisibleWindowChange, shard, viewport],
     );
@@ -515,6 +649,8 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
     const moveCamera = useCallback(
       (targetCam: MapCamera, animate: boolean) => {
         const clamped = clampCameraToBounds(targetCam, viewport, bounds);
+        const seq = gestureSeq.value + 1;
+        gestureSeq.value = seq;
         cancelAnimation(tx);
         cancelAnimation(ty);
         cancelAnimation(scale);
@@ -524,7 +660,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           tx.value = withTiming(clamped.tx, animConfig);
           ty.value = withTiming(clamped.ty, animConfig);
           scale.value = withTiming(clamped.scale, animConfig, finished => {
-            if (finished) {
+            if (finished && gestureSeq.value === seq) {
               scheduleOnRN(commitCameraToRender, clamped.tx, clamped.ty, clamped.scale);
             }
           });
@@ -535,7 +671,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           commitCameraToRender(clamped.tx, clamped.ty, clamped.scale);
         }
       },
-      [bounds, commitCameraToRender, scale, tx, ty, viewport],
+      [bounds, commitCameraToRender, gestureSeq, scale, tx, ty, viewport],
     );
 
     // Initial focus when layout is measured, shard changes, or initialFocusRoom resolves
@@ -567,14 +703,16 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
         computeCameraToCenterRoom(initialFocusRoom, viewport, DEFAULT_TILE_SCALE) ??
         computeCameraToCenterRoom('W0N0', viewport, DEFAULT_TILE_SCALE)!;
       const clamped = clampCameraToBounds(cam, viewport, bounds);
+      gestureSeq.value += 1;
       cancelAnimation(tx);
       cancelAnimation(ty);
       cancelAnimation(scale);
       tx.value = clamped.tx;
       ty.value = clamped.ty;
       scale.value = clamped.scale;
+      lastWindowKeyRef.current = '';
       commitCameraToRender(clamped.tx, clamped.ty, clamped.scale, viewport);
-    }, [bounds, commitCameraToRender, initialFocusRoom, scale, shard, tx, ty, viewport]);
+    }, [bounds, commitCameraToRender, gestureSeq, initialFocusRoom, scale, shard, tx, ty, viewport]);
 
     // Re-clamp camera and refresh visible window when world bounds or viewport change
     // without moving the user's current focal area back to initialFocusRoom.
@@ -606,6 +744,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
         Math.abs(clamped.scale - curCam.scale) > 0.01;
 
       if (needsClamp) {
+        gestureSeq.value += 1;
         cancelAnimation(tx);
         cancelAnimation(ty);
         cancelAnimation(scale);
@@ -614,18 +753,9 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
         scale.value = clamped.scale;
       }
 
+      lastWindowKeyRef.current = '';
       commitCameraToRender(clamped.tx, clamped.ty, clamped.scale, viewport);
-    }, [bounds, commitCameraToRender, scale, shard, tx, ty, viewport]);
-
-    useLayoutEffect(() => {
-      if (!renderSnapshot) return;
-      const {window, tileSize} = renderSnapshot;
-      anchorWx.value = window.startWx;
-      anchorWy.value = window.startWy;
-      anchorTile.value = tileSize;
-      anchorLayerW.value = Math.max(1, window.cols * tileSize);
-      anchorLayerH.value = Math.max(1, window.rows * tileSize);
-    }, [anchorLayerH, anchorLayerW, anchorTile, anchorWx, anchorWy, renderSnapshot]);
+    }, [bounds, commitCameraToRender, gestureSeq, scale, shard, tx, ty, viewport]);
 
     useImperativeHandle(
       ref,
@@ -738,22 +868,48 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       const pan = Gesture.Pan()
         .maxPointers(1)
         .minDistance(6)
-        .onStart(() => {
+        .onStart(e => {
+          if (isPinching.value) {
+            panNeedsRebase.value = true;
+            return;
+          }
+          gestureSeq.value += 1;
           cancelAnimation(tx);
           cancelAnimation(ty);
-          panStartTx.value = tx.value;
-          panStartTy.value = ty.value;
+          panAnchorTx.value = tx.value;
+          panAnchorTy.value = ty.value;
+          panRefTransX.value = e.translationX;
+          panRefTransY.value = e.translationY;
+          panNeedsRebase.value = false;
           lastPanSyncTx.value = tx.value;
           lastPanSyncTy.value = ty.value;
           scheduleOnRN(markUserInteracted);
         })
         .onUpdate(e => {
-          const nextTx = panStartTx.value + e.translationX;
-          const nextTy = panStartTy.value + e.translationY;
+          if (isPinching.value) {
+            panNeedsRebase.value = true;
+            return;
+          }
+          if (panNeedsRebase.value) {
+            gestureSeq.value += 1;
+            cancelAnimation(tx);
+            cancelAnimation(ty);
+            panAnchorTx.value = tx.value;
+            panAnchorTy.value = ty.value;
+            panRefTransX.value = e.translationX;
+            panRefTransY.value = e.translationY;
+            panNeedsRebase.value = false;
+            lastPanSyncTx.value = tx.value;
+            lastPanSyncTy.value = ty.value;
+            return;
+          }
+
+          const nextTx = panAnchorTx.value + (e.translationX - panRefTransX.value);
+          const nextTy = panAnchorTy.value + (e.translationY - panRefTransY.value);
           tx.value = nextTx;
           ty.value = nextTy;
 
-          const threshold = Math.max(48, scale.value * 1.15);
+          const threshold = Math.max(56, scale.value * 1.2);
           if (
             Math.abs(nextTx - lastPanSyncTx.value) > threshold ||
             Math.abs(nextTy - lastPanSyncTy.value) > threshold
@@ -764,6 +920,11 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           }
         })
         .onEnd(e => {
+          if (isPinching.value || panNeedsRebase.value) {
+            return;
+          }
+
+          const seq = gestureSeq.value;
           const curScale = scale.value;
           const wCount = boundsMaxWx.value - boundsMinWx.value + 1;
           const hCount = boundsMaxWy.value - boundsMinWy.value + 1;
@@ -777,29 +938,43 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
             Math.abs(clamped.tx - tx.value) > 0.5 || Math.abs(clamped.ty - ty.value) > 0.5;
 
           if (outOfBounds || wCount * curScale <= viewW.value || hCount * curScale <= viewH.value) {
-            tx.value = withSpring(clamped.tx, {damping: 22, stiffness: 220});
-            ty.value = withSpring(clamped.ty, {damping: 22, stiffness: 220}, finished => {
-              if (finished) {
+            const springConfig = {damping: 22, stiffness: 220};
+            const dx = Math.abs(clamped.tx - tx.value);
+            const dy = Math.abs(clamped.ty - ty.value);
+            const onSpringDone = (finished?: boolean) => {
+              'worklet';
+              if (finished && gestureSeq.value === seq) {
                 scheduleOnRN(commitCameraToRender, clamped.tx, clamped.ty, curScale);
               }
-            });
-            scheduleOnRN(commitCameraToRender, clamped.tx, clamped.ty, curScale);
+            };
+            if (dx >= dy) {
+              tx.value = withSpring(clamped.tx, springConfig, onSpringDone);
+              ty.value = withSpring(clamped.ty, springConfig);
+            } else {
+              tx.value = withSpring(clamped.tx, springConfig);
+              ty.value = withSpring(clamped.ty, springConfig, onSpringDone);
+            }
             return;
           }
 
           const speed = Math.hypot(e.velocityX, e.velocityY);
           if (speed > 140) {
+            decayPending.value = 2;
+            const onAxisDone = (finished?: boolean) => {
+              'worklet';
+              if (!finished || gestureSeq.value !== seq) return;
+              decayPending.value = Math.max(0, decayPending.value - 1);
+              if (decayPending.value === 0) {
+                scheduleOnRN(commitCameraToRender, tx.value, ty.value, scale.value);
+              }
+            };
             tx.value = withDecay(
               {
                 velocity: e.velocityX,
                 clamp: [minTx, maxTx],
                 deceleration: 0.994,
               },
-              finished => {
-                if (finished) {
-                  scheduleOnRN(commitCameraToRender, tx.value, ty.value, scale.value);
-                }
-              },
+              onAxisDone,
             );
             ty.value = withDecay(
               {
@@ -807,11 +982,7 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
                 clamp: [minTy, maxTy],
                 deceleration: 0.994,
               },
-              finished => {
-                if (finished) {
-                  scheduleOnRN(commitCameraToRender, tx.value, ty.value, scale.value);
-                }
-              },
+              onAxisDone,
             );
           } else {
             scheduleOnRN(commitCameraToRender, tx.value, ty.value, curScale);
@@ -820,6 +991,9 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
 
       const pinch = Gesture.Pinch()
         .onStart(e => {
+          gestureSeq.value += 1;
+          isPinching.value = true;
+          panNeedsRebase.value = true;
           cancelAnimation(tx);
           cancelAnimation(ty);
           cancelAnimation(scale);
@@ -842,13 +1016,35 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
           ty.value = e.focalY - worldY * nextScale;
         })
         .onEnd(() => {
+          const seq = gestureSeq.value;
           const curScale = scale.value;
           const clamped = clampTranslateWorklet(tx.value, ty.value, curScale);
-          if (Math.abs(clamped.tx - tx.value) > 0.5 || Math.abs(clamped.ty - ty.value) > 0.5) {
-            tx.value = withSpring(clamped.tx, {damping: 22, stiffness: 220});
-            ty.value = withSpring(clamped.ty, {damping: 22, stiffness: 220});
+          const needsSpring =
+            Math.abs(clamped.tx - tx.value) > 0.5 || Math.abs(clamped.ty - ty.value) > 0.5;
+          if (needsSpring) {
+            const springConfig = {damping: 22, stiffness: 220};
+            const dx = Math.abs(clamped.tx - tx.value);
+            const dy = Math.abs(clamped.ty - ty.value);
+            const onSpringDone = (finished?: boolean) => {
+              'worklet';
+              if (finished && gestureSeq.value === seq) {
+                scheduleOnRN(commitCameraToRender, clamped.tx, clamped.ty, curScale);
+              }
+            };
+            if (dx >= dy) {
+              tx.value = withSpring(clamped.tx, springConfig, onSpringDone);
+              ty.value = withSpring(clamped.ty, springConfig);
+            } else {
+              tx.value = withSpring(clamped.tx, springConfig);
+              ty.value = withSpring(clamped.ty, springConfig, onSpringDone);
+            }
+          } else {
+            scheduleOnRN(commitCameraToRender, tx.value, ty.value, curScale);
           }
-          scheduleOnRN(commitCameraToRender, clamped.tx, clamped.ty, curScale);
+        })
+        .onFinalize(() => {
+          isPinching.value = false;
+          panNeedsRebase.value = true;
         });
 
       const doubleTap = Gesture.Tap()
@@ -879,13 +1075,19 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
       boundsMinWx,
       boundsMinWy,
       commitCameraToRender,
+      decayPending,
+      gestureSeq,
       handleDoubleTapAt,
       handleSingleTapAt,
+      isPinching,
       lastPanSyncTx,
       lastPanSyncTy,
       markUserInteracted,
-      panStartTx,
-      panStartTy,
+      panAnchorTx,
+      panAnchorTy,
+      panNeedsRebase,
+      panRefTransX,
+      panRefTransY,
       pinchStartFocalX,
       pinchStartFocalY,
       pinchStartScale,
@@ -899,12 +1101,11 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
     ]);
 
     const animatedWorldStyle = useAnimatedStyle(() => {
-      const baseTile = anchorTile.value > 0 ? anchorTile.value : DEFAULT_TILE_SCALE;
-      const ratio = scale.value / baseTile;
+      const ratio = scale.value / BASE_TILE_PX;
       const translateX =
-        tx.value + anchorWx.value * scale.value - (anchorLayerW.value / 2) * (1 - ratio);
+        tx.value + boundsMinWx.value * scale.value - (fixedWorldWVal.value / 2) * (1 - ratio);
       const translateY =
-        ty.value + anchorWy.value * scale.value - (anchorLayerH.value / 2) * (1 - ratio);
+        ty.value + boundsMinWy.value * scale.value - (fixedWorldHVal.value / 2) * (1 - ratio);
 
       return {
         transform: [{translateX}, {translateY}, {scale: ratio}],
@@ -927,151 +1128,163 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
     );
 
     const activeStatsMax = statsMaxByMode[displayMode] ?? 250_000;
-    const isOverviewLod = renderSnapshot?.window.lod === 'overview';
+    const isOverviewLod = renderWindow?.lod === 'overview';
     const renderSvgTerrain = Boolean(
-      renderSnapshot &&
-        renderSnapshot.window.lod === 'detail' &&
-        renderSnapshot.window.cells.length <= 36,
+      renderWindow && renderWindow.lod !== 'overview' && renderWindow.cells.length <= 80,
     );
 
-    const layerW = renderSnapshot ? renderSnapshot.window.cols * renderSnapshot.tileSize : 1;
-    const layerH = renderSnapshot ? renderSnapshot.window.rows * renderSnapshot.tileSize : 1;
-
-    // Sector grid line coordinates (every highway axis where xNum % 10 === 0 or yNum % 10 === 0)
-    const sectorGridLines = useMemo(() => {
-      if (!renderSnapshot) return {verticals: [] as number[], horizontals: [] as number[]};
-      const {startWx, endWx, startWy, endWy} = renderSnapshot.window;
+    // Sector highway axis coordinates in absolute world coordinates
+    const sectorGridAxes = useMemo(() => {
+      if (!renderWindow) return {verticals: [] as number[], horizontals: [] as number[]};
+      const {startWx, endWx, startWy, endWy} = renderWindow;
       const verticals: number[] = [];
       const horizontals: number[] = [];
       for (let wx = startWx; wx <= endWx; wx++) {
         if (worldCoordToAxisNumber(wx) % 10 === 0) {
-          verticals.push(wx - startWx);
+          verticals.push(wx);
         }
       }
       for (let wy = startWy; wy <= endWy; wy++) {
         if (worldCoordToAxisNumber(wy) % 10 === 0) {
-          horizontals.push(wy - startWy);
+          horizontals.push(wy);
         }
       }
       return {verticals, horizontals};
-    }, [renderSnapshot]);
+    }, [renderWindow]);
 
-    const canvasBg = isDark ? '#0B0D12' : '#1B1F27';
+    const canvasBg = isDark ? '#0B0D12' : '#181B22';
 
     return (
       <View style={[styles.container, {backgroundColor: canvasBg}]} onLayout={handleLayout}>
         <GestureDetector gesture={composedGesture}>
           <View style={styles.gestureStage}>
-            {renderSnapshot ? (
+            {renderWindow ? (
               <Animated.View
                 style={[
                   styles.worldLayer,
-                  {width: layerW, height: layerH},
+                  {width: fixedWorldW, height: fixedWorldH},
                   animatedWorldStyle,
                 ]}>
                 {isOverviewLod ? (
-                  <Svg
-                    width={layerW}
-                    height={layerH}
-                    viewBox={`0 0 ${renderSnapshot.window.cols} ${renderSnapshot.window.rows}`}>
-                    <Rect
-                      x={0}
-                      y={0}
-                      width={renderSnapshot.window.cols}
-                      height={renderSnapshot.window.rows}
-                      fill={isDark ? '#14171F' : '#252B36'}
-                    />
-                    {renderSnapshot.window.cells.map(cell => {
-                      const stat = roomsByKey[mapRoomKey(shard, cell.roomName)];
-                      const visual = resolveTileTint({
-                        displayMode,
-                        stat,
-                        sectorKind: cell.sectorKind,
-                        currentUserId,
-                        statsMax: activeStatsMax,
-                        nowMs,
-                      });
-                      const x = cell.wx - renderSnapshot.window.startWx;
-                      const y = cell.wy - renderSnapshot.window.startWy;
-                      const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
-                      const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
-                      return (
-                        <React.Fragment key={cell.roomName}>
-                          <Rect
-                            x={x + 0.03}
-                            y={y + 0.03}
-                            width={0.94}
-                            height={0.94}
-                            fill={visual.fill}
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: 'absolute',
+                      left: (renderWindow.startWx - bounds.minWx) * BASE_TILE_PX,
+                      top: (renderWindow.startWy - bounds.minWy) * BASE_TILE_PX,
+                      width: renderWindow.cols * BASE_TILE_PX,
+                      height: renderWindow.rows * BASE_TILE_PX,
+                    }}>
+                    <Svg
+                      width={renderWindow.cols * BASE_TILE_PX}
+                      height={renderWindow.rows * BASE_TILE_PX}
+                      viewBox={`0 0 ${renderWindow.cols} ${renderWindow.rows}`}>
+                      <Rect
+                        x={0}
+                        y={0}
+                        width={renderWindow.cols}
+                        height={renderWindow.rows}
+                        fill={isDark ? '#14171F' : '#252B36'}
+                      />
+                      {renderWindow.cells.map(cell => {
+                        const stat = roomsByKey[mapRoomKey(shard, cell.roomName)];
+                        const visual = resolveTileTint({
+                          displayMode,
+                          stat,
+                          sectorKind: cell.sectorKind,
+                          currentUserId,
+                          statsMax: activeStatsMax,
+                          nowMs,
+                          overview: true,
+                        });
+                        const x = cell.wx - renderWindow.startWx;
+                        const y = cell.wy - renderWindow.startWy;
+                        const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
+                        const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
+                        return (
+                          <React.Fragment key={cell.roomName}>
+                            <Rect
+                              x={x + 0.03}
+                              y={y + 0.03}
+                              width={0.94}
+                              height={0.94}
+                              fill={visual.fill}
+                            />
+                            {isNovice || isRespawn ? (
+                              <Rect
+                                x={x + 0.06}
+                                y={y + 0.06}
+                                width={0.88}
+                                height={0.88}
+                                fill="none"
+                                stroke={isNovice ? '#34C759' : '#FFD60A'}
+                                strokeWidth={0.1}
+                              />
+                            ) : null}
+                          </React.Fragment>
+                        );
+                      })}
+
+                      {/* Sector highway grid lines */}
+                      {sectorGridAxes.verticals.map(wx => {
+                        const col = wx - renderWindow.startWx;
+                        return (
+                          <Line
+                            key={`v_${wx}`}
+                            x1={col + 0.5}
+                            y1={0}
+                            x2={col + 0.5}
+                            y2={renderWindow.rows}
+                            stroke="rgba(255, 255, 255, 0.14)"
+                            strokeWidth={0.12}
                           />
-                          {isNovice || isRespawn ? (
-                            <Rect
-                              x={x + 0.06}
-                              y={y + 0.06}
-                              width={0.88}
-                              height={0.88}
-                              fill="none"
-                              stroke={isNovice ? '#34C759' : '#FFD60A'}
-                              strokeWidth={0.1}
-                            />
-                          ) : null}
-                        </React.Fragment>
-                      );
-                    })}
+                        );
+                      })}
+                      {sectorGridAxes.horizontals.map(wy => {
+                        const row = wy - renderWindow.startWy;
+                        return (
+                          <Line
+                            key={`h_${wy}`}
+                            x1={0}
+                            y1={row + 0.5}
+                            x2={renderWindow.cols}
+                            y2={row + 0.5}
+                            stroke="rgba(255, 255, 255, 0.14)"
+                            strokeWidth={0.12}
+                          />
+                        );
+                      })}
 
-                    {/* Sector highway grid lines */}
-                    {sectorGridLines.verticals.map(col => (
-                      <Line
-                        key={`v_${col}`}
-                        x1={col + 0.5}
-                        y1={0}
-                        x2={col + 0.5}
-                        y2={renderSnapshot.window.rows}
-                        stroke="rgba(255, 255, 255, 0.14)"
-                        strokeWidth={0.12}
-                      />
-                    ))}
-                    {sectorGridLines.horizontals.map(row => (
-                      <Line
-                        key={`h_${row}`}
-                        x1={0}
-                        y1={row + 0.5}
-                        x2={renderSnapshot.window.cols}
-                        y2={row + 0.5}
-                        stroke="rgba(255, 255, 255, 0.14)"
-                        strokeWidth={0.12}
-                      />
-                    ))}
-
-                    {selectedRoomName
-                      ? (() => {
-                          const p = parseRoomName(selectedRoomName);
-                          if (
-                            !p ||
-                            p.wx < renderSnapshot.window.startWx ||
-                            p.wx > renderSnapshot.window.endWx ||
-                            p.wy < renderSnapshot.window.startWy ||
-                            p.wy > renderSnapshot.window.endWy
-                          ) {
-                            return null;
-                          }
-                          return (
-                            <Rect
-                              x={p.wx - renderSnapshot.window.startWx + 0.05}
-                              y={p.wy - renderSnapshot.window.startWy + 0.05}
-                              width={0.9}
-                              height={0.9}
-                              fill="none"
-                              stroke="#FFFFFF"
-                              strokeWidth={0.14}
-                            />
-                          );
-                        })()
-                      : null}
-                  </Svg>
+                      {selectedRoomName
+                        ? (() => {
+                            const p = parseRoomName(selectedRoomName);
+                            if (
+                              !p ||
+                              p.wx < renderWindow.startWx ||
+                              p.wx > renderWindow.endWx ||
+                              p.wy < renderWindow.startWy ||
+                              p.wy > renderWindow.endWy
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <Rect
+                                x={p.wx - renderWindow.startWx + 0.05}
+                                y={p.wy - renderWindow.startWy + 0.05}
+                                width={0.9}
+                                height={0.9}
+                                fill="none"
+                                stroke="#FFFFFF"
+                                strokeWidth={0.14}
+                              />
+                            );
+                          })()
+                        : null}
+                    </Svg>
+                  </View>
                 ) : (
                   <>
-                    {renderSnapshot.window.cells.map(cell => {
+                    {renderWindow.cells.map(cell => {
                       const key = mapRoomKey(shard, cell.roomName);
                       const stat = roomsByKey[key];
                       const owner = stat?.ownerUserId ? usersById[stat.ownerUserId] : undefined;
@@ -1083,12 +1296,13 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
                         <RoomTile
                           key={cell.roomName}
                           roomName={cell.roomName}
-                          left={(cell.wx - renderSnapshot.window.startWx) * renderSnapshot.tileSize}
-                          top={(cell.wy - renderSnapshot.window.startWy) * renderSnapshot.tileSize}
-                          size={renderSnapshot.tileSize}
+                          left={(cell.wx - bounds.minWx) * BASE_TILE_PX}
+                          top={(cell.wy - bounds.minWy) * BASE_TILE_PX}
+                          lod={renderWindow.lod === 'detail' ? 'detail' : 'standard'}
                           sectorKind={cell.sectorKind}
                           tileUrl={tileUrl}
                           encodedTerrain={terrainsByKey[key] ?? null}
+                          roomMap2={roomMap2ByKey?.[key]}
                           renderSvgTerrain={renderSvgTerrain}
                           displayMode={displayMode}
                           stat={stat}
@@ -1100,34 +1314,36 @@ export const WorldMapCanvas = forwardRef<WorldMapCanvasHandle, WorldMapCanvasPro
                           token={token}
                           mode={mode}
                           nowMs={nowMs}
-                          isDark={isDark}
+                          onTileImageError={onTileImageError}
                         />
                       );
                     })}
 
-                    {/* Sector Grid Lines Overlay */}
-                    {sectorGridLines.verticals.map(col => (
+                    {/* Sector Grid Lines Overlay in fixed world coordinates */}
+                    {sectorGridAxes.verticals.map(wx => (
                       <View
-                        key={`sv_${col}`}
+                        key={`sv_${wx}`}
                         pointerEvents="none"
                         style={[
                           styles.sectorLineV,
                           {
-                            left: col * renderSnapshot.tileSize,
-                            height: layerH,
+                            left: (wx - bounds.minWx) * BASE_TILE_PX,
+                            top: (renderWindow.startWy - bounds.minWy) * BASE_TILE_PX,
+                            height: renderWindow.rows * BASE_TILE_PX,
                           },
                         ]}
                       />
                     ))}
-                    {sectorGridLines.horizontals.map(row => (
+                    {sectorGridAxes.horizontals.map(wy => (
                       <View
-                        key={`sh_${row}`}
+                        key={`sh_${wy}`}
                         pointerEvents="none"
                         style={[
                           styles.sectorLineH,
                           {
-                            top: row * renderSnapshot.tileSize,
-                            width: layerW,
+                            left: (renderWindow.startWx - bounds.minWx) * BASE_TILE_PX,
+                            top: (wy - bounds.minWy) * BASE_TILE_PX,
+                            width: renderWindow.cols * BASE_TILE_PX,
                           },
                         ]}
                       />
@@ -1167,21 +1383,32 @@ const styles = StyleSheet.create({
   },
   roomNamePill: {
     position: 'absolute',
-    left: 3,
-    top: 3,
-    backgroundColor: 'rgba(10, 12, 16, 0.72)',
-    paddingHorizontal: 4,
+    left: 2.5,
+    top: 2.5,
+    backgroundColor: 'rgba(10, 12, 16, 0.56)',
+    paddingHorizontal: 3.5,
     paddingVertical: 1,
-    borderRadius: 4,
+    borderRadius: 3,
   },
   roomNameText: {
-    color: 'rgba(255, 255, 255, 0.92)',
+    color: 'rgba(255, 255, 255, 0.9)',
     fontFamily: MONO_FONT,
+    fontSize: 8.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   centerBadgeWrap: {
     ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeHalo: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(10, 12, 16, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1191,43 +1418,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   centerMetricPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
     borderWidth: 1,
   },
   centerMetricText: {
     fontFamily: MONO_FONT,
+    fontSize: 10,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
   bottomRightPill: {
     position: 'absolute',
-    right: 3,
-    bottom: 3,
-    backgroundColor: 'rgba(10, 12, 16, 0.78)',
-    paddingHorizontal: 4,
+    right: 2.5,
+    bottom: 2.5,
+    backgroundColor: 'rgba(10, 12, 16, 0.72)',
+    paddingHorizontal: 3.5,
     paddingVertical: 1,
-    borderRadius: 4,
+    borderRadius: 3,
   },
   bottomRightText: {
     color: '#FFFFFF',
-    fontSize: 9,
+    fontSize: 8.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   sectorLineV: {
     position: 'absolute',
-    top: 0,
     width: 1.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     zIndex: 12,
   },
   sectorLineH: {
     position: 'absolute',
-    left: 0,
     height: 1.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     zIndex: 12,
   },
 });

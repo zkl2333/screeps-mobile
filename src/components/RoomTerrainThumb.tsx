@@ -49,9 +49,9 @@ export function RoomTerrainThumb({
       ]}>
       {decoded?.valid ? (
         <Svg viewBox="0 0 50 50" width="100%" height="100%">
-          <Rect x={0} y={0} width={50} height={50} fill="#2B2B2E" />
-          {decoded.swampPath ? <Path d={decoded.swampPath} fill="#2A3321" /> : null}
-          {decoded.wallPath ? <Path d={decoded.wallPath} fill="#0D0D0F" /> : null}
+          <Rect x={0} y={0} width={50} height={50} fill="#2B2B2B" />
+          {decoded.swampPath ? <Path d={decoded.swampPath} fill="#232917" /> : null}
+          {decoded.wallPath ? <Path d={decoded.wallPath} fill="#000000" /> : null}
           {showOverlayDots && sourcesCount >= 1 ? (
             <Circle cx={16} cy={22} r={1.6} fill="#FFD60A" opacity={0.85} />
           ) : null}
@@ -100,7 +100,7 @@ const styles = StyleSheet.create({
   container: {
     width: '100%',
     aspectRatio: 1,
-    backgroundColor: '#2B2B2E',
+    backgroundColor: '#2B2B2B',
     overflow: 'hidden',
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,

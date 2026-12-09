@@ -4,6 +4,7 @@ import {generateMockTerrainEncoded} from './terrain.ts';
 import {classifyRoomSector, parseRoomName} from './world-coords.ts';
 
 export type WorldMapDisplayMode =
+  | 'none'
   | 'owner0'
   | 'claim0'
   | 'minerals0'
@@ -11,7 +12,7 @@ export type WorldMapDisplayMode =
   | 'energyHarvested8'
   | 'energyControl8';
 
-export type MapStatName = WorldMapDisplayMode;
+export type MapStatName = Exclude<WorldMapDisplayMode, 'none'>;
 
 export interface MapLegendItem {
   label: string;
@@ -29,7 +30,13 @@ export interface WorldMapDisplayModeMeta {
 
 export const OFFICIAL_MAP_TILE_CDN_BASE = 'https://d3os7yery2usni.cloudfront.net/map';
 
-const OFFICIAL_LIVE_SHARDS = new Set(['shard0', 'shard1', 'shard2', 'shard3']);
+const OFFICIAL_CDN_MAP_SHARDS = new Set([
+  'shard0',
+  'shard1',
+  'shard2',
+  'shard3',
+  'shardSeason',
+]);
 
 export const MINERAL_COLORS: Record<string, string> = {
   H: '#9E9E9E',
@@ -53,10 +60,23 @@ export const MINERAL_LABELS: Record<string, string> = {
 
 export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] = [
   {
+    id: 'none',
+    label: '纯地形与建筑（无着色）',
+    shortLabel: '纯地形',
+    description: '无领地着色遮罩，100% 展示官方地形瓦片与 roomMap2 实时建筑、道路、能量源与 creep 像素',
+    statName: 'owner0',
+    legend: [
+      {label: '己方建筑/creep', color: '#22FF44'},
+      {label: '他人建筑/creep', color: '#FF3B3B'},
+      {label: '能量源', color: '#FFEB3B'},
+      {label: '道路', color: '#76787C'},
+    ],
+  },
+  {
     id: 'owner0',
     label: '势力归属',
     shortLabel: '势力',
-    description: '按玩家领地着色，显示控制器等级 (RCL) 与玩家徽章',
+    description: '按玩家领地轻柔着色，清晰透出官方地形、建筑像素、控制器等级 (RCL) 与玩家徽章',
     statName: 'owner0',
     legend: [
       {label: '己方房间', color: '#30D158'},
@@ -136,7 +156,11 @@ export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] = [
 ] as const;
 
 export function getDisplayModeMeta(mode: WorldMapDisplayMode): WorldMapDisplayModeMeta {
-  return WORLD_MAP_DISPLAY_MODES.find(m => m.id === mode) ?? WORLD_MAP_DISPLAY_MODES[0];
+  return (
+    WORLD_MAP_DISPLAY_MODES.find(m => m.id === mode) ??
+    WORLD_MAP_DISPLAY_MODES.find(m => m.id === 'owner0') ??
+    WORLD_MAP_DISPLAY_MODES[0]
+  );
 }
 
 export interface MapRoomUser {
@@ -256,8 +280,9 @@ export function getHeatColor(
 }
 
 /**
- * Only returns official CloudFront PNG map tile URL for official main server shards (shard0..shard3).
- * Returns null for season, PTR, private/custom servers, or invalid room names.
+ * Returns official CloudFront PNG map tile URL for official main server shards (shard0..shard3)
+ * and official seasonal server shard (shardSeason).
+ * Returns null for PTR, private/custom servers, unsupported shards, or invalid room names.
  */
 export function buildOfficialMapTileUrl(
   serverUrl: string | null | undefined,
@@ -266,8 +291,10 @@ export function buildOfficialMapTileUrl(
 ): string | null {
   const cleanRoom = String(roomName ?? '').trim().toUpperCase();
   if (!isValidRoomName(cleanRoom)) return null;
-  if (!OFFICIAL_LIVE_SHARDS.has(shard)) return null;
-  if (inferServerPreset(serverUrl ?? '') !== 'official') return null;
+  if (!OFFICIAL_CDN_MAP_SHARDS.has(shard)) return null;
+  const preset = inferServerPreset(serverUrl ?? '');
+  if (preset !== 'official' && preset !== 'season') return null;
+  if (preset === 'season' && shard !== 'shardSeason') return null;
   return `${OFFICIAL_MAP_TILE_CDN_BASE}/${encodeURIComponent(shard)}/${encodeURIComponent(cleanRoom)}.png`;
 }
 
@@ -396,11 +423,10 @@ export function normalizeMapStatsResponse(
     const loadedModes: Partial<Record<WorldMapDisplayMode, boolean>> = {};
     if (requestedMode) {
       loadedModes[requestedMode] = true;
-      if (requestedMode === 'owner0') {
-        loadedModes.claim0 = true;
-      }
-      if (requestedMode === 'claim0') {
+      if (requestedMode === 'owner0' || requestedMode === 'claim0' || requestedMode === 'none') {
+        loadedModes.none = true;
         loadedModes.owner0 = true;
+        loadedModes.claim0 = true;
       }
     }
     if (mineral) {
@@ -449,7 +475,7 @@ export function mergeMapRoomStat(
   if (!existing) return incoming;
 
   const hasOwnershipSnapshot = Boolean(
-    incoming.loadedModes.owner0 || incoming.loadedModes.claim0,
+    incoming.loadedModes.owner0 || incoming.loadedModes.claim0 || incoming.loadedModes.none,
   );
   const hasMineralSnapshot = Boolean(incoming.loadedModes.minerals0);
 
@@ -761,6 +787,7 @@ export function createDemoWorldMapState(
         energyControl8: controlled,
       },
       loadedModes: {
+        none: true,
         owner0: true,
         claim0: true,
         minerals0: true,
@@ -779,6 +806,7 @@ export function createDemoWorldMapState(
     users,
     terrains,
     statsMax: {
+      none: 0,
       owner0: 8,
       claim0: 8,
       minerals0: 4,

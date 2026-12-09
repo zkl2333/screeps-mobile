@@ -1,6 +1,14 @@
 import {create} from 'zustand';
 
+import {
+  createDemoRoomMap2,
+  formatRoomMap2Channel,
+  normalizeRoomMap2Payload,
+  type RoomMap2Data,
+} from '@core/room-map2';
 import {ScreepsApiClient} from '@core/screeps-api';
+import {inferServerPreset} from '@core/screeps-routing';
+import {ScreepsWsClient} from '@core/screeps-ws';
 import {
   chunkRoomNames,
   getWorldBoundsFromSize,
@@ -11,6 +19,7 @@ import {
 import {
   buildOfficialMapTileUrl,
   createDemoWorldMapState,
+  getDisplayModeMeta,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
   type MapRoomStat,
@@ -30,12 +39,53 @@ export function mapRoomKey(shard: string, roomName: string): string {
 
 const DEFAULT_BOUNDS = getWorldBoundsFromSize();
 const MAX_CACHED_TERRAINS = 120;
+const MAX_CACHED_ROOM_MAP2 = 100;
+const MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS = 28;
+const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
 
 let sessionEpoch = 0;
 let statsReqSeq = 0;
 const sizeReqSeqByShard = new Map<string, number>();
 const activeSizeShards = new Set<string>();
 const activeTerrainReqs = new Set<string>();
+
+// Dedicated on-demand roomMap2 WebSocket state (isolated from console & live room)
+let roomMap2WsClient: ScreepsWsClient | null = null;
+let roomMap2WsIdentity = '';
+let roomMap2UseShardlessChannel = false;
+const roomMap2UnsubsByRoom = new Map<string, () => void>();
+const pendingRoomMap2Updates = new Map<string, RoomMap2Data>();
+let roomMap2FlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearRoomMap2FlushTimer(): void {
+  if (roomMap2FlushTimer) {
+    clearTimeout(roomMap2FlushTimer);
+    roomMap2FlushTimer = null;
+  }
+}
+
+function teardownRoomMap2Ws(): void {
+  clearRoomMap2FlushTimer();
+  pendingRoomMap2Updates.clear();
+  for (const unsub of roomMap2UnsubsByRoom.values()) {
+    try {
+      unsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  }
+  roomMap2UnsubsByRoom.clear();
+  if (roomMap2WsClient) {
+    try {
+      roomMap2WsClient.stop();
+    } catch {
+      // ignore close errors
+    }
+    roomMap2WsClient = null;
+  }
+  roomMap2WsIdentity = '';
+  roomMap2UseShardlessChannel = false;
+}
 
 async function mapLimited<T>(
   items: T[],
@@ -53,6 +103,45 @@ async function mapLimited<T>(
   await Promise.all(workers);
 }
 
+function prioritizeRoomsByCenter(
+  rooms: readonly string[],
+  roomsByKey: Record<string, MapRoomStat>,
+  shard: string,
+  limit: number,
+): string[] {
+  const parsedList: Array<{roomName: string; wx: number; wy: number}> = [];
+  const seen = new Set<string>();
+
+  for (const raw of rooms) {
+    const parsed = parseRoomName(raw);
+    if (!parsed || seen.has(parsed.roomName)) continue;
+    seen.add(parsed.roomName);
+
+    const stat = roomsByKey[mapRoomKey(shard, parsed.roomName)];
+    if (stat?.status === 'closed') continue;
+    parsedList.push({roomName: parsed.roomName, wx: parsed.wx, wy: parsed.wy});
+  }
+
+  if (parsedList.length === 0) return [];
+
+  let sumWx = 0;
+  let sumWy = 0;
+  for (const item of parsedList) {
+    sumWx += item.wx;
+    sumWy += item.wy;
+  }
+  const cx = sumWx / parsedList.length;
+  const cy = sumWy / parsedList.length;
+
+  parsedList.sort((a, b) => {
+    const da = (a.wx - cx) * (a.wx - cx) + (a.wy - cy) * (a.wy - cy);
+    const db = (b.wx - cx) * (b.wx - cx) + (b.wy - cy) * (b.wy - cy);
+    return da - db;
+  });
+
+  return parsedList.slice(0, limit).map(item => item.roomName);
+}
+
 interface WorldMapState {
   shard: string;
   displayMode: WorldMapDisplayMode;
@@ -60,6 +149,8 @@ interface WorldMapState {
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
   terrainsByKey: Record<string, string>;
+  roomMap2ByKey: Record<string, RoomMap2Data>;
+  roomMap2Connected: boolean;
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
   loadingStats: boolean;
@@ -80,312 +171,541 @@ interface WorldMapState {
     params: WorldMapClientParams,
     shard: string,
     rooms: readonly string[],
+    options?: {bypassOfficialCheck?: boolean},
   ) => Promise<void>;
+  syncRoomMap2Subscriptions: (
+    params: WorldMapClientParams,
+    shard: string,
+    rooms: readonly string[],
+    enabled: boolean,
+  ) => void;
   reset: () => void;
 }
 
-export const useWorldMapStore = create<WorldMapState>((set, get) => ({
-  shard: 'shard0',
-  displayMode: 'owner0',
-  worldSizeByShard: {},
-  roomsByKey: {},
-  usersById: {},
-  terrainsByKey: {},
-  statsMaxByMode: {},
-  selectedRoomName: null,
-  loadingStats: false,
-  error: null,
-
-  setShard: nextShard => {
-    if (!nextShard || nextShard === get().shard) return;
-    statsReqSeq += 1;
-    set({
-      shard: nextShard,
-      selectedRoomName: null,
-      loadingStats: false,
-      error: null,
-    });
-  },
-
-  setDisplayMode: nextMode => {
-    if (nextMode === get().displayMode) return;
-    statsReqSeq += 1;
-    set({
-      displayMode: nextMode,
-      loadingStats: false,
-      error: null,
-    });
-  },
-
-  selectRoom: roomName => {
-    set({selectedRoomName: roomName ? roomName.trim().toUpperCase() : null});
-  },
-
-  clearError: () => set({error: null}),
-
-  ensureWorldSize: async (params, shard) => {
-    const existing = get().worldSizeByShard[shard];
-    if (existing) return existing;
-
-    if (params.mode === 'demo' || params.mode === 'unauthenticated') {
-      const bounds = DEFAULT_BOUNDS;
-      set(state => ({
-        worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
-      }));
-      return bounds;
+export const useWorldMapStore = create<WorldMapState>((set, get) => {
+  const flushPendingRoomMap2 = (expectedEpoch: number) => {
+    roomMap2FlushTimer = null;
+    if (expectedEpoch !== sessionEpoch || pendingRoomMap2Updates.size === 0) {
+      pendingRoomMap2Updates.clear();
+      return;
     }
 
-    if (activeSizeShards.has(shard)) {
-      return DEFAULT_BOUNDS;
-    }
+    const batch = Array.from(pendingRoomMap2Updates.entries());
+    pendingRoomMap2Updates.clear();
 
-    const epoch = sessionEpoch;
-    const seq = (sizeReqSeqByShard.get(shard) ?? 0) + 1;
-    sizeReqSeqByShard.set(shard, seq);
-    activeSizeShards.add(shard);
-    const isCurrentSizeReq = () =>
-      epoch === sessionEpoch && sizeReqSeqByShard.get(shard) === seq;
-    try {
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token ?? undefined,
+    set(state => {
+      const next: Record<string, RoomMap2Data> = {...state.roomMap2ByKey};
+      for (const [key, data] of batch) {
+        // Refresh LRU recency order by deleting and re-inserting at the tail
+        if (Object.prototype.hasOwnProperty.call(next, key)) {
+          delete next[key];
+        }
+        next[key] = data;
+      }
+      return {
+        roomMap2ByKey: trimRecordCache(next, MAX_CACHED_ROOM_MAP2),
+      };
+    });
+  };
+
+  const enqueueRoomMap2Update = (key: string, data: RoomMap2Data, expectedEpoch: number) => {
+    if (expectedEpoch !== sessionEpoch) return;
+    pendingRoomMap2Updates.set(key, data);
+    if (!roomMap2FlushTimer) {
+      roomMap2FlushTimer = setTimeout(() => {
+        flushPendingRoomMap2(expectedEpoch);
+      }, ROOM_MAP2_FLUSH_INTERVAL_MS);
+    }
+  };
+
+  return {
+    shard: 'shard0',
+    displayMode: 'owner0',
+    worldSizeByShard: {},
+    roomsByKey: {},
+    usersById: {},
+    terrainsByKey: {},
+    roomMap2ByKey: {},
+    roomMap2Connected: false,
+    statsMaxByMode: {},
+    selectedRoomName: null,
+    loadingStats: false,
+    error: null,
+
+    setShard: nextShard => {
+      if (!nextShard || nextShard === get().shard) return;
+      statsReqSeq += 1;
+      teardownRoomMap2Ws();
+      set({
+        shard: nextShard,
+        selectedRoomName: null,
+        loadingStats: false,
+        roomMap2Connected: false,
+        error: null,
       });
-      const res = await api.getWorldSize(shard);
-      const bounds = getWorldBoundsFromSize(res.width, res.height);
-      if (isCurrentSizeReq()) {
+    },
+
+    setDisplayMode: nextMode => {
+      if (nextMode === get().displayMode) return;
+      statsReqSeq += 1;
+      set({
+        displayMode: nextMode,
+        loadingStats: false,
+        error: null,
+      });
+    },
+
+    selectRoom: roomName => {
+      set({selectedRoomName: roomName ? roomName.trim().toUpperCase() : null});
+    },
+
+    clearError: () => set({error: null}),
+
+    ensureWorldSize: async (params, shard) => {
+      const existing = get().worldSizeByShard[shard];
+      if (existing) return existing;
+
+      if (params.mode === 'demo' || params.mode === 'unauthenticated') {
+        const bounds = DEFAULT_BOUNDS;
         set(state => ({
           worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
         }));
+        return bounds;
       }
-      return bounds;
-    } catch {
-      const fallback = DEFAULT_BOUNDS;
-      if (isCurrentSizeReq()) {
-        set(state => ({
-          worldSizeByShard: state.worldSizeByShard[shard]
-            ? state.worldSizeByShard
-            : {...state.worldSizeByShard, [shard]: fallback},
-        }));
+
+      if (activeSizeShards.has(shard)) {
+        return DEFAULT_BOUNDS;
       }
-      return fallback;
-    } finally {
-      if (isCurrentSizeReq()) {
-        activeSizeShards.delete(shard);
-      }
-    }
-  },
 
-  fetchViewportStats: async (params, rooms, options = {}) => {
-    if (params.mode === 'unauthenticated') return;
-
-    const targetShard = options.shard ?? get().shard;
-    const targetMode = options.displayMode ?? get().displayMode;
-    const force = Boolean(options.force);
-    const bounds = get().worldSizeByShard[targetShard] ?? DEFAULT_BOUNDS;
-    const currentRooms = get().roomsByKey;
-
-    const missing: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of rooms) {
-      const parsed = parseRoomName(raw);
-      if (!parsed) continue;
-      if (!isWithinWorldBounds(parsed.wx, parsed.wy, bounds)) continue;
-      if (seen.has(parsed.roomName)) continue;
-      seen.add(parsed.roomName);
-
-      const cached = currentRooms[mapRoomKey(targetShard, parsed.roomName)];
-      if (!force && cached) {
-        if (cached.status === 'closed') continue;
-        if (cached.loadedModes[targetMode]) continue;
-      }
-      missing.push(parsed.roomName);
-    }
-
-    if (missing.length === 0) return;
-
-    if (params.mode === 'demo') {
-      const demo = createDemoWorldMapState(targetShard, missing);
-      set(state => {
-        const nextRooms = {...state.roomsByKey};
-        for (const [roomName, stat] of Object.entries(demo.rooms)) {
-          const key = mapRoomKey(targetShard, roomName);
-          nextRooms[key] = mergeMapRoomStat(nextRooms[key], stat);
+      const epoch = sessionEpoch;
+      const seq = (sizeReqSeqByShard.get(shard) ?? 0) + 1;
+      sizeReqSeqByShard.set(shard, seq);
+      activeSizeShards.add(shard);
+      const isCurrentSizeReq = () =>
+        epoch === sessionEpoch && sizeReqSeqByShard.get(shard) === seq;
+      try {
+        const api = new ScreepsApiClient({
+          serverUrl: params.serverUrl,
+          token: params.token ?? undefined,
+        });
+        const res = await api.getWorldSize(shard);
+        const bounds = getWorldBoundsFromSize(res.width, res.height);
+        if (isCurrentSizeReq()) {
+          set(state => ({
+            worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
+          }));
         }
-        const nextTerrains = {...state.terrainsByKey};
-        for (const [roomName, encoded] of Object.entries(demo.terrains)) {
-          nextTerrains[mapRoomKey(targetShard, roomName)] = encoded;
+        return bounds;
+      } catch {
+        const fallback = DEFAULT_BOUNDS;
+        if (isCurrentSizeReq()) {
+          set(state => ({
+            worldSizeByShard: state.worldSizeByShard[shard]
+              ? state.worldSizeByShard
+              : {...state.worldSizeByShard, [shard]: fallback},
+          }));
         }
-        return {
-          roomsByKey: nextRooms,
-          usersById: {...state.usersById, ...demo.users},
-          terrainsByKey: trimCache(nextTerrains, MAX_CACHED_TERRAINS),
-          statsMaxByMode: {
-            ...state.statsMaxByMode,
-            ...demo.statsMax,
-          },
+        return fallback;
+      } finally {
+        if (isCurrentSizeReq()) {
+          activeSizeShards.delete(shard);
+        }
+      }
+    },
+
+    fetchViewportStats: async (params, rooms, options = {}) => {
+      if (params.mode === 'unauthenticated') return;
+
+      const targetShard = options.shard ?? get().shard;
+      const targetMode = options.displayMode ?? get().displayMode;
+      const apiStatName = getDisplayModeMeta(targetMode).statName;
+      const force = Boolean(options.force);
+      const bounds = get().worldSizeByShard[targetShard] ?? DEFAULT_BOUNDS;
+      const currentRooms = get().roomsByKey;
+
+      const missing: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of rooms) {
+        const parsed = parseRoomName(raw);
+        if (!parsed) continue;
+        if (!isWithinWorldBounds(parsed.wx, parsed.wy, bounds)) continue;
+        if (seen.has(parsed.roomName)) continue;
+        seen.add(parsed.roomName);
+
+        const cached = currentRooms[mapRoomKey(targetShard, parsed.roomName)];
+        if (!force && cached) {
+          if (cached.status === 'closed') continue;
+          if (cached.loadedModes[targetMode]) continue;
+        }
+        missing.push(parsed.roomName);
+      }
+
+      if (missing.length === 0) return;
+
+      if (params.mode === 'demo') {
+        const demo = createDemoWorldMapState(targetShard, missing);
+        set(state => {
+          const nextRooms = {...state.roomsByKey};
+          for (const [roomName, stat] of Object.entries(demo.rooms)) {
+            const key = mapRoomKey(targetShard, roomName);
+            nextRooms[key] = mergeMapRoomStat(nextRooms[key], stat);
+          }
+          const nextTerrains = {...state.terrainsByKey};
+          for (const [roomName, encoded] of Object.entries(demo.terrains)) {
+            nextTerrains[mapRoomKey(targetShard, roomName)] = encoded;
+          }
+          const nextMap2 = {...state.roomMap2ByKey};
+          for (const [roomName, stat] of Object.entries(demo.rooms)) {
+            const key = mapRoomKey(targetShard, roomName);
+            nextMap2[key] = createDemoRoomMap2(roomName, stat, demo.terrains[roomName]);
+          }
+          return {
+            roomsByKey: nextRooms,
+            usersById: {...state.usersById, ...demo.users},
+            terrainsByKey: trimRecordCache(nextTerrains, MAX_CACHED_TERRAINS),
+            roomMap2ByKey: trimRecordCache(nextMap2, MAX_CACHED_ROOM_MAP2),
+            statsMaxByMode: {
+              ...state.statsMaxByMode,
+              ...demo.statsMax,
+            },
+            loadingStats: false,
+            error: null,
+          };
+        });
+        return;
+      }
+
+      const epoch = sessionEpoch;
+      const reqSeq = ++statsReqSeq;
+      const isStale = () =>
+        epoch !== sessionEpoch ||
+        reqSeq !== statsReqSeq ||
+        get().shard !== targetShard ||
+        get().displayMode !== targetMode;
+
+      set({loadingStats: true, error: null});
+
+      try {
+        const api = new ScreepsApiClient({
+          serverUrl: params.serverUrl,
+          token: params.token ?? undefined,
+        });
+
+        const chunks = chunkRoomNames(missing, 250);
+        const mergedRooms: Record<string, MapRoomStat> = {};
+        const mergedUsers: Record<string, MapRoomUser> = {};
+        let chunkStatsMax = 0;
+
+        for (const chunk of chunks) {
+          if (isStale()) return;
+
+          let payload;
+          try {
+            payload = await api.getMapStats(chunk, apiStatName, targetShard);
+          } catch (err) {
+            if (apiStatName === 'power0') {
+              payload = await api.getMapStats(chunk, 'owner0', targetShard);
+            } else {
+              throw err;
+            }
+          }
+          if (isStale()) return;
+
+          const normalized = normalizeMapStatsResponse(payload, targetShard, targetMode);
+          if (normalized.statsMax > chunkStatsMax) {
+            chunkStatsMax = normalized.statsMax;
+          }
+          for (const [uid, user] of Object.entries(normalized.users)) {
+            mergedUsers[uid] = user;
+          }
+          for (const [roomName, stat] of Object.entries(normalized.rooms)) {
+            mergedRooms[roomName] = mergeMapRoomStat(mergedRooms[roomName], stat);
+          }
+        }
+
+        if (isStale()) return;
+
+        set(state => {
+          const nextRooms = {...state.roomsByKey};
+          for (const [roomName, stat] of Object.entries(mergedRooms)) {
+            const key = mapRoomKey(targetShard, roomName);
+            nextRooms[key] = mergeMapRoomStat(nextRooms[key], stat);
+          }
+          const prevMax = state.statsMaxByMode[targetMode] ?? 0;
+          return {
+            roomsByKey: nextRooms,
+            usersById: {...state.usersById, ...mergedUsers},
+            statsMaxByMode:
+              chunkStatsMax > 0
+                ? {
+                    ...state.statsMaxByMode,
+                    [targetMode]: Math.max(prevMax, chunkStatsMax),
+                  }
+                : state.statsMaxByMode,
+            loadingStats: false,
+            error: null,
+          };
+        });
+      } catch (err: any) {
+        if (isStale()) return;
+        set({
           loadingStats: false,
-          error: null,
-        };
-      });
-      return;
-    }
+          error: err?.message ? String(err.message) : '拉取世界地图数据失败',
+        });
+      }
+    },
 
-    const epoch = sessionEpoch;
-    const reqSeq = ++statsReqSeq;
-    const isStale = () =>
-      epoch !== sessionEpoch ||
-      reqSeq !== statsReqSeq ||
-      get().shard !== targetShard ||
-      get().displayMode !== targetMode;
+    ensureFallbackTerrains: async (params, shard, rooms, options?: {bypassOfficialCheck?: boolean}) => {
+      if (params.mode !== 'live' || rooms.length === 0) return;
 
-    set({loadingStats: true, error: null});
+      // Official main & seasonal servers render CloudFront PNG tiles directly via expo-image,
+      // unless explicitly bypassed as an onError fallback for a failed tile.
+      if (
+        !options?.bypassOfficialCheck &&
+        buildOfficialMapTileUrl(params.serverUrl, shard, rooms[0]) !== null
+      ) {
+        return;
+      }
 
-    try {
+      const currentTerrains = get().terrainsByKey;
+      const missing = rooms
+        .filter(roomName => {
+          const key = mapRoomKey(shard, roomName);
+          return !currentTerrains[key] && !activeTerrainReqs.has(key);
+        })
+        .slice(0, 24);
+
+      if (missing.length === 0) return;
+
       const api = new ScreepsApiClient({
         serverUrl: params.serverUrl,
         token: params.token ?? undefined,
       });
 
-      const chunks = chunkRoomNames(missing, 250);
-      const mergedRooms: Record<string, MapRoomStat> = {};
-      const mergedUsers: Record<string, MapRoomUser> = {};
-      let chunkStatsMax = 0;
+      const epoch = sessionEpoch;
+      for (const roomName of missing) {
+        activeTerrainReqs.add(mapRoomKey(shard, roomName));
+      }
 
-      for (const chunk of chunks) {
-        if (isStale()) return;
-
-        let payload;
+      await mapLimited(missing, 3, async roomName => {
+        const key = mapRoomKey(shard, roomName);
         try {
-          payload = await api.getMapStats(chunk, targetMode, targetShard);
-        } catch (err) {
-          if (targetMode === 'power0') {
-            payload = await api.getMapStats(chunk, 'owner0', targetShard);
-          } else {
-            throw err;
+          const encoded = await api.getRoomTerrainEncoded(roomName, shard);
+          if (encoded && epoch === sessionEpoch) {
+            set(state => ({
+              terrainsByKey: trimRecordCache(
+                {...state.terrainsByKey, [key]: encoded},
+                MAX_CACHED_TERRAINS,
+              ),
+            }));
+          }
+        } finally {
+          if (epoch === sessionEpoch) {
+            activeTerrainReqs.delete(key);
           }
         }
-        if (isStale()) return;
+      });
+    },
 
-        const normalized = normalizeMapStatsResponse(payload, targetShard, targetMode);
-        if (normalized.statsMax > chunkStatsMax) {
-          chunkStatsMax = normalized.statsMax;
+    syncRoomMap2Subscriptions: (params, shard, rooms, enabled) => {
+      if (!enabled || params.mode === 'unauthenticated' || rooms.length === 0) {
+        teardownRoomMap2Ws();
+        if (get().roomMap2Connected) {
+          set({roomMap2Connected: false});
         }
-        for (const [uid, user] of Object.entries(normalized.users)) {
-          mergedUsers[uid] = user;
+        return;
+      }
+
+      if (params.mode === 'demo') {
+        teardownRoomMap2Ws();
+        if (get().roomMap2Connected) {
+          set({roomMap2Connected: false});
         }
-        for (const [roomName, stat] of Object.entries(normalized.rooms)) {
-          mergedRooms[roomName] = mergeMapRoomStat(mergedRooms[roomName], stat);
+
+        const state = get();
+        const prioritized = prioritizeRoomsByCenter(
+          rooms,
+          state.roomsByKey,
+          shard,
+          64,
+        );
+        const generated: Array<[string, RoomMap2Data]> = [];
+        for (const roomName of prioritized) {
+          const key = mapRoomKey(shard, roomName);
+          if (state.roomMap2ByKey[key]) continue;
+          const stat = state.roomsByKey[key];
+          const encodedTerrain = state.terrainsByKey[key] ?? null;
+          generated.push([key, createDemoRoomMap2(roomName, stat, encodedTerrain)]);
+        }
+
+        if (generated.length > 0) {
+          set(prev => {
+            const next = {...prev.roomMap2ByKey};
+            for (const [key, data] of generated) {
+              next[key] = data;
+            }
+            return {
+              roomMap2ByKey: trimRecordCache(next, MAX_CACHED_ROOM_MAP2),
+            };
+          });
+        }
+        return;
+      }
+
+      // Live mode: on-demand WS subscription (max 28 rooms closest to viewport center)
+      if (!params.token || !params.serverUrl) {
+        teardownRoomMap2Ws();
+        if (get().roomMap2Connected) {
+          set({roomMap2Connected: false});
+        }
+        return;
+      }
+
+      const state = get();
+      const targetRooms = prioritizeRoomsByCenter(
+        rooms,
+        state.roomsByKey,
+        shard,
+        MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS,
+      );
+
+      if (targetRooms.length === 0) {
+        teardownRoomMap2Ws();
+        if (get().roomMap2Connected) {
+          set({roomMap2Connected: false});
+        }
+        return;
+      }
+
+      const epoch = sessionEpoch;
+      const cleanShard = shard.trim();
+      const identity = `${params.serverUrl}|${params.token}|${cleanShard}`;
+
+      if (!roomMap2WsClient || roomMap2WsIdentity !== identity) {
+        teardownRoomMap2Ws();
+        roomMap2WsIdentity = identity;
+        roomMap2UseShardlessChannel = false;
+
+        const wsClient = new ScreepsWsClient({
+          serverUrl: params.serverUrl,
+          token: params.token,
+          defaultShard: cleanShard || 'shard0',
+          subscribeUserStreams: false,
+          onStateChange: status => {
+            if (epoch !== sessionEpoch || roomMap2WsClient !== wsClient) return;
+            const connected = Boolean(status.connected && status.authenticated);
+            if (get().roomMap2Connected !== connected) {
+              set({roomMap2Connected: connected});
+            }
+          },
+        });
+        roomMap2WsClient = wsClient;
+        void wsClient.start();
+      }
+
+      const ws = roomMap2WsClient;
+      if (!ws) return;
+
+      const targetSet = new Set(targetRooms);
+      const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
+
+      // Unsubscribe rooms that moved out of the prioritized window
+      for (const [roomName, unsub] of Array.from(roomMap2UnsubsByRoom.entries())) {
+        if (!targetSet.has(roomName)) {
+          try {
+            unsub();
+          } catch {
+            // ignore
+          }
+          roomMap2UnsubsByRoom.delete(roomName);
         }
       }
 
-      if (isStale()) return;
+      const subscribeRoom = (roomName: string, allowShardlessFallback: boolean) => {
+        if (epoch !== sessionEpoch || roomMap2WsClient !== ws) return;
+        const channelShard =
+          isCustomServer && roomMap2UseShardlessChannel ? undefined : cleanShard || undefined;
+        const channel = formatRoomMap2Channel(roomName, channelShard);
 
-      set(state => {
-        const nextRooms = {...state.roomsByKey};
-        for (const [roomName, stat] of Object.entries(mergedRooms)) {
-          const key = mapRoomKey(targetShard, roomName);
-          nextRooms[key] = mergeMapRoomStat(nextRooms[key], stat);
+        const prevUnsub = roomMap2UnsubsByRoom.get(roomName);
+        if (prevUnsub) {
+          try {
+            prevUnsub();
+          } catch {
+            // ignore
+          }
+          roomMap2UnsubsByRoom.delete(roomName);
         }
-        const prevMax = state.statsMaxByMode[targetMode] ?? 0;
-        return {
-          roomsByKey: nextRooms,
-          usersById: {...state.usersById, ...mergedUsers},
-          statsMaxByMode:
-            chunkStatsMax > 0
-              ? {
-                  ...state.statsMaxByMode,
-                  [targetMode]: Math.max(prevMax, chunkStatsMax),
-                }
-              : state.statsMaxByMode,
-          loadingStats: false,
-          error: null,
-        };
-      });
-    } catch (err: any) {
-      if (isStale()) return;
+
+        const unsub = ws.subscribeChannel(channel, frame => {
+          if (epoch !== sessionEpoch || roomMap2WsClient !== ws) return;
+
+          if (frame?.type === 'channel_error') {
+            if (
+              allowShardlessFallback &&
+              isCustomServer &&
+              !roomMap2UseShardlessChannel &&
+              cleanShard
+            ) {
+              roomMap2UseShardlessChannel = true;
+              const activeRooms = Array.from(roomMap2UnsubsByRoom.keys());
+              for (const rName of activeRooms) {
+                subscribeRoom(rName, false);
+              }
+            }
+            return;
+          }
+
+          if (frame?.type === 'roomMap2' && frame.payload) {
+            const normalized = normalizeRoomMap2Payload(frame.payload);
+            const key = mapRoomKey(cleanShard || frame.shard || 'shard0', roomName);
+            enqueueRoomMap2Update(key, normalized, epoch);
+          }
+        });
+
+        roomMap2UnsubsByRoom.set(roomName, unsub);
+      };
+
+      // Subscribe newly visible rooms
+      for (const roomName of targetRooms) {
+        if (!roomMap2UnsubsByRoom.has(roomName)) {
+          subscribeRoom(roomName, true);
+        }
+      }
+    },
+
+    reset: () => {
+      sessionEpoch += 1;
+      statsReqSeq += 1;
+      sizeReqSeqByShard.clear();
+      activeSizeShards.clear();
+      activeTerrainReqs.clear();
+      teardownRoomMap2Ws();
       set({
+        shard: 'shard0',
+        displayMode: 'owner0',
+        worldSizeByShard: {},
+        roomsByKey: {},
+        usersById: {},
+        terrainsByKey: {},
+        roomMap2ByKey: {},
+        roomMap2Connected: false,
+        statsMaxByMode: {},
+        selectedRoomName: null,
         loadingStats: false,
-        error: err?.message ? String(err.message) : '拉取世界地图数据失败',
+        error: null,
       });
-    }
-  },
+    },
+  };
+});
 
-  ensureFallbackTerrains: async (params, shard, rooms) => {
-    if (params.mode !== 'live' || rooms.length === 0) return;
-
-    // Official main server renders CloudFront PNG tiles directly via expo-image.
-    if (buildOfficialMapTileUrl(params.serverUrl, shard, rooms[0]) !== null) {
-      return;
-    }
-
-    const currentTerrains = get().terrainsByKey;
-    const missing = rooms
-      .filter(roomName => {
-        const key = mapRoomKey(shard, roomName);
-        return !currentTerrains[key] && !activeTerrainReqs.has(key);
-      })
-      .slice(0, 24);
-
-    if (missing.length === 0) return;
-
-    const api = new ScreepsApiClient({
-      serverUrl: params.serverUrl,
-      token: params.token ?? undefined,
-    });
-
-    const epoch = sessionEpoch;
-    for (const roomName of missing) {
-      activeTerrainReqs.add(mapRoomKey(shard, roomName));
-    }
-
-    await mapLimited(missing, 3, async roomName => {
-      const key = mapRoomKey(shard, roomName);
-      try {
-        const encoded = await api.getRoomTerrainEncoded(roomName, shard);
-        if (encoded && epoch === sessionEpoch) {
-          set(state => ({
-            terrainsByKey: trimCache(
-              {...state.terrainsByKey, [key]: encoded},
-              MAX_CACHED_TERRAINS,
-            ),
-          }));
-        }
-      } finally {
-        if (epoch === sessionEpoch) {
-          activeTerrainReqs.delete(key);
-        }
-      }
-    });
-  },
-
-  reset: () => {
-    sessionEpoch += 1;
-    statsReqSeq += 1;
-    sizeReqSeqByShard.clear();
-    activeSizeShards.clear();
-    activeTerrainReqs.clear();
-    set({
-      shard: 'shard0',
-      displayMode: 'owner0',
-      worldSizeByShard: {},
-      roomsByKey: {},
-      usersById: {},
-      terrainsByKey: {},
-      statsMaxByMode: {},
-      selectedRoomName: null,
-      loadingStats: false,
-      error: null,
-    });
-  },
-}));
-
-function trimCache(
-  record: Record<string, string>,
+function trimRecordCache<T>(
+  record: Record<string, T>,
   maxSize: number,
-): Record<string, string> {
+): Record<string, T> {
   const keys = Object.keys(record);
   if (keys.length <= maxSize) return record;
-  const trimmed: Record<string, string> = {};
+  const trimmed: Record<string, T> = {};
   const keepKeys = keys.slice(keys.length - maxSize);
   for (const key of keepKeys) {
     trimmed[key] = record[key];

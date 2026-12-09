@@ -57,10 +57,59 @@ export interface VisibleRoomWindow {
 }
 
 export const DEFAULT_WORLD_SIZE = 122;
+export const BASE_TILE_PX = 100;
 export const MIN_TILE_SCALE = 24;
 export const MAX_TILE_SCALE = 180;
 export const DEFAULT_TILE_SCALE = 88;
 export const MAP_STATS_MAX_BATCH_SIZE = 250;
+
+export interface FixedWorldTransform {
+  worldCols: number;
+  worldRows: number;
+  fixedWorldW: number;
+  fixedWorldH: number;
+  ratio: number;
+  translateX: number;
+  translateY: number;
+}
+
+/**
+ * Pure projection from a MapCamera (tx, ty, scale) into a fixed-size world container transform.
+ *
+ * The world container has constant dimensions (worldCols * baseTilePx, worldRows * baseTilePx)
+ * where each room tile is placed at constant local coordinates:
+ *   left = (wx - bounds.minWx) * baseTilePx
+ *   top  = (wy - bounds.minWy) * baseTilePx
+ *
+ * Under React Native's center-pivoted transform [{translateX}, {translateY}, {scale: ratio}],
+ * any room corner (wx, wy) projects to exact screen coordinates (tx + wx * scale, ty + wy * scale).
+ */
+export function computeFixedWorldTransform(
+  camera: MapCamera,
+  bounds: WorldBounds,
+  baseTilePx = BASE_TILE_PX,
+): FixedWorldTransform {
+  const safeBase = Number.isFinite(baseTilePx) && baseTilePx > 0 ? baseTilePx : BASE_TILE_PX;
+  const worldCols = Math.max(1, bounds.maxWx - bounds.minWx + 1);
+  const worldRows = Math.max(1, bounds.maxWy - bounds.minWy + 1);
+  const fixedWorldW = worldCols * safeBase;
+  const fixedWorldH = worldRows * safeBase;
+  const ratio = camera.scale / safeBase;
+  const translateX =
+    camera.tx + bounds.minWx * camera.scale - (fixedWorldW / 2) * (1 - ratio);
+  const translateY =
+    camera.ty + bounds.minWy * camera.scale - (fixedWorldH / 2) * (1 - ratio);
+
+  return {
+    worldCols,
+    worldRows,
+    fixedWorldW,
+    fixedWorldH,
+    ratio,
+    translateX,
+    translateY,
+  };
+}
 
 /**
  * Parse a Screeps room name (e.g. "W0N0", "E14S23") into continuous integer grid coordinates.
