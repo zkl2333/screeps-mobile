@@ -752,7 +752,25 @@ export default function LiveRoomScreen() {
                       accessibilityRole="button"
                       onPress={() => {
                         void Haptics.selectionAsync();
-                        void seekHistoryTick(historyCurrentTick ?? historyLatestTick ?? 0);
+                        const targetTick = historyCurrentTick ?? historyLatestTick;
+                        if (targetTick === null) {
+                          const authSnap = useAuthStore.getState();
+                          void enterHistory(
+                            {
+                              serverUrl,
+                              token,
+                              mode,
+                              userId,
+                              username: authSnap.username,
+                              badge: authSnap.badge,
+                            },
+                            activeRoomName,
+                            activeShard,
+                            routeInitialTick,
+                          );
+                          return;
+                        }
+                        void seekHistoryTick(targetTick);
                       }}
                       style={({pressed}) => [
                         styles.historyActionChip,
@@ -761,25 +779,27 @@ export default function LiveRoomScreen() {
                       <RefreshCw size={11} color={palette.danger} />
                       <Text style={[styles.historyActionText, {color: palette.danger}]}>重试</Text>
                     </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        void stepHistoryTick(-historyChunkSize);
-                      }}
-                      style={({pressed}) => [
-                        styles.historyActionChip,
-                        {
-                          backgroundColor: isDark
-                            ? 'rgba(255,255,255,0.1)'
-                            : 'rgba(0,0,0,0.06)',
-                          opacity: pressed ? 0.72 : 1,
-                        },
-                      ]}>
-                      <Text style={[styles.historyActionText, {color: palette.textPrimary}]}>
-                        前一块 (-100)
-                      </Text>
-                    </Pressable>
+                    {historyCurrentTick !== null || historyLatestTick !== null ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          void stepHistoryTick(-historyChunkSize);
+                        }}
+                        style={({pressed}) => [
+                          styles.historyActionChip,
+                          {
+                            backgroundColor: isDark
+                              ? 'rgba(255,255,255,0.1)'
+                              : 'rgba(0,0,0,0.06)',
+                            opacity: pressed ? 0.72 : 1,
+                          },
+                        ]}>
+                        <Text style={[styles.historyActionText, {color: palette.textPrimary}]}>
+                          前一块 (-{historyChunkSize})
+                        </Text>
+                      </Pressable>
+                    ) : null}
                     {historyLatestTick !== null ? (
                       <Pressable
                         accessibilityRole="button"
