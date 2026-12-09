@@ -27,29 +27,35 @@ export default function TabsLayout() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="map">
-        <NativeTabs.Trigger.Label>地图</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon sf={{default: 'map', selected: 'map.fill'}} md="map" />
+      <NativeTabs.Trigger name="world">
+        <NativeTabs.Trigger.Label>世界</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf={{default: 'globe.asia.australia', selected: 'globe.asia.australia.fill'}}
+          md="public"
+        />
       </NativeTabs.Trigger>
 
       <NativeTabs.Trigger name="console">
         <NativeTabs.Trigger.Label>终端</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
-          sf={{default: 'apple.terminal', selected: 'apple.terminal.fill'}}
+          sf={{default: 'terminal', selected: 'terminal.fill'}}
           md="terminal"
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="defense">
-        <NativeTabs.Trigger.Label>防务</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon sf={{default: 'shield', selected: 'shield.fill'}} md="shield" />
+      <NativeTabs.Trigger name="market">
+        <NativeTabs.Trigger.Label>市场</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf={{default: 'chart.line.uptrend.xyaxis', selected: 'chart.line.uptrend.xyaxis'}}
+          md="trending_up"
+        />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="settings">
-        <NativeTabs.Trigger.Label>设置</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="account">
+        <NativeTabs.Trigger.Label>账户</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
-          sf={{default: 'gearshape', selected: 'gearshape.fill'}}
-          md="settings"
+          sf={{default: 'person.crop.circle', selected: 'person.crop.circle.fill'}}
+          md="account_circle"
         />
       </NativeTabs.Trigger>
     </NativeTabs>

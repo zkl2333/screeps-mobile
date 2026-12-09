@@ -1,12 +1,17 @@
 import * as SecureStore from 'expo-secure-store';
 import {Platform} from 'react-native';
 
+import type {OfficialBadgeParams} from '@core/badge';
 import type {ServerPresetId} from '@core/screeps-routing';
 import type {ThemePreference} from '@/theme/tokens';
 
-const TOKEN_KEY = 'screeps_mobile_auth_token_v1';
-const META_KEY = 'screeps_mobile_session_meta_v1';
+const LEGACY_TOKEN_KEY = 'screeps_mobile_auth_token_v1';
+const LEGACY_META_KEY = 'screeps_mobile_session_meta_v1';
+const PROFILES_KEY = 'screeps_mobile_profiles_v2';
+const PROFILE_TOKEN_PREFIX = 'screeps_profile_token_';
 const THEME_KEY = 'screeps_mobile_theme_pref_v1';
+
+export type ProfileAuthMode = 'token' | 'password';
 
 export interface StoredSessionMeta {
   serverPreset: ServerPresetId;
@@ -16,7 +21,34 @@ export interface StoredSessionMeta {
   username: string;
 }
 
+export interface AccountProfile {
+  id: string;
+  label: string;
+  serverPreset: ServerPresetId;
+  serverUrl: string;
+  defaultShard: string;
+  authMode: ProfileAuthMode;
+  username: string;
+  userId: string;
+  gcl: number;
+  badge: OfficialBadgeParams | null;
+  lastUsedAt: string;
+}
+
+export interface AccountProfilesStorePayload {
+  activeProfileId: string | null;
+  profiles: AccountProfile[];
+}
+
 const memoryFallback = new Map<string, string>();
+
+function sanitizeKeySuffix(id: string): string {
+  return id.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+function getProfileTokenKey(profileId: string): string {
+  return `${PROFILE_TOKEN_PREFIX}${sanitizeKeySuffix(profileId)}`;
+}
 
 async function readItem(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
@@ -51,24 +83,96 @@ async function deleteItem(key: string): Promise<void> {
   }
 }
 
-export async function saveSecureSession(token: string, meta: StoredSessionMeta): Promise<void> {
-  await Promise.all([writeItem(TOKEN_KEY, token), writeItem(META_KEY, JSON.stringify(meta))]);
-}
-
-export async function loadSecureSession(): Promise<{token: string; meta: StoredSessionMeta} | null> {
-  const [token, rawMeta] = await Promise.all([readItem(TOKEN_KEY), readItem(META_KEY)]);
-  if (!token || !rawMeta) return null;
+export function createProfileId(serverUrl: string, userId: string): string {
+  const safeUser = sanitizeKeySuffix(userId || 'user');
+  let hostPart = 'server';
   try {
-    const parsed = JSON.parse(rawMeta) as StoredSessionMeta;
-    if (!parsed?.serverUrl || !parsed?.userId) return null;
-    return {token, meta: parsed};
+    const parsed = new URL(serverUrl);
+    hostPart = sanitizeKeySuffix(`${parsed.host}${parsed.pathname}`);
   } catch {
-    return null;
+    hostPart = sanitizeKeySuffix(serverUrl);
   }
+  return `${hostPart}_${safeUser}`.slice(0, 64);
 }
 
-export async function clearSecureSession(): Promise<void> {
-  await Promise.all([deleteItem(TOKEN_KEY), deleteItem(META_KEY)]);
+export async function saveProfileToken(profileId: string, token: string): Promise<void> {
+  await writeItem(getProfileTokenKey(profileId), token);
+}
+
+export async function loadProfileToken(profileId: string): Promise<string | null> {
+  return readItem(getProfileTokenKey(profileId));
+}
+
+export async function deleteProfileToken(profileId: string): Promise<void> {
+  await deleteItem(getProfileTokenKey(profileId));
+}
+
+export async function saveAccountProfilesStore(payload: AccountProfilesStorePayload): Promise<void> {
+  await writeItem(PROFILES_KEY, JSON.stringify(payload));
+}
+
+export async function loadAccountProfilesStore(): Promise<AccountProfilesStorePayload> {
+  const raw = await readItem(PROFILES_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<AccountProfilesStorePayload>;
+      const profiles = Array.isArray(parsed.profiles)
+        ? parsed.profiles.filter(
+            (p): p is AccountProfile => Boolean(p?.id && p?.serverUrl && p?.userId),
+          )
+        : [];
+      const activeProfileId =
+        typeof parsed.activeProfileId === 'string' &&
+        profiles.some(p => p.id === parsed.activeProfileId)
+          ? parsed.activeProfileId
+          : null;
+      return {activeProfileId, profiles};
+    } catch {
+      return {activeProfileId: null, profiles: []};
+    }
+  }
+
+  // Smooth migration from Stage 1 single-account storage
+  const [legacyToken, rawLegacyMeta] = await Promise.all([
+    readItem(LEGACY_TOKEN_KEY),
+    readItem(LEGACY_META_KEY),
+  ]);
+  if (legacyToken && rawLegacyMeta) {
+    try {
+      const meta = JSON.parse(rawLegacyMeta) as StoredSessionMeta;
+      if (meta?.serverUrl && meta?.userId) {
+        const id = createProfileId(meta.serverUrl, meta.userId);
+        const migrated: AccountProfile = {
+          id,
+          label: meta.username || 'Commander',
+          serverPreset: meta.serverPreset || 'official',
+          serverUrl: meta.serverUrl,
+          defaultShard: meta.defaultShard || 'shard0',
+          authMode: 'token',
+          username: meta.username || 'Commander',
+          userId: meta.userId,
+          gcl: 0,
+          badge: null,
+          lastUsedAt: new Date().toISOString(),
+        };
+        const payload: AccountProfilesStorePayload = {
+          activeProfileId: id,
+          profiles: [migrated],
+        };
+        await Promise.all([
+          saveProfileToken(id, legacyToken),
+          saveAccountProfilesStore(payload),
+          deleteItem(LEGACY_TOKEN_KEY),
+          deleteItem(LEGACY_META_KEY),
+        ]);
+        return payload;
+      }
+    } catch {
+      // ignore corrupted legacy data
+    }
+  }
+
+  return {activeProfileId: null, profiles: []};
 }
 
 export async function saveThemePreference(pref: ThemePreference): Promise<void> {

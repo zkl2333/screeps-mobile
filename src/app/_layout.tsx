@@ -13,6 +13,7 @@ function RootNavigator() {
   const {palette, isDark} = useTheme();
   const hydrated = useAuthStore(s => s.hydrated);
   const mode = useAuthStore(s => s.mode);
+  const addingProfile = useAuthStore(s => s.addingProfile);
   const hydrateSession = useAuthStore(s => s.hydrateSession);
   const loadSettings = useSettingsStore(s => s.loadSettings);
   const themePreference = useSettingsStore(s => s.themePreference);
@@ -33,10 +34,10 @@ function RootNavigator() {
     const inLogin = segments[0] === 'login';
     if (mode === 'unauthenticated' && !inLogin) {
       router.replace('/login');
-    } else if (mode !== 'unauthenticated' && inLogin) {
+    } else if (mode !== 'unauthenticated' && inLogin && !addingProfile) {
       router.replace('/(tabs)');
     }
-  }, [hydrated, mode, router, segments]);
+  }, [addingProfile, hydrated, mode, router, segments]);
 
   const navTheme = isDark
     ? {

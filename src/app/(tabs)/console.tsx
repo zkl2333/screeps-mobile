@@ -1,3 +1,4 @@
+import {useIsFocused} from '@react-navigation/native';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -42,6 +43,7 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function ConsoleScreen() {
   const {palette} = useTheme();
+  const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlashListRef<ConsoleLogEntry> | null>(null);
 
@@ -573,7 +575,7 @@ export default function ConsoleScreen() {
       </KeyboardAvoidingView>
 
       <RoomDetailModal
-        visible={Boolean(activeDetailRoom)}
+        visible={isFocused && Boolean(activeDetailRoom)}
         room={activeDetailRoom}
         loading={roomDetailLoading}
         error={roomDetailError}

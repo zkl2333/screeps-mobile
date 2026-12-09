@@ -97,3 +97,79 @@ test('ScreepsApiClient formats 401 errors and handles AbortController timeouts',
     err => err instanceof ScreepsApiError && err.status === 408 && /请求超时/.test(err.message),
   );
 });
+
+test('ScreepsApiClient supports private server version, password signin, badge SVG, experimental alerts, and room terrain', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({url, init});
+
+    if (url.endsWith('/api/version')) {
+      return new Response(JSON.stringify({ok: 1, protocol: 14, useNativeAuth: true, users: 12}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.endsWith('/api/auth/signin')) {
+      return new Response(JSON.stringify({ok: 1, token: 'private-jwt-token'}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/api/user/badge-svg')) {
+      return new Response('<svg width="100" height="100"><script>bad()</script><circle cx="50" cy="50" r="40" /></svg>', {
+        status: 200,
+        headers: {'Content-Type': 'image/svg+xml'},
+      });
+    }
+    if (url.includes('/api/game/room-terrain')) {
+      return new Response(JSON.stringify({ok: 1, terrain: [{terrain: '0'.repeat(2500)}]}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/api/experimental/nukes')) {
+      return new Response(JSON.stringify({ok: 1, nukes: {shard0: [{room: 'W1N1', landTime: 999}]}}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/api/experimental/pvp')) {
+      return new Response(JSON.stringify({ok: 1, pvp: {shard0: {rooms: [{_id: 'W1N1', lastPvpTime: 888}]}}}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    return new Response(JSON.stringify({error: 'not found'}), {status: 404});
+  };
+
+  const client = new ScreepsApiClient({
+    serverUrl: 'http://192.168.1.10:21025',
+    fetch: fakeFetch,
+  });
+
+  const version = await client.getServerVersion();
+  assert.equal(version.protocol, 14);
+  assert.equal(version.useNativeAuth, true);
+
+  const signin = await client.signInWithPassword('alice@local', 'pass123');
+  assert.equal(signin.token, 'private-jwt-token');
+  assert.equal(calls[1].init.method, 'POST');
+  assert.equal(calls[1].init.body, JSON.stringify({email: 'alice@local', password: 'pass123'}));
+
+  const badgeSvg = await client.getBadgeSvg('Alice');
+  assert.ok(badgeSvg && badgeSvg.includes('<circle'));
+  assert.ok(!badgeSvg.includes('script'));
+
+  const terrain = await client.getRoomTerrainEncoded('W1N1', 'shard0');
+  assert.equal(terrain?.length, 2500);
+
+  const nukes = await client.getExperimentalNukes();
+  assert.ok(nukes.nukes);
+
+  const pvp = await client.getExperimentalPvp(100);
+  assert.ok(pvp.pvp);
+
+  // Never calls /api/user/memory
+  assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
+});

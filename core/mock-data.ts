@@ -1,43 +1,21 @@
+import {buildEmpireAlerts} from './alerts.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
 import type {OverviewSnapshot} from './overview.ts';
+import {
+  normalizeOverviewSeries,
+  type NormalizedStatSeries,
+  type OfficialStatKey,
+  type OverviewInterval,
+} from './stats-chart.ts';
 
 export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): OverviewSnapshot {
-  return {
-    account: {
-      id: 'demo_user_001',
-      username: 'Commander_CN',
-      gcl: 148_250_000,
-      power: 162_400,
-      money: 4_852_100,
-      cpu: 180,
-      cpuShard: {
-        shard0: 90,
-        shard1: 60,
-        shard2: 30,
-      },
-    },
-    shards: ['shard0', 'shard1', 'shard2', 'shard3'],
-    shardInfos: [
-      {name: 'shard0', tick: 68_421_904, users: 612},
-      {name: 'shard1', tick: 54_118_320, users: 428},
-      {name: 'shard2', tick: 49_803_110, users: 389},
-      {name: 'shard3', tick: 44_219_008, users: 305},
-    ],
-    gameTime: 68_421_904,
-    shardTimes: {
-      shard0: 68_421_904,
-      shard1: 54_118_320,
-      shard2: 49_803_110,
-    },
-    defaultShard: 'shard0',
-    userOverviewTotals: {
-      energyHarvested: 1_840_000,
-      energyControl: 720_000,
-      energyConstruction: 265_000,
-      creepsProduced: 312,
-    },
-    collectedAt: nowIso,
-    rooms: [
+  const shardTimes = {
+    shard0: 68_421_904,
+    shard1: 54_118_320,
+    shard2: 49_803_110,
+  };
+
+  const rooms: OverviewSnapshot['rooms'] = [
       {
         name: 'W14N23',
         shard: 'shard0',
@@ -299,9 +277,76 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
           energyCreeps: 36_000,
           creepsProduced: 38,
         },
-        incomingNukes: {count: 0, minLandingTicks: null},
+        incomingNukes: {count: 1, minLandingTicks: 24_600},
       },
+  ];
+
+  const alerts = buildEmpireAlerts({
+    rooms,
+    shardTimes,
+    nukes: {
+      shard2: [
+        {
+          _id: 'demo_nuke_01',
+          room: 'W8S4',
+          x: 24,
+          y: 26,
+          landTime: shardTimes.shard2 + 24_600,
+          launchRoomName: 'W12S9',
+        },
+      ],
+    },
+    pvp: {
+      shard1: {
+        rooms: [{_id: 'E23S11', lastPvpTime: shardTimes.shard1 - 12}],
+      },
+    },
+  });
+
+  return {
+    account: {
+      id: 'demo_user_001',
+      username: 'Commander_CN',
+      gcl: 148_250_000,
+      power: 162_400,
+      money: 4_852_100,
+      cpu: 180,
+      badge: {
+        type: 3,
+        color1: '#1C2541',
+        color2: '#3A86FF',
+        color3: '#4CC9F0',
+        param: 4,
+        flip: false,
+      },
+      cpuShard: {
+        shard0: 90,
+        shard1: 60,
+        shard2: 30,
+      },
+    },
+    shards: ['shard0', 'shard1', 'shard2', 'shard3'],
+    shardInfos: [
+      {name: 'shard0', tick: 68_421_904, users: 612},
+      {name: 'shard1', tick: 54_118_320, users: 428},
+      {name: 'shard2', tick: 49_803_110, users: 389},
+      {name: 'shard3', tick: 44_219_008, users: 305},
     ],
+    gameTime: 68_421_904,
+    shardTimes,
+    defaultShard: 'shard0',
+    userOverviewTotals: {
+      energyHarvested: 1_840_000,
+      energyControl: 720_000,
+      energyConstruction: 265_000,
+      energyCreeps: 407_000,
+      creepsProduced: 312,
+      creepsLost: 19,
+      powerProcessed: 2_400,
+    },
+    collectedAt: nowIso,
+    rooms,
+    alerts,
   };
 }
 
@@ -414,4 +459,44 @@ export function evaluateDemoCommand(expression: string, shard: string, tick: num
     return {error: 'Error: 演示模式模拟异常 — 请检查指令表达式'};
   }
   return {result: `[演示模式 @ ${shard}] 已执行: ${expr}`};
+}
+
+const DEMO_STAT_BASE: Record<OfficialStatKey, {base: number; amp: number; phase: number}> = {
+  energyHarvested: {base: 148_000, amp: 24_000, phase: 0.4},
+  energyControl: {base: 62_000, amp: 14_000, phase: 1.1},
+  energyConstruction: {base: 22_000, amp: 15_000, phase: 2.2},
+  energyCreeps: {base: 34_000, amp: 7_500, phase: 0.9},
+  creepsProduced: {base: 26, amp: 9, phase: 1.7},
+  creepsLost: {base: 2, amp: 3, phase: 2.8},
+  powerProcessed: {base: 220, amp: 110, phase: 0.2},
+};
+
+export function createDemoOverviewStatsSeries(
+  statName: OfficialStatKey,
+  interval: OverviewInterval,
+  nowMs = Date.now(),
+): NormalizedStatSeries {
+  const cfg = DEMO_STAT_BASE[statName];
+  const pointCount = interval === 8 ? 12 : interval === 180 ? 24 : 28;
+  const stepMs = interval === 8 ? 5 * 60_000 : interval === 180 ? 60 * 60_000 : 6 * 60 * 60_000;
+  const intervalScale = interval === 8 ? 1 : interval === 180 ? 12 : 72;
+
+  const series = Array.from({length: pointCount}, (_, idx) => {
+    const wave =
+      Math.sin(idx * 0.55 + cfg.phase) * 0.65 + Math.cos(idx * 0.27 + cfg.phase * 1.4) * 0.35;
+    const rawVal = Math.max(0, Math.round((cfg.base + wave * cfg.amp) * intervalScale));
+    return {
+      endTime: nowMs - (pointCount - 1 - idx) * stepMs,
+      value: rawVal,
+    };
+  });
+
+  return normalizeOverviewSeries(
+    {
+      stats: {[statName]: series},
+      totals: {[statName]: series.reduce((acc, item) => acc + item.value, 0)},
+    },
+    statName,
+    interval,
+  );
 }

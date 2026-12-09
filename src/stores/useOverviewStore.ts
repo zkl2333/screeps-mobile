@@ -1,13 +1,47 @@
 import {create} from 'zustand';
 
-import {createDemoOverviewSnapshot} from '@core/mock-data';
+import {
+  createDemoOverviewSnapshot,
+  createDemoOverviewStatsSeries,
+} from '@core/mock-data';
 import {
   collectOfficialOverview,
   collectRoomDetail,
+  createPlaceholderRoomSummary,
   type OverviewSnapshot,
   type RoomSummary,
 } from '@core/overview';
 import {ScreepsApiClient} from '@core/screeps-api';
+import {isValidRoomName} from '@core/screeps-routing';
+import type {
+  NormalizedStatSeries,
+  OfficialStatKey,
+  OverviewInterval,
+} from '@core/stats-chart';
+import {normalizeOverviewSeries} from '@core/stats-chart';
+import {generateMockTerrainEncoded} from '@core/terrain';
+
+export type RoomViewMode = 'grid' | 'list';
+
+function roomKey(shard: string, name: string): string {
+  return `${shard}:${name}`;
+}
+
+function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): string {
+  return `${statName}:${interval}`;
+}
+
+async function mapLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let cursor = 0;
+  async function run() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await worker(items[idx]);
+    }
+  }
+  const workers = Array.from({length: Math.min(limit, Math.max(1, items.length))}, () => run());
+  await Promise.all(workers);
+}
 
 interface OverviewState {
   overview: OverviewSnapshot | null;
@@ -15,11 +49,21 @@ interface OverviewState {
   refreshing: boolean;
   error: string | null;
   selectedShard: string;
+  roomViewMode: RoomViewMode;
   selectedRoom: {name: string; shard: string} | null;
+  lookupRoom: RoomSummary | null;
   roomDetailLoading: boolean;
   roomDetailError: string | null;
+  terrainByRoom: Record<string, string>;
+  statsStatName: OfficialStatKey;
+  statsInterval: OverviewInterval;
+  statsSeries: NormalizedStatSeries | null;
+  statsCache: Record<string, NormalizedStatSeries>;
+  statsLoading: boolean;
+  statsError: string | null;
 
   setSelectedShard: (shard: string) => void;
+  setRoomViewMode: (mode: RoomViewMode) => void;
   openRoomDetail: (name: string, shard: string) => void;
   closeRoomDetail: () => void;
   loadDemoOverview: () => void;
@@ -32,8 +76,25 @@ interface OverviewState {
     name: string,
     shard: string,
   ) => Promise<void>;
+  lookupAndOpenRoom: (
+    params: {serverUrl: string; token: string; userId?: string | null; mode: 'live' | 'demo'},
+    rawRoomName: string,
+    shard: string,
+  ) => Promise<boolean>;
+  ensureTerrainsForRooms: (
+    params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
+    rooms: Array<{name: string; shard: string}>,
+  ) => Promise<void>;
+  fetchStatsSeries: (
+    params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
+    statName?: OfficialStatKey,
+    interval?: OverviewInterval,
+    force?: boolean,
+  ) => Promise<void>;
   reset: () => void;
 }
+
+const activeTerrainRequests = new Set<string>();
 
 export const useOverviewStore = create<OverviewState>((set, get) => ({
   overview: null,
@@ -41,11 +102,22 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   refreshing: false,
   error: null,
   selectedShard: 'all',
+  roomViewMode: 'grid',
   selectedRoom: null,
+  lookupRoom: null,
   roomDetailLoading: false,
   roomDetailError: null,
+  terrainByRoom: {},
+  statsStatName: 'energyHarvested',
+  statsInterval: 8,
+  statsSeries: null,
+  statsCache: {},
+  statsLoading: false,
+  statsError: null,
 
   setSelectedShard: shard => set({selectedShard: shard}),
+
+  setRoomViewMode: roomViewMode => set({roomViewMode}),
 
   openRoomDetail: (name, shard) =>
     set({
@@ -56,17 +128,32 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   closeRoomDetail: () =>
     set({
       selectedRoom: null,
+      lookupRoom: null,
       roomDetailLoading: false,
       roomDetailError: null,
     }),
 
   loadDemoOverview: () => {
+    const snap = createDemoOverviewSnapshot();
+    const terrains: Record<string, string> = {};
+    for (const room of snap.rooms) {
+      terrains[roomKey(room.shard, room.name)] = generateMockTerrainEncoded(room.name);
+    }
+    const statName = get().statsStatName;
+    const interval = get().statsInterval;
+    const initialSeries = createDemoOverviewStatsSeries(statName, interval);
+
     set({
-      overview: createDemoOverviewSnapshot(),
+      overview: snap,
       loading: false,
       refreshing: false,
       error: null,
       selectedShard: 'all',
+      terrainByRoom: terrains,
+      statsSeries: initialSeries,
+      statsCache: {[statsCacheKey(statName, interval)]: initialSeries},
+      statsLoading: false,
+      statsError: null,
     });
   },
 
@@ -74,12 +161,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     const {isPullToRefresh = false} = options;
     if (params.mode === 'demo') {
       if (isPullToRefresh) set({refreshing: true});
-      set({
-        overview: createDemoOverviewSnapshot(),
-        loading: false,
-        refreshing: false,
-        error: null,
-      });
+      get().loadDemoOverview();
       return;
     }
 
@@ -101,6 +183,17 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         refreshing: false,
         error: null,
       });
+
+      void get().ensureTerrainsForRooms(
+        {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
+        snapshot.rooms.map(r => ({name: r.name, shard: r.shard})),
+      );
+      void get().fetchStatsSeries(
+        {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
+        get().statsStatName,
+        get().statsInterval,
+        true,
+      );
     } catch (err: any) {
       set({
         loading: false,
@@ -122,18 +215,30 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         token: params.token,
       });
       const tick = current.shardTimes[shard] ?? current.gameTime ?? 0;
-      const updatedRoom: RoomSummary = await collectRoomDetail(api, name, shard, current.account.id, tick);
+      const updatedRoom: RoomSummary = await collectRoomDetail(
+        api,
+        name,
+        shard,
+        current.account.id,
+        tick,
+      );
       set(state => {
         if (!state.overview) return {roomDetailLoading: false};
-        const nextRooms = state.overview.rooms.map(r =>
-          r.name === name && r.shard === shard ? updatedRoom : r,
+        const existsInOwned = state.overview.rooms.some(
+          r => r.name === name && r.shard === shard,
         );
+        const nextRooms = existsInOwned
+          ? state.overview.rooms.map(r => (r.name === name && r.shard === shard ? updatedRoom : r))
+          : state.overview.rooms;
         return {
           overview: {...state.overview, rooms: nextRooms},
+          lookupRoom: existsInOwned ? state.lookupRoom : updatedRoom,
           roomDetailLoading: false,
           roomDetailError: null,
         };
       });
+
+      void get().ensureTerrainsForRooms(params, [{name, shard}]);
     } catch (err: any) {
       set({
         roomDetailLoading: false,
@@ -142,7 +247,176 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     }
   },
 
-  reset: () =>
+  lookupAndOpenRoom: async (params, rawRoomName, shard) => {
+    const roomName = rawRoomName.trim().toUpperCase();
+    if (!isValidRoomName(roomName)) {
+      set({roomDetailError: '房间名格式无效，例如 W14N23 或 E23S11'});
+      return false;
+    }
+
+    const ownedMatch = get().overview?.rooms.find(
+      r => r.name === roomName && r.shard === shard,
+    );
+    if (ownedMatch) {
+      set({
+        lookupRoom: null,
+        selectedRoom: {name: roomName, shard},
+        roomDetailError: null,
+      });
+      void get().ensureTerrainsForRooms(params, [{name: roomName, shard}]);
+      return true;
+    }
+
+    if (params.mode === 'demo') {
+      const mockRoom = {
+        ...createPlaceholderRoomSummary(roomName, shard),
+        owned: false,
+        partial: false,
+        sources: 2,
+        rcl: 0,
+      };
+      set(state => ({
+        lookupRoom: mockRoom,
+        selectedRoom: {name: roomName, shard},
+        roomDetailLoading: false,
+        roomDetailError: null,
+        terrainByRoom: {
+          ...state.terrainByRoom,
+          [roomKey(shard, roomName)]: generateMockTerrainEncoded(roomName),
+        },
+      }));
+      return true;
+    }
+
+    const placeholder = createPlaceholderRoomSummary(roomName, shard);
+    placeholder.owned = false;
+    set({
+      lookupRoom: placeholder,
+      selectedRoom: {name: roomName, shard},
+      roomDetailLoading: true,
+      roomDetailError: null,
+    });
+
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token,
+      });
+      const current = get().overview;
+      const tick = current?.shardTimes[shard] ?? current?.gameTime ?? 0;
+      const userId = params.userId ?? current?.account.id ?? '';
+      const detail = await collectRoomDetail(api, roomName, shard, userId, tick);
+      set({
+        lookupRoom: detail,
+        roomDetailLoading: false,
+        roomDetailError: null,
+      });
+      void get().ensureTerrainsForRooms(params, [{name: roomName, shard}]);
+      return true;
+    } catch (err: any) {
+      set({
+        roomDetailLoading: false,
+        roomDetailError: err?.message ? String(err.message) : '查询房间详情失败',
+      });
+      return false;
+    }
+  },
+
+  ensureTerrainsForRooms: async (params, rooms) => {
+    if (!rooms.length) return;
+
+    if (params.mode === 'demo') {
+      const nextMap: Record<string, string> = {};
+      for (const r of rooms) {
+        const key = roomKey(r.shard, r.name);
+        if (!get().terrainByRoom[key]) {
+          nextMap[key] = generateMockTerrainEncoded(r.name);
+        }
+      }
+      if (Object.keys(nextMap).length > 0) {
+        set(state => ({terrainByRoom: {...state.terrainByRoom, ...nextMap}}));
+      }
+      return;
+    }
+
+    const missing = rooms.filter(r => {
+      const key = roomKey(r.shard, r.name);
+      return !get().terrainByRoom[key] && !activeTerrainRequests.has(key);
+    });
+    if (!missing.length) return;
+
+    const api = new ScreepsApiClient({
+      serverUrl: params.serverUrl,
+      token: params.token,
+    });
+
+    for (const r of missing) {
+      activeTerrainRequests.add(roomKey(r.shard, r.name));
+    }
+
+    await mapLimited(missing, 3, async r => {
+      const key = roomKey(r.shard, r.name);
+      try {
+        const encoded = await api.getRoomTerrainEncoded(r.name, r.shard);
+        if (encoded) {
+          set(state => ({
+            terrainByRoom: {...state.terrainByRoom, [key]: encoded},
+          }));
+        }
+      } finally {
+        activeTerrainRequests.delete(key);
+      }
+    });
+  },
+
+  fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
+    const statName = nextStatName ?? get().statsStatName;
+    const interval = nextInterval ?? get().statsInterval;
+    const key = statsCacheKey(statName, interval);
+
+    set({statsStatName: statName, statsInterval: interval, statsError: null});
+
+    if (params.mode === 'demo') {
+      const series = createDemoOverviewStatsSeries(statName, interval);
+      set(state => ({
+        statsSeries: series,
+        statsCache: {...state.statsCache, [key]: series},
+        statsLoading: false,
+        statsError: null,
+      }));
+      return;
+    }
+
+    const cached = get().statsCache[key];
+    if (cached && !force) {
+      set({statsSeries: cached, statsLoading: false, statsError: null});
+      return;
+    }
+
+    set({statsLoading: true, statsError: null});
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token,
+      });
+      const payload = await api.getUserOverview(interval, statName);
+      const normalized = normalizeOverviewSeries(payload, statName, interval);
+      set(state => ({
+        statsSeries: normalized,
+        statsCache: {...state.statsCache, [key]: normalized},
+        statsLoading: false,
+        statsError: null,
+      }));
+    } catch (err: any) {
+      set({
+        statsLoading: false,
+        statsError: err?.message ? String(err.message) : '统计曲线拉取失败',
+      });
+    }
+  },
+
+  reset: () => {
+    activeTerrainRequests.clear();
     set({
       overview: null,
       loading: false,
@@ -150,7 +424,14 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       error: null,
       selectedShard: 'all',
       selectedRoom: null,
+      lookupRoom: null,
       roomDetailLoading: false,
       roomDetailError: null,
-    }),
+      terrainByRoom: {},
+      statsSeries: null,
+      statsCache: {},
+      statsLoading: false,
+      statsError: null,
+    });
+  },
 }));

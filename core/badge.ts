@@ -1,0 +1,200 @@
+export interface OfficialBadgeParams {
+  type?: number | string;
+  color1?: string | number;
+  color2?: string | number;
+  color3?: string | number;
+  param?: number;
+  flip?: boolean;
+}
+
+const OFFICIAL_COLOR_PALETTE = [
+  '#2B2D42',
+  '#8D99AE',
+  '#EF233C',
+  '#D90429',
+  '#3A86FF',
+  '#0077B6',
+  '#00B4D8',
+  '#2A9D8F',
+  '#52B788',
+  '#E9C46A',
+  '#F4A261',
+  '#E76F51',
+  '#7209B7',
+  '#B5179E',
+  '#4CC9F0',
+  '#6C757D',
+] as const;
+
+function hashString(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function resolveBadgeColor(value: string | number | undefined, fallbackIdx: number): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+      return trimmed;
+    }
+    const asNum = Number(trimmed);
+    if (Number.isInteger(asNum) && asNum >= 0) {
+      return OFFICIAL_COLOR_PALETTE[asNum % OFFICIAL_COLOR_PALETTE.length];
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const idx = Math.abs(Math.round(value)) % OFFICIAL_COLOR_PALETTE.length;
+    return OFFICIAL_COLOR_PALETTE[idx];
+  }
+  return OFFICIAL_COLOR_PALETTE[Math.abs(fallbackIdx) % OFFICIAL_COLOR_PALETTE.length];
+}
+
+function resolvePatternIndex(type: number | string | undefined, seedHash: number): number {
+  if (typeof type === 'number' && Number.isFinite(type)) {
+    return Math.abs(Math.round(type)) % 8;
+  }
+  if (typeof type === 'string' && type.trim()) {
+    const num = Number(type);
+    if (Number.isFinite(num)) {
+      return Math.abs(Math.round(num)) % 8;
+    }
+    return hashString(type) % 8;
+  }
+  return seedHash % 8;
+}
+
+function buildPatternShapes(pattern: number, color2: string, color3: string, param: number): string {
+  const scaleShift = ((Math.abs(param) % 5) - 2) * 2;
+  switch (pattern) {
+    case 0:
+      // Concentric shield + diamond core
+      return [
+        `<polygon points="50,12 84,36 72,82 28,82 16,36" fill="${color2}" opacity="0.92" />`,
+        `<polygon points="50,${26 + scaleShift} 68,50 50,${74 - scaleShift} 32,50" fill="${color3}" />`,
+      ].join('');
+    case 1:
+      // Twin chevron wings
+      return [
+        `<path d="M16,66 L50,${24 + scaleShift} L84,66 L72,76 L50,48 L28,76 Z" fill="${color2}" />`,
+        `<circle cx="50" cy="64" r="${10 + Math.max(0, scaleShift)}" fill="${color3}" />`,
+      ].join('');
+    case 2:
+      // Crossed prism blades
+      return [
+        `<polygon points="50,10 62,50 50,90 38,50" fill="${color2}" />`,
+        `<polygon points="10,50 50,38 90,50 50,62" fill="${color2}" opacity="0.86" />`,
+        `<circle cx="50" cy="50" r="${12 + scaleShift}" fill="${color3}" />`,
+      ].join('');
+    case 3:
+      // Hexagonal fortress ring
+      return [
+        `<polygon points="50,14 81,32 81,68 50,86 19,68 19,32" fill="${color2}" />`,
+        `<polygon points="50,28 69,39 69,61 50,72 31,61 31,39" fill="${color3}" />`,
+      ].join('');
+    case 4:
+      // Orbital arcs + core
+      return [
+        `<path d="M18,50 A32,32 0 0,1 82,50 L68,50 A18,18 0 0,0 32,50 Z" fill="${color2}" />`,
+        `<path d="M82,50 A32,32 0 0,1 18,50 L32,50 A18,18 0 0,0 68,50 Z" fill="${color3}" opacity="0.9" />`,
+        `<circle cx="50" cy="50" r="10" fill="${color2}" />`,
+      ].join('');
+    case 5:
+      // Crown trident
+      return [
+        `<polygon points="22,74 22,30 38,48 50,20 62,48 78,30 78,74" fill="${color2}" />`,
+        `<rect x="24" y="68" width="52" height="10" rx="4" fill="${color3}" />`,
+      ].join('');
+    case 6:
+      // Split hourglass
+      return [
+        `<polygon points="20,20 80,20 50,50" fill="${color2}" />`,
+        `<polygon points="20,80 80,80 50,50" fill="${color3}" />`,
+        `<circle cx="50" cy="50" r="8" fill="${color2}" />`,
+      ].join('');
+    default:
+      // Four-point star crest
+      return [
+        `<path d="M50,12 L59,41 L88,50 L59,59 L50,88 L41,59 L12,50 L41,41 Z" fill="${color2}" />`,
+        `<circle cx="50" cy="50" r="${11 + scaleShift}" fill="${color3}" />`,
+      ].join('');
+  }
+}
+
+export function buildFallbackBadgeSvg(badge?: OfficialBadgeParams | null, seed = 'Commander'): string {
+  const seedHash = hashString(seed || 'Commander');
+  const bg = resolveBadgeColor(badge?.color1, seedHash);
+  const c2 = resolveBadgeColor(badge?.color2, (seedHash >> 4) + 3);
+  const c3 = resolveBadgeColor(badge?.color3, (seedHash >> 8) + 7);
+  const pattern = resolvePatternIndex(badge?.type, seedHash);
+  const param = typeof badge?.param === 'number' && Number.isFinite(badge.param) ? badge.param : seedHash % 10;
+  const clipId = `badge_clip_${seedHash.toString(36)}`;
+  const transformAttr = badge?.flip ? ' transform="translate(100 0) scale(-1 1)"' : '';
+
+  const shapes = buildPatternShapes(pattern, c2, c3, param);
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">`,
+    `<defs><clipPath id="${clipId}"><circle cx="50" cy="50" r="48" /></clipPath></defs>`,
+    `<circle cx="50" cy="50" r="48" fill="${bg}" />`,
+    `<g clip-path="url(#${clipId})"${transformAttr}>`,
+    shapes,
+    `</g>`,
+    `<circle cx="50" cy="50" r="48" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2" />`,
+    `</svg>`,
+  ].join('');
+}
+
+export function sanitizeSvgXml(rawXml: string): string {
+  if (typeof rawXml !== 'string') return '';
+  let xml = rawXml.trim();
+  if (!xml) return '';
+
+  // Strip XML declaration and DOCTYPE
+  xml = xml
+    .replace(/<\?xml[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim();
+
+  // Extract the <svg ...>...</svg> fragment
+  const svgStart = xml.search(/<svg[\s>]/i);
+  const svgEnd = xml.toLowerCase().lastIndexOf('</svg>');
+  if (svgStart === -1 || svgEnd === -1 || svgEnd <= svgStart) {
+    return '';
+  }
+  xml = xml.slice(svgStart, svgEnd + 6);
+
+  // Strip dangerous elements
+  xml = xml
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<script[^>]*\/>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[^>]*\/?>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+
+  // Strip inline event handlers and javascript: URIs
+  xml = xml
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '')
+    .replace(/javascript:/gi, '');
+
+  // Ensure root <svg> has viewBox if missing but width/height numeric exists
+  const openTagMatch = xml.match(/^<svg\b([^>]*)>/i);
+  if (!openTagMatch) return '';
+  const attrs = openTagMatch[1] ?? '';
+  if (!/\bviewBox\s*=/i.test(attrs)) {
+    const wMatch = attrs.match(/\bwidth\s*=\s*["'](\d+(?:\.\d+)?)(?:px)?["']/i);
+    const hMatch = attrs.match(/\bheight\s*=\s*["'](\d+(?:\.\d+)?)(?:px)?["']/i);
+    const w = wMatch ? wMatch[1] : '100';
+    const h = hMatch ? hMatch[1] : '100';
+    xml = xml.replace(/^<svg\b/i, `<svg viewBox="0 0 ${w} ${h}"`);
+  }
+
+  return xml.trim();
+}

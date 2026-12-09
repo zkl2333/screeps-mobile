@@ -62,13 +62,31 @@ export function isValidTerrainString(encoded: unknown): encoded is string {
   return typeof encoded === 'string' && VALID_TERRAIN_RE.test(encoded);
 }
 
+function isPrivateOrLanHost(rawHost: string): boolean {
+  const hostOnly = rawHost.split('/')[0]?.toLowerCase() ?? '';
+  if (!hostOnly) return false;
+  if (
+    hostOnly.startsWith('localhost') ||
+    hostOnly.startsWith('127.') ||
+    hostOnly.startsWith('192.168.') ||
+    hostOnly.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(hostOnly) ||
+    /\.local(?::\d+)?$/.test(hostOnly) ||
+    /:21025$/.test(hostOnly)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeServerUrl(rawUrl: string): string {
   const trimmed = String(rawUrl ?? '').trim();
   if (!trimmed) {
     throw new Error('请输入服务器地址');
   }
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
-  const withProtocol = hasScheme ? trimmed : `https://${trimmed}`;
+  const defaultScheme = isPrivateOrLanHost(trimmed) ? 'http://' : 'https://';
+  const withProtocol = hasScheme ? trimmed : `${defaultScheme}${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withProtocol);
@@ -80,6 +98,15 @@ export function normalizeServerUrl(rawUrl: string): string {
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${cleanPath}`;
+}
+
+export function formatServerDisplayHost(serverUrl: string): string {
+  try {
+    const normalized = normalizeServerUrl(serverUrl);
+    return normalized.replace(/^https?:\/\//i, '');
+  } catch {
+    return String(serverUrl || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  }
 }
 
 export function isSeasonServerConfig({

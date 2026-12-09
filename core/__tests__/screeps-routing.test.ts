@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   SERVER_PRESETS,
+  formatServerDisplayHost,
   getPresetDefaultShard,
   inferServerPreset,
   isSeasonServerConfig,
@@ -41,9 +42,14 @@ test('resolveWsUrl handles wss/ws conversion and strips trailing /api', () => {
   assert.equal(resolveWsUrl('http://127.0.0.1:21025'), 'ws://127.0.0.1:21025/socket/websocket');
 });
 
-test('normalizeServerUrl normalizes protocols and trailing slashes', () => {
+test('normalizeServerUrl normalizes protocols, LAN private hosts, and trailing slashes', () => {
   assert.equal(normalizeServerUrl('screeps.com/'), 'https://screeps.com');
   assert.equal(normalizeServerUrl('https://screeps.com/ptr///'), 'https://screeps.com/ptr');
+  assert.equal(normalizeServerUrl('192.168.1.25:21025/'), 'http://192.168.1.25:21025');
+  assert.equal(normalizeServerUrl('localhost:21025'), 'http://localhost:21025');
+  assert.equal(normalizeServerUrl('https://my-private.example.com:21025/'), 'https://my-private.example.com:21025');
+  assert.equal(formatServerDisplayHost('http://192.168.1.25:21025/'), '192.168.1.25:21025');
+  assert.equal(formatServerDisplayHost('https://screeps.com/season'), 'screeps.com/season');
   assert.throws(() => normalizeServerUrl(''), /请输入服务器地址/);
   assert.throws(() => normalizeServerUrl('ftp://screeps.com'), /仅支持/);
 });

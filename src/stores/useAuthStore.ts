@@ -1,16 +1,23 @@
 import {create} from 'zustand';
 
+import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
+  formatServerDisplayHost,
   getPresetDefaultShard,
   inferServerPreset,
   normalizeServerUrl,
   type ServerPresetId,
 } from '@core/screeps-routing';
 import {
-  clearSecureSession,
-  loadSecureSession,
-  saveSecureSession,
+  createProfileId,
+  deleteProfileToken,
+  loadAccountProfilesStore,
+  loadProfileToken,
+  saveAccountProfilesStore,
+  saveProfileToken,
+  type AccountProfile,
+  type ProfileAuthMode,
 } from '@/storage/secure-storage';
 import {useConsoleStore} from './useConsoleStore';
 import {useOverviewStore} from './useOverviewStore';
@@ -20,85 +27,201 @@ export type AuthMode = 'unauthenticated' | 'live' | 'demo';
 interface AuthState {
   hydrated: boolean;
   mode: AuthMode;
+  profiles: AccountProfile[];
+  activeProfileId: string | null;
+  addingProfile: boolean;
+  editingProfileId: string | null;
   serverPreset: ServerPresetId;
   serverUrl: string;
   defaultShard: string;
   token: string | null;
   userId: string | null;
   username: string | null;
+  badge: OfficialBadgeParams | null;
   connecting: boolean;
   error: string | null;
 
   hydrateSession: () => Promise<void>;
+  beginAddProfile: (editingProfileId?: string | null) => void;
+  cancelAddProfile: () => void;
+  addProfile: (input: {
+    preset: ServerPresetId;
+    serverUrl: string;
+    authMode: ProfileAuthMode;
+    token?: string;
+    email?: string;
+    password?: string;
+    label?: string;
+    profileId?: string | null;
+  }) => Promise<boolean>;
   loginWithToken: (input: {
     preset: ServerPresetId;
     serverUrl: string;
     token: string;
+    label?: string;
+    profileId?: string | null;
   }) => Promise<boolean>;
+  loginWithPassword: (input: {
+    preset: ServerPresetId;
+    serverUrl: string;
+    email: string;
+    password: string;
+    label?: string;
+    profileId?: string | null;
+  }) => Promise<boolean>;
+  switchProfile: (profileId: string) => Promise<boolean>;
+  updateProfile: (
+    profileId: string,
+    patch: Partial<Pick<AccountProfile, 'label' | 'serverPreset' | 'serverUrl' | 'defaultShard' | 'username' | 'gcl' | 'badge'>>,
+  ) => Promise<void>;
+  removeProfile: (profileId: string) => Promise<void>;
   enterDemoMode: () => void;
   switchServerOrAccount: () => void;
   logout: () => Promise<void>;
   clearError: () => void;
 }
 
+function activateLiveConnections(params: {
+  serverUrl: string;
+  token: string;
+  userId: string;
+  defaultShard: string;
+  activeProfileId: string;
+  onSyncAccount?: (patch: {gcl: number; badge: OfficialBadgeParams | null; username: string}) => void;
+}) {
+  useConsoleStore.getState().startLiveWs({
+    serverUrl: params.serverUrl,
+    token: params.token,
+    userId: params.userId,
+    defaultShard: params.defaultShard,
+  });
+
+  void useOverviewStore
+    .getState()
+    .refreshOverview({
+      serverUrl: params.serverUrl,
+      token: params.token,
+      defaultShard: params.defaultShard,
+      mode: 'live',
+    })
+    .then(() => {
+      const snap = useOverviewStore.getState().overview;
+      if (snap?.shardTimes) {
+        useConsoleStore.getState().recordShardTimes(snap.shardTimes);
+      }
+      if (snap?.account && params.onSyncAccount) {
+        params.onSyncAccount({
+          gcl: snap.account.gcl,
+          badge: snap.account.badge ?? null,
+          username: snap.account.username,
+        });
+      }
+    });
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   hydrated: false,
   mode: 'unauthenticated',
+  profiles: [],
+  activeProfileId: null,
+  addingProfile: false,
+  editingProfileId: null,
   serverPreset: 'official',
   serverUrl: 'https://screeps.com',
   defaultShard: 'shard0',
   token: null,
   userId: null,
   username: null,
+  badge: null,
   connecting: false,
   error: null,
 
   clearError: () => set({error: null}),
 
+  beginAddProfile: (editingProfileId = null) => {
+    set({addingProfile: true, editingProfileId, error: null});
+  },
+
+  cancelAddProfile: () => {
+    set({addingProfile: false, editingProfileId: null, error: null});
+  },
+
   hydrateSession: async () => {
     if (get().hydrated) return;
-    const saved = await loadSecureSession();
-    if (!saved) {
-      set({hydrated: true, mode: 'unauthenticated'});
+    const store = await loadAccountProfilesStore();
+    const active = store.activeProfileId
+      ? store.profiles.find(p => p.id === store.activeProfileId) ?? null
+      : null;
+
+    if (!active) {
+      set({
+        hydrated: true,
+        mode: 'unauthenticated',
+        profiles: store.profiles,
+        activeProfileId: null,
+      });
       return;
     }
 
-    const {token, meta} = saved;
+    const token = await loadProfileToken(active.id);
+    if (!token) {
+      set({
+        hydrated: true,
+        mode: 'unauthenticated',
+        profiles: store.profiles,
+        activeProfileId: null,
+      });
+      return;
+    }
+
     set({
       hydrated: true,
       mode: 'live',
-      serverPreset: meta.serverPreset,
-      serverUrl: meta.serverUrl,
-      defaultShard: meta.defaultShard,
+      profiles: store.profiles,
+      activeProfileId: active.id,
+      serverPreset: active.serverPreset,
+      serverUrl: active.serverUrl,
+      defaultShard: active.defaultShard,
       token,
-      userId: meta.userId,
-      username: meta.username,
+      userId: active.userId,
+      username: active.username,
+      badge: active.badge,
       error: null,
     });
 
-    useConsoleStore.getState().startLiveWs({
-      serverUrl: meta.serverUrl,
+    activateLiveConnections({
+      serverUrl: active.serverUrl,
       token,
-      userId: meta.userId,
-      defaultShard: meta.defaultShard,
+      userId: active.userId,
+      defaultShard: active.defaultShard,
+      activeProfileId: active.id,
+      onSyncAccount: patch => {
+        void get().updateProfile(active.id, patch);
+      },
     });
-    void useOverviewStore
-      .getState()
-      .refreshOverview({
-        serverUrl: meta.serverUrl,
-        token,
-        defaultShard: meta.defaultShard,
-        mode: 'live',
-      })
-      .then(() => {
-        const snap = useOverviewStore.getState().overview;
-        if (snap?.shardTimes) {
-          useConsoleStore.getState().recordShardTimes(snap.shardTimes);
-        }
-      });
   },
 
-  loginWithToken: async ({preset, serverUrl: rawServerUrl, token: rawToken}) => {
+  addProfile: async input => {
+    if (input.authMode === 'password') {
+      return get().loginWithPassword({
+        preset: input.preset,
+        serverUrl: input.serverUrl,
+        email: input.email ?? '',
+        password: input.password ?? '',
+        label: input.label,
+        profileId: input.profileId,
+      });
+    }
+    return get().loginWithToken({
+      preset: input.preset,
+      serverUrl: input.serverUrl,
+      token: input.token ?? '',
+      label: input.label,
+      profileId: input.profileId,
+    });
+  },
+
+  loginWithToken: async ({preset, serverUrl: rawServerUrl, token: rawToken, label, profileId}) => {
     const token = rawToken.trim();
     if (!token) {
       set({error: '请输入 Screeps Auth Token'});
@@ -129,68 +252,319 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
 
       const username = me.username || 'Commander';
-      await saveSecureSession(token, {
+      const resolvedId = profileId || createProfileId(normalizedUrl, me._id);
+      const badge = me.badge && typeof me.badge === 'object' ? me.badge : null;
+      const nowIso = new Date().toISOString();
+
+      const nextProfile: AccountProfile = {
+        id: resolvedId,
+        label: label?.trim() || `${username} · ${formatServerDisplayHost(normalizedUrl)}`,
         serverPreset: resolvedPreset,
         serverUrl: normalizedUrl,
         defaultShard,
-        userId: me._id,
+        authMode: 'token',
         username,
-      });
+        userId: me._id,
+        gcl: Number(me.gcl) || 0,
+        badge,
+        lastUsedAt: nowIso,
+      };
+
+      const existing = get().profiles.filter(p => p.id !== resolvedId);
+      const nextProfiles = [nextProfile, ...existing];
+
+      await Promise.all([
+        saveProfileToken(resolvedId, token),
+        saveAccountProfilesStore({activeProfileId: resolvedId, profiles: nextProfiles}),
+      ]);
+
+      useConsoleStore.getState().stopAll();
+      useOverviewStore.getState().reset();
 
       set({
         hydrated: true,
         mode: 'live',
+        profiles: nextProfiles,
+        activeProfileId: resolvedId,
+        addingProfile: false,
+        editingProfileId: null,
         serverPreset: resolvedPreset,
         serverUrl: normalizedUrl,
         defaultShard,
         token,
         userId: me._id,
         username,
+        badge,
         connecting: false,
         error: null,
       });
 
-      useConsoleStore.getState().startLiveWs({
+      activateLiveConnections({
         serverUrl: normalizedUrl,
         token,
         userId: me._id,
         defaultShard,
+        activeProfileId: resolvedId,
+        onSyncAccount: patch => {
+          void get().updateProfile(resolvedId, patch);
+        },
       });
-      void useOverviewStore
-        .getState()
-        .refreshOverview({
-          serverUrl: normalizedUrl,
-          token,
-          defaultShard,
-          mode: 'live',
-        })
-        .then(() => {
-          const snap = useOverviewStore.getState().overview;
-          if (snap?.shardTimes) {
-            useConsoleStore.getState().recordShardTimes(snap.shardTimes);
-          }
-        });
 
       return true;
     } catch (err: any) {
       set({
         connecting: false,
-        error: err?.message ? String(err.message) : '连接官方服务器失败',
+        error: err?.message ? String(err.message) : '连接服务器失败',
       });
       return false;
     }
   },
 
+  loginWithPassword: async ({
+    preset,
+    serverUrl: rawServerUrl,
+    email: rawEmail,
+    password,
+    label,
+    profileId,
+  }) => {
+    const email = rawEmail.trim();
+    if (!email || !password) {
+      set({error: '请输入账号（邮箱/用户名）和密码'});
+      return false;
+    }
+
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeServerUrl(rawServerUrl);
+    } catch (err: any) {
+      set({error: err?.message || '服务器地址格式无效'});
+      return false;
+    }
+
+    const resolvedPreset = preset === 'custom' ? inferServerPreset(normalizedUrl) : preset;
+    const defaultShard = getPresetDefaultShard(resolvedPreset, normalizedUrl);
+
+    set({connecting: true, error: null});
+
+    try {
+      const authApi = new ScreepsApiClient({serverUrl: normalizedUrl});
+      const signInRes = await authApi.signInWithPassword(email, password);
+      const token = typeof signInRes?.token === 'string' ? signInRes.token.trim() : '';
+      if (!token) {
+        throw new Error('服务器未返回有效的登录 Token');
+      }
+
+      const api = new ScreepsApiClient({serverUrl: normalizedUrl, token});
+      const me = await api.getMe();
+      if (!me?._id) {
+        throw new Error('服务器未返回有效的账号 ID');
+      }
+
+      const username = me.username || email;
+      const resolvedId = profileId || createProfileId(normalizedUrl, me._id);
+      const badge = me.badge && typeof me.badge === 'object' ? me.badge : null;
+      const nowIso = new Date().toISOString();
+
+      const nextProfile: AccountProfile = {
+        id: resolvedId,
+        label: label?.trim() || `${username} · ${formatServerDisplayHost(normalizedUrl)}`,
+        serverPreset: resolvedPreset,
+        serverUrl: normalizedUrl,
+        defaultShard,
+        authMode: 'password',
+        username,
+        userId: me._id,
+        gcl: Number(me.gcl) || 0,
+        badge,
+        lastUsedAt: nowIso,
+      };
+
+      const existing = get().profiles.filter(p => p.id !== resolvedId);
+      const nextProfiles = [nextProfile, ...existing];
+
+      await Promise.all([
+        saveProfileToken(resolvedId, token),
+        saveAccountProfilesStore({activeProfileId: resolvedId, profiles: nextProfiles}),
+      ]);
+
+      useConsoleStore.getState().stopAll();
+      useOverviewStore.getState().reset();
+
+      set({
+        hydrated: true,
+        mode: 'live',
+        profiles: nextProfiles,
+        activeProfileId: resolvedId,
+        addingProfile: false,
+        editingProfileId: null,
+        serverPreset: resolvedPreset,
+        serverUrl: normalizedUrl,
+        defaultShard,
+        token,
+        userId: me._id,
+        username,
+        badge,
+        connecting: false,
+        error: null,
+      });
+
+      activateLiveConnections({
+        serverUrl: normalizedUrl,
+        token,
+        userId: me._id,
+        defaultShard,
+        activeProfileId: resolvedId,
+        onSyncAccount: patch => {
+          void get().updateProfile(resolvedId, patch);
+        },
+      });
+
+      return true;
+    } catch (err: any) {
+      set({
+        connecting: false,
+        error: err?.message ? String(err.message) : '账号密码登录失败',
+      });
+      return false;
+    }
+  },
+
+  switchProfile: async profileId => {
+    const target = get().profiles.find(p => p.id === profileId);
+    if (!target) {
+      set({error: '未找到目标服务器档案'});
+      return false;
+    }
+
+    const token = await loadProfileToken(profileId);
+    if (!token) {
+      set({
+        error: `档案 ${target.username} 缺少有效 Token，请重新鉴权`,
+        editingProfileId: profileId,
+        addingProfile: true,
+      });
+      return false;
+    }
+
+    useConsoleStore.getState().stopAll();
+    useOverviewStore.getState().reset();
+
+    const nowIso = new Date().toISOString();
+    const nextProfiles = get().profiles.map(p =>
+      p.id === profileId ? {...p, lastUsedAt: nowIso} : p,
+    );
+    await saveAccountProfilesStore({activeProfileId: profileId, profiles: nextProfiles});
+
+    set({
+      hydrated: true,
+      mode: 'live',
+      profiles: nextProfiles,
+      activeProfileId: profileId,
+      addingProfile: false,
+      editingProfileId: null,
+      serverPreset: target.serverPreset,
+      serverUrl: target.serverUrl,
+      defaultShard: target.defaultShard,
+      token,
+      userId: target.userId,
+      username: target.username,
+      badge: target.badge,
+      connecting: false,
+      error: null,
+    });
+
+    activateLiveConnections({
+      serverUrl: target.serverUrl,
+      token,
+      userId: target.userId,
+      defaultShard: target.defaultShard,
+      activeProfileId: profileId,
+      onSyncAccount: patch => {
+        void get().updateProfile(profileId, patch);
+      },
+    });
+
+    return true;
+  },
+
+  updateProfile: async (profileId, patch) => {
+    const currentProfiles = get().profiles;
+    if (!currentProfiles.some(p => p.id === profileId)) return;
+
+    const nextProfiles = currentProfiles.map(p =>
+      p.id === profileId ? {...p, ...patch} : p,
+    );
+
+    const activeProfileId = get().activeProfileId;
+    const updatedActive =
+      activeProfileId === profileId ? nextProfiles.find(p => p.id === profileId) : null;
+
+    set({
+      profiles: nextProfiles,
+      ...(updatedActive
+        ? {
+            username: updatedActive.username,
+            badge: updatedActive.badge,
+          }
+        : {}),
+    });
+
+    await saveAccountProfilesStore({activeProfileId, profiles: nextProfiles});
+  },
+
+  removeProfile: async profileId => {
+    await deleteProfileToken(profileId);
+    const nextProfiles = get().profiles.filter(p => p.id !== profileId);
+    const wasActive = get().activeProfileId === profileId && get().mode === 'live';
+
+    if (wasActive) {
+      useConsoleStore.getState().stopAll();
+      useOverviewStore.getState().reset();
+      await saveAccountProfilesStore({activeProfileId: null, profiles: nextProfiles});
+      set({
+        mode: 'unauthenticated',
+        profiles: nextProfiles,
+        activeProfileId: null,
+        token: null,
+        userId: null,
+        username: null,
+        badge: null,
+        connecting: false,
+        error: null,
+      });
+      return;
+    }
+
+    await saveAccountProfilesStore({
+      activeProfileId: get().activeProfileId,
+      profiles: nextProfiles,
+    });
+    set({profiles: nextProfiles});
+  },
+
   enterDemoMode: () => {
+    useConsoleStore.getState().stopAll();
+    useOverviewStore.getState().reset();
     set({
       hydrated: true,
       mode: 'demo',
+      addingProfile: false,
+      editingProfileId: null,
       serverPreset: 'official',
       serverUrl: 'https://screeps.com',
       defaultShard: 'shard0',
       token: null,
       userId: 'demo_user_001',
       username: 'Commander_CN',
+      badge: {
+        type: 3,
+        color1: '#1C2541',
+        color2: '#3A86FF',
+        color3: '#4CC9F0',
+        param: 4,
+        flip: false,
+      },
       connecting: false,
       error: null,
     });
@@ -203,20 +577,31 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     useOverviewStore.getState().reset();
     set({
       mode: 'unauthenticated',
+      addingProfile: false,
+      editingProfileId: null,
       connecting: false,
       error: null,
     });
   },
 
   logout: async () => {
+    const activeId = get().activeProfileId;
     useConsoleStore.getState().stopAll();
     useOverviewStore.getState().reset();
-    await clearSecureSession();
+    if (activeId) {
+      await deleteProfileToken(activeId);
+    }
+    const profiles = get().profiles;
+    await saveAccountProfilesStore({activeProfileId: null, profiles});
     set({
       mode: 'unauthenticated',
+      activeProfileId: null,
+      addingProfile: false,
+      editingProfileId: null,
       token: null,
       userId: null,
       username: null,
+      badge: null,
       connecting: false,
       error: null,
     });

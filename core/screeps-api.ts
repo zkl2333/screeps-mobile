@@ -1,3 +1,5 @@
+import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
+import type {ExperimentalNukeEntry, ExperimentalPvpRoomEntry} from './alerts.ts';
 import {resolveApiRoot} from './screeps-routing.ts';
 
 export type FetchLike = typeof globalThis.fetch;
@@ -33,8 +35,53 @@ export interface ScreepsMeResponse {
   power?: number;
   money?: number;
   cpu?: number;
-  badge?: unknown;
+  badge?: OfficialBadgeParams | null;
   cpuShard?: Record<string, number>;
+  [key: string]: unknown;
+}
+
+export interface ScreepsVersionResponse {
+  ok?: number;
+  protocol?: number;
+  useNativeAuth?: boolean;
+  users?: number;
+  serverData?: {
+    shards?: string[];
+    customObjectTypes?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  packageVersion?: string;
+  [key: string]: unknown;
+}
+
+export interface ScreepsSignInResponse {
+  ok?: number;
+  token?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface ScreepsExperimentalNukesResponse {
+  ok?: number;
+  nukes?: Record<string, ExperimentalNukeEntry[]> | ExperimentalNukeEntry[];
+  [key: string]: unknown;
+}
+
+export interface ScreepsExperimentalPvpResponse {
+  ok?: number;
+  pvp?: Record<string, {rooms?: ExperimentalPvpRoomEntry[]}> | {rooms?: ExperimentalPvpRoomEntry[]};
+  time?: number;
+  [key: string]: unknown;
+}
+
+export interface ScreepsRoomTerrainResponse {
+  ok?: number;
+  terrain?: Array<{
+    _id?: string;
+    room?: string;
+    terrain?: string;
+    type?: string;
+  }>;
   [key: string]: unknown;
 }
 
@@ -189,6 +236,14 @@ export class ScreepsApiClient {
     return this.get<ScreepsMeResponse>('/api/auth/me');
   }
 
+  getServerVersion(): Promise<ScreepsVersionResponse> {
+    return this.get<ScreepsVersionResponse>('/api/version');
+  }
+
+  signInWithPassword(email: string, password: string): Promise<ScreepsSignInResponse> {
+    return this.post<ScreepsSignInResponse>('/api/auth/signin', {email, password});
+  }
+
   getShardsInfo(): Promise<ScreepsShardsInfoResponse> {
     return this.get<ScreepsShardsInfoResponse>('/api/game/shards/info');
   }
@@ -201,7 +256,7 @@ export class ScreepsApiClient {
     return this.get<ScreepsUserRoomsResponse>('/api/user/rooms', {id: userId});
   }
 
-  getUserOverview(interval = 8, statName = 'energyHarvested'): Promise<ScreepsUserOverviewResponse> {
+  getUserOverview(interval: 8 | 180 | 1440 | number = 8, statName = 'energyHarvested'): Promise<ScreepsUserOverviewResponse> {
     return this.get<ScreepsUserOverviewResponse>('/api/user/overview', {interval, statName});
   }
 
@@ -211,6 +266,67 @@ export class ScreepsApiClient {
 
   getRoomObjects(room: string, shard?: string): Promise<ScreepsRoomObjectsResponse> {
     return this.get<ScreepsRoomObjectsResponse>('/api/game/room-objects', {room, shard}, {shard});
+  }
+
+  async getRoomTerrainEncoded(room: string, shard?: string): Promise<string | null> {
+    try {
+      const payload = await this.get<ScreepsRoomTerrainResponse>(
+        '/api/game/room-terrain',
+        {room, encoded: 1, shard},
+        {shard},
+      );
+      const encoded = payload?.terrain?.[0]?.terrain;
+      return typeof encoded === 'string' && encoded.length === 2500 ? encoded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getExperimentalNukes(): Promise<ScreepsExperimentalNukesResponse> {
+    return this.get<ScreepsExperimentalNukesResponse>('/api/experimental/nukes');
+  }
+
+  getExperimentalPvp(interval = 100): Promise<ScreepsExperimentalPvpResponse> {
+    return this.get<ScreepsExperimentalPvpResponse>('/api/experimental/pvp', {interval});
+  }
+
+  async getBadgeSvg(username: string, options: RequestOptions = {}): Promise<string | null> {
+    const trimmed = String(username ?? '').trim();
+    if (!trimmed) return null;
+
+    const url = new URL(`${resolveApiRoot(options.shard, this.serverUrl)}/user/badge-svg`);
+    url.searchParams.set('username', trimmed);
+
+    const headers: Record<string, string> = {
+      Accept: 'image/svg+xml, text/plain, */*',
+    };
+    if (this.token) {
+      headers['X-Token'] = this.token;
+      headers['X-Username'] = this.token;
+    }
+
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const init: RequestInit = {method: 'GET', headers};
+    if (controller && timeoutMs > 0) {
+      init.signal = controller.signal;
+      timer = setTimeout(() => {
+        controller.abort();
+      }, timeoutMs);
+    }
+
+    try {
+      const response = await this.fetchFn(url.toString(), init);
+      if (!response.ok) return null;
+      const rawText = await response.text();
+      const cleaned = sanitizeSvgXml(rawText);
+      return cleaned || null;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   sendConsole(expression: string, shard?: string): Promise<ScreepsConsolePostResponse> {

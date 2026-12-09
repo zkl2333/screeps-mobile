@@ -1,6 +1,7 @@
+import {useIsFocused} from '@react-navigation/native';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {ChevronRight, RefreshCw} from 'lucide-react-native';
+import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
 import React, {useMemo} from 'react';
 import {
   ActivityIndicator,
@@ -11,6 +12,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
@@ -24,24 +26,32 @@ import {
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {SERVER_PRESETS} from '@core/screeps-routing';
+import {AlertsBanner} from '@/components/AlertsBanner';
 import {AppIcon} from '@/components/AppIcon';
+import {OverviewStatsChart} from '@/components/OverviewStatsChart';
+import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
+import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
-import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
   const {palette} = useTheme();
+  const isFocused = useIsFocused();
+  const {width: screenWidth} = useWindowDimensions();
+
   const mode = useAuthStore(s => s.mode);
   const serverPreset = useAuthStore(s => s.serverPreset);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const defaultShard = useAuthStore(s => s.defaultShard);
   const token = useAuthStore(s => s.token);
   const username = useAuthStore(s => s.username);
+  const badge = useAuthStore(s => s.badge);
   const switchServerOrAccount = useAuthStore(s => s.switchServerOrAccount);
 
   const overview = useOverviewStore(s => s.overview);
@@ -49,21 +59,33 @@ export default function OverviewScreen() {
   const refreshing = useOverviewStore(s => s.refreshing);
   const error = useOverviewStore(s => s.error);
   const selectedShard = useOverviewStore(s => s.selectedShard);
+  const roomViewMode = useOverviewStore(s => s.roomViewMode);
   const selectedRoom = useOverviewStore(s => s.selectedRoom);
   const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
   const roomDetailError = useOverviewStore(s => s.roomDetailError);
+  const terrainByRoom = useOverviewStore(s => s.terrainByRoom);
+  const statsSeries = useOverviewStore(s => s.statsSeries);
+  const statsStatName = useOverviewStore(s => s.statsStatName);
+  const statsInterval = useOverviewStore(s => s.statsInterval);
+  const statsLoading = useOverviewStore(s => s.statsLoading);
+  const statsError = useOverviewStore(s => s.statsError);
+
   const setSelectedShard = useOverviewStore(s => s.setSelectedShard);
+  const setRoomViewMode = useOverviewStore(s => s.setRoomViewMode);
   const openRoomDetail = useOverviewStore(s => s.openRoomDetail);
   const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
   const refreshOverview = useOverviewStore(s => s.refreshOverview);
   const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
+  const fetchStatsSeries = useOverviewStore(s => s.fetchStatsSeries);
 
   const wsStatus = useConsoleStore(s => s.wsStatus);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
   const recordShardTimes = useConsoleStore(s => s.recordShardTimes);
 
+  const gridColumns = screenWidth >= 700 ? 3 : 2;
+
   const serverLabel = useMemo(() => {
-    if (serverPreset === 'custom') return '自定义服';
+    if (serverPreset === 'custom') return '私服';
     return SERVER_PRESETS.find(p => p.id === serverPreset)?.shortLabel ?? '正式服';
   }, [serverPreset]);
 
@@ -90,6 +112,17 @@ export default function OverviewScreen() {
       minBucket,
     };
   }, [overview?.account.cpu, shardLiveStates]);
+
+  const roomTotals = useMemo(() => {
+    const rooms = overview?.rooms ?? [];
+    const shardSet = new Set(rooms.map(r => r.shard));
+    const totalCreeps = rooms.reduce((acc, r) => acc + r.creeps, 0);
+    return {
+      count: rooms.length,
+      shardCount: shardSet.size,
+      totalCreeps,
+    };
+  }, [overview?.rooms]);
 
   const shardFilterOptions = useMemo(() => {
     const rooms = overview?.rooms ?? [];
@@ -137,22 +170,39 @@ export default function OverviewScreen() {
     }
   };
 
+  const handleToggleViewMode = (nextMode: RoomViewMode) => {
+    if (roomViewMode === nextMode) return;
+    void Haptics.selectionAsync();
+    setRoomViewMode(nextMode);
+  };
+
   const cpuRatio = cpuSummary.totalLimit > 0 ? cpuSummary.totalCpu / cpuSummary.totalLimit : 0;
   const cpuAccentColor =
     cpuRatio > 0.85 ? palette.danger : cpuRatio > 0.65 ? palette.warning : palette.accent;
+  const terrainCount = Object.keys(terrainByRoom).length;
 
   const renderHeader = () => (
     <View style={styles.headerSections}>
       <View style={styles.largeHeader}>
-        <View style={styles.largeHeaderLeft}>
-          <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
-            {overview?.account.username ?? username ?? '总览'}
-          </Text>
-          <View style={styles.topSubRow}>
-            <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
+        <View style={styles.commanderIdentityRow}>
+          <PlayerBadge
+            username={overview?.account.username ?? username}
+            badge={overview?.account.badge ?? badge}
+            serverUrl={serverUrl}
+            token={token}
+            mode={mode}
+            size={48}
+          />
+          <View style={styles.largeHeaderLeft}>
+            <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+              {overview?.account.username ?? username ?? '总览'}
+            </Text>
+            <View style={styles.topSubRow}>
+              <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
+                <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
+              </View>
+              <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
             </View>
-            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
           </View>
         </View>
 
@@ -202,39 +252,28 @@ export default function OverviewScreen() {
         </View>
       ) : null}
 
+      <AlertsBanner
+        alerts={overview?.alerts ?? []}
+        onOpenRoom={(roomName, shard) => openRoomDetail(roomName, shard)}
+      />
+
       <View style={styles.sectionBlock}>
         <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>帝国概况</Text>
         <View style={styles.kpiGrid}>
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL 等级</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>Lv.{gcl.level}</Text>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL / GPL</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              Lv.{gcl.level}
+              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> · P{gpl.level}</Text>
+            </Text>
             <ProgressBar percent={gcl.progressPercent} color={palette.accent} height={4} />
             <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              {formatPercent(gcl.progressPercent)} · {formatNumber(gcl.points)}
+              GCL {formatPercent(gcl.progressPercent)} · GPL {formatPercent(gpl.progressPercent)}
             </Text>
           </View>
 
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GPL 等级</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>Lv.{gpl.level}</Text>
-            <ProgressBar percent={gpl.progressPercent} color={palette.accent} height={4} />
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              {formatPercent(gpl.progressPercent)} · {formatNumber(gpl.points)} pwr
-            </Text>
-          </View>
-
-          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>Credits</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-              {formatNumber(overview?.account.money ?? 0)}
-            </Text>
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              采集 {formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0)}
-            </Text>
-          </View>
-
-          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>全局 CPU</Text>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>CPU & Bucket</Text>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
               {cpuSummary.hasLive ? cpuSummary.totalCpu.toFixed(1) : '—'}
               <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
@@ -251,6 +290,27 @@ export default function OverviewScreen() {
             ) : null}
             <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
               最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待同步'}
+            </Text>
+          </View>
+
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>Credits</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              {formatNumber(overview?.account.money ?? 0)}
+            </Text>
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              采集 {formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0)}
+            </Text>
+          </View>
+
+          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>控制主房</Text>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+              {roomTotals.count}
+              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> 座</Text>
+            </Text>
+            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              {roomTotals.shardCount} 分片 · {roomTotals.totalCreeps} creep
             </Text>
           </View>
         </View>
@@ -320,9 +380,82 @@ export default function OverviewScreen() {
       </View>
 
       <View style={styles.sectionBlock}>
+        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>分时段统计</Text>
+        <OverviewStatsChart
+          series={statsSeries}
+          statName={statsStatName}
+          interval={statsInterval}
+          loading={statsLoading}
+          error={statsError}
+          onChangeStat={nextStat => {
+            if (mode !== 'unauthenticated') {
+              void fetchStatsSeries(
+                {serverUrl, token: token ?? '', mode},
+                nextStat,
+                statsInterval,
+              );
+            }
+          }}
+          onChangeInterval={nextInterval => {
+            if (mode !== 'unauthenticated') {
+              void fetchStatsSeries(
+                {serverUrl, token: token ?? '', mode},
+                statsStatName,
+                nextInterval,
+              );
+            }
+          }}
+        />
+      </View>
+
+      <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>我的房间</Text>
-          <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>点按查看详情</Text>
+
+          <View style={[styles.viewSwitcher, {backgroundColor: palette.segmentedBg}]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="网格视图"
+              accessibilityState={{selected: roomViewMode === 'grid'}}
+              onPress={() => handleToggleViewMode('grid')}
+              style={[
+                styles.viewSwitchBtn,
+                roomViewMode === 'grid' && {backgroundColor: palette.segmentedActive},
+              ]}>
+              <AppIcon
+                sf="square.grid.2x2"
+                size={13}
+                color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
+                fallback={
+                  <LayoutGrid
+                    size={13}
+                    color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
+                  />
+                }
+              />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="列表视图"
+              accessibilityState={{selected: roomViewMode === 'list'}}
+              onPress={() => handleToggleViewMode('list')}
+              style={[
+                styles.viewSwitchBtn,
+                roomViewMode === 'list' && {backgroundColor: palette.segmentedActive},
+              ]}>
+              <AppIcon
+                sf="list.bullet"
+                size={13}
+                color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
+                fallback={
+                  <List
+                    size={13}
+                    color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
+                  />
+                }
+              />
+            </Pressable>
+          </View>
         </View>
 
         <ScrollView
@@ -362,11 +495,63 @@ export default function OverviewScreen() {
     </View>
   );
 
-  const renderRoomItem = ({item, index}: {item: RoomSummary; index: number}) => {
+  const renderRoomGridItem = ({item, index}: {item: RoomSummary; index: number}) => {
+    const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
+    const hasWarning = !hasCritical && item.towerCount > 0 && (item.towerMinEnergy ?? 999) < 300;
+    const hasAlert = hasCritical || hasWarning;
+    const encodedTerrain = terrainByRoom[`${item.shard}:${item.name}`] ?? null;
+    const colIndex = index % gridColumns;
+
+    return (
+      <View
+        style={[
+          styles.gridCell,
+          colIndex === 0 ? styles.gridCellLeft : colIndex === gridColumns - 1 ? styles.gridCellRight : styles.gridCellMiddle,
+        ]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            openRoomDetail(item.name, item.shard);
+          }}
+          style={({pressed}) => [
+            styles.gridCard,
+            {
+              backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
+            },
+          ]}>
+          <RoomTerrainThumb
+            encodedTerrain={encodedTerrain}
+            rcl={item.rcl}
+            hasAlert={hasAlert}
+            alertTone={hasCritical ? 'critical' : 'warning'}
+            sourcesCount={item.sources}
+            hasSpawn={item.spawns.length > 0}
+            borderRadius={12}
+          />
+
+          <View style={styles.gridMeta}>
+            <View style={styles.gridTitleRow}>
+              <Text style={[styles.gridRoomName, {color: palette.textPrimary}]} numberOfLines={1}>
+                {item.name}
+              </Text>
+              <Text style={[styles.gridShard, {color: palette.textMuted}]}>{item.shard}</Text>
+            </View>
+            <Text style={[styles.gridSub, {color: palette.textSecondary}]} numberOfLines={1}>
+              仓库 {formatNumber(item.storageEnergy)} · creep {item.creeps}
+            </Text>
+          </View>
+        </Pressable>
+      </View>
+    );
+  };
+
+  const renderRoomListItem = ({item, index}: {item: RoomSummary; index: number}) => {
     const isFirst = index === 0;
     const isLast = index === filteredRooms.length - 1;
     const hasAlert = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
     const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
+    const encodedTerrain = terrainByRoom[`${item.shard}:${item.name}`] ?? null;
 
     return (
       <Pressable
@@ -385,58 +570,72 @@ export default function OverviewScreen() {
             borderBottomRightRadius: isLast ? RADIUS.lg : 0,
           },
         ]}>
-        <View style={styles.roomTopRow}>
-          <View style={styles.roomIdentity}>
-            <Text style={[styles.roomName, {color: palette.textPrimary}]}>{item.name}</Text>
-            <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>{item.shard}</Text>
-            </View>
-            <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {item.rcl}</Text>
-            </View>
-            {hasAlert ? (
-              <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
-                <Text style={[styles.metaChipText, {color: palette.danger}]}>
-                  {item.incomingNukes.count > 0
-                    ? `核弹 ×${item.incomingNukes.count}`
-                    : `敌情 ×${item.hostileCreeps}`}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          <View style={styles.roomTrailing}>
-            <Text style={[styles.roomPct, {color: item.rcl >= 8 ? palette.success : palette.textSecondary}]}>
-              {item.rcl >= 8 ? '满级' : formatPercent(item.progressPercent)}
-            </Text>
-            <AppIcon
-              sf="chevron.right"
-              size={13}
-              weight="semibold"
-              color={palette.textMuted}
-              fallback={<ChevronRight size={16} color={palette.textMuted} />}
+        <View style={styles.roomListBody}>
+          <View style={styles.listThumbBox}>
+            <RoomTerrainThumb
+              encodedTerrain={encodedTerrain}
+              hasAlert={hasAlert}
+              showRclBadge={false}
+              showOverlayDots={false}
+              borderRadius={8}
             />
           </View>
-        </View>
 
-        <ProgressBar
-          percent={controllerPct}
-          color={item.rcl >= 8 ? palette.success : palette.accent}
-          height={3}
-        />
+          <View style={styles.listContentCol}>
+            <View style={styles.roomTopRow}>
+              <View style={styles.roomIdentity}>
+                <Text style={[styles.roomName, {color: palette.textPrimary}]}>{item.name}</Text>
+                <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+                  <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>{item.shard}</Text>
+                </View>
+                <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+                  <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {item.rcl}</Text>
+                </View>
+                {hasAlert ? (
+                  <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
+                    <Text style={[styles.metaChipText, {color: palette.danger}]}>
+                      {item.incomingNukes.count > 0
+                        ? `核弹 ×${item.incomingNukes.count}`
+                        : `敌情 ×${item.hostileCreeps}`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
 
-        <View style={styles.roomSummaryLine}>
-          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-            母巢 {formatNumber(item.energyAvailable, 'full')}/{formatNumber(item.energyCapacity, 'full')}
-          </Text>
-          <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
-          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-            仓库 {formatNumber(item.storageEnergy)}
-          </Text>
-          <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
-          <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-            creep {item.creeps} / 塔 {item.towerCount}
-          </Text>
+              <View style={styles.roomTrailing}>
+                <Text style={[styles.roomPct, {color: item.rcl >= 8 ? palette.success : palette.textSecondary}]}>
+                  {item.rcl >= 8 ? '满级' : formatPercent(item.progressPercent)}
+                </Text>
+                <AppIcon
+                  sf="chevron.right"
+                  size={13}
+                  weight="semibold"
+                  color={palette.textMuted}
+                  fallback={<ChevronRight size={16} color={palette.textMuted} />}
+                />
+              </View>
+            </View>
+
+            <ProgressBar
+              percent={controllerPct}
+              color={item.rcl >= 8 ? palette.success : palette.accent}
+              height={3}
+            />
+
+            <View style={styles.roomSummaryLine}>
+              <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                母巢 {formatNumber(item.energyAvailable, 'full')}/{formatNumber(item.energyCapacity, 'full')}
+              </Text>
+              <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
+              <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                仓库 {formatNumber(item.storageEnergy)}
+              </Text>
+              <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
+              <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                creep {item.creeps} / 塔 {item.towerCount}
+              </Text>
+            </View>
+          </View>
         </View>
 
         {!isLast ? (
@@ -449,10 +648,12 @@ export default function OverviewScreen() {
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <FlashList
+        key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
-        extraData={`${selectedShard}:${filteredRooms.length}`}
+        numColumns={roomViewMode === 'grid' ? gridColumns : 1}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${terrainCount}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
-        renderItem={renderRoomItem}
+        renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader}
         ListEmptyComponent={
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
@@ -476,7 +677,7 @@ export default function OverviewScreen() {
       />
 
       <RoomDetailModal
-        visible={Boolean(activeDetailRoom)}
+        visible={isFocused && Boolean(activeDetailRoom)}
         room={activeDetailRoom}
         loading={roomDetailLoading}
         error={roomDetailError}
@@ -515,12 +716,20 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
     paddingTop: SPACING.xs,
   },
+  commanderIdentityRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
   largeHeaderLeft: {
     flex: 1,
-    gap: 6,
+    gap: 5,
   },
   largeTitle: {
     ...TYPOGRAPHY.largeTitle,
+    fontSize: 28,
+    lineHeight: 33,
   },
   topSubRow: {
     flexDirection: 'row',
@@ -617,7 +826,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   kpiValue: {
-    fontSize: 25,
+    fontSize: 24,
     fontWeight: '700',
     letterSpacing: -0.4,
     fontVariant: ['tabular-nums'],
@@ -677,19 +886,76 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
+  viewSwitcher: {
+    flexDirection: 'row',
+    padding: 2,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    gap: 2,
+  },
+  viewSwitchBtn: {
+    width: 30,
+    height: 26,
+    borderRadius: 7,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   filterChips: {
     gap: SPACING.sm,
   },
   filterChip: {
-    minHeight: 44,
-    paddingHorizontal: 16,
+    minHeight: 40,
+    paddingHorizontal: 15,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   filterChipText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  gridCell: {
+    flex: 1,
+    marginBottom: SPACING.sm,
+  },
+  gridCellLeft: {
+    paddingRight: 4,
+  },
+  gridCellMiddle: {
+    paddingHorizontal: 4,
+  },
+  gridCellRight: {
+    paddingLeft: 4,
+  },
+  gridCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    padding: SPACING.sm,
+    gap: 8,
+  },
+  gridMeta: {
+    paddingHorizontal: 2,
+    gap: 2,
+  },
+  gridTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  gridRoomName: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  gridShard: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  gridSub: {
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
   },
   roomRow: {
@@ -697,8 +963,20 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 14,
     borderCurve: 'continuous',
-    gap: 9,
     position: 'relative',
+  },
+  roomListBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  listThumbBox: {
+    width: 48,
+    height: 48,
+  },
+  listContentCol: {
+    flex: 1,
+    gap: 7,
   },
   roomTopRow: {
     flexDirection: 'row',
@@ -714,7 +992,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   roomName: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -745,11 +1023,11 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   roomSummaryItem: {
-    fontSize: 13,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
   roomSummarySep: {
-    fontSize: 13,
+    fontSize: 12,
   },
   rowSeparator: {
     position: 'absolute',

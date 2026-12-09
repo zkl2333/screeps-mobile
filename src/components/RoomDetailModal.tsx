@@ -25,12 +25,15 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
+import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useOverviewStore} from '@/stores/useOverviewStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 interface RoomDetailModalProps {
   visible: boolean;
   room: RoomSummary | null;
+  encodedTerrain?: string | null;
   loading: boolean;
   error: string | null;
   onClose: () => void;
@@ -40,12 +43,17 @@ interface RoomDetailModalProps {
 export function RoomDetailModal({
   visible,
   room,
+  encodedTerrain,
   loading,
   error,
   onClose,
   onRefresh,
 }: RoomDetailModalProps) {
   const {palette, isDark} = useTheme();
+  const storeTerrain = useOverviewStore(s =>
+    room ? s.terrainByRoom[`${room.shard}:${room.name}`] : undefined,
+  );
+  const resolvedTerrain = encodedTerrain ?? storeTerrain ?? null;
 
   if (!room) return null;
 
@@ -137,6 +145,41 @@ export function RoomDetailModal({
               <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
             </View>
           ) : null}
+
+          <View style={styles.terrainShowcaseWrap}>
+            <View style={styles.terrainThumbBox}>
+              <RoomTerrainThumb
+                encodedTerrain={resolvedTerrain}
+                rcl={room.rcl}
+                hasAlert={room.hostileCreeps > 0 || room.incomingNukes.count > 0}
+                alertTone={room.incomingNukes.count > 0 || room.hostileCreeps > 0 ? 'critical' : 'warning'}
+                sourcesCount={room.sources}
+                hasSpawn={room.spawns.length > 0}
+                borderRadius={16}
+              />
+            </View>
+            <View style={styles.terrainLegendCol}>
+              <Text style={[styles.terrainTitle, {color: palette.textPrimary}]}>50×50 房间地形</Text>
+              <Text style={[styles.terrainSub, {color: palette.textSecondary}]}>
+                {room.owned ? '己方控制房间' : '公共/观察房间'} · {room.sources} 能量源
+                {room.mineral?.type ? ` · ${room.mineral.type} 矿` : ''}
+              </Text>
+              <View style={styles.legendPills}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendSwatch, {backgroundColor: '#2B2B2E'}]} />
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>平地</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendSwatch, {backgroundColor: '#0D0D0F'}]} />
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>墙壁</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendSwatch, {backgroundColor: '#2A3321'}]} />
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>沼泽</Text>
+                </View>
+              </View>
+            </View>
+          </View>
 
           <GroupedSection title="控制器与能量" surface="tertiary">
             <View style={styles.progressCell}>
@@ -331,6 +374,48 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  terrainShowcaseWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.lg,
+  },
+  terrainThumbBox: {
+    width: 118,
+    height: 118,
+  },
+  terrainLegendCol: {
+    flex: 1,
+    gap: 6,
+  },
+  terrainTitle: {
+    ...TYPOGRAPHY.headline,
+  },
+  terrainSub: {
+    ...TYPOGRAPHY.footnote,
+    fontVariant: ['tabular-nums'],
+  },
+  legendPills: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 4,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendSwatch: {
+    width: 10,
+    height: 10,
+    borderRadius: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.2)',
+  },
+  legendLabel: {
+    fontSize: 11,
   },
   progressCell: {
     paddingHorizontal: SPACING.lg,

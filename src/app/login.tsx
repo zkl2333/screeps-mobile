@@ -1,7 +1,17 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import {AlertCircle, ClipboardPaste, Cpu, Eye, EyeOff} from 'lucide-react-native';
-import React, {useMemo, useState} from 'react';
+import {useRouter} from 'expo-router';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronLeft,
+  ClipboardPaste,
+  Cpu,
+  Eye,
+  EyeOff,
+  Wifi,
+} from 'lucide-react-native';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -15,8 +25,10 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
+import {ScreepsApiClient} from '@core/screeps-api';
 import {
   SERVER_PRESETS,
+  formatServerDisplayHost,
   getPresetDefaultShard,
   normalizeServerUrl,
   resolveApiRoot,
@@ -24,8 +36,11 @@ import {
   type ServerPresetId,
 } from '@core/screeps-routing';
 import {AppIcon} from '@/components/AppIcon';
+import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
+import {PlayerBadge} from '@/components/PlayerBadge';
 import {SegmentedControl} from '@/components/SegmentedControl';
+import type {ProfileAuthMode} from '@/storage/secure-storage';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -34,27 +49,80 @@ const SERVER_SEGMENTS: Array<{value: ServerPresetId; label: string}> = [
   {value: 'official', label: '正式服'},
   {value: 'season', label: '赛季服'},
   {value: 'ptr', label: 'PTR'},
-  {value: 'custom', label: '自定义'},
+  {value: 'custom', label: '私服'},
+];
+
+const AUTH_MODE_SEGMENTS: Array<{value: ProfileAuthMode; label: string}> = [
+  {value: 'token', label: 'Auth Token'},
+  {value: 'password', label: '账号密码'},
 ];
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function LoginScreen() {
   const {palette} = useTheme();
+  const router = useRouter();
+
+  const mode = useAuthStore(s => s.mode);
+  const profiles = useAuthStore(s => s.profiles);
+  const addingProfile = useAuthStore(s => s.addingProfile);
+  const editingProfileId = useAuthStore(s => s.editingProfileId);
   const initialPreset = useAuthStore(s => s.serverPreset);
   const initialUrl = useAuthStore(s => s.serverUrl);
   const connecting = useAuthStore(s => s.connecting);
   const error = useAuthStore(s => s.error);
+
   const clearError = useAuthStore(s => s.clearError);
+  const cancelAddProfile = useAuthStore(s => s.cancelAddProfile);
   const loginWithToken = useAuthStore(s => s.loginWithToken);
+  const loginWithPassword = useAuthStore(s => s.loginWithPassword);
+  const switchProfile = useAuthStore(s => s.switchProfile);
   const enterDemoMode = useAuthStore(s => s.enterDemoMode);
 
-  const [preset, setPreset] = useState<ServerPresetId>(initialPreset || 'official');
+  const editingProfile = useMemo(
+    () => (editingProfileId ? profiles.find(p => p.id === editingProfileId) ?? null : null),
+    [editingProfileId, profiles],
+  );
+
+  const [preset, setPreset] = useState<ServerPresetId>(
+    editingProfile?.serverPreset ?? (addingProfile ? 'official' : initialPreset || 'official'),
+  );
   const [customUrl, setCustomUrl] = useState<string>(
-    initialPreset === 'custom' ? initialUrl : 'https://screeps.com',
+    editingProfile?.serverPreset === 'custom'
+      ? editingProfile.serverUrl
+      : initialPreset === 'custom' && !addingProfile
+        ? initialUrl
+        : 'http://192.168.1.10:21025',
+  );
+  const [authMode, setAuthMode] = useState<ProfileAuthMode>(
+    editingProfile?.authMode ?? (preset === 'custom' ? 'password' : 'token'),
+  );
+  const [showManualAuthToggle, setShowManualAuthToggle] = useState<boolean>(
+    editingProfile?.authMode === 'password',
   );
   const [token, setToken] = useState<string>('');
   const [showToken, setShowToken] = useState<boolean>(false);
+  const [email, setEmail] = useState<string>(editingProfile?.username ?? '');
+  const [password, setPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+
+  const [testingConn, setTestingConn] = useState(false);
+  const [connTestResult, setConnTestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (editingProfile) {
+      setPreset(editingProfile.serverPreset);
+      if (editingProfile.serverPreset === 'custom') {
+        setCustomUrl(editingProfile.serverUrl);
+      }
+      setAuthMode(editingProfile.authMode);
+      setShowManualAuthToggle(editingProfile.authMode === 'password');
+      setEmail(editingProfile.username);
+    }
+  }, [editingProfile]);
 
   const activeServerUrl = useMemo(() => {
     if (preset === 'custom') return customUrl;
@@ -67,6 +135,7 @@ export default function LoginScreen() {
       const normalized = normalizeServerUrl(activeServerUrl);
       const shard = getPresetDefaultShard(preset, normalized);
       return {
+        normalized,
         apiRoot: resolveApiRoot(shard, normalized),
         wsUrl: resolveWsUrl(normalized),
       };
@@ -75,9 +144,15 @@ export default function LoginScreen() {
     }
   }, [activeServerUrl, preset]);
 
+  const canChoosePasswordAuth = preset === 'custom' || showManualAuthToggle;
+
   const handleSelectPreset = (nextPreset: ServerPresetId) => {
     clearError();
+    setConnTestResult(null);
     setPreset(nextPreset);
+    if (nextPreset !== 'custom' && !showManualAuthToggle) {
+      setAuthMode('token');
+    }
   };
 
   const handlePasteToken = async () => {
@@ -89,17 +164,70 @@ export default function LoginScreen() {
     }
   };
 
+  const handleTestConnection = async () => {
+    if (!endpointPreview) {
+      setConnTestResult({ok: false, text: '请先输入有效的 http:// 或 https:// 服务器地址'});
+      return;
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setTestingConn(true);
+    setConnTestResult(null);
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: endpointPreview.normalized,
+        timeoutMs: 8000,
+      });
+      const ver = await api.getServerVersion();
+      const parts: string[] = ['连通成功'];
+      if (ver.packageVersion) parts.push(`v${ver.packageVersion}`);
+      if (ver.protocol !== undefined) parts.push(`协议 ${ver.protocol}`);
+      if (ver.users !== undefined) parts.push(`${ver.users} 名玩家`);
+      if (ver.useNativeAuth) parts.push('支持账密登录');
+      setConnTestResult({ok: true, text: parts.join(' · ')});
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err: any) {
+      setConnTestResult({
+        ok: false,
+        text: err?.message ? String(err.message) : '无法连接目标服务器',
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
   const handleConnect = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const ok = await loginWithToken({
-      preset,
-      serverUrl: activeServerUrl,
-      token,
-    });
+    const ok =
+      authMode === 'password' && canChoosePasswordAuth
+        ? await loginWithPassword({
+            preset,
+            serverUrl: activeServerUrl,
+            email,
+            password,
+            profileId: editingProfile?.id ?? null,
+          })
+        : await loginWithToken({
+            preset,
+            serverUrl: activeServerUrl,
+            token,
+            profileId: editingProfile?.id ?? null,
+          });
+
     if (ok) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } else {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+  };
+
+  const handleCancelAdd = () => {
+    void Haptics.selectionAsync();
+    cancelAddProfile();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/account');
     }
   };
 
@@ -110,6 +238,24 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top', 'bottom']}>
+      {addingProfile && mode !== 'unauthenticated' ? (
+        <View style={styles.modalNavBar}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={handleCancelAdd}
+            style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
+            <AppIcon
+              sf="chevron.left"
+              size={18}
+              weight="semibold"
+              color={palette.accent}
+              fallback={<ChevronLeft size={20} color={palette.accent} />}
+            />
+            <Text style={[styles.navBackText, {color: palette.accent}]}>返回账户</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <KeyboardAvoidingView
         style={styles.flex1}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -127,11 +273,44 @@ export default function LoginScreen() {
                 fallback={<Cpu size={28} color={palette.accent} />}
               />
             </View>
-            <Text style={[styles.title, {color: palette.textPrimary}]}>Screeps Mobile</Text>
+            <Text style={[styles.title, {color: palette.textPrimary}]}>
+              {editingProfile
+                ? `重新鉴权 · ${editingProfile.username}`
+                : addingProfile
+                  ? '添加服务器或账号'
+                  : 'Screeps Mobile'}
+            </Text>
             <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-              直连官方或自建服务器，安全掌控帝国实时状态
+              直连官方或自建私服，安全掌控帝国实时状态
             </Text>
           </View>
+
+          {!addingProfile && profiles.length > 0 ? (
+            <GroupedSection title="已保存档案">
+              {profiles.slice(0, 3).map((profile, idx) => (
+                <GroupedRow
+                  key={profile.id}
+                  label={profile.username}
+                  subtitle={formatServerDisplayHost(profile.serverUrl)}
+                  left={
+                    <PlayerBadge
+                      username={profile.username}
+                      badge={profile.badge}
+                      serverUrl={profile.serverUrl}
+                      mode="demo"
+                      size={32}
+                    />
+                  }
+                  showChevron
+                  isLast={idx === Math.min(profiles.length, 3) - 1}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    void switchProfile(profile.id);
+                  }}
+                />
+              ))}
+            </GroupedSection>
+          ) : null}
 
           <View style={styles.segmentWrap}>
             <Text style={[styles.sectionHeader, {color: palette.textSecondary}]}>服务器</Text>
@@ -144,7 +323,11 @@ export default function LoginScreen() {
 
           <GroupedSection
             title="鉴权凭据"
-            footer="Token 仅加密保存在本机系统钥匙串中，直接连接目标服务器，绝不经过第三方中转或消耗 Memory 额度。">
+            footer={
+              authMode === 'password'
+                ? '仅通过 POST /api/auth/signin 换取会话 Token 并存入本机钥匙串，绝不保存明文密码。'
+                : 'Token 仅加密保存在本机系统钥匙串中，直接连接目标服务器，绝不经过第三方中转或消耗 Memory 额度。'
+            }>
             {preset === 'custom' ? (
               <View>
                 <View style={styles.formRow}>
@@ -153,9 +336,10 @@ export default function LoginScreen() {
                     value={customUrl}
                     onChangeText={text => {
                       setCustomUrl(text);
+                      setConnTestResult(null);
                       clearError();
                     }}
-                    placeholder="https://screeps.com"
+                    placeholder="http://192.168.1.10:21025"
                     placeholderTextColor={palette.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -163,6 +347,56 @@ export default function LoginScreen() {
                     style={[styles.inlineInput, {color: palette.textPrimary}]}
                   />
                 </View>
+
+                <View style={styles.testConnRow}>
+                  <View style={styles.testConnResultWrap}>
+                    {connTestResult ? (
+                      <View style={styles.testConnBadge}>
+                        {connTestResult.ok ? (
+                          <CheckCircle2 size={14} color={palette.success} />
+                        ) : (
+                          <AlertCircle size={14} color={palette.danger} />
+                        )}
+                        <Text
+                          style={[
+                            styles.testConnText,
+                            {color: connTestResult.ok ? palette.success : palette.danger},
+                          ]}
+                          numberOfLines={2}>
+                          {connTestResult.text}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={[styles.testConnHint, {color: palette.textMuted}]}>
+                        支持局域网 IP 与自定义端口
+                      </Text>
+                    )}
+                  </View>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={testingConn}
+                    onPress={() => void handleTestConnection()}
+                    style={({pressed}) => [
+                      styles.testConnBtn,
+                      {backgroundColor: palette.accentSoft, opacity: pressed || testingConn ? 0.65 : 1},
+                    ]}>
+                    {testingConn ? (
+                      <ActivityIndicator size="small" color={palette.accent} />
+                    ) : (
+                      <>
+                        <AppIcon
+                          sf="wifi"
+                          size={13}
+                          color={palette.accent}
+                          fallback={<Wifi size={13} color={palette.accent} />}
+                        />
+                        <Text style={[styles.testConnBtnLabel, {color: palette.accent}]}>测试连通</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+
                 <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
               </View>
             ) : null}
@@ -185,61 +419,160 @@ export default function LoginScreen() {
               </View>
             ) : null}
 
-            <View style={styles.tokenHeaderRow}>
-              <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>Auth Token</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={handlePasteToken}
-                style={({pressed}) => [styles.pasteBtn, {opacity: pressed ? 0.6 : 1}]}>
-                <AppIcon
-                  sf="doc.on.clipboard"
-                  size={14}
-                  color={palette.accent}
-                  fallback={<ClipboardPaste size={14} color={palette.accent} />}
+            {canChoosePasswordAuth ? (
+              <View style={styles.authModeWrap}>
+                <SegmentedControl
+                  size="compact"
+                  options={AUTH_MODE_SEGMENTS}
+                  value={authMode}
+                  onChange={nextMode => {
+                    clearError();
+                    setAuthMode(nextMode);
+                  }}
                 />
-                <Text style={[styles.pasteBtnText, {color: palette.accent}]}>粘贴</Text>
-              </Pressable>
-            </View>
+              </View>
+            ) : null}
 
-            <View style={styles.tokenInputRow}>
-              <TextInput
-                value={token}
-                onChangeText={text => {
-                  setToken(text);
-                  clearError();
-                }}
-                placeholder="输入官方 Account · Auth Tokens 令牌"
-                placeholderTextColor={palette.textMuted}
-                secureTextEntry={!showToken}
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="go"
-                onSubmitEditing={handleConnect}
-                style={[styles.tokenInput, {color: palette.textPrimary}]}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={showToken ? '隐藏 Token' : '显示 Token'}
-                onPress={() => setShowToken(v => !v)}
-                style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
-                {showToken ? (
-                  <AppIcon
-                    sf="eye.slash"
-                    size={17}
-                    color={palette.textSecondary}
-                    fallback={<EyeOff size={18} color={palette.textSecondary} />}
+            {authMode === 'password' && canChoosePasswordAuth ? (
+              <View>
+                <View style={styles.formRow}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>账号 / 邮箱</Text>
+                  <TextInput
+                    value={email}
+                    onChangeText={text => {
+                      setEmail(text);
+                      clearError();
+                    }}
+                    placeholder="用户名或注册邮箱"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="email-address"
+                    style={[styles.inlineInput, {color: palette.textPrimary}]}
                   />
-                ) : (
-                  <AppIcon
-                    sf="eye"
-                    size={17}
-                    color={palette.textSecondary}
-                    fallback={<Eye size={18} color={palette.textSecondary} />}
+                </View>
+
+                <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
+
+                <View style={styles.tokenInputRow}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary, marginRight: SPACING.md}]}>
+                    密码
+                  </Text>
+                  <TextInput
+                    value={password}
+                    onChangeText={text => {
+                      setPassword(text);
+                      clearError();
+                    }}
+                    placeholder="输入服务器登录密码"
+                    placeholderTextColor={palette.textMuted}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="go"
+                    onSubmitEditing={handleConnect}
+                    style={[styles.tokenInput, {color: palette.textPrimary, textAlign: 'right'}]}
                   />
-                )}
-              </Pressable>
-            </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                    onPress={() => setShowPassword(v => !v)}
+                    style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
+                    {showPassword ? (
+                      <AppIcon
+                        sf="eye.slash"
+                        size={17}
+                        color={palette.textSecondary}
+                        fallback={<EyeOff size={18} color={palette.textSecondary} />}
+                      />
+                    ) : (
+                      <AppIcon
+                        sf="eye"
+                        size={17}
+                        color={palette.textSecondary}
+                        fallback={<Eye size={18} color={palette.textSecondary} />}
+                      />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View>
+                <View style={styles.tokenHeaderRow}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>Auth Token</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handlePasteToken}
+                    style={({pressed}) => [styles.pasteBtn, {opacity: pressed ? 0.6 : 1}]}>
+                    <AppIcon
+                      sf="doc.on.clipboard"
+                      size={14}
+                      color={palette.accent}
+                      fallback={<ClipboardPaste size={14} color={palette.accent} />}
+                    />
+                    <Text style={[styles.pasteBtnText, {color: palette.accent}]}>粘贴</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.tokenInputRow}>
+                  <TextInput
+                    value={token}
+                    onChangeText={text => {
+                      setToken(text);
+                      clearError();
+                    }}
+                    placeholder="输入官方 Account · Auth Tokens 令牌"
+                    placeholderTextColor={palette.textMuted}
+                    secureTextEntry={!showToken}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="go"
+                    onSubmitEditing={handleConnect}
+                    style={[styles.tokenInput, {color: palette.textPrimary}]}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={showToken ? '隐藏 Token' : '显示 Token'}
+                    onPress={() => setShowToken(v => !v)}
+                    style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
+                    {showToken ? (
+                      <AppIcon
+                        sf="eye.slash"
+                        size={17}
+                        color={palette.textSecondary}
+                        fallback={<EyeOff size={18} color={palette.textSecondary} />}
+                      />
+                    ) : (
+                      <AppIcon
+                        sf="eye"
+                        size={17}
+                        color={palette.textSecondary}
+                        fallback={<Eye size={18} color={palette.textSecondary} />}
+                      />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            )}
           </GroupedSection>
+
+          {preset !== 'custom' ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setShowManualAuthToggle(v => {
+                  const next = !v;
+                  if (!next) setAuthMode('token');
+                  return next;
+                });
+              }}
+              style={({pressed}) => [styles.manualToggleBtn, {opacity: pressed ? 0.6 : 1}]}>
+              <Text style={[styles.manualToggleText, {color: palette.textSecondary}]}>
+                {showManualAuthToggle ? '收起账号密码登录选项' : '改用账号密码登录（私服/自建常用）'}
+              </Text>
+            </Pressable>
+          ) : null}
 
           {error ? (
             <View style={[styles.errorBox, {backgroundColor: palette.dangerSoft}]}>
@@ -268,16 +601,24 @@ export default function LoginScreen() {
               {connecting ? (
                 <ActivityIndicator size="small" color={palette.accentText} />
               ) : (
-                <Text style={[styles.connectBtnText, {color: palette.accentText}]}>连接官方服</Text>
+                <Text style={[styles.connectBtnText, {color: palette.accentText}]}>
+                  {preset === 'custom'
+                    ? '连接私服'
+                    : addingProfile
+                      ? '登录并保存档案'
+                      : '连接官方服'}
+                </Text>
               )}
             </Pressable>
 
-            <Pressable
-              accessibilityRole="button"
-              onPress={handleEnterDemo}
-              style={({pressed}) => [styles.demoTextBtn, {opacity: pressed ? 0.6 : 1}]}>
-              <Text style={[styles.demoTextBtnLabel, {color: palette.accent}]}>先用演示数据体验</Text>
-            </Pressable>
+            {!addingProfile ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleEnterDemo}
+                style={({pressed}) => [styles.demoTextBtn, {opacity: pressed ? 0.6 : 1}]}>
+                <Text style={[styles.demoTextBtnLabel, {color: palette.accent}]}>先用演示数据体验</Text>
+              </Pressable>
+            ) : null}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -292,12 +633,29 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
   },
+  modalNavBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.sm,
+    paddingTop: SPACING.xs,
+  },
+  navBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: 44,
+    paddingHorizontal: SPACING.sm,
+  },
+  navBackText: {
+    fontSize: 16,
+    fontWeight: '500',
+  },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.xxl,
-    gap: SPACING.xl,
+    paddingVertical: SPACING.xl,
+    gap: SPACING.lg,
   },
   brandHeader: {
     alignItems: 'center',
@@ -315,7 +673,7 @@ const styles = StyleSheet.create({
   },
   title: {
     ...TYPOGRAPHY.largeTitle,
-    fontSize: 30,
+    fontSize: 28,
     textAlign: 'center',
   },
   subtitle: {
@@ -347,6 +705,42 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     paddingVertical: 10,
   },
+  testConnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: 8,
+    gap: SPACING.sm,
+  },
+  testConnResultWrap: {
+    flex: 1,
+  },
+  testConnBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  testConnText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  testConnHint: {
+    fontSize: 12,
+  },
+  testConnBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 32,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.pill,
+  },
+  testConnBtnLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
   endpointRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -370,7 +764,12 @@ const styles = StyleSheet.create({
   insetDivider: {
     height: StyleSheet.hairlineWidth,
     marginLeft: SPACING.lg,
-    marginTop: 8,
+    marginTop: 6,
+  },
+  authModeWrap: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.xs,
   },
   tokenHeaderRow: {
     flexDirection: 'row',
@@ -409,6 +808,14 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  manualToggleBtn: {
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  manualToggleText: {
+    fontSize: 13,
+    fontWeight: '500',
   },
   errorBox: {
     flexDirection: 'row',
