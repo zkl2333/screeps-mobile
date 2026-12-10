@@ -298,12 +298,88 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Cache CocoaPods downloads
+        id: cocoapods_cache
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/CocoaPods
           key: cocoapods-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}
           restore-keys: |
             cocoapods-cache-${{ runner.os }}-
+
+      - name: Cache React Native prebuilt iOS artifacts
+        id: rn_prebuilt_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: rn-prebuilt-ios-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            rn-prebuilt-ios-${{ runner.os }}-
+
+      - name: Cache ccache compilation objects
+        id: ccache_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ios-ccache-${{ runner.os }}-xcode27-${{ hashFiles('package-lock.json', 'app.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ios-ccache-${{ runner.os }}-xcode27-${{ hashFiles('package-lock.json', 'app.json') }}-
+            ios-ccache-${{ runner.os }}-xcode27-
+
+      - name: Setup ccache & configure native compiler cache
+        run: |
+          set -euo pipefail
+
+          if ! command -v ccache >/dev/null 2>&1; then
+            echo "ccache not preinstalled; installing via Homebrew..."
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+          fi
+
+          CCACHE_BIN="$(command -v ccache || true)"
+          if [ -z "${CCACHE_BIN}" ] && command -v brew >/dev/null 2>&1; then
+            BREW_BIN="$(brew --prefix)/bin"
+            if [ -x "${BREW_BIN}/ccache" ]; then
+              echo "${BREW_BIN}" >> "${GITHUB_PATH}"
+              export PATH="${BREW_BIN}:${PATH}"
+              CCACHE_BIN="${BREW_BIN}/ccache"
+            fi
+          fi
+
+          if [ -z "${CCACHE_BIN}" ] || [ ! -x "${CCACHE_BIN}" ]; then
+            echo "::error::ccache binary not found after installation." >&2
+            exit 1
+          fi
+
+          CCACHE_DIR_PATH="${HOME}/.cache/ccache"
+          mkdir -p "${CCACHE_DIR_PATH}"
+
+          RN_CCACHE_CONF="${GITHUB_WORKSPACE}/node_modules/react-native/scripts/xcode/ccache.conf"
+          {
+            echo "USE_CCACHE=1"
+            echo "CCACHE_DIR=${CCACHE_DIR_PATH}"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_NOHASHDIR=true"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_COMPRESS=true"
+            if [ -f "${RN_CCACHE_CONF}" ]; then
+              echo "CCACHE_CONFIGPATH=${RN_CCACHE_CONF}"
+            else
+              echo "CCACHE_SLOPPINESS=clang_index_store,file_stat_matches,include_file_ctime,include_file_mtime,ivfsoverlay,pch_defines,modules,system_headers,time_macros"
+            fi
+          } >> "${GITHUB_ENV}"
+
+          export USE_CCACHE=1
+          export CCACHE_DIR="${CCACHE_DIR_PATH}"
+          export CCACHE_BASEDIR="${GITHUB_WORKSPACE}"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_MAXSIZE=2G
+          export CCACHE_COMPRESS=true
+          if [ -f "${RN_CCACHE_CONF}" ]; then
+            export CCACHE_CONFIGPATH="${RN_CCACHE_CONF}"
+          fi
+
+          echo "Using ccache: ${CCACHE_BIN}"
+          ccache --version
+          ccache --show-config || true
 
       - name: Select & verify Xcode 27+ (iOS 27 SDK)
         run: |
@@ -361,6 +437,11 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "${MARKETING_VERSION}" "${INFO_PLIST}"
           plutil -replace CFBundleVersion -string "${BUILD_NUMBER}" "${INFO_PLIST}"
 
+          # Verify React Native post_install injected ccache wrappers on the initial pod install.
+          node scripts/ios-ccache-helper.mjs verify-pbxproj \
+            --pbxproj ios/Pods/Pods.xcodeproj/project.pbxproj \
+            --pbxproj "ios/${APP_SCHEME}.xcodeproj/project.pbxproj" >/dev/null
+
       - name: Archive & export iOS release build
         id: archive
         env:
@@ -378,6 +459,8 @@ jobs:
           DERIVED_DATA="${RUNNER_TEMP}/DerivedData"
           ARCHIVE_PATH="${RUNNER_TEMP}/${APP_SCHEME}.xcarchive"
           IPA_PATH=""
+
+          ccache -z
 
           if [ "${SIGNING_READY}" = "true" ]; then
             PBXPROJ="ios/${APP_SCHEME}.xcodeproj/project.pbxproj"
@@ -415,6 +498,12 @@ jobs:
               MARKETING_VERSION="${MARKETING_VERSION}" \
               CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
           fi
+
+          echo "=== ccache statistics (post-archive) ==="
+          CCACHE_STATS_RAW="$(ccache -s 2>&1 || true)"
+          printf '%s\n' "${CCACHE_STATS_RAW}"
+          CCACHE_SUMMARY="$(printf '%s' "${CCACHE_STATS_RAW}" | node scripts/ios-ccache-helper.mjs summarize-stats)"
+          echo "ccache summary: ${CCACHE_SUMMARY}"
 
           APP_INFO_PLIST="${ARCHIVE_PATH}/Products/Applications/${APP_SCHEME}.app/Info.plist"
           if [ ! -f "${APP_INFO_PLIST}" ]; then
@@ -496,6 +585,7 @@ jobs:
           {
             echo "archive_path=${ARCHIVE_PATH}"
             echo "ipa_path=${IPA_PATH}"
+            echo "ccache_summary=${CCACHE_SUMMARY}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Upload IPA to TestFlight via altool
@@ -583,6 +673,9 @@ jobs:
           HEAD_SHA_FULL: ${{ steps.meta.outputs.head_sha_full }}
           BUILD_ID: ${{ steps.asc.outputs.build_id }}
           EXTERNAL_STATE: ${{ steps.asc.outputs.external_state }}
+          CCACHE_SUMMARY: ${{ steps.archive.outputs.ccache_summary }}
+          RN_PREBUILT_CACHE_HIT: ${{ steps.rn_prebuilt_cache.outputs.cache-hit }}
+          COCOAPODS_CACHE_HIT: ${{ steps.cocoapods_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           MODE_LABEL="Release (Match Cert + ASC Profile -> altool Upload + VALID)"
@@ -621,6 +714,14 @@ jobs:
               echo "| ASC Build ID | \`${BUILD_ID}\` |"
               echo "| External Distribution | \`${EXTERNAL_STATE}\` (requested: \`${INPUT_DISTRIBUTE_EXTERNAL}\`) |"
             fi
+            if [ -n "${CCACHE_SUMMARY:-}" ]; then
+              echo "| Native Build Cache (ccache) | ${CCACHE_SUMMARY} |"
+            fi
+            RN_PREBUILT_STATUS="miss / fallback"
+            [ "${RN_PREBUILT_CACHE_HIT:-}" = "true" ] && RN_PREBUILT_STATUS="exact hit"
+            COCOAPODS_STATUS="miss / fallback"
+            [ "${COCOAPODS_CACHE_HIT:-}" = "true" ] && COCOAPODS_STATUS="exact hit"
+            echo "| Prebuilt & Pods Caches | RN prebuilt: \`${RN_PREBUILT_STATUS}\`, CocoaPods: \`${COCOAPODS_STATUS}\` |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Clean up temporary keychain, secrets and build artifacts
