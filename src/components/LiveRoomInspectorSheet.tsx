@@ -15,6 +15,7 @@ import {formatHits, formatNumber, formatPercent, formatTicks} from '@core/format
 import {
   buildObjectInspectSections,
   getObjectTypeLabel,
+  type InspectTone,
   type ObjectInspectOwner,
 } from '@core/live-room-inspector';
 import type {
@@ -22,12 +23,12 @@ import type {
   LiveRoomSummaryStats,
   LiveRoomUser,
 } from '@core/live-room-state';
-import {getMarketResourceInfo, getResourceVisualBadge} from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
+import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
 import type {LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
-import {RADIUS, SPACING} from '@/theme/tokens';
+import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
@@ -81,16 +82,26 @@ export function LiveRoomInspectorSheet({
 }: LiveRoomInspectorSheetProps) {
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
-  const fallbackBg = isDark ? 'rgba(22, 24, 29, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.05)';
-  const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)';
+  const fallbackBg = isDark ? 'rgba(20, 22, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.06)';
+  const cardSurfaceBg = isDark ? 'rgba(10, 14, 22, 0.68)' : 'rgba(255, 255, 255, 0.84)';
+  const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.09)';
+  const cardBorderCol = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)';
 
   const report = useMemo(() => {
     if (!activeObject) return null;
     return buildObjectInspectSections(activeObject, users, gameTime, currentUserId);
   }, [activeObject, currentUserId, gameTime, users]);
 
-  const bottomOffset = Math.max(bottomInset, 10) + 6;
+  const bottomOffset = Math.max(0, bottomInset);
+
+  const resolveToneColor = (tone: InspectTone | undefined, fallback: string) => {
+    if (tone === 'danger') return palette.danger;
+    if (tone === 'warning') return palette.warning;
+    if (tone === 'success') return palette.success;
+    if (tone === 'accent') return palette.accent;
+    return fallback;
+  };
 
   // Compact summary bar when no tile is selected
   if (!selectedTile) {
@@ -173,6 +184,7 @@ export function LiveRoomInspectorSheet({
             accessibilityRole="button"
             accessibilityLabel="关闭检查面板"
             onPress={onClose}
+            hitSlop={7}
             style={({pressed}) => [
               styles.closeBtn,
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
@@ -207,14 +219,13 @@ export function LiveRoomInspectorSheet({
     );
   }
 
-  const hitsColor =
-    report.hits?.percent !== null && report.hits?.percent !== undefined
-      ? report.hits.percent < 35
-        ? palette.danger
-        : report.hits.percent < 75
-          ? palette.warning
-          : palette.success
-      : palette.accent;
+  const hitsColor = resolveToneColor(report.hits?.tone, palette.accent);
+  const showCreepStatusStrip = report.fatigue !== null;
+  const showHeaderTtl = !showCreepStatusStrip && report.ttl !== null;
+  const storeCapacityPercent =
+    report.store.capacity !== null && report.store.capacity > 0
+      ? Math.max(0, Math.min(100, (report.store.used / report.store.capacity) * 100))
+      : null;
 
   const sheetBody = (
     <View style={styles.sheetInner}>
@@ -272,7 +283,7 @@ export function LiveRoomInspectorSheet({
               </Text>
             </View>
           </View>
-          {report.ttl !== null ? (
+          {showHeaderTtl ? (
             <Text style={[styles.coordSubtitle, {color: palette.textSecondary}]}>
               TTL {formatTicks(report.ttl)}
               {report.say ? ` · 「${report.say}」` : ''}
@@ -288,6 +299,7 @@ export function LiveRoomInspectorSheet({
           accessibilityRole="button"
           accessibilityLabel="关闭对象检查"
           onPress={onClose}
+          hitSlop={7}
           style={({pressed}) => [
             styles.closeBtn,
             {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
@@ -307,26 +319,83 @@ export function LiveRoomInspectorSheet({
         style={styles.detailScroll}
         contentContainerStyle={styles.detailScrollContent}
         showsVerticalScrollIndicator={false}>
-        {/* Hits bar */}
-        {report.hits ? (
-          <View style={[styles.blockCard, {backgroundColor: subtleBg}]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>耐久度</Text>
-              <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
-                {report.hits.max
-                  ? `${formatHits(report.hits.current)} / ${formatHits(report.hits.max)}`
-                  : formatHits(report.hits.current)}
-              </Text>
-            </View>
-            {report.hits.percent !== null ? (
-              <ProgressBar percent={report.hits.percent} color={hitsColor} height={5} />
+        {/* Primary Vitals Card: Hits (+ Fatigue & TTL for creeps) */}
+        {report.hits || showCreepStatusStrip ? (
+          <View
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
+            {report.hits ? (
+              <>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
+                    {report.hits.label}
+                  </Text>
+                  <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
+                    {report.hits.max
+                      ? `${formatHits(report.hits.current)} / ${formatHits(report.hits.max)}`
+                      : formatHits(report.hits.current)}
+                  </Text>
+                </View>
+                {report.hits.percent !== null ? (
+                  <ProgressBar percent={report.hits.percent} color={hitsColor} height={5} />
+                ) : null}
+              </>
+            ) : null}
+
+            {showCreepStatusStrip ? (
+              <View
+                style={[
+                  styles.vitalsStrip,
+                  report.hits && {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: cardBorderCol,
+                    paddingTop: 7,
+                  },
+                ]}>
+                <View style={styles.vitalCell}>
+                  <Text style={[styles.vitalLabel, {color: palette.textSecondary}]}>疲劳</Text>
+                  {report.fatigue! > 0 ? (
+                    <View style={[styles.fatigueWarnPill, {backgroundColor: palette.warningSoft}]}>
+                      <Text style={[styles.vitalMonoVal, {color: palette.warning}]}>
+                        {formatNumber(report.fatigue, 'full')}
+                      </Text>
+                    </View>
+                  ) : (
+                    <Text style={[styles.vitalMonoVal, {color: palette.success}]}>0</Text>
+                  )}
+                </View>
+
+                {report.ttl !== null ? (
+                  <>
+                    <View style={[styles.vitalDivider, {backgroundColor: cardBorderCol}]} />
+                    <View style={styles.vitalCell}>
+                      <Text style={[styles.vitalLabel, {color: palette.textSecondary}]}>
+                        剩余寿命
+                      </Text>
+                      <Text
+                        style={[
+                          styles.vitalMonoVal,
+                          {color: report.ttl < 150 ? palette.warning : palette.textPrimary},
+                        ]}>
+                        {formatTicks(report.ttl)}
+                      </Text>
+                    </View>
+                  </>
+                ) : null}
+              </View>
             ) : null}
           </View>
         ) : null}
 
         {/* Spawning Progress */}
         {report.spawning ? (
-          <View style={[styles.blockCard, {backgroundColor: subtleBg}]}>
+          <View
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.accent}]}>
                 正在孵化 · {report.spawning.name}
@@ -341,7 +410,11 @@ export function LiveRoomInspectorSheet({
               </Text>
             </View>
             {report.spawning.progressPercent !== null ? (
-              <ProgressBar percent={report.spawning.progressPercent} color={palette.accent} height={5} />
+              <ProgressBar
+                percent={report.spawning.progressPercent}
+                color={palette.accent}
+                height={5}
+              />
             ) : null}
           </View>
         ) : null}
@@ -358,7 +431,11 @@ export function LiveRoomInspectorSheet({
             }}
             style={({pressed}) => [
               styles.ownerRow,
-              {backgroundColor: subtleBg, opacity: pressed && !report.owner?.isNpc ? 0.75 : 1},
+              {
+                backgroundColor: cardSurfaceBg,
+                borderColor: cardBorderCol,
+                opacity: pressed && !report.owner?.isNpc ? 0.75 : 1,
+              },
             ]}>
             <PlayerBadge
               username={report.owner.username}
@@ -405,7 +482,11 @@ export function LiveRoomInspectorSheet({
 
         {/* Creep Body Parts */}
         {report.body ? (
-          <View style={[styles.blockCard, {backgroundColor: subtleBg}]}>
+          <View
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
                 body 部件 ({report.body.activeParts}/{report.body.totalParts})
@@ -429,7 +510,7 @@ export function LiveRoomInspectorSheet({
                       backgroundColor: isDark
                         ? 'rgba(255,255,255,0.06)'
                         : 'rgba(0,0,0,0.04)',
-                      borderColor: part.boostType ? palette.warning : borderCol,
+                      borderColor: part.boostType ? palette.warning : cardBorderCol,
                     },
                   ]}>
                   <View style={[styles.partDot, {backgroundColor: part.color}]} />
@@ -450,9 +531,13 @@ export function LiveRoomInspectorSheet({
           </View>
         ) : null}
 
-        {/* Store / Resources with official resource visual badges */}
+        {/* Store / Resources with high-contrast column-aligned table */}
         {report.store.resources.length > 0 || report.store.capacity !== null ? (
-          <View style={[styles.blockCard, {backgroundColor: subtleBg}]}>
+          <View
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>库存资源</Text>
               <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
@@ -462,59 +547,42 @@ export function LiveRoomInspectorSheet({
                   : ''}
               </Text>
             </View>
+            {storeCapacityPercent !== null ? (
+              <ProgressBar percent={storeCapacityPercent} color={palette.accent} height={4} />
+            ) : null}
             {report.store.resources.length === 0 ? (
               <Text style={[styles.emptyResText, {color: palette.textMuted}]}>当前为空</Text>
             ) : (
-              <View style={styles.chipWrap}>
-                {report.store.resources.map(res => {
-                  const visual = getResourceVisualBadge(res.type, appearance);
-                  const info = getMarketResourceInfo(res.type);
-                  return (
-                    <View
-                      key={res.type}
-                      style={[
-                        styles.resourceChip,
-                        {backgroundColor: visual.softBg, borderColor: `${visual.tint}44`},
-                      ]}>
-                      <View style={[styles.resSymbolPill, {backgroundColor: visual.tint}]}>
-                        <Text style={styles.resSymbolText}>{visual.symbol}</Text>
-                      </View>
-                      <Text style={[styles.resName, {color: palette.textPrimary}]}>
-                        {info.shortName}
-                      </Text>
-                      <Text style={[styles.resAmount, {color: visual.tint}]}>
-                        {formatNumber(res.amount, 'full')}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
+              <ResourceInventoryGrid
+                resources={report.store.resources}
+                amountMode="full"
+                variant="glass"
+              />
             )}
           </View>
         ) : null}
 
-        {/* Structured sections */}
+        {/* Structured sections (empty base section omitted by core inspector) */}
         {report.sections.map(section => (
-          <View key={section.id} style={[styles.blockCard, {backgroundColor: subtleBg}]}>
+          <View
+            key={section.id}
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
             <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>{section.title}</Text>
             <View style={styles.rowsWrap}>
               {section.rows.map((row, idx) => {
-                const valueColor =
-                  row.tone === 'danger'
-                    ? palette.danger
-                    : row.tone === 'warning'
-                      ? palette.warning
-                      : row.tone === 'success'
-                        ? palette.success
-                        : row.tone === 'accent'
-                          ? palette.accent
-                          : palette.textPrimary;
+                const valueColor = resolveToneColor(row.tone, palette.textPrimary);
                 return (
                   <View
                     key={`${section.id}_${row.label}_${idx}`}
                     style={[
                       styles.kvRow,
-                      idx > 0 && {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: borderCol},
+                      idx > 0 && {
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: cardBorderCol,
+                      },
                     ]}>
                     <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>{row.label}</Text>
                     <Text style={[styles.kvValue, {color: valueColor}]} numberOfLines={2}>
@@ -551,8 +619,8 @@ export function LiveRoomInspectorSheet({
 const styles = StyleSheet.create({
   summaryWrap: {
     position: 'absolute',
-    left: 12,
-    right: 12,
+    left: 14,
+    right: 14,
     zIndex: 30,
   },
   summaryShell: {
@@ -603,8 +671,8 @@ const styles = StyleSheet.create({
   },
   sheetWrap: {
     position: 'absolute',
-    left: 10,
-    right: 10,
+    left: 14,
+    right: 14,
     zIndex: 35,
   },
   sheetShell: {
@@ -634,11 +702,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   sheetInner: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     paddingTop: 12,
     paddingBottom: 12,
     gap: 8,
-    maxHeight: 330,
+    maxHeight: 350,
   },
   switcherRow: {
     flexDirection: 'row',
@@ -698,7 +766,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   detailScroll: {
-    maxHeight: 245,
+    maxHeight: 264,
   },
   detailScrollContent: {
     gap: 8,
@@ -707,6 +775,7 @@ const styles = StyleSheet.create({
   blockCard: {
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 10,
     gap: 7,
   },
@@ -726,6 +795,37 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
+  vitalsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  vitalCell: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  vitalDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 16,
+  },
+  vitalLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  vitalMonoVal: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  fatigueWarnPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
+  },
   ownerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -734,6 +834,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
   },
   ownerInfo: {
     flex: 1,
@@ -805,36 +906,6 @@ const styles = StyleSheet.create({
   },
   emptyResText: {
     fontSize: 12,
-  },
-  resourceChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  resSymbolPill: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 5,
-  },
-  resSymbolText: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    color: '#FFFFFF',
-    fontFamily: MONO_FONT,
-  },
-  resName: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  resAmount: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    fontFamily: MONO_FONT,
-    fontVariant: ['tabular-nums'],
   },
   rowsWrap: {
     gap: 0,

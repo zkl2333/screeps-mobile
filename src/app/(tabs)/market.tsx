@@ -79,11 +79,13 @@ function getBadgeFontSize(symbol: string, compact = false): number {
   if (compact) {
     if (symbol.length <= 2) return 12;
     if (symbol.length === 3) return 10.5;
-    return 9.5;
+    if (symbol.length === 4) return 9.5;
+    return 8.5;
   }
   if (symbol.length <= 2) return 14;
   if (symbol.length === 3) return 11.5;
-  return 10;
+  if (symbol.length === 4) return 10;
+  return 9;
 }
 
 export default function MarketScreen() {

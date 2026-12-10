@@ -37,6 +37,7 @@ import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
+import {computeFloatingBottomOffset} from '@core/layout';
 import type {PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
 import {
@@ -857,8 +858,13 @@ export default function WorldScreen() {
   };
 
   const topOffset = Math.max(insets.top, 12) + 8;
-  const bottomCardOffset = Platform.OS === 'ios' ? 96 : 80;
-  const liveInspectorBottomInset = insets.bottom + (Platform.OS === 'ios' ? 60 : 68);
+  const floatingTabBottomOffset = computeFloatingBottomOffset({
+    platform: Platform.OS,
+    bottomInset: insets.bottom,
+    hasTabBar: true,
+  });
+  const bottomCardOffset = floatingTabBottomOffset;
+  const liveInspectorBottomInset = floatingTabBottomOffset;
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isLiveFocusMode = Boolean(focusedLiveRoom);

@@ -33,6 +33,7 @@ import {
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {formatNumber} from '@core/format';
+import {computeFloatingBottomOffset} from '@core/layout';
 import type {PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
 import {
@@ -1134,7 +1135,12 @@ export default function LiveRoomScreen() {
           serverUrl={serverUrl}
           token={token}
           mode={mode}
-          bottomInset={historyActive ? insets.bottom + 52 : insets.bottom}
+          bottomInset={computeFloatingBottomOffset({
+            platform: Platform.OS,
+            bottomInset: insets.bottom,
+            hasTabBar: false,
+            extraGap: historyActive ? 58 : 0,
+          })}
           onSelectObjectId={id => selectObjectId(id)}
           onOpenPlayerProfile={handleOpenOwnerProfile}
           onClose={() => selectTile(null, null)}

@@ -219,7 +219,16 @@ test('getResourceVisualBadge maps Screeps official element colors and compact 1-
   const xlh2o = getResourceVisualBadge('XLH2O');
   assert.equal(xlh2o.tint, '#F43F5E');
   assert.equal(xlh2o.tierLabel, 'T3');
-  assert.ok(xlh2o.symbol.length >= 1 && xlh2o.symbol.length <= 4);
+  assert.equal(xlh2o.symbol, 'XLH2O');
+
+  // All 5-char Screeps T3 compounds keep full canonical chemical symbols
+  for (const t3 of ['XGH2O', 'XUH2O', 'XUHO2', 'XZH2O', 'XZHO2', 'XGHO2', 'XKH2O', 'XKHO2']) {
+    assert.equal(getResourceVisualBadge(t3).symbol, t3);
+  }
+  assert.equal(getResourceVisualBadge('UH2O').symbol, 'UH2O');
+  assert.equal(getResourceVisualBadge('oxidant').symbol, 'OX');
+  assert.equal(getResourceVisualBadge('purifier').symbol, 'PUR');
+  assert.equal(getResourceVisualBadge('utrium_bar').symbol, 'UB');
 
   const pixel = getResourceVisualBadge('pixel');
   assert.equal(pixel.tint, '#6366F1');

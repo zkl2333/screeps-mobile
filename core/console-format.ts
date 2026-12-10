@@ -606,3 +606,12 @@ export function getChannelBadgeTone(channel: string | null | undefined): Channel
   if (/战略|规划|扩张|strategy|plan|expan|claim/.test(key)) return 'violet';
   return 'neutral';
 }
+
+export function formatCompactShardLabel(shard: string | null | undefined): string {
+  const raw = String(shard ?? '').trim();
+  if (!raw) return '';
+  if (/^shardseason$/i.test(raw)) return 'Season';
+  const match = /^shard([a-z0-9]+)$/i.exec(raw);
+  if (match) return `S${match[1].toUpperCase()}`;
+  return raw.length > 8 ? raw.slice(0, 8) : raw;
+}

@@ -143,6 +143,49 @@ function parseRoomVisualFont(font: unknown, tilePx: number): ParsedVisualFont {
   return {fontSizePx: formattedPx, ctxFont, skip};
 }
 
+export interface ResolvedStrokeDashStyle {
+  lineWidthPx: number;
+  lineCap: CanvasLineCap;
+  lineJoin: CanvasLineJoin;
+  lineDash: number[];
+}
+
+export function resolveStrokeDashStyle(
+  lineStyle: unknown,
+  widthVal: number,
+  tilePx: number,
+): ResolvedStrokeDashStyle {
+  const lineWidthPx = Math.max(0.5, tilePx * widthVal);
+  if (lineStyle === 'dashed') {
+    return {
+      lineWidthPx,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      lineDash: [
+        Math.max(3, tilePx * 0.22),
+        Math.max(2.5, lineWidthPx * 1.25, tilePx * 0.16),
+      ],
+    };
+  }
+  if (lineStyle === 'dotted') {
+    return {
+      lineWidthPx,
+      lineCap: 'round',
+      lineJoin: 'round',
+      lineDash: [
+        Math.max(0.8, lineWidthPx * 0.15),
+        Math.max(2.5, lineWidthPx * 1.8, tilePx * 0.16),
+      ],
+    };
+  }
+  return {
+    lineWidthPx,
+    lineCap: 'round',
+    lineJoin: 'round',
+    lineDash: [],
+  };
+}
+
 function applyStrokeStyle(
   ctx: CanvasRenderingContext2D,
   style: Record<string, unknown>,
@@ -152,20 +195,15 @@ function applyStrokeStyle(
   const w = Number(style.width);
   const widthVal = Number.isFinite(sw) ? sw : Number.isFinite(w) ? w : 0.1;
   if (widthVal <= 0) return false;
-  ctx.lineWidth = Math.max(0.5, tilePx * widthVal);
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
+  const resolved = resolveStrokeDashStyle(style.lineStyle, widthVal, tilePx);
+  ctx.lineWidth = resolved.lineWidthPx;
+  ctx.lineJoin = resolved.lineJoin;
+  ctx.lineCap = resolved.lineCap;
   ctx.strokeStyle =
     (typeof style.stroke === 'string' && style.stroke) ||
     (typeof style.color === 'string' && style.color) ||
     '#ffffff';
-  if (style.lineStyle === 'dashed') {
-    ctx.setLineDash([Math.max(4, tilePx * 0.25), Math.max(3, tilePx * 0.18)]);
-  } else if (style.lineStyle === 'dotted') {
-    ctx.setLineDash([Math.max(1.5, tilePx * 0.08), Math.max(2, tilePx * 0.14)]);
-  } else {
-    ctx.setLineDash([]);
-  }
+  ctx.setLineDash(resolved.lineDash);
   return true;
 }
 
@@ -226,6 +264,7 @@ function drawRoomVisuals(
   if (!visualStr || !visualStr.trim()) return;
   const {offsetX, offsetY, tilePx} = camera;
   const lines = visualStr.split('\n');
+  const seenLines = new Set<string>();
   let rendered = 0;
 
   ctx.save();
@@ -236,6 +275,8 @@ function drawRoomVisuals(
   for (let i = 0; i < lines.length && rendered < MAX_VISUAL_ITEMS; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
+    if (seenLines.has(trimmed)) continue;
+    seenLines.add(trimmed);
 
     let item: Record<string, any>;
     try {

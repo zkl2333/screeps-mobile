@@ -331,16 +331,6 @@ const RESOURCE_BADGE_SYMBOLS: Record<string, string> = {
   cpuUnlock: 'CPU',
   accessKey: 'KEY',
   token: 'TKN',
-  XUH2O: 'XUH',
-  XUHO2: 'XUO',
-  XKH2O: 'XKH',
-  XKHO2: 'XKO',
-  XLH2O: 'XLH',
-  XLHO2: 'XLO',
-  XZH2O: 'XZH',
-  XZHO2: 'XZO',
-  XGH2O: 'XGH',
-  XGHO2: 'XGO',
   battery: 'BAT',
   utrium_bar: 'UB',
   lemergium_bar: 'LB',
@@ -387,7 +377,7 @@ function resolveBadgeSymbol(code: string): string {
   if (!code) return '?';
   const mapped = RESOURCE_BADGE_SYMBOLS[code];
   if (mapped) return mapped;
-  if (code.length <= 4) return code.toUpperCase();
+  if (/^[A-Za-z0-9]{1,5}$/.test(code)) return code.toUpperCase();
   if (code.includes('_')) {
     const parts = code.split('_').filter(Boolean);
     if (parts.length >= 2) {

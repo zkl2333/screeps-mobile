@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {ConsoleStreamBuffer} from '../console-buffer.ts';
 import {
   ensureBgContrast,
+  formatCompactShardLabel,
   getChannelBadgeTone,
   parseConsoleMessage,
   stripConsoleHtml,
@@ -78,4 +79,11 @@ test('console-format parses HTML tags, leading channel tags, room links, and dar
   const onLight = ensureBgContrast('#ffff00', '#f8fafc');
   assert.ok(onDark && onDark !== '#111111');
   assert.ok(onLight && onLight !== '#ffff00');
+
+  // Compact shard label formatting for high-density console gutter
+  assert.equal(formatCompactShardLabel('shard0'), 'S0');
+  assert.equal(formatCompactShardLabel('shard3'), 'S3');
+  assert.equal(formatCompactShardLabel('shardX'), 'SX');
+  assert.equal(formatCompactShardLabel('shardSeason'), 'Season');
+  assert.equal(formatCompactShardLabel('custom'), 'custom');
 });
