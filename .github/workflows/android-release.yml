@@ -41,6 +41,12 @@ jobs:
     timeout-minutes: 35
 
     steps:
+      - name: Validate release branch guard
+        if: ${{ inputs.dry_run != true && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Production Android releases (dry_run=false) are only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to verify builds on non-main branches." >&2
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -74,17 +80,14 @@ jobs:
         id: meta
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           ARGS=(bump)
           if [ -n "${INPUT_VERSION_NAME// /}" ]; then
             ARGS+=(--version-name "${INPUT_VERSION_NAME}")
           fi
-          if [ "${INPUT_DRY_RUN}" = "true" ]; then
-            ARGS+=(--dry-run)
-          fi
 
+          # Always update runner workspace app.json so dry-run APKs also embed the bumped versionName/versionCode.
           META_JSON="$(node scripts/android-release-meta.mjs "${ARGS[@]}")"
           echo "Release metadata: ${META_JSON}"
 
@@ -325,13 +328,33 @@ jobs:
           git add app.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(android): release v${VER} (vc${CODE}) [skip ci]"
-            git push origin HEAD:main
           fi
 
-          TAG="android-v${VER}"
-          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1 && \
-             [ -z "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+          git fetch origin main --tags
+          git rebase origin/main
+
+          TAG="android-v${VER}-b${CODE}"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          LOCAL_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
+          REMOTE_DEREF_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}^{}" | awk '{print $1}' | head -n 1)"
+          REMOTE_DIRECT_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}' | head -n 1)"
+          REMOTE_TAG_COMMIT="${REMOTE_DEREF_SHA:-${REMOTE_DIRECT_SHA}}"
+
+          if [ -n "${REMOTE_TAG_COMMIT}" ] && [ "${REMOTE_TAG_COMMIT}" != "${HEAD_SHA}" ]; then
+            echo "::error::Remote tag ${TAG} already exists and points to ${REMOTE_TAG_COMMIT} (expected ${HEAD_SHA}). Refusing to overwrite existing release." >&2
+            exit 1
+          fi
+          if [ -n "${LOCAL_TAG_COMMIT}" ] && [ "${LOCAL_TAG_COMMIT}" != "${HEAD_SHA}" ]; then
+            echo "::error::Local tag ${TAG} already exists and points to ${LOCAL_TAG_COMMIT} (expected ${HEAD_SHA}). Refusing to overwrite existing release." >&2
+            exit 1
+          fi
+
+          git push origin HEAD:main
+
+          if [ -z "${LOCAL_TAG_COMMIT}" ]; then
             git tag -a "${TAG}" -m "Android Release v${VER} (versionCode ${CODE})"
+          fi
+          if [ -z "${REMOTE_TAG_COMMIT}" ]; then
             git push origin "refs/tags/${TAG}"
           fi
 
@@ -351,14 +374,15 @@ jobs:
             echo "- **Signing Cert SHA-256**: \`${CERT_SHA256}\`"
           } > "${NOTES_FILE}"
 
+          RELEASE_TITLE="Android v${VER} (b${CODE})"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" \
-              --title "Android v${VER}" \
+              --title "${RELEASE_TITLE}" \
               --notes-file "${NOTES_FILE}"
             gh release upload "${TAG}" "${APK_PATH}" --clobber
           else
             gh release create "${TAG}" "${APK_PATH}" \
-              --title "Android v${VER}" \
+              --title "${RELEASE_TITLE}" \
               --notes-file "${NOTES_FILE}"
           fi
 
