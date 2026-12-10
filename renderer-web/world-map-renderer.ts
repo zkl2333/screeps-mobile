@@ -381,6 +381,7 @@ export class WorldMapRenderer {
   private activeTerrainKeys: Set<string> | null = null;
   private activeRoomMap2Keys: Set<string> | null = null;
   private activeBadgeKeys: Set<string> | null = null;
+  public lastRenderedCamera: SeamlessCamera | null = null;
 
   constructor(options: WorldMapRendererOptions) {
     this.canvas = options.canvas;
@@ -430,6 +431,7 @@ export class WorldMapRenderer {
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
     }
+    this.lastRenderedCamera = null;
   }
 
   public clearShardData(): void {
@@ -742,6 +744,8 @@ export class WorldMapRenderer {
     const visibleWindow = computeSeamlessVisibleWindow(viewport, camera, this.bounds, 1);
     const ctx = this.ctx;
     if (!ctx) return visibleWindow;
+
+    this.lastRenderedCamera = {...camera};
 
     ctx.save();
     ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0);

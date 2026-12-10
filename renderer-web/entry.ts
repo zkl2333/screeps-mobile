@@ -1,4 +1,5 @@
 import type {OfficialRendererInboundMessage} from '../core/official-renderer-bridge.ts';
+import {resolveSeamlessFrameClockMode} from '../core/seamless-frame-sync.ts';
 import {
   buildVisibleWindowSignature,
   clampSeamlessCamera,
@@ -232,6 +233,7 @@ class OfficialRoomHost {
   private liveStageRenderedFrames = 0;
   private liveStageVisible = false;
   private inSyncSeamlessLiveTransform = false;
+  private inBeforeWebGLRender = false;
   private pendingSeamlessFrame: PendingSeamlessFrame | null = null;
   private seamlessRenderRafId: number | null = null;
   private seamlessRenderDirty = false;
@@ -267,6 +269,7 @@ class OfficialRoomHost {
   private tweenWindowUntilMs = 0;
   private pendingFinalTweenSync = false;
   private lastSyncedLabelPositions = new Map<string, OverlayTileCoord>();
+  private beforeRenderHookRegistered = false;
   private tickerHookRegistered = false;
   private postRenderHookRegistered = false;
 
@@ -350,6 +353,10 @@ class OfficialRoomHost {
       this.seamlessGestures = null;
     }
 
+    if (this.renderer?.app?.ticker && this.beforeRenderHookRegistered) {
+      this.renderer.app.ticker.remove?.(this.handleBeforeWebGLRender);
+      this.beforeRenderHookRegistered = false;
+    }
     if (this.renderer?.app?.ticker && this.tickerHookRegistered) {
       this.renderer.app.ticker.remove?.(this.handleRendererTick);
       this.tickerHookRegistered = false;
@@ -409,6 +416,12 @@ class OfficialRoomHost {
       liveStageRenderedFrames: this.liveStageRenderedFrames,
       liveStageVisible: this.liveStageVisible,
       seamlessRenderPending: this.seamlessRenderRafId !== null,
+      seamlessRenderDirty: this.seamlessRenderDirty,
+      seamlessFrameClockMode: this.isLiveTickerDrivingFrame() ? 'liveTicker' : 'localRaf',
+      seamlessMotionActive: Boolean(this.seamlessGestures?.hasActiveMotion()),
+      lastWorldRenderCamera: this.worldRenderer.lastRenderedCamera
+        ? {...this.worldRenderer.lastRenderedCamera}
+        : null,
       worldRenderCount: this.worldRenderCount,
       worldRenderSkippedCount: this.worldRenderSkippedCount,
       manualWebGLRenderCount: this.manualWebGLRenderCount,
@@ -456,6 +469,7 @@ class OfficialRoomHost {
       getViewportSize: () => ({width: this.viewportW, height: this.viewportH}),
       getBounds: () => this.worldRenderer.bounds,
       getFocusedRoom: () => this.focusedRoom,
+      shouldUseExternalFrameClock: () => this.isLiveTickerDrivingFrame(),
       setCamera: (next, reason, options) => {
         this.applySeamlessCamera(next, reason, options);
       },
@@ -644,6 +658,51 @@ class OfficialRoomHost {
 
     return {map, changed};
   }
+
+  private isLiveTickerDrivingFrame(): boolean {
+    return (
+      resolveSeamlessFrameClockMode({
+        webglReady: this.webglReady,
+        webglPaused: this.webglPaused,
+        tickerStarted: Boolean(this.renderer?.app?.ticker?.started),
+      }) === 'liveTicker'
+    );
+  }
+
+  private handoffPendingRenderToTickerIfNeeded(): void {
+    if (this.isLiveTickerDrivingFrame() && this.seamlessRenderRafId !== null) {
+      cancelAnimationFrame(this.seamlessRenderRafId);
+      this.seamlessRenderRafId = null;
+      this.seamlessRenderDirty = true;
+    }
+  }
+
+  /**
+   * High-priority pre-render hook registered on PIXI's master ticker (UPDATE_PRIORITY.HIGH = 25),
+   * strictly ahead of GameRenderer.animate (NORMAL = 0) and PIXI.Application.render (LOW = -25).
+   * Guarantees zero-frame-lag alignment between 2D world map, #stage-clip, overlay, and WebGL.
+   */
+  private handleBeforeWebGLRender = (): void => {
+    if (this.destroyed || this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
+
+    this.inBeforeWebGLRender = true;
+    try {
+      if (this.seamlessGestures?.hasActiveMotion()) {
+        this.seamlessGestures.stepMotion(performance.now());
+      }
+      if (this.seamlessRenderDirty) {
+        this.flushSeamlessRender();
+      }
+    } finally {
+      this.inBeforeWebGLRender = false;
+    }
+
+    // If stepping crossed the exit threshold and paused live WebGL, ensure remaining motion
+    // continues seamlessly on local rAF without stalling.
+    if (!this.isLiveTickerDrivingFrame() && this.seamlessGestures?.hasActiveMotion()) {
+      this.seamlessGestures.syncMotionClock();
+    }
+  };
 
   private handleWebGLPostRender = (): void => {
     if (this.destroyed || !this.webglReady) return;
@@ -1020,9 +1079,16 @@ class OfficialRoomHost {
         }
 
         const ticker = renderer.app?.ticker;
-        if (ticker && typeof ticker.add === 'function' && !this.tickerHookRegistered) {
-          this.tickerHookRegistered = true;
-          ticker.add(this.handleRendererTick);
+        if (ticker && typeof ticker.add === 'function') {
+          if (!this.beforeRenderHookRegistered) {
+            const highPriority = this.PIXI?.UPDATE_PRIORITY?.HIGH ?? 25;
+            this.beforeRenderHookRegistered = true;
+            ticker.add(this.handleBeforeWebGLRender, undefined, highPriority);
+          }
+          if (!this.tickerHookRegistered) {
+            this.tickerHookRegistered = true;
+            ticker.add(this.handleRendererTick);
+          }
         }
         const pixiRenderer = renderer.app?.renderer;
         if (
@@ -1065,7 +1131,7 @@ class OfficialRoomHost {
             this.applySeamlessRoomFrame(pending.payload, pending.forceRoomReset);
           } else {
             this.resumeLiveWebGL();
-            this.flushSeamlessRender();
+            this.scheduleSeamlessRender();
           }
         }
       } catch (err: any) {
@@ -1082,6 +1148,7 @@ class OfficialRoomHost {
           this.renderer = null;
         }
         this.stageHostEl.innerHTML = '';
+        this.beforeRenderHookRegistered = false;
         this.tickerHookRegistered = false;
         this.postRenderHookRegistered = false;
         this.webglReady = false;
@@ -1116,6 +1183,12 @@ class OfficialRoomHost {
   private pauseLiveWebGL(): void {
     if (!this.renderer) {
       this.webglPaused = true;
+      if (!this.destroyed) {
+        this.seamlessGestures?.syncMotionClock();
+        if (this.seamlessRenderDirty && !this.inBeforeWebGLRender) {
+          this.scheduleSeamlessRender();
+        }
+      }
       return;
     }
     if (this.renderer.animateCheckerTimer) {
@@ -1124,17 +1197,27 @@ class OfficialRoomHost {
     }
     this.renderer.app?.ticker?.stop?.();
     this.webglPaused = true;
+    if (!this.destroyed) {
+      this.seamlessGestures?.syncMotionClock();
+      if (this.seamlessRenderDirty && !this.inBeforeWebGLRender) {
+        this.scheduleSeamlessRender();
+      }
+    }
   }
 
   private resumeLiveWebGL(): void {
     if (!this.renderer || !this.webglReady) return;
-    if (!this.webglPaused && this.renderer.app?.ticker?.started) return;
-    this.syncRendererSurface();
-    this.renderer.app?.ticker?.start?.();
-    if (!this.renderer.animateCheckerTimer && typeof this.renderer.animateChecker === 'function') {
-      this.renderer.animateChecker();
+    const alreadyRunning = !this.webglPaused && Boolean(this.renderer.app?.ticker?.started);
+    if (!alreadyRunning) {
+      this.syncRendererSurface();
+      this.renderer.app?.ticker?.start?.();
+      if (!this.renderer.animateCheckerTimer && typeof this.renderer.animateChecker === 'function') {
+        this.renderer.animateChecker();
+      }
+      this.webglPaused = false;
     }
-    this.webglPaused = false;
+    this.handoffPendingRenderToTickerIfNeeded();
+    this.seamlessGestures?.syncMotionClock();
   }
 
   private clearLiveWebGLRoom(): void {
@@ -1222,7 +1305,11 @@ class OfficialRoomHost {
           case 'setSelection':
             this.selectedTile = msg.payload ?? null;
             if (this.liveStageVisible && this.focusedRoom) {
-              this.syncSeamlessLiveTransform();
+              if (this.isLiveTickerDrivingFrame()) {
+                this.scheduleSeamlessRender();
+              } else {
+                this.syncSeamlessLiveTransform();
+              }
             }
             break;
           case 'setLayers': {
@@ -1239,7 +1326,11 @@ class OfficialRoomHost {
               this.applyLatestStateToWebGL(0);
             }
             if (this.liveStageVisible && this.focusedRoom) {
-              this.syncSeamlessLiveTransform();
+              if (this.isLiveTickerDrivingFrame()) {
+                this.scheduleSeamlessRender();
+              } else {
+                this.syncSeamlessLiveTransform();
+              }
             }
             break;
           }
@@ -1310,6 +1401,17 @@ class OfficialRoomHost {
   private scheduleSeamlessRender(): void {
     if (this.destroyed || this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
     this.seamlessRenderDirty = true;
+
+    // When PIXI's master ticker is driving frames (or we are already inside its HIGH pre-render hook),
+    // never spawn a second rAF that would run after PIXI app.render() and cause 1-frame lag.
+    if (this.inBeforeWebGLRender || this.isLiveTickerDrivingFrame()) {
+      if (this.seamlessRenderRafId !== null) {
+        cancelAnimationFrame(this.seamlessRenderRafId);
+        this.seamlessRenderRafId = null;
+      }
+      return;
+    }
+
     if (this.seamlessRenderRafId !== null) return;
     this.seamlessRenderRafId = requestAnimationFrame(() => {
       this.seamlessRenderRafId = null;
@@ -1551,7 +1653,10 @@ class OfficialRoomHost {
       this.setSeamlessFocus(nextFocus, reason);
     }
 
-    if (options?.immediate) {
+    if (
+      options?.immediate &&
+      (!this.isLiveTickerDrivingFrame() || !this.liveStageVisible)
+    ) {
       this.flushSeamlessRender();
     } else {
       this.scheduleSeamlessRender();
@@ -1621,7 +1726,11 @@ class OfficialRoomHost {
     this.resumeLiveWebGL();
     this.applyRoomPayload(payload, forceRoomReset, false);
     this.liveStageReadyForFocusedRoom = true;
-    this.flushSeamlessRender();
+    if (this.isLiveTickerDrivingFrame()) {
+      this.scheduleSeamlessRender();
+    } else {
+      this.flushSeamlessRender();
+    }
   }
 
   private emitVisibleWindowIfChanged(visibleWindow: SeamlessVisibleWindow): void {

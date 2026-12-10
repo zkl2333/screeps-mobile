@@ -1,4 +1,12 @@
 import {
+  createSeamlessInertiaMotion,
+  createSeamlessTweenMotion,
+  SEAMLESS_INERTIA_DECAY_RATE,
+  SEAMLESS_INERTIA_MIN_SPEED,
+  stepSeamlessMotion,
+  type SeamlessMotionState,
+} from '../core/seamless-frame-sync.ts';
+import {
   clampSeamlessCamera,
   computeFitRoomCamera,
   computePinchCamera,
@@ -22,6 +30,7 @@ export interface SeamlessGestureCallbacks {
   getViewportSize: () => SeamlessViewport;
   getBounds: () => WorldBounds;
   getFocusedRoom: () => string | null;
+  shouldUseExternalFrameClock?: () => boolean;
   setCamera: (
     next: SeamlessCamera,
     reason: SeamlessFocusChangeReason,
@@ -38,6 +47,9 @@ export interface SeamlessGestureController {
     durationMs?: number,
     reason?: SeamlessFocusChangeReason,
   ) => void;
+  hasActiveMotion: () => boolean;
+  stepMotion: (now?: number) => boolean;
+  syncMotionClock: () => void;
   cancelMotion: () => void;
   destroy: () => void;
 }
@@ -46,16 +58,16 @@ const TAP_MAX_DIST = 10;
 const TAP_MAX_MS = 280;
 const DOUBLE_TAP_MAX_MS = 250;
 const DOUBLE_TAP_MAX_DIST = 28;
-const INERTIA_DECAY_RATE = 6.8;
-const INERTIA_MIN_SPEED = 18;
+const INERTIA_DECAY_RATE = SEAMLESS_INERTIA_DECAY_RATE;
+const INERTIA_MIN_SPEED = SEAMLESS_INERTIA_MIN_SPEED;
 const INERTIA_MAX_SPEED = 2800;
 
 export function attachSeamlessGestures(
   element: HTMLElement,
   callbacks: SeamlessGestureCallbacks,
 ): SeamlessGestureController {
-  let animRafId: number | null = null;
-  let inertiaRafId: number | null = null;
+  let activeMotion: SeamlessMotionState | null = null;
+  let motionRafId: number | null = null;
   let pendingTapTimer: ReturnType<typeof setTimeout> | null = null;
 
   let mode: 'idle' | 'pan' | 'pinch' = 'idle';
@@ -81,16 +93,86 @@ export function attachSeamlessGestures(
   let lastTapX = 0;
   let lastTapY = 0;
 
-  const cancelMotion = () => {
-    if (animRafId !== null) {
-      cancelAnimationFrame(animRafId);
-      animRafId = null;
-    }
-    if (inertiaRafId !== null) {
-      cancelAnimationFrame(inertiaRafId);
-      inertiaRafId = null;
+  const cancelLocalMotionRaf = () => {
+    if (motionRafId !== null) {
+      cancelAnimationFrame(motionRafId);
+      motionRafId = null;
     }
   };
+
+  const cancelMotion = () => {
+    activeMotion = null;
+    cancelLocalMotionRaf();
+  };
+
+  const isExternalClockActive = () => Boolean(callbacks.shouldUseExternalFrameClock?.());
+
+  const stepMotionInternal = (now: number, drivenByExternalClock: boolean): boolean => {
+    const motion = activeMotion;
+    if (!motion) return false;
+
+    const result = stepSeamlessMotion({
+      state: motion,
+      now,
+      currentCamera: callbacks.getCamera(),
+      viewport: callbacks.getViewportSize(),
+      bounds: callbacks.getBounds(),
+      decayRate: INERTIA_DECAY_RATE,
+      minSpeed: INERTIA_MIN_SPEED,
+    });
+
+    // Update activeMotion before invoking setCamera so re-entrant focus/clock transitions
+    // observe accurate completion state and never have new motions overwritten.
+    activeMotion = result.nextState;
+
+    if (result.stepped && result.nextCamera) {
+      callbacks.setCamera(result.nextCamera, result.reason, {
+        immediate: !drivenByExternalClock,
+      });
+    }
+
+    // If external clock stopped mid-motion (e.g. crossing 200pt exit threshold),
+    // seamlessly hand remaining motion back to local rAF so animation never stalls.
+    if (activeMotion && !isExternalClockActive() && motionRafId === null) {
+      motionRafId = requestAnimationFrame(runLocalMotionFrame);
+    }
+
+    return result.stepped;
+  };
+
+  const runLocalMotionFrame = () => {
+    motionRafId = null;
+    if (!activeMotion) return;
+    if (isExternalClockActive()) {
+      // External master clock (PIXI ticker) owns stepping now
+      return;
+    }
+    stepMotionInternal(performance.now(), false);
+    if (activeMotion && !isExternalClockActive() && motionRafId === null) {
+      motionRafId = requestAnimationFrame(runLocalMotionFrame);
+    }
+  };
+
+  const syncMotionClock = () => {
+    if (!activeMotion) {
+      cancelLocalMotionRaf();
+      return;
+    }
+    if (isExternalClockActive()) {
+      cancelLocalMotionRaf();
+      return;
+    }
+    if (motionRafId === null) {
+      motionRafId = requestAnimationFrame(runLocalMotionFrame);
+    }
+  };
+
+  const stepMotion = (now = performance.now()): boolean => {
+    cancelLocalMotionRaf();
+    return stepMotionInternal(now, true);
+  };
+
+  const hasActiveMotion = (): boolean => activeMotion !== null;
 
   const cancelPendingTap = () => {
     if (pendingTapTimer !== null) {
@@ -122,75 +204,24 @@ export function attachSeamlessGestures(
       return;
     }
 
-    const start = callbacks.getCamera();
-    const startAt = performance.now();
-
-    const step = (now: number) => {
-      const t = Math.min(1, (now - startAt) / durationMs);
-      const ease = 1 - Math.pow(1 - t, 3);
-      const interp: SeamlessCamera = {
-        offsetX: start.offsetX + (clampedTarget.offsetX - start.offsetX) * ease,
-        offsetY: start.offsetY + (clampedTarget.offsetY - start.offsetY) * ease,
-        cellPx: start.cellPx + (clampedTarget.cellPx - start.cellPx) * ease,
-      };
-      callbacks.setCamera(
-        clampSeamlessCamera(interp, callbacks.getViewportSize(), callbacks.getBounds()),
-        reason,
-        {immediate: true},
-      );
-      if (t < 1) {
-        animRafId = requestAnimationFrame(step);
-      } else {
-        animRafId = null;
-      }
-    };
-
-    animRafId = requestAnimationFrame(step);
+    activeMotion = createSeamlessTweenMotion({
+      start: callbacks.getCamera(),
+      target: clampedTarget,
+      startAt: performance.now(),
+      durationMs,
+      reason,
+    });
+    syncMotionClock();
   };
 
   const startInertia = (initVx: number, initVy: number) => {
     cancelMotion();
-    let vx = initVx;
-    let vy = initVy;
-    let prev = performance.now();
-
-    const step = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
-      prev = now;
-      const decay = Math.exp(-INERTIA_DECAY_RATE * dt);
-      vx *= decay;
-      vy *= decay;
-
-      if (Math.hypot(vx, vy) < INERTIA_MIN_SPEED) {
-        inertiaRafId = null;
-        return;
-      }
-
-      const cur = callbacks.getCamera();
-      const next = clampSeamlessCamera(
-        {
-          offsetX: cur.offsetX + vx * dt,
-          offsetY: cur.offsetY + vy * dt,
-          cellPx: cur.cellPx,
-        },
-        callbacks.getViewportSize(),
-        callbacks.getBounds(),
-      );
-
-      // Zero-bounce boundary stop
-      if (Math.abs(next.offsetX - cur.offsetX) < 0.01) vx = 0;
-      if (Math.abs(next.offsetY - cur.offsetY) < 0.01) vy = 0;
-
-      callbacks.setCamera(next, 'pan', {immediate: true});
-
-      if (Math.hypot(vx, vy) < INERTIA_MIN_SPEED) {
-        inertiaRafId = null;
-        return;
-      }
-      inertiaRafId = requestAnimationFrame(step);
-    };
-
-    inertiaRafId = requestAnimationFrame(step);
+    activeMotion = createSeamlessInertiaMotion({
+      vx: initVx,
+      vy: initVy,
+      startAt: performance.now(),
+    });
+    syncMotionClock();
   };
 
   const fireSingleTap = (localX: number, localY: number) => {
@@ -503,6 +534,9 @@ export function attachSeamlessGestures(
 
   return {
     animateTo,
+    hasActiveMotion,
+    stepMotion,
+    syncMotionClock,
     cancelMotion,
     destroy: () => {
       cancelMotion();
