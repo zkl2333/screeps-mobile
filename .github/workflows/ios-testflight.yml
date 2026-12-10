@@ -34,7 +34,7 @@ concurrency:
 jobs:
   ios-testflight:
     name: Build, Sign & Upload iOS TestFlight (Match + ASC)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'FF626RNCT6' }}
@@ -305,33 +305,32 @@ jobs:
           restore-keys: |
             cocoapods-cache-${{ runner.os }}-
 
-      - name: Select & verify Xcode 26+ (Swift 6.2+)
+      - name: Select & verify Xcode 27+ (iOS 27 SDK)
         run: |
           set -euo pipefail
           xcode_major() {
             xcodebuild -version 2>/dev/null | awk '/^Xcode / { split($2, v, "."); print v[1]; exit }'
           }
 
-          CURRENT_MAJOR="$(xcode_major || true)"
-          if [ -z "${CURRENT_MAJOR}" ] || [ "${CURRENT_MAJOR}" -lt 26 ]; then
-            CANDIDATE="$(ls -1d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [ -z "${CANDIDATE}" ]; then
-              echo "::error::Expo SDK 58 requires Xcode 26+ (Swift 6.2+), but active Xcode is < 26 and no /Applications/Xcode_26+.app was found." >&2
-              ls -1d /Applications/Xcode*.app || true
-              exit 1
+          CANDIDATE="$(ls -1d /Applications/Xcode_*.app 2>/dev/null | grep -E '^/Applications/Xcode_(2[7-9]|[3-9][0-9])(\.[0-9]+)*\.app$' | /usr/bin/sort -V | tail -n 1 || true)"
+          if [ -n "${CANDIDATE}" ] && [ -d "${CANDIDATE}/Contents/Developer" ]; then
+            ACTIVE_NOW="$(xcode-select -p 2>/dev/null || true)"
+            if [ "${ACTIVE_NOW}" != "${CANDIDATE}/Contents/Developer" ]; then
+              echo "Switching active Xcode to ${CANDIDATE}..."
+              sudo xcode-select -s "${CANDIDATE}/Contents/Developer"
             fi
-            echo "Switching active Xcode to ${CANDIDATE}..."
-            sudo xcode-select -s "${CANDIDATE}/Contents/Developer"
           fi
 
           ACTIVE_DEV_DIR="$(xcode-select -p)"
           echo "DEVELOPER_DIR=${ACTIVE_DEV_DIR}" >> "${GITHUB_ENV}"
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
           swift --version
 
           FINAL_MAJOR="$(xcode_major || true)"
-          if [ -z "${FINAL_MAJOR}" ] || [ "${FINAL_MAJOR}" -lt 26 ]; then
-            echo "::error::Expected active Xcode >= 26 after selection, got '${FINAL_MAJOR}'." >&2
+          if [ -z "${FINAL_MAJOR}" ] || [ "${FINAL_MAJOR}" -lt 27 ]; then
+            echo "::error::Expected active Xcode >= 27 (iOS 27+ SDK) after selection, got '${FINAL_MAJOR}'." >&2
+            ls -1d /Applications/Xcode*.app || true
             exit 1
           fi
 
