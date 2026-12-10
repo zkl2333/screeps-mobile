@@ -15,6 +15,8 @@ const BUNDLE_ID_RE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const NON_NEGATIVE_INT_RE = /^\d+$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MATCH_V2_PREFIX = Buffer.from('match_encrypted_v2__', 'ascii');
+const MATCH_V2_PBKDF2_ITERATIONS = 10_000;
 const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 /**
@@ -385,13 +387,30 @@ function escapeXml(value) {
 }
 
 /**
- * Build an Xcode ExportOptions.plist configured for Apple Cloud Signing direct TestFlight upload.
+ * Build an Xcode ExportOptions.plist configured for either Apple Cloud Signing (automatic)
+ * or Match/local certificate signing (manual).
  *
- * @param {{teamId: string, uploadSymbols?: boolean, manageAppVersionAndBuildNumber?: boolean}} options
+ * @param {{
+ *   teamId: string,
+ *   signingStyle?: 'automatic' | 'manual',
+ *   destination?: string,
+ *   bundleId?: string,
+ *   profileName?: string,
+ *   signingCertificate?: string,
+ *   stripSwiftSymbols?: boolean,
+ *   uploadSymbols?: boolean,
+ *   manageAppVersionAndBuildNumber?: boolean,
+ * }} options
  * @returns {string}
  */
 export function buildExportOptionsPlist({
   teamId,
+  signingStyle = 'automatic',
+  destination,
+  bundleId,
+  profileName,
+  signingCertificate = 'Apple Distribution',
+  stripSwiftSymbols = true,
   uploadSymbols = true,
   manageAppVersionAndBuildNumber = false,
 }) {
@@ -399,9 +418,63 @@ export function buildExportOptionsPlist({
     throw new Error('teamId must be a non-empty string.');
   }
 
+  const normalizedStyle =
+    typeof signingStyle === 'string' ? signingStyle.trim().toLowerCase() : '';
+  if (normalizedStyle !== 'automatic' && normalizedStyle !== 'manual') {
+    throw new Error(
+      `Invalid signingStyle "${signingStyle}": expected "automatic" or "manual".`,
+    );
+  }
+
   const escapedTeamId = escapeXml(teamId.trim());
   const uploadSymbolsTag = uploadSymbols ? '<true/>' : '<false/>';
   const manageVersionTag = manageAppVersionAndBuildNumber ? '<true/>' : '<false/>';
+
+  if (normalizedStyle === 'automatic') {
+    const resolvedDestination =
+      typeof destination === 'string' && destination.trim() ? destination.trim() : 'upload';
+    const escapedDestination = escapeXml(resolvedDestination);
+
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      '<dict>',
+      '  <key>destination</key>',
+      `  <string>${escapedDestination}</string>`,
+      '  <key>manageAppVersionAndBuildNumber</key>',
+      `  ${manageVersionTag}`,
+      '  <key>method</key>',
+      '  <string>app-store-connect</string>',
+      '  <key>signingStyle</key>',
+      '  <string>automatic</string>',
+      '  <key>teamID</key>',
+      `  <string>${escapedTeamId}</string>`,
+      '  <key>uploadSymbols</key>',
+      `  ${uploadSymbolsTag}`,
+      '</dict>',
+      '</plist>',
+      '',
+    ].join('\n');
+  }
+
+  if (typeof bundleId !== 'string' || !bundleId.trim()) {
+    throw new Error('bundleId must be a non-empty string when signingStyle is "manual".');
+  }
+  if (typeof profileName !== 'string' || !profileName.trim()) {
+    throw new Error('profileName must be a non-empty string when signingStyle is "manual".');
+  }
+  if (typeof signingCertificate !== 'string' || !signingCertificate.trim()) {
+    throw new Error('signingCertificate must be a non-empty string when signingStyle is "manual".');
+  }
+
+  const resolvedDestination =
+    typeof destination === 'string' && destination.trim() ? destination.trim() : 'export';
+  const escapedDestination = escapeXml(resolvedDestination);
+  const escapedBundleId = escapeXml(bundleId.trim());
+  const escapedProfileName = escapeXml(profileName.trim());
+  const escapedSigningCertificate = escapeXml(signingCertificate.trim());
+  const stripSwiftSymbolsTag = stripSwiftSymbols ? '<true/>' : '<false/>';
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -409,13 +482,22 @@ export function buildExportOptionsPlist({
     '<plist version="1.0">',
     '<dict>',
     '  <key>destination</key>',
-    '  <string>upload</string>',
+    `  <string>${escapedDestination}</string>`,
     '  <key>manageAppVersionAndBuildNumber</key>',
     `  ${manageVersionTag}`,
     '  <key>method</key>',
     '  <string>app-store-connect</string>',
+    '  <key>provisioningProfiles</key>',
+    '  <dict>',
+    `    <key>${escapedBundleId}</key>`,
+    `    <string>${escapedProfileName}</string>`,
+    '  </dict>',
+    '  <key>signingCertificate</key>',
+    `  <string>${escapedSigningCertificate}</string>`,
     '  <key>signingStyle</key>',
-    '  <string>automatic</string>',
+    '  <string>manual</string>',
+    '  <key>stripSwiftSymbols</key>',
+    `  ${stripSwiftSymbolsTag}`,
     '  <key>teamID</key>',
     `  <string>${escapedTeamId}</string>`,
     '  <key>uploadSymbols</key>',
@@ -424,6 +506,310 @@ export function buildExportOptionsPlist({
     '</plist>',
     '',
   ].join('\n');
+}
+
+/**
+ * Decrypt a Fastlane Match v2 encrypted payload (raw binary or Base64-wrapped).
+ *
+ * Format: "match_encrypted_v2__" (20B) | salt (8B) | authTag (16B) | ciphertext (>=1B)
+ * KDF: PBKDF2-HMAC-SHA256(password, salt, 10000, 68) -> key(32B) | iv(12B) | aad(24B)
+ * Cipher: AES-256-GCM
+ *
+ * @param {Buffer|Uint8Array} inputBuffer
+ * @param {string} password
+ * @param {string} [expectedExt='']
+ * @returns {Buffer}
+ */
+export function decryptMatchPayload(inputBuffer, password, expectedExt = '') {
+  const buf = Buffer.isBuffer(inputBuffer)
+    ? inputBuffer
+    : inputBuffer instanceof Uint8Array
+      ? Buffer.from(inputBuffer.buffer, inputBuffer.byteOffset, inputBuffer.byteLength)
+      : null;
+
+  if (!buf || buf.length === 0) {
+    throw new Error('Match payload buffer must be non-empty.');
+  }
+
+  if (typeof password !== 'string') {
+    throw new Error('Match password must be a non-empty string.');
+  }
+  const cleanPassword = password.replace(/^[\r\n]+|[\r\n]+$/g, '');
+  if (!cleanPassword) {
+    throw new Error('Match password is empty after stripping leading/trailing line breaks.');
+  }
+
+  let blob = buf;
+  if (
+    blob.length < MATCH_V2_PREFIX.length ||
+    !blob.subarray(0, MATCH_V2_PREFIX.length).equals(MATCH_V2_PREFIX)
+  ) {
+    const compact = buf.toString('ascii').replace(/\s+/g, '');
+    if (!compact || compact.length % 4 !== 0 || !BASE64_RE.test(compact)) {
+      throw new Error(
+        'Invalid Match v2 payload: missing "match_encrypted_v2__" header and not valid Base64.',
+      );
+    }
+    blob = Buffer.from(compact, 'base64');
+  }
+
+  if (
+    blob.length < 45 ||
+    !blob.subarray(0, MATCH_V2_PREFIX.length).equals(MATCH_V2_PREFIX)
+  ) {
+    throw new Error(
+      `Invalid Match v2 payload: expected "match_encrypted_v2__" header and at least 45 bytes (got ${blob.length} bytes).`,
+    );
+  }
+
+  const salt = blob.subarray(20, 28);
+  const authTag = blob.subarray(28, 44);
+  const ciphertext = blob.subarray(44);
+
+  const derived = crypto.pbkdf2Sync(
+    Buffer.from(cleanPassword, 'utf8'),
+    salt,
+    MATCH_V2_PBKDF2_ITERATIONS,
+    68,
+    'sha256',
+  );
+  const key = derived.subarray(0, 32);
+  const iv = derived.subarray(32, 44);
+  const aad = derived.subarray(44, 68);
+
+  let plain;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(authTag);
+    plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    throw new Error(
+      'Failed to decrypt Match v2 payload: authentication failed (incorrect password or corrupted payload).',
+    );
+  }
+
+  const ext = typeof expectedExt === 'string' ? expectedExt.trim().toLowerCase() : '';
+  if (ext === '.cer' || ext === '.p12') {
+    const isDerOrPem =
+      plain.length > 64 &&
+      (plain[0] === 0x30 || plain.includes(Buffer.from('-----BEGIN ', 'ascii')));
+    if (!isDerOrPem) {
+      throw new Error(
+        `Decrypted Match payload failed ${ext} validation: expected DER (0x30) or PEM header with length > 64 bytes (got ${plain.length} bytes).`,
+      );
+    }
+  } else if (ext === '.mobileprovision') {
+    const hasProvisionMarkers =
+      plain.includes(Buffer.from('<?xml', 'ascii')) &&
+      plain.includes(Buffer.from('UUID', 'ascii'));
+    if (!hasProvisionMarkers) {
+      throw new Error(
+        'Decrypted Match payload failed .mobileprovision validation: missing expected XML/UUID markers.',
+      );
+    }
+  }
+
+  return plain;
+}
+
+/**
+ * Escape a string for safe inclusion inside double-quoted Xcode pbxproj values.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function escapePbxprojQuoted(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+const SIGNING_SETTING_LINE_RE =
+  /^[ \t]*(?:"?(?:CODE_SIGN_STYLE|CODE_SIGN_IDENTITY|DEVELOPMENT_TEAM|PROVISIONING_PROFILE_SPECIFIER|PROVISIONING_PROFILE)"?|"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]"|CODE_SIGN_IDENTITY\[sdk=iphoneos\*\])\s*=\s*[^;]*;\s*$/;
+const PRODUCT_BUNDLE_ID_LINE_RE =
+  /^([ \t]*)PRODUCT_BUNDLE_IDENTIFIER\s*=\s*(?:"([^"]*)"|([^;\s]+))\s*;\s*$/;
+
+/**
+ * Patch an Xcode project.pbxproj file in memory so the target matching `bundleId`
+ * uses manual code signing without touching other targets (such as Pods or extensions).
+ *
+ * @param {string} pbxprojText
+ * @param {{
+ *   bundleId: string,
+ *   teamId: string,
+ *   profileName: string,
+ *   codeSignIdentity?: string,
+ * }} options
+ * @returns {string}
+ */
+export function patchPbxprojManualSigning(
+  pbxprojText,
+  {bundleId, teamId, profileName, codeSignIdentity = 'Apple Distribution'},
+) {
+  if (typeof pbxprojText !== 'string' || !pbxprojText.trim()) {
+    throw new Error('pbxprojText must be a non-empty string.');
+  }
+  if (typeof bundleId !== 'string' || !bundleId.trim()) {
+    throw new Error('bundleId must be a non-empty string.');
+  }
+  if (typeof teamId !== 'string' || !teamId.trim()) {
+    throw new Error('teamId must be a non-empty string.');
+  }
+  if (typeof profileName !== 'string' || !profileName.trim()) {
+    throw new Error('profileName must be a non-empty string.');
+  }
+  if (typeof codeSignIdentity !== 'string' || !codeSignIdentity.trim()) {
+    throw new Error('codeSignIdentity must be a non-empty string.');
+  }
+
+  const trimmedBundleId = bundleId.trim();
+  const trimmedTeamId = teamId.trim();
+  const escapedProfileName = escapePbxprojQuoted(profileName.trim());
+  const escapedIdentity = escapePbxprojQuoted(codeSignIdentity.trim());
+  const lineEnding = pbxprojText.includes('\r\n') ? '\r\n' : '\n';
+
+  // Replace ProvisioningStyle = Automatic; across the project file.
+  const source = pbxprojText.replace(
+    /ProvisioningStyle\s*=\s*Automatic\s*;/g,
+    'ProvisioningStyle = Manual;',
+  );
+
+  // Locate each `buildSettings = { ... };` block using a string/comment-aware brace scan.
+  const headerRe = /buildSettings\s*=\s*\{/g;
+  const segments = [];
+  let cursor = 0;
+  let matchedBlocks = 0;
+
+  while (true) {
+    headerRe.lastIndex = cursor;
+    const match = headerRe.exec(source);
+    if (!match) {
+      break;
+    }
+
+    const openBraceIdx = match.index + match[0].length - 1;
+    let depth = 1;
+    let i = openBraceIdx + 1;
+    let inString = false;
+    let inBlockComment = false;
+    let inLineComment = false;
+
+    while (i < source.length && depth > 0) {
+      const ch = source[i];
+      const next = source[i + 1];
+
+      if (inLineComment) {
+        if (ch === '\n') {
+          inLineComment = false;
+        }
+        i += 1;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (inString) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          inString = false;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
+      }
+      i += 1;
+    }
+
+    if (depth !== 0) {
+      throw new Error('Malformed project.pbxproj: unclosed buildSettings block.');
+    }
+
+    const closeBraceIdx = i;
+    const blockBody = source.slice(openBraceIdx + 1, closeBraceIdx);
+    const lines = blockBody.split(/\r?\n/);
+
+    const hasMatchingBundleId = lines.some(line => {
+      const m = PRODUCT_BUNDLE_ID_LINE_RE.exec(line);
+      if (!m) {
+        return false;
+      }
+      const value = m[2] !== undefined ? m[2] : m[3];
+      return value === trimmedBundleId;
+    });
+
+    if (!hasMatchingBundleId) {
+      segments.push(source.slice(cursor, closeBraceIdx + 1));
+      cursor = closeBraceIdx + 1;
+      continue;
+    }
+
+    matchedBlocks += 1;
+    const updatedLines = [];
+    for (const line of lines) {
+      if (SIGNING_SETTING_LINE_RE.test(line)) {
+        continue;
+      }
+      updatedLines.push(line);
+
+      const bundleMatch = PRODUCT_BUNDLE_ID_LINE_RE.exec(line);
+      if (bundleMatch) {
+        const value = bundleMatch[2] !== undefined ? bundleMatch[2] : bundleMatch[3];
+        if (value === trimmedBundleId) {
+          const indent = bundleMatch[1];
+          updatedLines.push(`${indent}CODE_SIGN_STYLE = Manual;`);
+          updatedLines.push(`${indent}CODE_SIGN_IDENTITY = "${escapedIdentity}";`);
+          updatedLines.push(`${indent}"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "${escapedIdentity}";`);
+          updatedLines.push(`${indent}DEVELOPMENT_TEAM = ${trimmedTeamId};`);
+          updatedLines.push(`${indent}PROVISIONING_PROFILE_SPECIFIER = "${escapedProfileName}";`);
+        }
+      }
+    }
+
+    segments.push(source.slice(cursor, openBraceIdx + 1));
+    segments.push(updatedLines.join(lineEnding));
+    segments.push('}');
+    cursor = closeBraceIdx + 1;
+  }
+
+  if (matchedBlocks === 0) {
+    throw new Error(
+      `No buildSettings block in project.pbxproj matched PRODUCT_BUNDLE_IDENTIFIER "${trimmedBundleId}".`,
+    );
+  }
+
+  segments.push(source.slice(cursor));
+  return segments.join('');
 }
 
 /**
@@ -606,6 +992,251 @@ async function ascListAll({apiPath, token, fetchImpl = fetch, sleepImpl = sleep}
 }
 
 /**
+ * Find an active, non-expired IOS_APP_STORE provisioning profile bound to `bundleId`
+ * and `certId`, or delete conflicting same-name profiles and create a fresh one via ASC API.
+ *
+ * @param {{
+ *   bundleId: string,
+ *   certId: string,
+ *   profileName?: string,
+ *   token: string,
+ *   nowMs?: number,
+ *   fetchImpl?: typeof fetch,
+ *   sleepImpl?: (ms: number) => Promise<void>,
+ * }} params
+ * @returns {Promise<{
+ *   profileId: string,
+ *   name: string,
+ *   bundleId: string,
+ *   profileContentBase64: string,
+ *   created: boolean,
+ * }>}
+ */
+export async function ensureAppStoreProfile({
+  bundleId,
+  certId,
+  profileName,
+  token,
+  nowMs,
+  fetchImpl = fetch,
+  sleepImpl = sleep,
+}) {
+  if (typeof bundleId !== 'string' || !bundleId.trim()) {
+    throw new Error('bundleId must be a non-empty string.');
+  }
+  if (typeof certId !== 'string' || !certId.trim()) {
+    throw new Error('certId must be a non-empty string.');
+  }
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new Error('ASC token must be a non-empty string.');
+  }
+
+  const trimmedBundleId = bundleId.trim();
+  const trimmedCertId = certId.trim();
+  const resolvedProfileName =
+    typeof profileName === 'string' && profileName.trim()
+      ? profileName.trim()
+      : `match AppStore ${trimmedBundleId}`;
+  const effectiveNowMs =
+    nowMs !== undefined
+      ? (() => {
+          if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+            throw new Error('nowMs must be a finite number when provided.');
+          }
+          return nowMs;
+        })()
+      : Date.now();
+
+  // Step 1: Resolve bundleId resource ID.
+  const bundleQuery = new URLSearchParams({
+    'filter[identifier]': trimmedBundleId,
+    limit: '20',
+  });
+  const bundleResp = await ascRequest({
+    method: 'GET',
+    apiPath: `/bundleIds?${bundleQuery.toString()}`,
+    token,
+    fetchImpl,
+    sleepImpl,
+  });
+  const bundleItems = Array.isArray(bundleResp?.data) ? bundleResp.data : [];
+  const matchedBundle = bundleItems.find(
+    item => item?.attributes?.identifier === trimmedBundleId && item?.id,
+  );
+  if (!matchedBundle) {
+    throw new Error(
+      `No App Store Connect bundleId resource found for "${trimmedBundleId}".`,
+    );
+  }
+  const bidId = matchedBundle.id;
+
+  // Step 2: Inspect existing profiles for this bundleId.
+  const profilesQuery = new URLSearchParams({
+    include: 'certificates',
+    limit: '50',
+  });
+  const bundleProfiles = await ascListAll({
+    apiPath: `/bundleIds/${encodeURIComponent(bidId)}/profiles?${profilesQuery.toString()}`,
+    token,
+    fetchImpl,
+    sleepImpl,
+  });
+
+  const validCandidates = [];
+  for (const profile of bundleProfiles) {
+    const attrs = profile?.attributes;
+    if (!profile?.id || !attrs) {
+      continue;
+    }
+    if (attrs.profileType !== 'IOS_APP_STORE' || attrs.profileState !== 'ACTIVE') {
+      continue;
+    }
+    if (attrs.expirationDate !== undefined && attrs.expirationDate !== null && attrs.expirationDate !== '') {
+      const expMs = Date.parse(String(attrs.expirationDate));
+      if (!Number.isFinite(expMs) || expMs <= effectiveNowMs) {
+        continue;
+      }
+    }
+
+    const inlineCertData = profile?.relationships?.certificates?.data;
+    let hasCert = false;
+    if (Array.isArray(inlineCertData)) {
+      hasCert = inlineCertData.some(cert => cert?.id === trimmedCertId);
+    } else {
+      const certItems = await ascListAll({
+        apiPath: `/profiles/${encodeURIComponent(profile.id)}/certificates?limit=50`,
+        token,
+        fetchImpl,
+        sleepImpl,
+      });
+      hasCert = certItems.some(cert => cert?.id === trimmedCertId);
+    }
+
+    if (hasCert) {
+      validCandidates.push(profile);
+    }
+  }
+
+  // Step 3: Reuse an existing valid profile (preferring exact profileName match).
+  if (validCandidates.length > 0) {
+    const chosen =
+      validCandidates.find(item => item?.attributes?.name === resolvedProfileName) ??
+      validCandidates[0];
+    let profileContentBase64 = chosen?.attributes?.profileContent;
+    let chosenName = chosen?.attributes?.name || resolvedProfileName;
+
+    if (typeof profileContentBase64 !== 'string' || !profileContentBase64.trim()) {
+      const detailResp = await ascRequest({
+        method: 'GET',
+        apiPath: `/profiles/${encodeURIComponent(chosen.id)}`,
+        token,
+        fetchImpl,
+        sleepImpl,
+      });
+      profileContentBase64 = detailResp?.data?.attributes?.profileContent;
+      if (detailResp?.data?.attributes?.name) {
+        chosenName = detailResp.data.attributes.name;
+      }
+    }
+
+    if (typeof profileContentBase64 !== 'string' || !profileContentBase64.trim()) {
+      throw new Error(
+        `Existing ASC profile ${chosen.id} ("${chosenName}") is missing profileContent.`,
+      );
+    }
+
+    return {
+      profileId: chosen.id,
+      name: chosenName,
+      bundleId: trimmedBundleId,
+      profileContentBase64,
+      created: false,
+    };
+  }
+
+  // Step 4: Clean up any stale/conflicting same-name profiles before creating a new one.
+  const staleProfileIds = new Set();
+  for (const profile of bundleProfiles) {
+    if (profile?.id && profile?.attributes?.name === resolvedProfileName) {
+      staleProfileIds.add(profile.id);
+    }
+  }
+
+  const nameQuery = new URLSearchParams({
+    'filter[name]': resolvedProfileName,
+    limit: '20',
+  });
+  const byNameResp = await ascRequest({
+    method: 'GET',
+    apiPath: `/profiles?${nameQuery.toString()}`,
+    token,
+    fetchImpl,
+    sleepImpl,
+  });
+  const byNameProfiles = Array.isArray(byNameResp?.data) ? byNameResp.data : [];
+  for (const profile of byNameProfiles) {
+    if (profile?.id && profile?.attributes?.name === resolvedProfileName) {
+      staleProfileIds.add(profile.id);
+    }
+  }
+
+  for (const staleId of staleProfileIds) {
+    await ascRequestRaw({
+      method: 'DELETE',
+      apiPath: `/profiles/${encodeURIComponent(staleId)}`,
+      token,
+      allowedStatuses: [200, 204, 404],
+      fetchImpl,
+      sleepImpl,
+    });
+  }
+
+  const createResp = await ascRequest({
+    method: 'POST',
+    apiPath: '/profiles',
+    token,
+    body: {
+      data: {
+        type: 'profiles',
+        attributes: {
+          name: resolvedProfileName,
+          profileType: 'IOS_APP_STORE',
+        },
+        relationships: {
+          bundleId: {
+            data: {type: 'bundleIds', id: bidId},
+          },
+          certificates: {
+            data: [{type: 'certificates', id: trimmedCertId}],
+          },
+        },
+      },
+    },
+    fetchImpl,
+    sleepImpl,
+  });
+
+  const createdData = createResp?.data;
+  const createdId = createdData?.id;
+  const createdContent = createdData?.attributes?.profileContent;
+  const createdName = createdData?.attributes?.name || resolvedProfileName;
+
+  if (!createdId || typeof createdContent !== 'string' || !createdContent.trim()) {
+    throw new Error(
+      `ASC API POST /profiles returned an incomplete profile payload for "${resolvedProfileName}".`,
+    );
+  }
+
+  return {
+    profileId: createdId,
+    name: createdName,
+    bundleId: trimmedBundleId,
+    profileContentBase64: createdContent,
+    created: true,
+  };
+}
+
+/**
  * Parse CLI flags in `--key value` or `--key=value` format.
  *
  * @param {string[]} args
@@ -721,6 +1352,18 @@ async function cmdCheckIcon(flags) {
 async function cmdWriteExportOptions(flags) {
   const teamId = requireFlag(flags, 'team-id');
   const outputPath = path.resolve(requireFlag(flags, 'output'));
+  const signingStyle = flags['signing-style'] ? flags['signing-style'].trim() : 'automatic';
+  const destination = flags.destination ? flags.destination.trim() : undefined;
+  const bundleId = flags['bundle-id'] ? flags['bundle-id'].trim() : undefined;
+  const profileName = flags['profile-name'] ? flags['profile-name'].trim() : undefined;
+  const signingCertificate = flags['signing-certificate']
+    ? flags['signing-certificate'].trim()
+    : 'Apple Distribution';
+  const stripSwiftSymbols = parseBoolFlag(
+    flags['strip-swift-symbols'],
+    true,
+    'strip-swift-symbols',
+  );
   const uploadSymbols = parseBoolFlag(flags['upload-symbols'], true, 'upload-symbols');
   const manageAppVersionAndBuildNumber = parseBoolFlag(
     flags['manage-app-version-and-build-number'],
@@ -730,6 +1373,12 @@ async function cmdWriteExportOptions(flags) {
 
   const plistXml = buildExportOptionsPlist({
     teamId,
+    signingStyle,
+    destination,
+    bundleId,
+    profileName,
+    signingCertificate,
+    stripSwiftSymbols,
     uploadSymbols,
     manageAppVersionAndBuildNumber,
   });
@@ -737,6 +1386,104 @@ async function cmdWriteExportOptions(flags) {
   fs.mkdirSync(path.dirname(outputPath), {recursive: true});
   fs.writeFileSync(outputPath, plistXml, 'utf8');
   process.stdout.write(`${outputPath}\n`);
+}
+
+function ensurePrivateParentDir(filePath) {
+  const parentDir = path.dirname(filePath);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, {recursive: true, mode: 0o700});
+    fs.chmodSync(parentDir, 0o700);
+  }
+}
+
+async function cmdDecryptMatch(flags) {
+  if (flags.password !== undefined) {
+    throw new Error(
+      'Do not pass plaintext passwords via --password; set the environment variable and use --env-var instead.',
+    );
+  }
+
+  const inputPath = path.resolve(requireFlag(flags, 'input'));
+  const outputPath = path.resolve(requireFlag(flags, 'output'));
+  const envVar = flags['env-var'] ? flags['env-var'].trim() : 'MATCH_PASSWORD';
+  if (!envVar) {
+    throw new Error('Flag --env-var must be a non-empty environment variable name.');
+  }
+
+  const rawPassword = process.env[envVar];
+  if (typeof rawPassword !== 'string' || !rawPassword.replace(/^[\r\n]+|[\r\n]+$/g, '')) {
+    throw new Error(`Environment variable ${envVar} is missing or empty.`);
+  }
+
+  const encryptedBuffer = fs.readFileSync(inputPath);
+  const expectedExt = path.extname(outputPath) || path.extname(inputPath);
+  const plainBuffer = decryptMatchPayload(encryptedBuffer, rawPassword, expectedExt);
+
+  ensurePrivateParentDir(outputPath);
+  fs.writeFileSync(outputPath, plainBuffer, {mode: 0o600});
+  fs.chmodSync(outputPath, 0o600);
+  console.error(`[ok] decrypted Match v2 payload (${plainBuffer.length} bytes)`);
+  process.stdout.write(`${outputPath}\n`);
+}
+
+async function cmdEnsureAppStoreProfile(flags) {
+  const bundleId = requireFlag(flags, 'bundle-id');
+  const certId = requireFlag(flags, 'cert-id');
+  const outputPath = path.resolve(requireFlag(flags, 'output'));
+  const profileName = flags['profile-name'] ? flags['profile-name'].trim() : undefined;
+  const token = createJwtFromFlags(flags);
+
+  const result = await ensureAppStoreProfile({
+    bundleId,
+    certId,
+    profileName,
+    token,
+  });
+
+  const profileBuffer = Buffer.from(result.profileContentBase64, 'base64');
+  if (profileBuffer.length === 0) {
+    throw new Error(`Decoded empty provisioning profile content for profile ${result.profileId}.`);
+  }
+
+  ensurePrivateParentDir(outputPath);
+  fs.writeFileSync(outputPath, profileBuffer, {mode: 0o600});
+  fs.chmodSync(outputPath, 0o600);
+
+  console.error(
+    `[ok] ${result.created ? 'created' : 'reused'} IOS_APP_STORE profile "${result.name}" (${result.profileId}) for ${result.bundleId}`,
+  );
+  process.stdout.write(
+    `${JSON.stringify({
+      profileId: result.profileId,
+      name: result.name,
+      bundleId: result.bundleId,
+      created: result.created,
+    })}\n`,
+  );
+}
+
+async function cmdPatchPbxprojSigning(flags) {
+  const pbxprojPath = path.resolve(requireFlag(flags, 'pbxproj'));
+  const bundleId = requireFlag(flags, 'bundle-id');
+  const teamId = requireFlag(flags, 'team-id');
+  const profileName = requireFlag(flags, 'profile-name');
+  const codeSignIdentity = flags['code-sign-identity']
+    ? flags['code-sign-identity'].trim()
+    : 'Apple Distribution';
+
+  const original = fs.readFileSync(pbxprojPath, 'utf8');
+  const patched = patchPbxprojManualSigning(original, {
+    bundleId,
+    teamId,
+    profileName,
+    codeSignIdentity,
+  });
+
+  fs.writeFileSync(pbxprojPath, patched, 'utf8');
+  console.error(
+    `[ok] patched manual signing in ${pbxprojPath} (bundleId=${bundleId}, teamId=${teamId}, profile="${profileName}")`,
+  );
+  process.stdout.write(`${pbxprojPath}\n`);
 }
 
 async function cmdWriteP8(flags) {
@@ -1059,6 +1806,9 @@ const SUBCOMMANDS = {
   'check-icon': cmdCheckIcon,
   'write-export-options': cmdWriteExportOptions,
   'write-p8': cmdWriteP8,
+  'decrypt-match': cmdDecryptMatch,
+  'ensure-appstore-profile': cmdEnsureAppStoreProfile,
+  'patch-pbxproj-signing': cmdPatchPbxprojSigning,
   'resolve-app': cmdResolveApp,
   'next-build': cmdNextBuild,
   'wait-valid': cmdWaitValid,

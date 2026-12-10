@@ -19,7 +19,7 @@ on:
         default: false
         type: boolean
       dry_run:
-        description: 'Dry run: run static checks, prebuild, and unsigned archive without uploading to TestFlight'
+        description: 'Dry run: run static checks, prebuild, and archive/export verification without uploading to TestFlight'
         required: false
         default: false
         type: boolean
@@ -33,11 +33,13 @@ concurrency:
 
 jobs:
   ios-testflight:
-    name: Build & Upload iOS TestFlight (Cloud Signing)
+    name: Build, Sign & Upload iOS TestFlight (Match + ASC)
     runs-on: macos-26
     timeout-minutes: 45
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'FF626RNCT6' }}
+      APPLE_DIST_CERT_ID: ${{ vars.APPLE_DIST_CERT_ID || '7YGJB8CG56' }}
+      DEFAULT_MATCH_GIT_URL: 'git@github.com:zkl2333/apple-certificates.git'
 
     steps:
       - name: Validate release branch guard
@@ -74,6 +76,9 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          MATCH_DEPLOY_KEY: ${{ secrets.MATCH_DEPLOY_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL || vars.MATCH_GIT_URL || env.DEFAULT_MATCH_GIT_URL }}
         run: |
           set -euo pipefail
 
@@ -90,25 +95,37 @@ jobs:
           MARKETING_VERSION="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).marketingVersion));' "${CONFIG_JSON}")"
           FLOOR_BUILD="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).floorBuildNumber));' "${CONFIG_JSON}")"
 
+          MISSING_ASC=()
+          [ -z "${ASC_KEY_ID// /}" ] && MISSING_ASC+=(ASC_KEY_ID)
+          [ -z "${ASC_ISSUER_ID// /}" ] && MISSING_ASC+=(ASC_ISSUER_ID)
+          [ -z "${ASC_KEY_P8// /}" ] && MISSING_ASC+=(ASC_KEY_P8)
+
+          MISSING_MATCH=()
+          [ -z "${MATCH_DEPLOY_KEY// /}" ] && MISSING_MATCH+=(MATCH_DEPLOY_KEY)
+          [ -z "$(printf '%s' "${MATCH_PASSWORD}" | tr -d '\r\n')" ] && MISSING_MATCH+=(MATCH_PASSWORD)
+
           MISSING_SECRETS=()
-          [ -z "${ASC_KEY_ID// /}" ] && MISSING_SECRETS+=(ASC_KEY_ID)
-          [ -z "${ASC_ISSUER_ID// /}" ] && MISSING_SECRETS+=(ASC_ISSUER_ID)
-          [ -z "${ASC_KEY_P8// /}" ] && MISSING_SECRETS+=(ASC_KEY_P8)
+          [ "${#MISSING_ASC[@]}" -gt 0 ] && MISSING_SECRETS+=("${MISSING_ASC[@]}")
+          [ "${#MISSING_MATCH[@]}" -gt 0 ] && MISSING_SECRETS+=("${MISSING_MATCH[@]}")
+
+          if [ "${#MISSING_SECRETS[@]}" -gt 0 ] && [ "${INPUT_DRY_RUN}" != "true" ]; then
+            echo "::error::Missing required GitHub Secrets for TestFlight release: ${MISSING_SECRETS[*]}" >&2
+            exit 1
+          fi
 
           APP_ID=""
           P8_PATH=""
           ASC_CHECKED="false"
+          SIGNING_READY="false"
           NEXT_BUILD="$(( FLOOR_BUILD > 0 ? FLOOR_BUILD : 1 ))"
 
-          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
-            if [ "${INPUT_DRY_RUN}" != "true" ]; then
-              echo "::error::Missing required GitHub Secrets for TestFlight release: ${MISSING_SECRETS[*]}" >&2
-              exit 1
-            fi
-            echo "::notice::Dry run with incomplete ASC Secrets (missing: ${MISSING_SECRETS[*]}): skipping read-only ASC resolve-app/next-build validation and using buildNumber=${NEXT_BUILD}."
-          else
-            SECRETS_DIR="${RUNNER_TEMP}/ios-secrets"
-            P8_PATH="${SECRETS_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+          if [ "${#MISSING_ASC[@]}" -eq 0 ]; then
+            SECRETS_ROOT="${RUNNER_TEMP}/ios-secrets"
+            PRIVATE_KEYS_DIR="${SECRETS_ROOT}/private_keys"
+            mkdir -p "${PRIVATE_KEYS_DIR}"
+            chmod 700 "${SECRETS_ROOT}" "${PRIVATE_KEYS_DIR}"
+
+            P8_PATH="${PRIVATE_KEYS_DIR}/AuthKey_${ASC_KEY_ID}.p8"
             node scripts/ios-testflight-asc.mjs write-p8 --output "${P8_PATH}" >/dev/null
 
             APP_ID="$(node scripts/ios-testflight-asc.mjs resolve-app \
@@ -126,6 +143,18 @@ jobs:
 
             ASC_CHECKED="true"
             echo "Verified ASC connectivity: appId=${APP_ID}, nextBuild=${NEXT_BUILD}"
+          else
+            echo "::notice::Dry run with incomplete ASC Secrets (missing: ${MISSING_ASC[*]}): skipping read-only ASC resolve-app/next-build validation and using buildNumber=${NEXT_BUILD}."
+          fi
+
+          if [ "${#MISSING_SECRETS[@]}" -eq 0 ]; then
+            if [ -z "${MATCH_GIT_URL// /}" ]; then
+              echo "::error::MATCH_GIT_URL is empty." >&2
+              exit 1
+            fi
+            SIGNING_READY="true"
+          else
+            echo "::notice::Dry run without full Match + ASC Secrets (missing: ${MISSING_SECRETS[*]}): falling back to unsigned archive validation."
           fi
 
           HEAD_SHA="$(git rev-parse --short HEAD)"
@@ -139,11 +168,134 @@ jobs:
             echo "app_id=${APP_ID}"
             echo "p8_path=${P8_PATH}"
             echo "asc_checked=${ASC_CHECKED}"
+            echo "signing_ready=${SIGNING_READY}"
             echo "head_sha=${HEAD_SHA}"
             echo "head_sha_full=${HEAD_SHA_FULL}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "iOS target: ${BUNDLE_ID} (${APP_SCHEME}) v${MARKETING_VERSION} (build ${NEXT_BUILD}) @ ${HEAD_SHA}"
+          echo "iOS target: ${BUNDLE_ID} (${APP_SCHEME}) v${MARKETING_VERSION} (build ${NEXT_BUILD}) @ ${HEAD_SHA} [signing_ready=${SIGNING_READY}]"
+
+      - name: Prepare Match certificate, ASC profile & temporary keychain
+        id: signing
+        if: ${{ steps.meta.outputs.signing_ready == 'true' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          P8_PATH: ${{ steps.meta.outputs.p8_path }}
+          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
+          MATCH_DEPLOY_KEY: ${{ secrets.MATCH_DEPLOY_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL || vars.MATCH_GIT_URL || env.DEFAULT_MATCH_GIT_URL }}
+        run: |
+          set -euo pipefail
+
+          WORK_SIGN="${RUNNER_TEMP}/ios-signing"
+          rm -rf "${WORK_SIGN}"
+          mkdir -p "${WORK_SIGN}"
+          chmod 700 "${WORK_SIGN}"
+
+          SSH_KEY="${WORK_SIGN}/match_deploy_key"
+          printf '%s\n' "${MATCH_DEPLOY_KEY%$'\n'}" | tr -d '\r' > "${SSH_KEY}"
+          chmod 600 "${SSH_KEY}"
+
+          REPO_DIR="${WORK_SIGN}/certs-repo"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"${SSH_KEY}\" -o IdentitiesOnly=yes -o HostName=ssh.github.com -o Port=443 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"${WORK_SIGN}/known_hosts\" -o BatchMode=yes -o ConnectTimeout=20"
+
+          CLONE_OK="false"
+          for ATTEMPT in 1 2 3; do
+            rm -rf "${REPO_DIR}"
+            if git clone --depth 1 --single-branch "${MATCH_GIT_URL}" "${REPO_DIR}"; then
+              CLONE_OK="true"
+              break
+            fi
+            if [ "${ATTEMPT}" -lt 3 ]; then
+              DELAY=$(( ATTEMPT * 5 ))
+              echo "Match certificates repository clone failed (attempt ${ATTEMPT}/3); retrying in ${DELAY}s..." >&2
+              sleep "${DELAY}"
+            fi
+          done
+
+          if [ "${CLONE_OK}" != "true" ]; then
+            echo "::error::Failed to clone Match certificates repository after 3 attempts." >&2
+            exit 1
+          fi
+
+          ENC_CER="${REPO_DIR}/certs/distribution/${APPLE_DIST_CERT_ID}.cer"
+          ENC_P12="${REPO_DIR}/certs/distribution/${APPLE_DIST_CERT_ID}.p12"
+          DEC_CER="${WORK_SIGN}/${APPLE_DIST_CERT_ID}.cer"
+          DEC_P12="${WORK_SIGN}/${APPLE_DIST_CERT_ID}.p12"
+
+          node scripts/ios-testflight-asc.mjs decrypt-match \
+            --input "${ENC_CER}" \
+            --output "${DEC_CER}" \
+            --env-var MATCH_PASSWORD >/dev/null
+          node scripts/ios-testflight-asc.mjs decrypt-match \
+            --input "${ENC_P12}" \
+            --output "${DEC_P12}" \
+            --env-var MATCH_PASSWORD >/dev/null
+
+          rm -rf "${REPO_DIR}" "${SSH_KEY}"
+
+          PROFILE_PATH="${WORK_SIGN}/profile.mobileprovision"
+          PROFILE_META="$(node scripts/ios-testflight-asc.mjs ensure-appstore-profile \
+            --key-id "${ASC_KEY_ID}" \
+            --issuer-id "${ASC_ISSUER_ID}" \
+            --p8 "${P8_PATH}" \
+            --bundle-id "${BUNDLE_ID}" \
+            --cert-id "${APPLE_DIST_CERT_ID}" \
+            --output "${PROFILE_PATH}")"
+          echo "Resolved ASC AppStore profile: ${PROFILE_META}"
+
+          PROFILE_UUID="$(security cms -D -i "${PROFILE_PATH}" | plutil -extract UUID raw -)"
+          PROFILE_NAME="$(security cms -D -i "${PROFILE_PATH}" | plutil -extract Name raw -)"
+          if [ -z "${PROFILE_UUID}" ] || [ -z "${PROFILE_NAME}" ]; then
+            echo "::error::Failed to extract UUID or Name from provisioning profile." >&2
+            exit 1
+          fi
+
+          XCODE_PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          LEGACY_PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "${XCODE_PROFILE_DIR}" "${LEGACY_PROFILE_DIR}"
+          cp "${PROFILE_PATH}" "${XCODE_PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
+          cp "${PROFILE_PATH}" "${LEGACY_PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
+          echo "Installed provisioning profile '${PROFILE_NAME}' (${PROFILE_UUID})"
+
+          KC_PATH="${WORK_SIGN}/ci-ios.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::${KC_PASS}"
+
+          ORIG_KEYCHAINS_RAW="$(security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"[[:space:]]*$/\1/')"
+          ORIG_KEYCHAINS_B64="$(printf '%s' "${ORIG_KEYCHAINS_RAW}" | base64 | tr -d '\n')"
+
+          security create-keychain -p "${KC_PASS}" "${KC_PATH}"
+          security set-keychain-settings -lut 3600 "${KC_PATH}"
+          security unlock-keychain -p "${KC_PASS}" "${KC_PATH}"
+
+          security import "${DEC_CER}" -k "${KC_PATH}" -A -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          security import "${DEC_P12}" -k "${KC_PATH}" -P "" -A -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KC_PASS}" "${KC_PATH}" >/dev/null
+
+          KEYCHAIN_LIST=("${KC_PATH}")
+          while IFS= read -r kc; do
+            if [ -n "${kc}" ] && [ "${kc}" != "${KC_PATH}" ]; then
+              KEYCHAIN_LIST+=("${kc}")
+            fi
+          done <<< "${ORIG_KEYCHAINS_RAW}"
+          security list-keychains -d user -s "${KEYCHAIN_LIST[@]}"
+
+          IDENTITIES="$(security find-identity -v -p codesigning "${KC_PATH}")"
+          echo "${IDENTITIES}"
+          if ! printf '%s\n' "${IDENTITIES}" | grep -q "Apple Distribution"; then
+            echo "::error::Temporary keychain ${KC_PATH} does not contain a valid 'Apple Distribution' signing identity." >&2
+            exit 1
+          fi
+
+          {
+            echo "keychain_path=${KC_PATH}"
+            echo "orig_keychains=${ORIG_KEYCHAINS_B64}"
+            echo "profile_name=${PROFILE_NAME}"
+            echo "profile_uuid=${PROFILE_UUID}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Cache CocoaPods downloads
         uses: actions/cache@v4
@@ -210,33 +362,60 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "${MARKETING_VERSION}" "${INFO_PLIST}"
           plutil -replace CFBundleVersion -string "${BUILD_NUMBER}" "${INFO_PLIST}"
 
-      - name: Archive iOS release build (unsigned for Cloud Signing)
+      - name: Archive & export iOS release build
         id: archive
         env:
           APP_SCHEME: ${{ steps.meta.outputs.scheme }}
           BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
           MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          SIGNING_READY: ${{ steps.meta.outputs.signing_ready }}
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
         run: |
           set -euo pipefail
           xcodebuild -version
 
           DERIVED_DATA="${RUNNER_TEMP}/DerivedData"
           ARCHIVE_PATH="${RUNNER_TEMP}/${APP_SCHEME}.xcarchive"
+          IPA_PATH=""
 
-          xcodebuild \
-            -workspace "ios/${APP_SCHEME}.xcworkspace" \
-            -scheme "${APP_SCHEME}" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "${DERIVED_DATA}" \
-            -archivePath "${ARCHIVE_PATH}" \
-            archive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            MARKETING_VERSION="${MARKETING_VERSION}" \
-            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
+          if [ "${SIGNING_READY}" = "true" ]; then
+            PBXPROJ="ios/${APP_SCHEME}.xcodeproj/project.pbxproj"
+            node scripts/ios-testflight-asc.mjs patch-pbxproj-signing \
+              --pbxproj "${PBXPROJ}" \
+              --bundle-id "${BUNDLE_ID}" \
+              --team-id "${APPLE_TEAM_ID}" \
+              --profile-name "${PROFILE_NAME}" >/dev/null
+            plutil -lint "${PBXPROJ}"
+
+            xcodebuild \
+              -workspace "ios/${APP_SCHEME}.xcworkspace" \
+              -scheme "${APP_SCHEME}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "${DERIVED_DATA}" \
+              -archivePath "${ARCHIVE_PATH}" \
+              archive \
+              MARKETING_VERSION="${MARKETING_VERSION}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+              OTHER_CODE_SIGN_FLAGS="--keychain ${KEYCHAIN_PATH}"
+          else
+            xcodebuild \
+              -workspace "ios/${APP_SCHEME}.xcworkspace" \
+              -scheme "${APP_SCHEME}" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "${DERIVED_DATA}" \
+              -archivePath "${ARCHIVE_PATH}" \
+              archive \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              MARKETING_VERSION="${MARKETING_VERSION}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
+          fi
 
           APP_INFO_PLIST="${ARCHIVE_PATH}/Products/Applications/${APP_SCHEME}.app/Info.plist"
           if [ ! -f "${APP_INFO_PLIST}" ]; then
@@ -254,36 +433,92 @@ jobs:
             exit 1
           fi
 
-          echo "archive_path=${ARCHIVE_PATH}" >> "${GITHUB_OUTPUT}"
+          if [ "${SIGNING_READY}" = "true" ]; then
+            EXPORT_DIR="${RUNNER_TEMP}/export"
+            EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+            rm -rf "${EXPORT_DIR}"
+            mkdir -p "${EXPORT_DIR}"
 
-      - name: Cloud sign & upload archive directly to TestFlight
+            node scripts/ios-testflight-asc.mjs write-export-options \
+              --signing-style manual \
+              --team-id "${APPLE_TEAM_ID}" \
+              --bundle-id "${BUNDLE_ID}" \
+              --profile-name "${PROFILE_NAME}" \
+              --output "${EXPORT_PLIST}" \
+              --upload-symbols true \
+              --manage-app-version-and-build-number false >/dev/null
+            plutil -lint "${EXPORT_PLIST}"
+
+            xcodebuild -exportArchive \
+              -archivePath "${ARCHIVE_PATH}" \
+              -exportPath "${EXPORT_DIR}" \
+              -exportOptionsPlist "${EXPORT_PLIST}"
+
+            IPA_PATH="$(find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.ipa' | head -n 1 || true)"
+            if [ -z "${IPA_PATH}" ] || [ ! -f "${IPA_PATH}" ]; then
+              echo "::error::No .ipa artifact produced in ${EXPORT_DIR}." >&2
+              ls -la "${EXPORT_DIR}" || true
+              exit 1
+            fi
+            echo "Exported signed IPA: ${IPA_PATH}"
+
+            VERIFY_DIR="${EXPORT_DIR}/verify-ipa"
+            rm -rf "${VERIFY_DIR}"
+            mkdir -p "${VERIFY_DIR}"
+            unzip -q "${IPA_PATH}" -d "${VERIFY_DIR}"
+
+            UNPACKED_APP="$(find "${VERIFY_DIR}/Payload" -maxdepth 1 -type d -name '*.app' | head -n 1 || true)"
+            if [ -z "${UNPACKED_APP}" ] || [ ! -d "${UNPACKED_APP}" ]; then
+              echo "::error::No Payload/*.app found inside ${IPA_PATH}." >&2
+              exit 1
+            fi
+
+            codesign --verify --deep --strict --verbose=2 "${UNPACKED_APP}"
+
+            IPA_INFO_PLIST="${UNPACKED_APP}/Info.plist"
+            IPA_BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${IPA_INFO_PLIST}")"
+            IPA_VER="$(plutil -extract CFBundleShortVersionString raw "${IPA_INFO_PLIST}")"
+            IPA_BUILD="$(plutil -extract CFBundleVersion raw "${IPA_INFO_PLIST}")"
+            IPA_EXEMPT="$(plutil -extract ITSAppUsesNonExemptEncryption raw "${IPA_INFO_PLIST}")"
+            echo "Verified IPA metadata: bundleId=${IPA_BUNDLE_ID}, version=${IPA_VER}, build=${IPA_BUILD}, ITSAppUsesNonExemptEncryption=${IPA_EXEMPT}"
+
+            if [ "${IPA_BUNDLE_ID}" != "${BUNDLE_ID}" ] || [ "${IPA_VER}" != "${MARKETING_VERSION}" ] || [ "${IPA_BUILD}" != "${BUILD_NUMBER}" ]; then
+              echo "::error::IPA Info.plist metadata mismatch! Expected ${BUNDLE_ID} v${MARKETING_VERSION} (${BUILD_NUMBER}), got ${IPA_BUNDLE_ID} v${IPA_VER} (${IPA_BUILD})." >&2
+              exit 1
+            fi
+            if [ "${IPA_EXEMPT}" != "false" ]; then
+              echo "::error::Expected ITSAppUsesNonExemptEncryption=false in IPA Info.plist, got '${IPA_EXEMPT}'." >&2
+              exit 1
+            fi
+
+            rm -rf "${VERIFY_DIR}"
+          fi
+
+          {
+            echo "archive_path=${ARCHIVE_PATH}"
+            echo "ipa_path=${IPA_PATH}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload IPA to TestFlight via altool
         if: ${{ inputs.dry_run != true }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           P8_PATH: ${{ steps.meta.outputs.p8_path }}
-          ARCHIVE_PATH: ${{ steps.archive.outputs.archive_path }}
+          IPA_PATH: ${{ steps.archive.outputs.ipa_path }}
         run: |
           set -euo pipefail
-          EXPORT_DIR="${RUNNER_TEMP}/export"
-          EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
-          mkdir -p "${EXPORT_DIR}"
+          if [ -z "${IPA_PATH}" ] || [ ! -f "${IPA_PATH}" ]; then
+            echo "::error::Signed IPA not found at '${IPA_PATH}'." >&2
+            exit 1
+          fi
 
-          node scripts/ios-testflight-asc.mjs write-export-options \
-            --team-id "${APPLE_TEAM_ID}" \
-            --output "${EXPORT_PLIST}" \
-            --upload-symbols true \
-            --manage-app-version-and-build-number false >/dev/null
-          plutil -lint "${EXPORT_PLIST}"
-
-          xcodebuild -exportArchive \
-            -archivePath "${ARCHIVE_PATH}" \
-            -exportPath "${EXPORT_DIR}" \
-            -exportOptionsPlist "${EXPORT_PLIST}" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "${P8_PATH}" \
-            -authenticationKeyID "${ASC_KEY_ID}" \
-            -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+          API_PRIVATE_KEYS_DIR="$(dirname "${P8_PATH}")" \
+            xcrun altool --upload-app \
+              -f "${IPA_PATH}" \
+              -t ios \
+              --apiKey "${ASC_KEY_ID}" \
+              --apiIssuer "${ASC_ISSUER_ID}"
 
       - name: Wait for ASC VALID, set beta notes, and optionally distribute externally
         if: ${{ inputs.dry_run != true }}
@@ -344,17 +579,24 @@ jobs:
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
           APP_ID: ${{ steps.meta.outputs.app_id }}
           ASC_CHECKED: ${{ steps.meta.outputs.asc_checked }}
+          SIGNING_READY: ${{ steps.meta.outputs.signing_ready }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
           HEAD_SHA_FULL: ${{ steps.meta.outputs.head_sha_full }}
           BUILD_ID: ${{ steps.asc.outputs.build_id }}
           EXTERNAL_STATE: ${{ steps.asc.outputs.external_state }}
         run: |
           set -euo pipefail
-          MODE_LABEL="Release (TestFlight Upload + VALID)"
+          MODE_LABEL="Release (Match Cert + ASC Profile -> altool Upload + VALID)"
+          SIGNING_LABEL="Manual (Match cert ${APPLE_DIST_CERT_ID} + ASC auto profile)"
           if [ "${INPUT_DRY_RUN}" = "true" ]; then
-            if [ "${ASC_CHECKED}" = "true" ]; then
+            if [ "${SIGNING_READY}" = "true" ]; then
+              MODE_LABEL="Dry Run (Match Signed Archive + Export + Codesign Verify; No Upload)"
+            elif [ "${ASC_CHECKED}" = "true" ]; then
               MODE_LABEL="Dry Run (Unsigned Archive + Read-Only ASC Check)"
+              SIGNING_LABEL="Unsigned (Match Secrets not configured)"
             else
-              MODE_LABEL="Dry Run (Unsigned Archive Only; ASC Secrets Not Set)"
+              MODE_LABEL="Dry Run (Unsigned Archive Only; Secrets Not Set)"
+              SIGNING_LABEL="Unsigned (ASC & Match Secrets not configured)"
             fi
           fi
 
@@ -364,11 +606,15 @@ jobs:
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| Mode | ${MODE_LABEL} |"
+            echo "| Signing | ${SIGNING_LABEL} |"
             echo "| Bundle ID | \`${BUNDLE_ID}\` (scheme \`${APP_SCHEME}\`) |"
             echo "| Marketing Version | \`${MARKETING_VERSION}\` |"
             echo "| Build Number | \`${BUILD_NUMBER}\` |"
             echo "| Branch | \`${GITHUB_REF_NAME}\` |"
             echo "| Commit SHA | \`${HEAD_SHA_FULL}\` |"
+            if [ -n "${PROFILE_NAME}" ]; then
+              echo "| Provisioning Profile | \`${PROFILE_NAME}\` |"
+            fi
             if [ -n "${APP_ID}" ]; then
               echo "| ASC App ID | \`${APP_ID}\` |"
             fi
@@ -378,11 +624,38 @@ jobs:
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Clean up temporary secrets and build artifacts
+      - name: Clean up temporary keychain, secrets and build artifacts
         if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          ORIG_KEYCHAINS: ${{ steps.signing.outputs.orig_keychains }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
         run: |
+          if [ -n "${ORIG_KEYCHAINS:-}" ]; then
+            ORIG_LIST=()
+            while IFS= read -r kc; do
+              if [ -n "${kc}" ]; then
+                ORIG_LIST+=("${kc}")
+              fi
+            done < <(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8") + "\n")' "${ORIG_KEYCHAINS}" 2>/dev/null || true)
+            if [ "${#ORIG_LIST[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${ORIG_LIST[@]}" || true
+            fi
+          fi
+
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "${KEYCHAIN_PATH}" ]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+
+          if [ -n "${PROFILE_UUID:-}" ]; then
+            rm -f \
+              "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" \
+              "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" || true
+          fi
+
           rm -rf \
             "${RUNNER_TEMP}/ios-secrets" \
+            "${RUNNER_TEMP}/ios-signing" \
             "${RUNNER_TEMP}/DerivedData" \
             "${RUNNER_TEMP}"/*.xcarchive \
             "${RUNNER_TEMP}/export" \
