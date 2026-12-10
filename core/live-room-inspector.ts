@@ -1,6 +1,33 @@
 import type {OfficialBadgeParams} from './badge.ts';
 import {formatNumber, formatPercent, formatTicks} from './format.ts';
 import type {LiveRoomObject, LiveRoomUser} from './live-room-state.ts';
+import {OPERATOR_POWER_BY_ID} from './power-creeps.ts';
+
+export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> = {
+  1: 200,
+  2: 45_000,
+  3: 135_000,
+  4: 405_000,
+  5: 1_215_000,
+  6: 3_645_000,
+  7: 10_935_000,
+};
+
+const MINERAL_DENSITY_LABELS: Readonly<Record<number, string>> = {
+  1: '低密度 (15,000)',
+  2: '中密度 (35,000)',
+  3: '高密度 (70,000)',
+  4: '极高密度 (100,000)',
+};
+
+const NON_STORE_RESOURCE_TYPES = new Set(['source', 'mineral', 'powerBank']);
+
+const DISRUPTION_EFFECT_IDS = new Set([9, 10, 11, 15, 1002]);
+
+const SPECIAL_EFFECT_LABELS: Readonly<Record<number, string>> = {
+  1001: '无敌护盾 (Invulnerability)',
+  1002: '要塞坍缩计时 (Collapse Timer)',
+};
 
 export const CREEP_BODY_PART_COLORS: Record<string, string> = {
   work: '#FFE56D',
@@ -48,6 +75,7 @@ export const OBJECT_TYPE_LABELS: Record<string, string> = {
   extractor: '矿机',
   lab: '实验室',
   terminal: '终端',
+  terminalNode: '终端节点',
   observer: '观察者',
   factory: '工厂',
   powerSpawn: '超能母巢',
@@ -158,6 +186,14 @@ export interface ObjectInspectSpawning {
   progressPercent: number | null;
 }
 
+export interface ObjectInspectProgress {
+  label: string;
+  current: number;
+  total: number;
+  percent: number;
+  tone: InspectTone;
+}
+
 export interface ObjectInspectReport {
   id: string;
   type: string;
@@ -169,6 +205,7 @@ export interface ObjectInspectReport {
   fatigue: number | null;
   owner: ObjectInspectOwner | null;
   spawning: ObjectInspectSpawning | null;
+  progress?: ObjectInspectProgress;
   store: ObjectStoreSummary;
   body: CreepBodySummary | null;
   ttl: number | null;
@@ -186,9 +223,87 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function formatFallbackTypeLabel(rawType: string): string {
+  const spaced = rawType
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .trim();
+  if (!spaced) return '未知对象';
+  return spaced
+    .split(/\s+/)
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
 export function getObjectTypeLabel(type: string | null | undefined): string {
   if (!type) return '未知对象';
-  return OBJECT_TYPE_LABELS[type] ?? type;
+  return OBJECT_TYPE_LABELS[type] ?? formatFallbackTypeLabel(type);
+}
+
+function formatPowerCodeEnglish(code: string): string {
+  return code
+    .replace(/^PWR_/, '')
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function resolveEffectDisplayName(effectId: number): string {
+  if (SPECIAL_EFFECT_LABELS[effectId]) {
+    return SPECIAL_EFFECT_LABELS[effectId];
+  }
+  const powerMeta = OPERATOR_POWER_BY_ID[effectId];
+  if (powerMeta) {
+    return `${powerMeta.nameZh} (${formatPowerCodeEnglish(powerMeta.code)})`;
+  }
+  return `效果 #${effectId}`;
+}
+
+function formatRemainingDurationMs(ms: number): string {
+  const totalMinutes = Math.floor(ms / 60_000);
+  if (totalMinutes < 1) return '< 1 分钟';
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
+  }
+  return `${minutes} 分钟`;
+}
+
+function summarizeTombstoneCreepBody(body: unknown): string | null {
+  if (!Array.isArray(body) || body.length === 0) return null;
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const item of body) {
+    let partType: string | null = null;
+    if (typeof item === 'string' && item.trim()) {
+      partType = item.trim().toLowerCase();
+    } else if (isPlainObject(item) && typeof item.type === 'string' && item.type.trim()) {
+      partType = item.type.trim().toLowerCase();
+    }
+    if (!partType) continue;
+    total += 1;
+    counts.set(partType, (counts.get(partType) ?? 0) + 1);
+  }
+  if (total === 0) return null;
+  const partsText = [...counts.entries()]
+    .sort((a, b) => {
+      const ia = CREEP_BODY_PART_ORDER.indexOf(a[0]);
+      const ib = CREEP_BODY_PART_ORDER.indexOf(b[0]);
+      const oa = ia === -1 ? 99 : ia;
+      const ob = ib === -1 ? 99 : ib;
+      if (oa !== ob) return oa - ob;
+      return a[0].localeCompare(b[0]);
+    })
+    .map(([type, count]) => `${CREEP_BODY_PART_LABELS[type] ?? type.toUpperCase()}×${count}`)
+    .join(' ');
+  return `${total} 部件 · ${partsText}`;
 }
 
 function findPrimaryLabMineral(obj: LiveRoomObject): string | null {
@@ -231,11 +346,23 @@ export function getObjectDisplayTitle(obj: LiveRoomObject): string {
   if ((obj.type === 'energy' || obj.type === 'resource') && typeof obj.resourceType === 'string') {
     return `${typeLabel} · ${obj.resourceType}`;
   }
-  if (obj.type === 'tombstone' && obj.creep?.name) {
-    return `${typeLabel} · ${obj.creep.name}`;
+  if (obj.type === 'tombstone') {
+    const tombCreepName =
+      (typeof obj.creepName === 'string' && obj.creepName.trim()) ||
+      (typeof obj.creep?.name === 'string' && obj.creep.name.trim()) ||
+      null;
+    if (tombCreepName) {
+      return `${typeLabel} · ${tombCreepName}`;
+    }
   }
-  if (obj.type === 'ruin' && obj.structure?.type) {
-    return `${typeLabel} · ${getObjectTypeLabel(obj.structure.type)}`;
+  if (obj.type === 'ruin') {
+    const ruinStructType =
+      (typeof obj.structure?.type === 'string' && obj.structure.type) ||
+      (typeof obj.structureType === 'string' && obj.structureType) ||
+      null;
+    if (ruinStructType) {
+      return `${typeLabel} · ${getObjectTypeLabel(ruinStructType)}`;
+    }
   }
   if (obj.type === 'factory' && finiteNumber(obj.level) !== null) {
     return `${typeLabel} · Lv.${finiteNumber(obj.level)}`;
@@ -248,6 +375,12 @@ export function getObjectDisplayTitle(obj: LiveRoomObject): string {
 }
 
 export function summarizeObjectStore(obj: LiveRoomObject): ObjectStoreSummary {
+  // Natural sources, minerals, and powerBanks use dedicated status cards rather than
+  // generic backpack inventory tables.
+  if (NON_STORE_RESOURCE_TYPES.has(obj.type)) {
+    return {used: 0, capacity: null, resources: []};
+  }
+
   const map = new Map<string, number>();
 
   if (isPlainObject(obj.store)) {
@@ -499,6 +632,7 @@ export function buildObjectInspectSections(
   users: Record<string, LiveRoomUser> = {},
   gameTime: number | null = null,
   currentUserId: string | null = null,
+  nowMs: number = Date.now(),
 ): ObjectInspectReport {
   const nowTick = finiteNumber(gameTime);
   const typeLabel = getObjectTypeLabel(obj.type);
@@ -572,6 +706,7 @@ export function buildObjectInspectSections(
       : null;
 
   const sections: InspectSection[] = [];
+  let progress: ObjectInspectProgress | undefined;
 
   // 1. Base status section (only non-duplicated extra fields; omit card entirely when empty)
   const baseRows: InspectMetricRow[] = [];
@@ -584,13 +719,14 @@ export function buildObjectInspectSections(
     });
   }
 
-  const decayRemain = resolveTickDelta(obj.decayTime, nowTick);
-  if (decayRemain !== null) {
+  const decayRemain = resolveTickDelta(obj.decayTime ?? obj.nextDecayTime, nowTick);
+  if (decayRemain !== null && obj.type !== 'portal') {
     baseRows.push({label: '衰减倒计时', value: formatTicks(decayRemain)});
   }
 
-  const regenRemain = resolveTickDelta(obj.nextRegenerationTime, nowTick);
-  if (regenRemain !== null) {
+  const regenRemain =
+    resolveTickDelta(obj.nextRegenerationTime, nowTick) ?? finiteNumber(obj.ticksToRegeneration);
+  if (regenRemain !== null && obj.type !== 'source') {
     baseRows.push({label: '再生倒计时', value: formatTicks(regenRemain)});
   }
 
@@ -603,16 +739,25 @@ export function buildObjectInspectSections(
   }
 
   if (obj.type === 'constructionSite') {
-    const progress = finiteNumber(obj.progress) ?? 0;
+    const buildProgress = finiteNumber(obj.progress) ?? 0;
     const total = finiteNumber(obj.progressTotal) ?? 0;
-    const pct = total > 0 ? (progress / total) * 100 : 0;
+    const pct = total > 0 ? (buildProgress / total) * 100 : 0;
+    if (total > 0) {
+      progress = {
+        label: '建造进度',
+        current: buildProgress,
+        total,
+        percent: Math.max(0, Math.min(100, pct)),
+        tone: 'accent',
+      };
+    }
     baseRows.push({
       label: '目标建筑',
       value: getObjectTypeLabel(typeof obj.structureType === 'string' ? obj.structureType : ''),
     });
     baseRows.push({
       label: '建造进度',
-      value: `${formatNumber(progress, 'full')} / ${formatNumber(total, 'full')} (${formatPercent(pct)})`,
+      value: `${formatNumber(buildProgress, 'full')} / ${formatNumber(total, 'full')} (${formatPercent(pct)})`,
       tone: 'accent',
     });
   }
@@ -654,15 +799,43 @@ export function buildObjectInspectSections(
     const level = finiteNumber(obj.level) ?? 0;
     ctrlRows.push({label: 'RCL 等级', value: `RCL ${level}`, tone: level >= 8 ? 'success' : 'accent'});
 
-    const progress = finiteNumber(obj.progress) ?? 0;
-    const progressTotal = finiteNumber(obj.progressTotal) ?? 0;
+    const ctrlProgress = finiteNumber(obj.progress) ?? 0;
+    const progressTotal =
+      finiteNumber(obj.progressTotal) ??
+      (level >= 1 && level <= 7 ? CONTROLLER_LEVEL_PROGRESS_TOTAL[level] : 0) ??
+      0;
     if (level >= 8) {
       ctrlRows.push({label: '升级进度', value: '已满级 (RCL 8)', tone: 'success'});
-    } else if (progressTotal > 0) {
-      const pct = (progress / progressTotal) * 100;
+    } else if (level >= 1 && progressTotal > 0) {
+      const pct = (ctrlProgress / progressTotal) * 100;
+      progress = {
+        label: '升级进度',
+        current: ctrlProgress,
+        total: progressTotal,
+        percent: Math.max(0, Math.min(100, pct)),
+        tone: 'accent',
+      };
       ctrlRows.push({
         label: '升级进度',
-        value: `${formatNumber(progress)} / ${formatNumber(progressTotal)} (${formatPercent(pct)})`,
+        value: `${formatNumber(ctrlProgress, 'full')} / ${formatNumber(progressTotal, 'full')} (${formatPercent(pct)})`,
+        tone: 'accent',
+      });
+    }
+
+    if (level > 0 || (typeof obj.user === 'string' && obj.user)) {
+      ctrlRows.push({
+        label: '超能状态',
+        value: obj.isPowerEnabled ? '已启用' : '未启用',
+        tone: obj.isPowerEnabled ? 'success' : 'default',
+      });
+    }
+
+    const upgradeBlockedRemain = resolveTickDelta(obj.upgradeBlocked, nowTick);
+    if (upgradeBlockedRemain !== null && upgradeBlockedRemain > 0) {
+      ctrlRows.push({
+        label: '升级封锁',
+        value: formatTicks(upgradeBlockedRemain),
+        tone: 'danger',
       });
     }
 
@@ -796,39 +969,354 @@ export function buildObjectInspectSections(
         },
       ],
     });
+  } else if (obj.type === 'source') {
+    const srcEnergy = finiteNumber(obj.energy) ?? 0;
+    const rawCap = finiteNumber(obj.energyCapacity);
+    const srcCap = rawCap !== null && rawCap > 0 ? rawCap : 3000;
+    const sourceRows: InspectMetricRow[] = [
+      {
+        label: '当前能量',
+        value: `${formatNumber(srcEnergy, 'full')} / ${formatNumber(srcCap, 'full')}`,
+        tone: srcEnergy <= 0 ? 'warning' : 'success',
+      },
+    ];
+    if (regenRemain !== null) {
+      sourceRows.push({label: '再生倒计时', value: formatTicks(regenRemain)});
+    }
+    sections.push({
+      id: 'source',
+      title: '能量源状态',
+      rows: sourceRows,
+    });
   } else if (obj.type === 'mineral') {
+    const mineralRows: InspectMetricRow[] = [
+      {label: '元素类型', value: typeof obj.mineralType === 'string' ? obj.mineralType : '未知'},
+      {
+        label: '剩余储量',
+        value: formatNumber(finiteNumber(obj.mineralAmount) ?? 0, 'full'),
+      },
+    ];
+    const density = finiteNumber(obj.density);
+    if (density !== null && density > 0) {
+      mineralRows.push({
+        label: '矿脉密度',
+        value: MINERAL_DENSITY_LABELS[density] ?? `密度 ${density}`,
+      });
+    }
     sections.push({
       id: 'mineral',
       title: '矿物储量',
+      rows: mineralRows,
+    });
+  } else if (obj.type === 'deposit') {
+    const depositRows: InspectMetricRow[] = [
+      {
+        label: '商品原矿',
+        value: typeof obj.depositType === 'string' && obj.depositType ? obj.depositType : '未知',
+        tone: 'accent',
+      },
+    ];
+    const harvested = finiteNumber(obj.harvested);
+    if (harvested !== null) {
+      depositRows.push({label: '累计已开采', value: formatNumber(harvested, 'full')});
+    }
+    const lastCooldown = finiteNumber(obj.lastCooldown);
+    if (lastCooldown !== null) {
+      depositRows.push({
+        label: '上次开采冷却',
+        value: formatTicks(lastCooldown),
+        tone: lastCooldown >= 100 ? 'warning' : 'default',
+      });
+    }
+    sections.push({
+      id: 'deposit',
+      title: '沉积物状态',
+      rows: depositRows,
+    });
+  } else if (obj.type === 'keeperLair') {
+    const nextSpawn =
+      resolveTickDelta(obj.nextSpawnTime, nowTick) ?? finiteNumber(obj.ticksToSpawn);
+    sections.push({
+      id: 'keeperLair',
+      title: '守卫巢穴状态',
       rows: [
-        {label: '元素类型', value: typeof obj.mineralType === 'string' ? obj.mineralType : '未知'},
         {
-          label: '剩余储量',
-          value: formatNumber(finiteNumber(obj.mineralAmount) ?? 0, 'full'),
+          label: '下一只刷新',
+          value: nextSpawn !== null ? formatTicks(nextSpawn) : '已刷新/待机',
+          tone: nextSpawn !== null && nextSpawn <= 30 ? 'warning' : 'default',
         },
       ],
     });
-  } else if (obj.type === 'portal' && obj.destination) {
-    const destText = obj.destination.shard
-      ? `${obj.destination.shard} / ${obj.destination.room ?? ''}`
-      : obj.destination.room ?? '未知目的地';
+  } else if (obj.type === 'invaderCore') {
+    const coreLevel = finiteNumber(obj.level) ?? 0;
+    const coreRows: InspectMetricRow[] = [
+      {
+        label: '核心类型',
+        value: coreLevel === 0 ? 'Lv.0 占领核心' : `Lv.${coreLevel} 要塞核心`,
+        tone: coreLevel > 0 ? 'danger' : 'warning',
+      },
+    ];
+    const deployRemain = resolveTickDelta(obj.deployTime, nowTick);
+    if (deployRemain !== null && deployRemain > 0) {
+      coreRows.push({
+        label: '部署护盾剩余',
+        value: formatTicks(deployRemain),
+        tone: 'warning',
+      });
+    }
+    if (spawning) {
+      coreRows.push({
+        label: '正在孵化',
+        value: `${spawning.name}${spawning.remainingTicks !== null ? ` · ${formatTicks(spawning.remainingTicks)}` : ''}`,
+        tone: 'accent',
+      });
+    }
     sections.push({
-      id: 'portal',
-      title: '传送门目的地',
-      rows: [{label: '目标位置', value: destText, tone: 'accent'}],
+      id: 'invaderCore',
+      title: '入侵核心状态',
+      rows: coreRows,
     });
-  } else if (obj.type === 'tombstone' && obj.creep?.name) {
+  } else if (obj.type === 'powerBank') {
+    const powerAmt =
+      finiteNumber(obj.power) ??
+      (isPlainObject(obj.store) ? finiteNumber(obj.store.power) : null) ??
+      0;
     sections.push({
-      id: 'tombstone',
-      title: '墓碑信息',
-      rows: [{label: '原 creep', value: obj.creep.name}],
+      id: 'powerBank',
+      title: '超能宝库状态',
+      rows: [
+        {
+          label: '超能储量',
+          value: `${formatNumber(powerAmt, 'full')} Power`,
+          tone: 'accent',
+        },
+      ],
     });
-  } else if (obj.type === 'ruin' && obj.structure?.type) {
+  } else if (obj.type === 'portal') {
+    const portalRows: InspectMetricRow[] = [];
+    if (obj.destination) {
+      const destX = finiteNumber(obj.destination.x);
+      const destY = finiteNumber(obj.destination.y);
+      const coordSuffix = destX !== null && destY !== null ? ` (${destX}, ${destY})` : '';
+      const destText = obj.destination.shard
+        ? `${obj.destination.shard} / ${obj.destination.room ?? ''}${coordSuffix}`.trim()
+        : `${obj.destination.room ?? '未知目的地'}${coordSuffix}`;
+      portalRows.push({label: '目标位置', value: destText, tone: 'accent'});
+    }
+    const unstableTs = finiteNumber(obj.unstableDate);
+    if (unstableTs !== null && unstableTs > nowMs) {
+      portalRows.push({
+        label: '不稳定倒计时',
+        value: `约 ${formatRemainingDurationMs(unstableTs - nowMs)} 后坍缩`,
+        tone: 'warning',
+      });
+    }
+    if (decayRemain !== null) {
+      portalRows.push({
+        label: '坍缩剩余',
+        value: formatTicks(decayRemain),
+        tone: 'danger',
+      });
+    }
+    if (portalRows.length > 0) {
+      sections.push({
+        id: 'portal',
+        title: '传送门目的地',
+        rows: portalRows,
+      });
+    }
+  } else if (obj.type === 'tombstone') {
+    const tombRows: InspectMetricRow[] = [];
+    const tombCreepName =
+      (typeof obj.creepName === 'string' && obj.creepName.trim()) ||
+      (typeof obj.creep?.name === 'string' && obj.creep.name.trim()) ||
+      null;
+    if (tombCreepName) {
+      tombRows.push({label: '原 creep', value: tombCreepName});
+    }
+    const creepTtl = finiteNumber(obj.creepTicksToLive);
+    if (creepTtl !== null) {
+      tombRows.push({label: '阵亡前剩余寿命', value: formatTicks(creepTtl)});
+    }
+    const bodySpec = summarizeTombstoneCreepBody(obj.creepBody);
+    if (bodySpec) {
+      tombRows.push({label: '身体规格', value: bodySpec});
+    }
+    const saying = typeof obj.creepSaying === 'string' ? obj.creepSaying.trim() : '';
+    if (saying) {
+      tombRows.push({label: '遗言', value: `「${saying}」`, tone: 'accent'});
+    }
+    if (tombRows.length > 0) {
+      sections.push({
+        id: 'tombstone',
+        title: '墓碑信息',
+        rows: tombRows,
+      });
+    }
+  } else if (obj.type === 'ruin') {
+    const ruinRows: InspectMetricRow[] = [];
+    const ruinStructType =
+      (typeof obj.structure?.type === 'string' && obj.structure.type) ||
+      (typeof obj.structureType === 'string' && obj.structureType) ||
+      null;
+    if (ruinStructType) {
+      ruinRows.push({label: '原建筑类型', value: getObjectTypeLabel(ruinStructType)});
+    }
+    const destroyTime = finiteNumber(obj.destroyTime);
+    if (destroyTime !== null && nowTick !== null) {
+      const elapsed = Math.max(0, Math.round(nowTick - destroyTime));
+      ruinRows.push({label: '已摧毁时长', value: formatTicks(elapsed)});
+    }
+    if (ruinRows.length > 0) {
+      sections.push({
+        id: 'ruin',
+        title: '废墟信息',
+        rows: ruinRows,
+      });
+    }
+  } else if (obj.type === 'powerCreep') {
+    const rawClass = typeof obj.className === 'string' && obj.className.trim() ? obj.className.trim() : 'operator';
+    const classLabel = rawClass.charAt(0).toUpperCase() + rawClass.slice(1);
+    const pcLevel = finiteNumber(obj.level) ?? 0;
+    const pcRows: InspectMetricRow[] = [
+      {label: '职业与等级', value: `${classLabel} · Lv.${pcLevel}`, tone: 'accent'},
+    ];
+    if (isPlainObject(obj.powers)) {
+      const powerEntries = Object.entries(obj.powers)
+        .map(([rawId, entry]) => {
+          const id = Number(rawId);
+          const skillLevel =
+            typeof entry === 'number'
+              ? finiteNumber(entry)
+              : isPlainObject(entry)
+                ? finiteNumber(entry.level)
+                : null;
+          const cdRemain = isPlainObject(entry)
+            ? (resolveTickDelta(entry.cooldownTime, nowTick) ?? finiteNumber(entry.cooldown))
+            : null;
+          return {id, skillLevel, cdRemain};
+        })
+        .filter(item => Number.isFinite(item.id) && item.skillLevel !== null && item.skillLevel > 0)
+        .sort((a, b) => a.id - b.id);
+
+      for (const skill of powerEntries) {
+        const meta = OPERATOR_POWER_BY_ID[skill.id];
+        const skillName = meta ? meta.nameZh : `技能 #${skill.id}`;
+        const hasCd = skill.cdRemain !== null && skill.cdRemain > 0;
+        pcRows.push({
+          label: skillName,
+          value: `Lv.${skill.skillLevel}${hasCd ? ` · 冷却 ${formatTicks(skill.cdRemain)}` : ' · 就绪'}`,
+          tone: hasCd ? 'warning' : 'success',
+        });
+      }
+    }
     sections.push({
-      id: 'ruin',
-      title: '废墟信息',
-      rows: [{label: '原建筑类型', value: getObjectTypeLabel(obj.structure.type)}],
+      id: 'powerCreep',
+      title: '超能 creep 状态',
+      rows: pcRows,
     });
+  } else if (obj.type === 'terminalNode') {
+    sections.push({
+      id: 'terminalNode',
+      title: '终端节点状态',
+      rows: [
+        {
+          label: '节点状态',
+          value: obj.active ? '已激活' : '未激活',
+          tone: obj.active ? 'success' : 'default',
+        },
+      ],
+    });
+  } else if (!(obj.type in OBJECT_TYPE_LABELS)) {
+    const extraRows: InspectMetricRow[] = [];
+    if (typeof obj.active === 'boolean') {
+      extraRows.push({
+        label: '状态',
+        value: obj.active ? '已激活' : '未激活',
+        tone: obj.active ? 'success' : 'default',
+      });
+    }
+    const extraLevel = finiteNumber(obj.level);
+    if (extraLevel !== null) {
+      extraRows.push({label: '等级', value: `Lv.${extraLevel}`, tone: 'accent'});
+    }
+    const extraScore = finiteNumber(obj.score);
+    if (extraScore !== null) {
+      extraRows.push({label: '积分', value: formatNumber(extraScore, 'full'), tone: 'accent'});
+    }
+    if (typeof obj.resourceType === 'string' && obj.resourceType) {
+      extraRows.push({label: '资源类型', value: obj.resourceType});
+    }
+    const extraProgress = finiteNumber(obj.progress);
+    const extraTotal = finiteNumber(obj.progressTotal);
+    if (extraProgress !== null && extraTotal !== null && extraTotal > 0) {
+      extraRows.push({
+        label: '进度',
+        value: `${formatNumber(extraProgress, 'full')} / ${formatNumber(extraTotal, 'full')}`,
+      });
+    }
+    if (extraRows.length > 0) {
+      sections.push({
+        id: 'extra',
+        title: '对象属性',
+        rows: extraRows,
+      });
+    }
+  }
+
+  // 5. Active power/room effects (applies to any structure, source, mineral, controller, etc.)
+  const rawEffectsList: Array<{
+    effect?: unknown;
+    power?: unknown;
+    level?: unknown;
+    endTime?: unknown;
+    ticksRemaining?: unknown;
+  }> = Array.isArray(obj.effects)
+    ? obj.effects
+    : isPlainObject(obj.effects)
+      ? Object.entries(obj.effects).map(([key, val]) =>
+          isPlainObject(val)
+            ? {effect: val.effect ?? val.power ?? Number(key), ...val}
+            : {effect: Number(key)},
+        )
+      : [];
+
+  if (rawEffectsList.length > 0) {
+    const effectRows: InspectMetricRow[] = [];
+    for (const item of rawEffectsList) {
+      if (!isPlainObject(item)) continue;
+      const effectId = finiteNumber(item.power ?? item.effect);
+      if (effectId === null) continue;
+      const endTime = finiteNumber(item.endTime);
+      const ticksRemDirect = finiteNumber(item.ticksRemaining);
+
+      let remainTicks: number | null = null;
+      if (endTime !== null && nowTick !== null) {
+        if (endTime <= nowTick) continue;
+        remainTicks = Math.round(endTime - nowTick);
+      } else if (ticksRemDirect !== null) {
+        if (ticksRemDirect <= 0) continue;
+        remainTicks = Math.round(ticksRemDirect);
+      }
+
+      const effLevel = finiteNumber(item.level);
+      const effLabel = `${resolveEffectDisplayName(effectId)}${
+        effLevel !== null && effLevel > 0 ? ` Lv.${effLevel}` : ''
+      }`;
+      effectRows.push({
+        label: effLabel,
+        value: remainTicks !== null ? formatTicks(remainTicks) : '生效中',
+        tone: DISRUPTION_EFFECT_IDS.has(effectId) ? 'warning' : 'accent',
+      });
+    }
+
+    if (effectRows.length > 0) {
+      sections.push({
+        id: 'effects',
+        title: '激活效果',
+        rows: effectRows,
+      });
+    }
   }
 
   return {
@@ -842,6 +1330,7 @@ export function buildObjectInspectSections(
     fatigue,
     owner,
     spawning,
+    ...(progress ? {progress} : {}),
     store,
     body,
     ttl,

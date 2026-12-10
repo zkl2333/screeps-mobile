@@ -55,6 +55,8 @@ export interface LiveRoomObject {
   safeMode?: number;
   safeModeAvailable?: number;
   safeModeCooldown?: number;
+  isPowerEnabled?: boolean;
+  upgradeBlocked?: number;
   reservation?: {
     user?: string;
     username?: string;
@@ -70,7 +72,16 @@ export interface LiveRoomObject {
   } | null;
   ageTime?: number;
   decayTime?: number;
+  nextDecayTime?: number;
   nextRegenerationTime?: number;
+  ticksToRegeneration?: number;
+  density?: number;
+  harvested?: number;
+  lastCooldown?: number;
+  nextSpawnTime?: number;
+  ticksToSpawn?: number;
+  deployTime?: number;
+  unstableDate?: number;
   cooldown?: number;
   cooldownTime?: number;
   landTime?: number;
@@ -80,6 +91,10 @@ export interface LiveRoomObject {
   fatigue?: number;
   deathTime?: number;
   destroyTime?: number;
+  creepName?: string;
+  creepTicksToLive?: number;
+  creepBody?: Array<string | LiveRoomCreepBodyPart>;
+  creepSaying?: string;
   creep?: {
     id?: string;
     name?: string;
@@ -99,6 +114,26 @@ export interface LiveRoomObject {
     y?: number;
   };
   className?: string;
+  powers?: Record<string, number | {level?: number; cooldown?: number; cooldownTime?: number}>;
+  effects?:
+    | Array<{
+        effect?: number;
+        power?: number;
+        level?: number;
+        endTime?: number;
+        ticksRemaining?: number;
+      }>
+    | Record<
+        string,
+        {
+          effect?: number;
+          power?: number;
+          level?: number;
+          endTime?: number;
+          ticksRemaining?: number;
+        }
+      >;
+  active?: boolean;
   color?: number;
   secondaryColor?: number;
   [key: string]: unknown;
@@ -220,6 +255,9 @@ export interface LiveRoomSummaryStats {
   totalCreeps: number;
   energyAvailable: number;
   energyCapacity: number;
+  sourceCount: number;
+  sourceEnergyAvailable: number;
+  sourceEnergyCapacity: number;
   towerCount: number;
   spawningCount: number;
   rcl: number | null;
@@ -272,6 +310,7 @@ const RENDER_LAYER_BY_TYPE: Record<string, LiveRoomRenderLayer> = {
   extension: 'structure',
   storage: 'structure',
   terminal: 'structure',
+  terminalNode: 'structure',
   tower: 'structure',
   link: 'structure',
   extractor: 'structure',
@@ -319,6 +358,7 @@ const RENDER_ORDER_WITHIN_LAYER: Record<string, number> = {
   nuker: 28,
   storage: 29,
   terminal: 30,
+  terminalNode: 30,
   tower: 31,
   spawn: 32,
   constructionSite: 35,
@@ -338,6 +378,7 @@ const TILE_SELECT_PRIORITY: Record<string, number> = {
   tower: 11,
   storage: 12,
   terminal: 13,
+  terminalNode: 13,
   controller: 14,
   lab: 15,
   nuker: 16,
@@ -981,6 +1022,9 @@ export function normalizeRoomObjects(
     totalCreeps: 0,
     energyAvailable: 0,
     energyCapacity: 0,
+    sourceCount: 0,
+    sourceEnergyAvailable: 0,
+    sourceEnergyCapacity: 0,
     towerCount: 0,
     spawningCount: 0,
     rcl: null,
@@ -1023,6 +1067,13 @@ export function normalizeRoomObjects(
       const e = getEnergyValue(obj);
       summary.energyAvailable += e.current;
       summary.energyCapacity += e.capacity;
+    } else if (obj.type === 'source') {
+      summary.sourceCount += 1;
+      const srcEnergy = Number.isFinite(Number(obj.energy)) ? Math.max(0, Number(obj.energy)) : 0;
+      const rawSrcCap = Number(obj.energyCapacity);
+      const srcCap = Number.isFinite(rawSrcCap) && rawSrcCap > 0 ? rawSrcCap : 3000;
+      summary.sourceEnergyAvailable += srcEnergy;
+      summary.sourceEnergyCapacity += srcCap;
     } else if (obj.type === 'tower') {
       summary.towerCount += 1;
     } else if (obj.type === 'controller') {

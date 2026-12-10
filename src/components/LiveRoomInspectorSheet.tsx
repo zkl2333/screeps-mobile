@@ -141,7 +141,11 @@ export function LiveRoomInspectorSheet({
           )}
           <View style={styles.summaryPill}>
             <Text style={[styles.summaryText, {color: palette.warning}]}>
-              ⚡ {formatNumber(summary.energyAvailable)}/{formatNumber(summary.energyCapacity)}
+              {summary.energyCapacity > 0
+                ? `⚡ ${formatNumber(summary.energyAvailable)}/${formatNumber(summary.energyCapacity)}`
+                : summary.sourceCount > 0
+                  ? `⚡ 能量源 ${formatNumber(summary.sourceEnergyAvailable)}/${formatNumber(summary.sourceEnergyCapacity)}`
+                  : `⚡ ${formatNumber(summary.energyAvailable)}/${formatNumber(summary.energyCapacity)}`}
             </Text>
           </View>
         </View>
@@ -426,6 +430,40 @@ export function LiveRoomInspectorSheet({
                 height={5}
               />
             ) : null}
+          </View>
+        ) : null}
+
+        {/* Controller / ConstructionSite Progress */}
+        {report.progress ? (
+          <View
+            style={[
+              styles.blockCard,
+              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+            ]}>
+            <View style={styles.rowBetween}>
+              <Text
+                style={[
+                  styles.blockLabel,
+                  {color: resolveToneColor(report.progress.tone, palette.accent)},
+                ]}>
+                {report.progress.label}
+              </Text>
+              <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
+                {formatNumber(report.progress.current, 'full')} /{' '}
+                {formatNumber(report.progress.total, 'full')} (
+                {formatPercent(
+                  report.progress.total > 0
+                    ? (report.progress.current / report.progress.total) * 100
+                    : report.progress.percent,
+                )}
+                )
+              </Text>
+            </View>
+            <ProgressBar
+              percent={report.progress.percent}
+              color={resolveToneColor(report.progress.tone, palette.accent)}
+              height={5}
+            />
           </View>
         ) : null}
 

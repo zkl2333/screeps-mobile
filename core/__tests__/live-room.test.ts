@@ -8,8 +8,10 @@ import {
 } from '../live-room-demo.ts';
 import {
   buildObjectInspectSections,
+  CONTROLLER_LEVEL_PROGRESS_TOTAL,
   CREEP_BODY_PART_COLORS,
   getObjectDisplayTitle,
+  getObjectTypeLabel,
   summarizeCreepBody,
   summarizeObjectStore,
 } from '../live-room-inspector.ts';
@@ -357,17 +359,31 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   assert.equal(storeModern.capacity, 200);
   assert.equal(storeModern.resources[0].type, 'energy');
 
-  const legacySource = {
-    _id: 'src1',
-    type: 'source',
+  const legacyTower = {
+    _id: 'tw_legacy',
+    type: 'tower',
     x: 10,
     y: 10,
-    energy: 2_500,
-    energyCapacity: 3_000,
+    energy: 800,
+    energyCapacity: 1_000,
   };
-  const storeLegacy = summarizeObjectStore(legacySource);
-  assert.equal(storeLegacy.used, 2_500);
-  assert.equal(storeLegacy.capacity, 3_000);
+  const storeLegacy = summarizeObjectStore(legacyTower);
+  assert.equal(storeLegacy.used, 800);
+  assert.equal(storeLegacy.capacity, 1_000);
+
+  // Natural sources, minerals, and powerBanks use dedicated cards instead of generic store table
+  assert.deepEqual(
+    summarizeObjectStore({_id: 'src1', type: 'source', x: 10, y: 10, energy: 2_500, energyCapacity: 3_000}),
+    {used: 0, capacity: null, resources: []},
+  );
+  assert.deepEqual(
+    summarizeObjectStore({_id: 'min1', type: 'mineral', x: 12, y: 10, mineralType: 'U', mineralAmount: 50_000}),
+    {used: 0, capacity: null, resources: []},
+  );
+  assert.deepEqual(
+    summarizeObjectStore({_id: 'pb1', type: 'powerBank', x: 14, y: 10, power: 4_500}),
+    {used: 0, capacity: null, resources: []},
+  );
 
   const report = buildObjectInspectSections(creep, {u1: {username: 'StarForge'}}, 10_000, 'u1');
   assert.equal(report.owner?.username, 'StarForge');
@@ -930,4 +946,296 @@ test('mergeObjectPatch preserves full 50-part boosted creep body array across in
   assert.equal(healedSummary?.woundedParts, 0);
   assert.equal(healedSummary?.destroyedParts, 0);
   assert.equal(healedSummary?.totalHits, 5000);
+});
+
+test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime, and all 8 live room object categories', () => {
+  const nowTick = 250_000;
+  const nowMs = 1_750_000_000_000;
+  const users = {u1: {username: 'SeasonAce'}};
+
+  // 1. Controller RCL 5 without progressTotal -> uses CONTROLLER_LEVEL_PROGRESS_TOTAL[5] + power/upgradeBlocked
+  const ctrlRcl5 = buildObjectInspectSections(
+    {
+      _id: 'ctrl5',
+      type: 'controller',
+      x: 25,
+      y: 25,
+      user: 'u1',
+      level: 5,
+      progress: 607_500,
+      isPowerEnabled: true,
+      upgradeBlocked: nowTick + 450,
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.ok(ctrlRcl5.progress);
+  assert.equal(ctrlRcl5.progress?.total, CONTROLLER_LEVEL_PROGRESS_TOTAL[5]);
+  assert.equal(ctrlRcl5.progress?.current, 607_500);
+  assert.equal(ctrlRcl5.progress?.percent, 50);
+  const ctrlSection = ctrlRcl5.sections.find(s => s.id === 'controller');
+  assert.ok(ctrlSection);
+  assert.ok(ctrlSection?.rows.some(r => r.label === '升级进度' && r.value.includes('607,500 / 1,215,000') && r.value.includes('50.0%')));
+  assert.ok(ctrlSection?.rows.some(r => r.label === '超能状态' && r.value === '已启用'));
+  assert.ok(ctrlSection?.rows.some(r => r.label === '升级封锁' && r.value.includes('450')));
+
+  // Controller RCL 7 downgrade edge (progress > progressTotal) keeps full text ratio & clamps bar to 100
+  const ctrlOverflow = buildObjectInspectSections(
+    {_id: 'ctrl7', type: 'controller', x: 25, y: 25, user: 'u1', level: 7, progress: 12_000_000},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(ctrlOverflow.progress?.percent, 100);
+  const ctrlOverflowSec = ctrlOverflow.sections.find(s => s.id === 'controller');
+  assert.ok(ctrlOverflowSec?.rows.some(r => r.label === '升级进度' && r.value.includes('109.7%')));
+
+  // 2. nextDecayTime compatibility (road, container, rampart)
+  for (const type of ['road', 'container', 'rampart'] as const) {
+    const rep = buildObjectInspectSections(
+      {_id: `dec_${type}`, type, x: 10, y: 10, nextDecayTime: nowTick + 320},
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    const baseSec = rep.sections.find(s => s.id === 'base');
+    assert.ok(baseSec?.rows.some(r => r.label === '衰减倒计时' && r.value.includes('320')));
+  }
+
+  // 3. Tombstone flat fields (creepName, creepTicksToLive, creepBody string[], creepSaying) & Ruin (structureType, destroyTime)
+  const tomb = buildObjectInspectSections(
+    {
+      _id: 'tb_flat',
+      type: 'tombstone',
+      x: 15,
+      y: 16,
+      creepName: 'hauler_9',
+      creepTicksToLive: 412,
+      creepBody: [...Array(33).fill('carry'), ...Array(17).fill('move')],
+      creepSaying: 'gg',
+      decayTime: nowTick + 90,
+      store: {energy: 300},
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(tomb.title, '墓碑 · hauler_9');
+  const tombSec = tomb.sections.find(s => s.id === 'tombstone');
+  assert.ok(tombSec);
+  assert.ok(tombSec?.rows.some(r => r.label === '原 creep' && r.value === 'hauler_9'));
+  assert.ok(tombSec?.rows.some(r => r.label === '阵亡前剩余寿命' && r.value.includes('412')));
+  assert.ok(tombSec?.rows.some(r => r.label === '身体规格' && r.value === '50 部件 · CARRY×33 MOVE×17'));
+  assert.ok(tombSec?.rows.some(r => r.label === '遗言' && r.value.includes('gg')));
+
+  const ruin = buildObjectInspectSections(
+    {
+      _id: 'rn_flat',
+      type: 'ruin',
+      x: 18,
+      y: 19,
+      structureType: 'storage',
+      destroyTime: nowTick - 125,
+      decayTime: nowTick + 500,
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(ruin.title, '废墟 · 仓库');
+  const ruinSec = ruin.sections.find(s => s.id === 'ruin');
+  assert.ok(ruinSec?.rows.some(r => r.label === '原建筑类型' && r.value === '仓库'));
+  assert.ok(ruinSec?.rows.some(r => r.label === '已摧毁时长' && r.value.includes('125')));
+
+  // 4. Source, Mineral (density 1~4), Deposit
+  const srcRep = buildObjectInspectSections(
+    {_id: 'src_1', type: 'source', x: 5, y: 5, energy: 1_800, nextRegenerationTime: nowTick + 140},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(srcRep.store.resources.length, 0);
+  const srcSec = srcRep.sections.find(s => s.id === 'source');
+  assert.ok(srcSec?.rows.some(r => r.label === '当前能量' && r.value === '1,800 / 3,000'));
+  assert.ok(srcSec?.rows.some(r => r.label === '再生倒计时' && r.value.includes('140')));
+
+  const minRep = buildObjectInspectSections(
+    {_id: 'min_1', type: 'mineral', x: 6, y: 6, mineralType: 'X', mineralAmount: 82_000, density: 4},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const minSec = minRep.sections.find(s => s.id === 'mineral');
+  assert.ok(minSec?.rows.some(r => r.label === '矿脉密度' && r.value === '极高密度 (100,000)'));
+
+  const depRep = buildObjectInspectSections(
+    {_id: 'dep_1', type: 'deposit', x: 7, y: 7, depositType: 'silicon', harvested: 12_400, lastCooldown: 120},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const depSec = depRep.sections.find(s => s.id === 'deposit');
+  assert.ok(depSec?.rows.some(r => r.label === '商品原矿' && r.value === 'silicon'));
+  assert.ok(depSec?.rows.some(r => r.label === '累计已开采' && r.value === '12,400'));
+  assert.ok(depSec?.rows.some(r => r.label === '上次开采冷却' && r.tone === 'warning'));
+
+  // 5. KeeperLair, InvaderCore, PowerBank, Portal
+  const lairRep = buildObjectInspectSections(
+    {_id: 'kl_1', type: 'keeperLair', x: 8, y: 8, nextSpawnTime: nowTick + 25},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.ok(lairRep.sections.find(s => s.id === 'keeperLair')?.rows.some(r => r.label === '下一只刷新' && r.value.includes('25')));
+
+  const coreRep = buildObjectInspectSections(
+    {
+      _id: 'ic_1',
+      type: 'invaderCore',
+      x: 9,
+      y: 9,
+      level: 3,
+      deployTime: nowTick + 1_200,
+      spawning: {name: 'inv_1', needTime: 60, spawnTime: nowTick + 20},
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const coreSec = coreRep.sections.find(s => s.id === 'invaderCore');
+  assert.ok(coreSec?.rows.some(r => r.label === '核心类型' && r.value === 'Lv.3 要塞核心'));
+  assert.ok(coreSec?.rows.some(r => r.label === '部署护盾剩余' && r.value.includes('1,200')));
+  assert.ok(coreSec?.rows.some(r => r.label === '正在孵化' && r.value.includes('inv_1')));
+
+  const pbRep = buildObjectInspectSections(
+    {_id: 'pb_1', type: 'powerBank', x: 10, y: 10, hits: 1_500_000, hitsMax: 2_000_000, power: 6_200},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(pbRep.store.resources.length, 0);
+  assert.ok(pbRep.sections.find(s => s.id === 'powerBank')?.rows.some(r => r.label === '超能储量' && r.value === '6,200 Power'));
+
+  const portalRep = buildObjectInspectSections(
+    {
+      _id: 'pt_1',
+      type: 'portal',
+      x: 25,
+      y: 25,
+      destination: {room: 'W25N25', x: 24, y: 26},
+      unstableDate: nowMs + 3 * 3600_000 + 20 * 60_000,
+      decayTime: nowTick + 850,
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const portalSec = portalRep.sections.find(s => s.id === 'portal');
+  assert.ok(portalSec?.rows.some(r => r.label === '目标位置' && r.value === 'W25N25 (24, 26)'));
+  assert.ok(portalSec?.rows.some(r => r.label === '不稳定倒计时' && r.value.includes('3 小时 20 分钟')));
+  assert.ok(portalSec?.rows.some(r => r.label === '坍缩剩余' && r.value.includes('850')));
+
+  // 6. PowerCreep skills + generic active effects filtering
+  const pcRep = buildObjectInspectSections(
+    {
+      _id: 'pc_op',
+      type: 'powerCreep',
+      name: 'AlphaOp',
+      className: 'operator',
+      level: 14,
+      x: 12,
+      y: 12,
+      powers: {
+        '1': {level: 4, cooldownTime: nowTick + 18},
+        '2': {level: 3, cooldownTime: nowTick - 10},
+      },
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const pcSec = pcRep.sections.find(s => s.id === 'powerCreep');
+  assert.ok(pcSec?.rows.some(r => r.label === '职业与等级' && r.value === 'Operator · Lv.14'));
+  assert.ok(pcSec?.rows.some(r => r.label === '生成 ops' && r.value.includes('Lv.4') && r.value.includes('18')));
+  assert.ok(pcSec?.rows.some(r => r.label === '强化母巢' && r.value === 'Lv.3 · 就绪'));
+
+  const buffedSpawn = buildObjectInspectSections(
+    {
+      _id: 'sp_buff',
+      type: 'spawn',
+      name: 'Spawn1',
+      x: 20,
+      y: 20,
+      effects: [
+        {power: 2, level: 3, endTime: nowTick + 600},
+        {power: 9, level: 1, endTime: nowTick - 5}, // expired -> must be filtered out
+        {effect: 1001, endTime: nowTick + 1_500},
+      ],
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const effSec = buffedSpawn.sections.find(s => s.id === 'effects');
+  assert.equal(effSec?.rows.length, 2);
+  assert.ok(effSec?.rows.some(r => r.label === '强化母巢 (Operate Spawn) Lv.3' && r.value.includes('600')));
+  assert.ok(effSec?.rows.some(r => r.label === '无敌护盾 (Invulnerability)' && r.value.includes('1,500')));
+
+  // 7. Seasonal terminalNode + unknown seasonal object fallback
+  const termNode = buildObjectInspectSections(
+    {_id: 'tn_1', type: 'terminalNode', x: 30, y: 30, active: true},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(termNode.title, '终端节点');
+  assert.ok(termNode.sections.find(s => s.id === 'terminalNode')?.rows.some(r => r.label === '节点状态' && r.value === '已激活'));
+
+  assert.equal(getObjectTypeLabel('scoreCollector'), 'Score Collector');
+  const unknownSeasonObj = buildObjectInspectSections(
+    {_id: 'sc_1', type: 'scoreCollector', x: 31, y: 31, score: 5000, active: true},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.equal(unknownSeasonObj.title, 'Score Collector');
+  assert.ok(unknownSeasonObj.sections.find(s => s.id === 'extra')?.rows.some(r => r.label === '积分' && r.value === '5,000'));
+
+  // 8. Unclaimed remote mining room summary aggregates source energy when energyCapacity === 0
+  const remoteState = bootstrapRoomStateFromObjects(
+    [
+      {_id: 's_a', type: 'source', x: 10, y: 10, energy: 2_100, energyCapacity: 3_000},
+      {_id: 's_b', type: 'source', x: 40, y: 40, energy: 1_500}, // default cap 3,000
+      {_id: 'tn_tile', type: 'terminalNode', x: 25, y: 25, active: false},
+      {_id: 'rd_tile', type: 'road', x: 25, y: 25},
+    ],
+    {},
+    nowTick,
+  );
+  const remoteNorm = normalizeRoomObjects(remoteState, 'u1', 'W19N25');
+  assert.equal(remoteNorm.summary.energyCapacity, 0);
+  assert.equal(remoteNorm.summary.sourceCount, 2);
+  assert.equal(remoteNorm.summary.sourceEnergyAvailable, 3_600);
+  assert.equal(remoteNorm.summary.sourceEnergyCapacity, 6_000);
+  assert.deepEqual(
+    getObjectsAtTile(remoteState.objects, 25, 25).map(o => o.type),
+    ['terminalNode', 'road'],
+  );
 });
