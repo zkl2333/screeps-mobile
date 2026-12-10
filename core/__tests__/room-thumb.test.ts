@@ -24,6 +24,26 @@ test('resolveRoomThumbTileUrl returns CloudFront PNG URL for official live serve
     }),
     `${OFFICIAL_MAP_TILE_CDN_BASE}/shard3/E23S11.png`,
   );
+
+  assert.equal(
+    resolveRoomThumbTileUrl({
+      serverUrl: 'https://screeps.com',
+      mode: 'live',
+      shard: 'shardX',
+      roomName: 'E47N32',
+    }),
+    `${OFFICIAL_MAP_TILE_CDN_BASE}/shardX/E47N32.png`,
+  );
+
+  assert.equal(
+    resolveRoomThumbTileUrl({
+      serverUrl: 'https://screeps.com/',
+      mode: 'live',
+      shard: ' shardX ',
+      roomName: ' e47n32 ',
+    }),
+    `${OFFICIAL_MAP_TILE_CDN_BASE}/shardX/E47N32.png`,
+  );
 });
 
 test('resolveRoomThumbTileUrl supports seasonal live server only on shardSeason', () => {
@@ -46,6 +66,16 @@ test('resolveRoomThumbTileUrl supports seasonal live server only on shardSeason'
     }),
     null,
   );
+
+  assert.equal(
+    resolveRoomThumbTileUrl({
+      serverUrl: 'https://screeps.com/season',
+      mode: 'live',
+      shard: 'shardX',
+      roomName: 'E47N32',
+    }),
+    null,
+  );
 });
 
 test('resolveRoomThumbTileUrl returns null for non-live auth modes', () => {
@@ -56,6 +86,15 @@ test('resolveRoomThumbTileUrl returns null for non-live auth modes', () => {
         mode,
         shard: 'shard0',
         roomName: 'W14N23',
+      }),
+      null,
+    );
+    assert.equal(
+      resolveRoomThumbTileUrl({
+        serverUrl: 'https://screeps.com',
+        mode,
+        shard: 'shardX',
+        roomName: 'E47N32',
       }),
       null,
     );

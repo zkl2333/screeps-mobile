@@ -120,16 +120,28 @@ test('resolveOfficialTileBaseUrl returns CDN base only for live official/season 
     OFFICIAL_MAP_TILE_CDN_BASE,
   );
   assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com', 'live', 'shardX'),
+    OFFICIAL_MAP_TILE_CDN_BASE,
+  );
+  assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com', 'live', ' shardX '),
+    OFFICIAL_MAP_TILE_CDN_BASE,
+  );
+  assert.equal(
     resolveOfficialTileBaseUrl('https://screeps.com/season', 'live', 'shardSeason'),
     OFFICIAL_MAP_TILE_CDN_BASE,
   );
-  // Season server does not serve shard0 on CloudFront
+  // Season server does not serve shard0 or shardX on CloudFront
   assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/season', 'live', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/season', 'live', 'shardX'), null);
   // PTR, private/custom servers, unsupported shards, demo & unauthenticated must return null
   assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/ptr', 'live', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/ptr', 'live', 'shardX'), null);
   assert.equal(resolveOfficialTileBaseUrl('http://192.168.1.5:21025', 'live', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('http://192.168.1.5:21025', 'live', 'shardX'), null);
   assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'live', 'shard9'), null);
   assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'demo', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'demo', 'shardX'), null);
   assert.equal(
     resolveOfficialTileBaseUrl('https://screeps.com', 'unauthenticated', 'shard0'),
     null,

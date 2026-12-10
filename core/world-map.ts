@@ -1,5 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
-import {inferServerPreset, isValidRoomName} from './screeps-routing.ts';
+import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
 import {classifyRoomSector, parseRoomName} from './world-coords.ts';
 
@@ -29,14 +29,6 @@ export interface WorldMapDisplayModeMeta {
 }
 
 export const OFFICIAL_MAP_TILE_CDN_BASE = 'https://d3os7yery2usni.cloudfront.net/map';
-
-const OFFICIAL_CDN_MAP_SHARDS = new Set([
-  'shard0',
-  'shard1',
-  'shard2',
-  'shard3',
-  'shardSeason',
-]);
 
 export const MINERAL_COLORS: Record<string, string> = {
   H: '#9E9E9E',
@@ -280,8 +272,8 @@ export function getHeatColor(
 }
 
 /**
- * Returns official CloudFront PNG map tile URL for official main server shards (shard0..shard3)
- * and official seasonal server shard (shardSeason).
+ * Returns official CloudFront PNG map tile URL for official main server shards
+ * (shard0..shard3, shardX) and official seasonal server shard (shardSeason).
  * Returns null for PTR, private/custom servers, unsupported shards, or invalid room names.
  */
 export function buildOfficialMapTileUrl(
@@ -291,11 +283,12 @@ export function buildOfficialMapTileUrl(
 ): string | null {
   const cleanRoom = String(roomName ?? '').trim().toUpperCase();
   if (!isValidRoomName(cleanRoom)) return null;
-  if (!OFFICIAL_CDN_MAP_SHARDS.has(shard)) return null;
+  const cleanShard = String(shard ?? '').trim();
+  if (!isValidShard(cleanShard)) return null;
   const preset = inferServerPreset(serverUrl ?? '');
   if (preset !== 'official' && preset !== 'season') return null;
-  if (preset === 'season' && shard !== 'shardSeason') return null;
-  return `${OFFICIAL_MAP_TILE_CDN_BASE}/${encodeURIComponent(shard)}/${encodeURIComponent(cleanRoom)}.png`;
+  if (preset === 'season' && cleanShard !== 'shardSeason') return null;
+  return `${OFFICIAL_MAP_TILE_CDN_BASE}/${encodeURIComponent(cleanShard)}/${encodeURIComponent(cleanRoom)}.png`;
 }
 
 function extractNumericStat(raw: unknown): number | null {

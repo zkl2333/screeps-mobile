@@ -227,6 +227,14 @@ test('buildOfficialMapTileUrl returns CloudFront URL for official main and seaso
     'https://d3os7yery2usni.cloudfront.net/map/shard3/E2S4.png',
   );
   assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com', 'shardX', 'E47N32'),
+    'https://d3os7yery2usni.cloudfront.net/map/shardX/E47N32.png',
+  );
+  assert.equal(
+    buildOfficialMapTileUrl('https://screeps.com/api', ' shardX ', ' e47n32 '),
+    'https://d3os7yery2usni.cloudfront.net/map/shardX/E47N32.png',
+  );
+  assert.equal(
     buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W19N28'),
     'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
   );
@@ -239,8 +247,11 @@ test('buildOfficialMapTileUrl returns CloudFront URL for official main and seaso
     'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
   );
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shard0', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shardX', 'E47N32'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/ptr', 'shard0', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/ptr', 'shardX', 'E47N32'), null);
   assert.equal(buildOfficialMapTileUrl('http://192.168.1.10:21025', 'shard0', 'W1N1'), null);
+  assert.equal(buildOfficialMapTileUrl('http://192.168.1.10:21025', 'shardX', 'E47N32'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'bad'), null);
 });
 

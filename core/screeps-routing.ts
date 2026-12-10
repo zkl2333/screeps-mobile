@@ -25,7 +25,7 @@ export const SERVER_PRESETS: readonly ServerPreset[] = [
     shortLabel: '正式服',
     serverUrl: 'https://screeps.com',
     defaultShard: 'shard0',
-    description: 'screeps.com · shard0 ~ shard3',
+    description: 'screeps.com · shard0 ~ shard3 / shardX',
   },
   {
     id: 'season',

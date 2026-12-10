@@ -238,7 +238,7 @@ export default function WorldScreen() {
       ? overview.shards
       : defaultShard === 'shardSeason'
         ? ['shardSeason']
-        : [defaultShard || 'shard0', 'shard1', 'shard2', 'shard3'];
+        : [defaultShard || 'shard0', 'shard1', 'shard2', 'shard3', 'shardX'];
     return [...new Set(raw.filter(Boolean))];
   }, [defaultShard, overview?.shards]);
 
