@@ -204,7 +204,12 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       return;
     }
     const manual = Boolean(options.manual);
-    if (get().checkPhase === 'checking') {
+    const {checkPhase, downloadPhase} = get();
+    if (
+      checkPhase === 'checking' ||
+      downloadPhase === 'downloading' ||
+      downloadPhase === 'verifying'
+    ) {
       return;
     }
 
@@ -268,8 +273,16 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       });
 
       if (evaluation.hasUpdate) {
-        const previousManifest = get().manifest;
-        const versionChanged = previousManifest?.versionCode !== manifest.versionCode;
+        const currentState = get();
+        const versionChanged = currentState.manifest?.versionCode !== manifest.versionCode;
+        if (
+          versionChanged &&
+          (currentState.downloadPhase === 'downloading' ||
+            currentState.downloadPhase === 'verifying' ||
+            activeDownloadPromise !== null)
+        ) {
+          get().cancelUpdate();
+        }
         set(state => ({
           checkPhase: 'available',
           manifest,

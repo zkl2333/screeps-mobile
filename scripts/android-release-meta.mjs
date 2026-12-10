@@ -86,10 +86,13 @@ export function extractMaxVersionCodeFromTags(tags) {
 }
 
 /**
- * Query remote git tags matching `refs/tags/android-v*` and return the highest versionCode.
- * Safely falls back to 0 when offline or no remote is configured.
+ * Query remote (`git ls-remote --tags <remote> refs/tags/android-v*`) and local
+ * (`git tag -l android-v*`) Android release tags and return the highest versionCode.
  *
- * @param {{remote?: string, cwd?: string}} [options]
+ * When `strict` is true, failure to query remote tags throws immediately so production
+ * releases never silently fall back to 0 and overwrite an existing Release.
+ *
+ * @param {{remote?: string, cwd?: string, strict?: boolean}} [options]
  * @returns {number}
  */
 export function discoverMaxRemoteVersionCode(options = {}) {
@@ -98,7 +101,9 @@ export function discoverMaxRemoteVersionCode(options = {}) {
       ? options.remote.trim()
       : 'origin';
   const cwd = options.cwd || path.resolve(__dirname, '..');
+  const strict = Boolean(options.strict);
 
+  let remoteMax = 0;
   try {
     const stdout = execFileSync(
       'git',
@@ -110,11 +115,30 @@ export function discoverMaxRemoteVersionCode(options = {}) {
         timeout: 15_000,
       },
     );
-    const lines = stdout.split(/\r?\n/);
-    return extractMaxVersionCodeFromTags(lines);
-  } catch {
-    return 0;
+    remoteMax = extractMaxVersionCodeFromTags(stdout.split(/\r?\n/));
+  } catch (error) {
+    if (strict) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to query remote Android release tags from "${remote}" in strict mode: ${detail}`,
+      );
+    }
   }
+
+  let localMax = 0;
+  try {
+    const stdout = execFileSync('git', ['tag', '-l', 'android-v*'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5_000,
+    });
+    localMax = extractMaxVersionCodeFromTags(stdout.split(/\r?\n/));
+  } catch {
+    // Ignore local git tag lookup errors outside a git repository
+  }
+
+  return Math.max(remoteMax, localMax);
 }
 
 /**
@@ -311,7 +335,7 @@ export function buildAndroidLatestManifest(params) {
 /**
  * Parse CLI arguments for android-release-meta.
  * Supported:
- *   bump [--version-name X.Y.Z] [--max-remote-version-code N] [--discover-remote-tags] [--remote origin] [--dry-run] [--app-json <path>]
+ *   bump [--version-name X.Y.Z] [--max-remote-version-code N] [--discover-remote-tags] [--strict-remote-tags] [--remote origin] [--dry-run] [--app-json <path>]
  *   manifest --repo owner/repo --version-name X.Y.Z --version-code N --tag T --abi A --apk-filename F --size-bytes B --sha256 H [--notes S] [--published-at ISO] [--output <path>]
  *
  * @param {string[]} argv
@@ -331,6 +355,7 @@ export function parseArgs(argv) {
     let appJsonPath = DEFAULT_APP_JSON_PATH;
     let maxRemoteVersionCode = 0;
     let discoverRemoteTags = false;
+    let strictRemoteTags = false;
     let remote = 'origin';
 
     for (let i = 0; i < rest.length; i += 1) {
@@ -343,6 +368,11 @@ export function parseArgs(argv) {
 
       if (arg === '--discover-remote-tags') {
         discoverRemoteTags = true;
+        continue;
+      }
+
+      if (arg === '--strict-remote-tags') {
+        strictRemoteTags = true;
         continue;
       }
 
@@ -388,6 +418,7 @@ export function parseArgs(argv) {
       appJsonPath,
       maxRemoteVersionCode,
       discoverRemoteTags,
+      strictRemoteTags,
       remote,
     };
   }
@@ -572,6 +603,7 @@ export function computeBumpedReleaseMeta(appConfig, options = {}) {
  *   dryRun?: boolean,
  *   maxRemoteVersionCode?: number,
  *   discoverRemoteTags?: boolean,
+ *   strictRemoteTags?: boolean,
  *   remote?: string,
  * }} [options]
  */
@@ -593,12 +625,14 @@ export function bumpAppJsonReleaseMeta(options = {}) {
     Number.isInteger(options.maxRemoteVersionCode) && options.maxRemoteVersionCode > 0
       ? options.maxRemoteVersionCode
       : 0;
-  const discoveredRemoteCode = options.discoverRemoteTags
-    ? discoverMaxRemoteVersionCode({
-        remote: options.remote,
-        cwd: path.dirname(appJsonPath),
-      })
-    : 0;
+  const discoveredRemoteCode =
+    options.discoverRemoteTags || options.strictRemoteTags
+      ? discoverMaxRemoteVersionCode({
+          remote: options.remote,
+          cwd: path.dirname(appJsonPath),
+          strict: Boolean(options.strictRemoteTags),
+        })
+      : 0;
   const effectiveRemoteCode = Math.max(explicitRemoteCode, discoveredRemoteCode);
 
   const computed = computeBumpedReleaseMeta(parsed, {
@@ -630,6 +664,7 @@ function main(argv = process.argv.slice(2)) {
       dryRun: parsedArgs.dryRun,
       maxRemoteVersionCode: parsedArgs.maxRemoteVersionCode,
       discoverRemoteTags: parsedArgs.discoverRemoteTags,
+      strictRemoteTags: parsedArgs.strictRemoteTags,
       remote: parsedArgs.remote,
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);

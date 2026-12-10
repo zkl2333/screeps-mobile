@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import {
   validateVersionName,
   extractMaxVersionCodeFromTags,
+  discoverMaxRemoteVersionCode,
   normalizeReleaseNotes,
   buildAndroidLatestManifest,
   parseArgs,
@@ -77,6 +79,7 @@ test('parseArgs parses bump and manifest flags and rejects unknown subcommands o
       '--max-remote-version-code',
       '12',
       '--discover-remote-tags',
+      '--strict-remote-tags',
       '--dry-run',
       '--app-json',
       './app.json',
@@ -88,6 +91,7 @@ test('parseArgs parses bump and manifest flags and rejects unknown subcommands o
       appJsonPath: path.resolve('./app.json'),
       maxRemoteVersionCode: 12,
       discoverRemoteTags: true,
+      strictRemoteTags: true,
       remote: 'origin',
     },
   );
@@ -99,6 +103,7 @@ test('parseArgs parses bump and manifest flags and rejects unknown subcommands o
     appJsonPath: path.resolve('app.json'),
     maxRemoteVersionCode: 0,
     discoverRemoteTags: false,
+    strictRemoteTags: false,
     remote: 'origin',
   });
 
@@ -351,5 +356,53 @@ test('bumpAppJsonReleaseMeta respects --dry-run and writes 2-space formatted JSO
     assert.equal(writtenRaw, `${JSON.stringify(writtenJson, null, 2)}\n`);
   } finally {
     fs.rmSync(tempDir, {recursive: true, force: true});
+  }
+});
+
+test('discoverMaxRemoteVersionCode merges local/remote tags and throws on remote failure in strict mode', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'screeps-mobile-tags-'));
+  const remoteDir = path.join(tempRoot, 'remote.git');
+  const localDir = path.join(tempRoot, 'local');
+
+  const runGit = (cwd, args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+  try {
+    fs.mkdirSync(remoteDir, {recursive: true});
+    fs.mkdirSync(localDir, {recursive: true});
+
+    runGit(remoteDir, ['init', '--bare']);
+    runGit(localDir, ['init']);
+    runGit(localDir, ['config', 'user.email', 'ci@example.com']);
+    runGit(localDir, ['config', 'user.name', 'CI']);
+
+    fs.writeFileSync(path.join(localDir, 'README.md'), 'init\n', 'utf8');
+    runGit(localDir, ['add', 'README.md']);
+    runGit(localDir, ['commit', '-m', 'init']);
+    runGit(localDir, ['remote', 'add', 'origin', remoteDir]);
+    runGit(localDir, ['tag', 'android-v0.1.0-b5']);
+    runGit(localDir, ['push', 'origin', 'android-v0.1.0-b5']);
+    runGit(localDir, ['tag', 'android-v0.1.0-b9']);
+
+    // Merges remote (b5) and local-only (b9) tags -> 9
+    assert.equal(discoverMaxRemoteVersionCode({cwd: localDir, remote: 'origin', strict: true}), 9);
+
+    // Non-strict mode falls back to local tags when remote lookup fails
+    assert.equal(
+      discoverMaxRemoteVersionCode({cwd: localDir, remote: 'missing-remote', strict: false}),
+      9,
+    );
+
+    // Strict mode throws immediately when git ls-remote fails
+    assert.throws(
+      () => discoverMaxRemoteVersionCode({cwd: localDir, remote: 'missing-remote', strict: true}),
+      /Failed to query remote Android release tags/,
+    );
+  } finally {
+    fs.rmSync(tempRoot, {recursive: true, force: true});
   }
 });

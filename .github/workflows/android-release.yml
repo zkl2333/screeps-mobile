@@ -161,9 +161,13 @@ jobs:
         id: meta
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          PUBLISH_RELEASE: ${{ steps.mode.outputs.publish_release }}
         run: |
           set -euo pipefail
           ARGS=(bump --discover-remote-tags)
+          if [ "${PUBLISH_RELEASE}" = "true" ]; then
+            ARGS+=(--strict-remote-tags)
+          fi
           if [ -n "${INPUT_VERSION_NAME// /}" ]; then
             ARGS+=(--version-name "${INPUT_VERSION_NAME}")
           fi
