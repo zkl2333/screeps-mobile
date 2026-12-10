@@ -18,9 +18,11 @@
     "@react-navigation/native": "^7.1.33",
     "@shopify/flash-list": "~2.3.2",
     "expo": "^58.1.2",
+    "expo-asset": "~58.0.21",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-device": "~58.0.5",
+    "expo-file-system": "~58.0.17",
     "expo-font": "~58.0.12",
     "expo-glass-effect": "~58.0.6",
     "expo-haptics": "~58.0.8",
@@ -45,6 +47,7 @@
     "react-native-web": "~0.21.0",
     "react-native-webview": "14.0.1",
     "react-native-worklets": "0.13.0",
+    "sf-symbols-typescript": "^2.2.0",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
