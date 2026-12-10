@@ -41,13 +41,21 @@ export function formatNumber(value: unknown, mode: 'compact' | 'full' = 'compact
   return (mode === 'full' ? standardFormatter : compactFormatter).format(num);
 }
 
+function trimTrailingZeros(text: string): string {
+  return text.replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+}
+
 export function formatHits(value: unknown): string {
   if (value === null || value === undefined) return '—';
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
-  return String(Math.round(num));
+  if (num >= 1_000_000) {
+    return `${trimTrailingZeros((num / 1_000_000).toFixed(2))}M`;
+  }
+  if (num >= 100_000) {
+    return `${trimTrailingZeros((num / 1_000).toFixed(1))}k`;
+  }
+  return standardFormatter.format(Math.round(num));
 }
 
 export function formatPercent(value: unknown): string {

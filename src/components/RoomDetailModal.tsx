@@ -27,6 +27,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
+import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
@@ -391,15 +392,14 @@ export function RoomDetailModal({
               {resourceEntries.length > 0 ? (
                 <View style={styles.tagSection}>
                   <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>主要库存</Text>
-                  <View style={styles.tagWrap}>
-                    {resourceEntries.map(([res, amount]) => (
-                      <View key={res} style={[styles.tag, {backgroundColor: palette.accentSoft}]}>
-                        <Text style={[styles.tagText, {color: palette.accent}]}>
-                          {res} · {formatNumber(amount)}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
+                  <ResourceInventoryGrid
+                    resources={resourceEntries.map(([type, amount]) => ({
+                      type,
+                      amount: Number(amount),
+                    }))}
+                    amountMode="compact"
+                    variant="card"
+                  />
                 </View>
               ) : null}
             </GroupedSection>

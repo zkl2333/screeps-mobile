@@ -30,7 +30,11 @@ import {
   selectActiveRoomFrameData,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
-import {drawOverlayCanvas, MAX_VISUAL_ITEMS} from '../../renderer-web/overlay-renderer.ts';
+import {
+  drawOverlayCanvas,
+  MAX_VISUAL_ITEMS,
+  resolveStrokeDashStyle,
+} from '../../renderer-web/overlay-renderer.ts';
 
 test('formatRoomChannel supports multi-shard and private single-shard servers', () => {
   assert.equal(formatRoomChannel('shard0', 'w14n23'), 'room:shard0/W14N23');
@@ -370,7 +374,69 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   assert.equal(report.owner?.isMe, true);
   assert.equal(report.ttl, 500);
   assert.equal(report.say, '⚔');
-  assert.ok(report.sections.some(s => s.id === 'base'));
+  assert.equal(report.hits?.label, '血量');
+  assert.equal(report.hits?.tone, 'success');
+  assert.equal(report.fatigue, 0);
+  // Plain creep has no extra base fields (coords/hits/ttl/fatigue/say already shown in header/vitals)
+  assert.equal(report.sections.some(s => s.id === 'base'), false);
+
+  const tiredCreepReport = buildObjectInspectSections(
+    {...creep, fatigue: 14, hits: 900, hitsMax: 3_000},
+    {u1: {username: 'StarForge'}},
+    10_000,
+    'u1',
+  );
+  assert.equal(tiredCreepReport.fatigue, 14);
+  assert.equal(tiredCreepReport.hits?.tone, 'danger');
+
+  const powerCreepReport = buildObjectInspectSections(
+    {_id: 'pc1', type: 'powerCreep', name: 'Operator_1', x: 20, y: 20, hits: 5_000, hitsMax: 5_000},
+    {},
+    10_000,
+    'u1',
+  );
+  assert.equal(powerCreepReport.hits?.label, '血量');
+  assert.equal(powerCreepReport.fatigue, null);
+
+  // Rampart / constructedWall use absolute durability thresholds instead of 300M ratio
+  const strongRampart = buildObjectInspectSections(
+    {
+      _id: 'rm_strong',
+      type: 'rampart',
+      x: 31,
+      y: 21,
+      user: 'u1',
+      hits: 3_500_000,
+      hitsMax: 300_000_000,
+      isPublic: false,
+      decayTime: 10_080,
+    },
+    {u1: {username: 'StarForge'}},
+    10_000,
+    'u1',
+  );
+  assert.equal(strongRampart.hits?.label, '耐久');
+  assert.equal(strongRampart.hits?.tone, 'success');
+  assert.equal(strongRampart.fatigue, null);
+  assert.ok(strongRampart.sections.some(s => s.id === 'base'));
+
+  const midWall = buildObjectInspectSections(
+    {_id: 'wall_mid', type: 'constructedWall', x: 31, y: 16, hits: 250_000, hitsMax: 300_000_000},
+    {},
+    10_000,
+    'u1',
+  );
+  assert.equal(midWall.hits?.label, '耐久');
+  assert.equal(midWall.hits?.tone, 'warning');
+  assert.equal(midWall.sections.some(s => s.id === 'base'), false);
+
+  const weakRampart = buildObjectInspectSections(
+    {_id: 'rm_weak', type: 'rampart', x: 31, y: 22, hits: 20_000, hitsMax: 300_000_000},
+    {},
+    10_000,
+    'u1',
+  );
+  assert.equal(weakRampart.hits?.tone, 'danger');
 
   const controllerReport = buildObjectInspectSections(
     {
@@ -556,6 +622,101 @@ test('drawOverlayCanvas aligns RoomVisual.rect by +0.5 tile, handles negative w/
     selectedTile: null,
   });
   assert.equal(fillRectCalls.length, 2000);
+});
+
+test('resolveStrokeDashStyle and drawOverlayCanvas enforce butt-cap dashed lines, dotted cadence, and same-frame dedup', () => {
+  const dashed = resolveStrokeDashStyle('dashed', 0.2, 30);
+  assert.equal(dashed.lineCap, 'butt');
+  assert.equal(dashed.lineJoin, 'miter');
+  assert.equal(dashed.lineWidthPx, 6);
+  assert.deepEqual(dashed.lineDash, [6.6, 7.5]); // gap >= lineWidthPx * 1.25 so dashes never merge
+
+  const dotted = resolveStrokeDashStyle('dotted', 0.15, 20);
+  assert.equal(dotted.lineCap, 'round');
+  assert.equal(dotted.lineJoin, 'round');
+  assert.equal(dotted.lineWidthPx, 3);
+  assert.deepEqual(dotted.lineDash, [0.8, 5.4]);
+
+  const solid = resolveStrokeDashStyle(undefined, 0.1, 20);
+  assert.equal(solid.lineCap, 'round');
+  assert.equal(solid.lineJoin, 'round');
+  assert.deepEqual(solid.lineDash, []);
+
+  const strokeRecords: Array<{
+    lineCap: CanvasLineCap;
+    lineJoin: CanvasLineJoin;
+    lineWidth: number;
+    dash: number[];
+  }> = [];
+  let lastDash: number[] = [];
+
+  const mockCtx: Record<string, any> = {
+    globalAlpha: 1,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineJoin: 'round',
+    lineCap: 'round',
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    rect: () => {},
+    clip: () => {},
+    setLineDash: (d: number[]) => {
+      lastDash = [...d];
+    },
+    fillRect: () => {},
+    strokeRect: () => {
+      strokeRecords.push({
+        lineCap: mockCtx.lineCap,
+        lineJoin: mockCtx.lineJoin,
+        lineWidth: mockCtx.lineWidth,
+        dash: lastDash,
+      });
+    },
+  };
+
+  const controllerBox = JSON.stringify({
+    t: 'r',
+    x: 10,
+    y: 33,
+    w: 7,
+    h: 7,
+    s: {fill: 'transparent', stroke: '#888', lineStyle: 'dashed', strokeWidth: 0.2, opacity: 0.5},
+  });
+  const dottedBox = JSON.stringify({
+    t: 'r',
+    x: 2,
+    y: 2,
+    w: 3,
+    h: 3,
+    s: {fill: 'transparent', stroke: '#38BDF8', lineStyle: 'dotted', strokeWidth: 0.1},
+  });
+
+  // 3 identical controller boxes in the same tick frame -> drawn only once
+  const visualStr = [controllerBox, `  ${controllerBox}  `, controllerBox, dottedBox].join('\n');
+
+  drawOverlayCanvas(mockCtx as unknown as CanvasRenderingContext2D, {
+    width: 1200,
+    height: 1200,
+    camera: {tilePx: 30, offsetX: 0, offsetY: 0},
+    layers: {visuals: true, effects: false, labels: false, grid: false},
+    visualStr,
+    objects: [],
+    users: {},
+    currentUserId: null,
+    selectedTile: null,
+  });
+
+  assert.equal(strokeRecords.length, 2);
+  assert.equal(strokeRecords[0].lineCap, 'butt');
+  assert.equal(strokeRecords[0].lineJoin, 'miter');
+  assert.equal(strokeRecords[0].lineWidth, 6);
+  assert.deepEqual(strokeRecords[0].dash, [6.6, 7.5]);
+  assert.equal(strokeRecords[1].lineCap, 'round');
+  assert.equal(strokeRecords[1].lineJoin, 'round');
 });
 
 test('selectActiveRoomFrameData blocks stale room/shard terrain and state during room switch', () => {

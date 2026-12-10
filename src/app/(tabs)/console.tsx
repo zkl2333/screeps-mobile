@@ -28,25 +28,57 @@ import {
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import type {ConsoleLogEntry} from '@core/console-buffer';
-import {parseConsoleMessage} from '@core/console-format';
-import {formatTimeShort} from '@core/format';
+import {
+  formatCompactShardLabel,
+  getChannelBadgeTone,
+  parseConsoleMessage,
+  type ChannelTone,
+} from '@core/console-format';
+import {formatNumber, formatTimeShort} from '@core/format';
+import {computeFloatingBottomOffset} from '@core/layout';
 import {AppIcon} from '@/components/AppIcon';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
-import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
+import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
+interface DisplayLogItem {
+  entry: ConsoleLogEntry;
+  showTickHint: boolean;
+}
+
+const CHANNEL_TONE_COLORS: Record<'dark' | 'light', Record<ChannelTone, string>> = {
+  dark: {
+    amber: '#FBBF24',
+    rose: '#FB7185',
+    sky: '#38BDF8',
+    teal: '#2DD4BF',
+    emerald: '#34D399',
+    violet: '#A78BFA',
+    neutral: '#94A3B8',
+  },
+  light: {
+    amber: '#B45309',
+    rose: '#BE123C',
+    sky: '#0284C7',
+    teal: '#0F766E',
+    emerald: '#047857',
+    violet: '#6D28D9',
+    neutral: '#475569',
+  },
+};
+
 export default function ConsoleScreen() {
-  const {palette} = useTheme();
+  const {palette, isDark, appearance} = useTheme();
   const pathname = usePathname();
   const isFocused = pathname === '/console';
   const insets = useSafeAreaInsets();
-  const listRef = useRef<FlashListRef<ConsoleLogEntry> | null>(null);
+  const listRef = useRef<FlashListRef<DisplayLogItem> | null>(null);
 
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
@@ -111,15 +143,26 @@ export default function ConsoleScreen() {
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [defaultShard, logs, overview?.shards, shardLiveStates]);
 
-  const filteredLogs = useMemo(() => {
+  const showShardRow = availableShards.length > 1;
+  const showInlineShardTag = filterShard === 'all' && availableShards.length > 1;
+
+  const displayLogs = useMemo<DisplayLogItem[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    return logs.filter(entry => {
+    const filtered = logs.filter(entry => {
       if (filterShard !== 'all' && entry.shard !== filterShard) return false;
       if (errorOnly && !entry.isError) return false;
       if (q && !entry.message.toLowerCase().includes(q) && !entry.shard.toLowerCase().includes(q)) {
         return false;
       }
       return true;
+    });
+
+    return filtered.map((entry, idx) => {
+      const prev = idx > 0 ? filtered[idx - 1] : null;
+      const showTickHint =
+        entry.gameTick !== null &&
+        (!prev || prev.gameTick !== entry.gameTick || prev.shard !== entry.shard);
+      return {entry, showTickHint};
     });
   }, [errorOnly, filterShard, logs, searchQuery]);
 
@@ -131,12 +174,12 @@ export default function ConsoleScreen() {
   }, [overview, selectedRoom]);
 
   useEffect(() => {
-    if (!autoScroll || filteredLogs.length === 0) return;
+    if (!autoScroll || displayLogs.length === 0) return;
     const timer = setTimeout(() => {
       listRef.current?.scrollToEnd({animated: true});
     }, 60);
     return () => clearTimeout(timer);
-  }, [autoScroll, filteredLogs.length]);
+  }, [autoScroll, displayLogs.length]);
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
     if (mode === 'demo') return {tone: 'demo', label: '演示流'};
@@ -187,27 +230,42 @@ export default function ConsoleScreen() {
 
   const tabBarClearance =
     Platform.OS === 'ios'
-      ? insets.bottom >= 64
-        ? insets.bottom + 8
-        : Math.max(insets.bottom, 34) + 56
-      : SPACING.md;
+      ? computeFloatingBottomOffset({
+          platform: Platform.OS,
+          bottomInset: insets.bottom,
+          hasTabBar: true,
+        })
+      : SPACING.sm;
 
-  const composerBottomPadding = keyboardVisible ? SPACING.sm : tabBarClearance;
+  const composerBottomPadding = keyboardVisible ? SPACING.xs : tabBarClearance;
+  const subtleSeparator = isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(60, 60, 67, 0.08)';
+  const altRowBg = isDark ? 'rgba(255, 255, 255, 0.018)' : 'rgba(0, 0, 0, 0.016)';
 
-  const renderLogItem = ({item}: {item: ConsoleLogEntry}) => {
-    const parsed = parseConsoleMessage(item.message, {bgHex: palette.terminalBg});
+  const renderLogItem = ({item, index}: {item: DisplayLogItem; index: number}) => {
+    const {entry, showTickHint} = item;
+    const parsed = parseConsoleMessage(entry.message, {bgHex: palette.terminalBg});
 
-    const rowBg = item.isError
+    const rowBg = entry.isError
       ? palette.terminalErrorBg
-      : item.channel === 'result'
+      : entry.channel === 'result'
         ? palette.terminalResultBg
-        : 'transparent';
+        : index % 2 === 1
+          ? altRowBg
+          : 'transparent';
 
-    const leftBarColor = item.isError
+    const leftBarColor = entry.isError
       ? palette.danger
-      : item.channel === 'result'
+      : entry.channel === 'result'
         ? palette.accent
-        : 'transparent';
+        : entry.channel === 'command'
+          ? palette.textMuted
+          : 'transparent';
+
+    const channelColor = parsed.channel
+      ? parsed.channelColor || CHANNEL_TONE_COLORS[appearance][getChannelBadgeTone(parsed.channel)]
+      : null;
+
+    const compactShard = showInlineShardTag ? formatCompactShardLabel(entry.shard) : '';
 
     return (
       <Pressable
@@ -216,46 +274,48 @@ export default function ConsoleScreen() {
           styles.logRow,
           {
             backgroundColor: pressed ? palette.bgPressed : rowBg,
-            borderBottomColor: palette.separator,
+            borderBottomColor: subtleSeparator,
           },
         ]}>
         <View style={[styles.semanticBar, {backgroundColor: leftBarColor}]} />
 
-        <View style={styles.logContent}>
-          <View style={styles.logMetaRow}>
-            <Text style={[styles.logTime, {color: palette.textMuted}]}>
-              {formatTimeShort(item.createdAt)}
+        <View style={[styles.gutterCol, showInlineShardTag && styles.gutterColWide]}>
+          <Text style={[styles.logTime, {color: palette.textMuted}]} numberOfLines={1}>
+            {formatTimeShort(entry.createdAt)}
+          </Text>
+          {compactShard ? (
+            <Text style={[styles.shardInline, {color: palette.textSecondary}]} numberOfLines={1}>
+              {compactShard}
             </Text>
-            <View style={[styles.shardMini, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.shardMiniText, {color: palette.textSecondary}]}>{item.shard}</Text>
-            </View>
-            {item.gameTick !== null ? (
-              <Text style={[styles.logTick, {color: palette.textMuted}]}>t:{item.gameTick}</Text>
-            ) : null}
-            {parsed.channel ? (
-              <Text style={[styles.channelText, {color: palette.textSecondary}]}>
-                {parsed.channel}
-              </Text>
-            ) : null}
-            {item.channel === 'result' ? (
-              <Text style={[styles.channelText, {color: palette.accent}]}>返回值</Text>
-            ) : null}
-            {item.isError ? (
-              <Text style={[styles.channelText, {color: palette.danger}]}>报错</Text>
-            ) : null}
-          </View>
+          ) : null}
+        </View>
 
+        <View style={styles.logContent}>
           <Text
             style={[
               styles.logBody,
               {
-                color: item.isError
+                color: entry.isError
                   ? palette.danger
-                  : item.channel === 'command'
+                  : entry.channel === 'command'
                     ? palette.textSecondary
                     : palette.textPrimary,
               },
             ]}>
+            {entry.channel === 'command' ? (
+              <Text style={[styles.prefixMark, {color: palette.textMuted}]}>{'❯ '}</Text>
+            ) : entry.channel === 'result' ? (
+              <Text style={[styles.prefixMark, {color: palette.accent}]}>{'← '}</Text>
+            ) : entry.isError ? (
+              <Text style={[styles.prefixMark, {color: palette.danger}]}>{'✕ '}</Text>
+            ) : null}
+
+            {parsed.channel ? (
+              <Text style={[styles.channelInline, {color: channelColor ?? palette.textSecondary}]}>
+                {`[${parsed.channel}] `}
+              </Text>
+            ) : null}
+
             {parsed.segments.length > 0
               ? parsed.segments.map((seg, idx) => {
                   if (seg.type === 'break') return '\n';
@@ -263,7 +323,7 @@ export default function ConsoleScreen() {
                     return (
                       <Text
                         key={idx}
-                        onPress={() => handleRoomPress(seg.roomName, seg.shard, item.shard)}
+                        onPress={() => handleRoomPress(seg.roomName, seg.shard, entry.shard)}
                         style={{
                           color: palette.accent,
                           fontWeight: '600',
@@ -286,6 +346,12 @@ export default function ConsoleScreen() {
                   );
                 })
               : parsed.plainText}
+
+            {showTickHint && entry.gameTick !== null ? (
+              <Text style={[styles.tickInline, {color: palette.textMuted}]}>
+                {`  #${formatNumber(entry.gameTick, 'full')}`}
+              </Text>
+            ) : null}
           </Text>
         </View>
       </Pressable>
@@ -296,8 +362,15 @@ export default function ConsoleScreen() {
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <View style={styles.topHeader}>
         <View style={styles.titleCluster}>
-          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>终端</Text>
+          <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>终端</Text>
           <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+          {!showShardRow && availableShards.length === 1 ? (
+            <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
+              <Text style={[styles.singleShardText, {color: palette.textSecondary}]} numberOfLines={1}>
+                {availableShards[0]}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.topActions}>
@@ -308,6 +381,7 @@ export default function ConsoleScreen() {
               void Haptics.selectionAsync();
               setAutoScroll(!autoScroll);
             }}
+            hitSlop={6}
             style={({pressed}) => [
               styles.iconBtn,
               {
@@ -318,16 +392,16 @@ export default function ConsoleScreen() {
             {autoScroll ? (
               <AppIcon
                 sf="pause.fill"
-                size={15}
+                size={13}
                 color={palette.accent}
-                fallback={<Pause size={16} color={palette.accent} />}
+                fallback={<Pause size={14} color={palette.accent} />}
               />
             ) : (
               <AppIcon
                 sf="play.fill"
-                size={15}
+                size={13}
                 color={palette.textPrimary}
-                fallback={<Play size={16} color={palette.textPrimary} />}
+                fallback={<Play size={14} color={palette.textPrimary} />}
               />
             )}
           </Pressable>
@@ -339,62 +413,66 @@ export default function ConsoleScreen() {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               clearLogs();
             }}
+            hitSlop={6}
             style={({pressed}) => [
               styles.iconBtn,
               {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
             ]}>
             <AppIcon
               sf="trash"
-              size={16}
+              size={14}
               color={palette.textSecondary}
-              fallback={<Trash2 size={16} color={palette.textSecondary} />}
+              fallback={<Trash2 size={14} color={palette.textSecondary} />}
             />
           </Pressable>
         </View>
       </View>
 
       <View style={styles.filterBar}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.shardChips}>
-          {['all', ...availableShards].map(sh => {
-            const active = filterShard === sh;
-            return (
-              <Pressable
-                key={sh}
-                accessibilityRole="button"
-                accessibilityState={{selected: active}}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setFilterShard(sh);
-                }}
-                style={({pressed}) => [
-                  styles.shardChip,
-                  {
-                    backgroundColor: active ? palette.accent : palette.bgMuted,
-                    opacity: pressed ? 0.78 : 1,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.shardChipText,
-                    {color: active ? palette.accentText : palette.textPrimary},
+        {showShardRow ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.shardChips}>
+            {['all', ...availableShards].map(sh => {
+              const active = filterShard === sh;
+              return (
+                <Pressable
+                  key={sh}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: active}}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setFilterShard(sh);
+                  }}
+                  hitSlop={{top: 8, bottom: 8, left: 2, right: 2}}
+                  style={({pressed}) => [
+                    styles.shardChip,
+                    {
+                      backgroundColor: active ? palette.accent : palette.bgMuted,
+                      opacity: pressed ? 0.78 : 1,
+                    },
                   ]}>
-                  {sh === 'all' ? '全部' : sh}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.shardChipText,
+                      {color: active ? palette.accentText : palette.textPrimary},
+                    ]}>
+                    {sh === 'all' ? '全部' : sh}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         <View style={styles.searchRow}>
           <View style={[styles.searchBox, {backgroundColor: palette.bgInput}]}>
             <AppIcon
               sf="magnifyingglass"
-              size={15}
+              size={13}
               color={palette.textMuted}
-              fallback={<Search size={15} color={palette.textMuted} />}
+              fallback={<Search size={13} color={palette.textMuted} />}
             />
             <TextInput
               value={searchQuery}
@@ -413,9 +491,9 @@ export default function ConsoleScreen() {
                 hitSlop={10}>
                 <AppIcon
                   sf="xmark.circle.fill"
-                  size={15}
+                  size={14}
                   color={palette.textMuted}
-                  fallback={<X size={15} color={palette.textMuted} />}
+                  fallback={<X size={14} color={palette.textMuted} />}
                 />
               </Pressable>
             ) : null}
@@ -428,6 +506,7 @@ export default function ConsoleScreen() {
               void Haptics.selectionAsync();
               setErrorOnly(!errorOnly);
             }}
+            hitSlop={{top: 5, bottom: 5, left: 2, right: 2}}
             style={({pressed}) => [
               styles.errorToggle,
               {
@@ -437,10 +516,10 @@ export default function ConsoleScreen() {
             ]}>
             <AppIcon
               sf="exclamationmark.triangle"
-              size={14}
+              size={13}
               color={errorOnly ? palette.danger : palette.textSecondary}
               fallback={
-                <AlertTriangle size={14} color={errorOnly ? palette.danger : palette.textSecondary} />
+                <AlertTriangle size={13} color={errorOnly ? palette.danger : palette.textSecondary} />
               }
             />
             <Text style={[styles.errorToggleText, {color: errorOnly ? palette.danger : palette.textPrimary}]}>
@@ -457,8 +536,8 @@ export default function ConsoleScreen() {
         <View style={[styles.listWrap, {backgroundColor: palette.terminalBg}]}>
           <FlashList
             ref={listRef}
-            data={filteredLogs}
-            keyExtractor={item => String(item.id)}
+            data={displayLogs}
+            keyExtractor={item => String(item.entry.id)}
             renderItem={renderLogItem}
             keyboardDismissMode="interactive"
             ListEmptyComponent={
@@ -501,12 +580,12 @@ export default function ConsoleScreen() {
                     void Haptics.selectionAsync();
                     setExpression(cmd);
                   }}
-                  hitSlop={4}
+                  hitSlop={{top: 8, bottom: 8, left: 2, right: 2}}
                   style={({pressed}) => [
                     styles.historyChip,
                     {backgroundColor: palette.bgInput, opacity: pressed ? 0.7 : 1},
                   ]}>
-                  <CornerDownLeft size={11} color={palette.textMuted} />
+                  <CornerDownLeft size={10} color={palette.textMuted} />
                   <Text style={[styles.historyText, {color: palette.textSecondary}]} numberOfLines={1}>
                     {cmd}
                   </Text>
@@ -520,6 +599,7 @@ export default function ConsoleScreen() {
               accessibilityRole="button"
               accessibilityLabel={`切换发送目标分片，当前 ${targetShard}`}
               onPress={cycleTargetShard}
+              hitSlop={{top: 4, bottom: 4, left: 2, right: 2}}
               style={({pressed}) => [
                 styles.targetShardBtn,
                 {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
@@ -550,6 +630,7 @@ export default function ConsoleScreen() {
               accessibilityLabel="发送控制台指令"
               disabled={!expression.trim() || sending}
               onPress={() => void handleSend()}
+              hitSlop={4}
               style={({pressed}) => [
                 styles.sendBtn,
                 {
@@ -562,11 +643,11 @@ export default function ConsoleScreen() {
               ) : (
                 <AppIcon
                   sf="arrow.up"
-                  size={17}
+                  size={15}
                   weight="bold"
                   color={expression.trim() ? palette.accentText : palette.textMuted}
                   fallback={
-                    <ArrowUp size={18} color={expression.trim() ? palette.accentText : palette.textMuted} />
+                    <ArrowUp size={16} color={expression.trim() ? palette.accentText : palette.textMuted} />
                   }
                 />
               )}
@@ -606,81 +687,96 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.xs,
-    paddingBottom: SPACING.sm,
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 6,
+    gap: 8,
   },
   titleCluster: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 7,
+    minWidth: 0,
   },
-  largeTitle: {
-    ...TYPOGRAPHY.largeTitle,
+  compactTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    lineHeight: 24,
+  },
+  singleShardBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+  },
+  singleShardText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
   },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
   },
   iconBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   filterBar: {
-    paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.sm,
-    gap: SPACING.sm,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+    gap: 6,
   },
   shardChips: {
-    gap: SPACING.sm,
+    gap: 6,
   },
   shardChip: {
-    minHeight: 44,
-    paddingHorizontal: 14,
+    height: 28,
+    paddingHorizontal: 10,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   shardChipText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
   },
   searchBox: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    minHeight: 44,
-    paddingHorizontal: 12,
-    borderRadius: RADIUS.md,
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
     borderCurve: 'continuous',
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
-    paddingVertical: 8,
+    fontSize: 13,
+    paddingVertical: 0,
   },
   errorToggle: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    minHeight: 44,
-    paddingHorizontal: 12,
-    borderRadius: RADIUS.md,
+    gap: 4,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
     borderCurve: 'continuous',
   },
   errorToggleText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   listWrap: {
@@ -688,58 +784,67 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   logListContent: {
-    paddingBottom: SPACING.md,
+    paddingBottom: SPACING.sm,
   },
   logRow: {
     flexDirection: 'row',
-    paddingRight: SPACING.lg,
-    paddingVertical: 10,
+    alignItems: 'flex-start',
+    paddingRight: 10,
+    paddingVertical: 3.5,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   semanticBar: {
     width: 2,
+    alignSelf: 'stretch',
     borderRadius: 1,
-    marginLeft: 6,
-    marginRight: 10,
+    marginLeft: 4,
+    marginRight: 6,
+  },
+  gutterCol: {
+    width: 50,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 3,
+    paddingRight: 5,
+    flexShrink: 0,
+  },
+  gutterColWide: {
+    width: 70,
+  },
+  logTime: {
+    fontSize: 10,
+    lineHeight: 15.5,
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  shardInline: {
+    fontSize: 9.5,
+    lineHeight: 15.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    flexShrink: 1,
   },
   logContent: {
     flex: 1,
-    gap: 4,
+    minWidth: 0,
   },
-  logMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  logTime: {
-    fontSize: 11,
-    fontFamily: MONO_FONT,
-    fontVariant: ['tabular-nums'],
-  },
-  shardMini: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 5,
-  },
-  shardMiniText: {
-    fontSize: 10,
-    fontWeight: '600',
+  prefixMark: {
+    fontWeight: '700',
     fontFamily: MONO_FONT,
   },
-  logTick: {
-    fontSize: 11,
+  channelInline: {
+    fontWeight: '700',
     fontFamily: MONO_FONT,
-    fontVariant: ['tabular-nums'],
-  },
-  channelText: {
-    fontSize: 11,
-    fontWeight: '600',
   },
   logBody: {
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 11.5,
+    lineHeight: 15.5,
     fontFamily: MONO_FONT,
+  },
+  tickInline: {
+    fontSize: 10,
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
   },
   emptyWrap: {
     paddingTop: 64,
@@ -748,19 +853,19 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   emptyTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '600',
   },
   emptySub: {
-    fontSize: 13,
+    fontSize: 12.5,
     textAlign: 'center',
   },
   toast: {
     position: 'absolute',
-    bottom: 14,
+    bottom: 12,
     alignSelf: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: RADIUS.pill,
     shadowColor: '#000000',
     shadowOpacity: 0.16,
@@ -774,9 +879,9 @@ const styles = StyleSheet.create({
   },
   composerWrap: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    paddingTop: SPACING.sm,
-    paddingHorizontal: SPACING.lg,
-    gap: SPACING.sm,
+    paddingTop: 6,
+    paddingHorizontal: 12,
+    gap: 6,
   },
   historyChips: {
     gap: 6,
@@ -785,8 +890,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    minHeight: 34,
-    paddingHorizontal: 10,
+    height: 28,
+    paddingHorizontal: 9,
     borderRadius: RADIUS.pill,
     maxWidth: 180,
   },
@@ -797,32 +902,32 @@ const styles = StyleSheet.create({
   inputBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
   },
   targetShardBtn: {
-    minHeight: 44,
-    paddingHorizontal: 12,
+    height: 36,
+    paddingHorizontal: 10,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   targetShardText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
   },
   commandInput: {
     flex: 1,
-    minHeight: 44,
+    height: 36,
     borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    fontSize: 13,
+    paddingHorizontal: 12,
+    fontSize: 12.5,
     fontFamily: MONO_FONT,
   },
   sendBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },

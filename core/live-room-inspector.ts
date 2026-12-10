@@ -1,5 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
-import {formatHits, formatNumber, formatPercent, formatTicks} from './format.ts';
+import {formatNumber, formatPercent, formatTicks} from './format.ts';
 import type {LiveRoomObject, LiveRoomUser} from './live-room-state.ts';
 
 export const CREEP_BODY_PART_COLORS: Record<string, string> = {
@@ -100,10 +100,20 @@ export interface CreepBodySummary {
   parts: CreepBodyPartSummary[];
 }
 
+export type InspectTone = 'default' | 'accent' | 'success' | 'warning' | 'danger';
+
 export interface InspectMetricRow {
   label: string;
   value: string;
-  tone?: 'default' | 'accent' | 'success' | 'warning' | 'danger';
+  tone?: InspectTone;
+}
+
+export interface ObjectInspectHits {
+  label: '血量' | '耐久';
+  current: number;
+  max: number | null;
+  percent: number | null;
+  tone: InspectTone;
 }
 
 export interface InspectSection {
@@ -134,7 +144,8 @@ export interface ObjectInspectReport {
   title: string;
   x: number;
   y: number;
-  hits: {current: number; max: number | null; percent: number | null} | null;
+  hits: ObjectInspectHits | null;
+  fatigue: number | null;
   owner: ObjectInspectOwner | null;
   spawning: ObjectInspectSpawning | null;
   store: ObjectStoreSummary;
@@ -436,17 +447,42 @@ export function buildObjectInspectSections(
 
   const hitsCurrent = finiteNumber(obj.hits);
   const hitsMax = finiteNumber(obj.hitsMax);
-  const hits =
+  const hitsPercent =
+    hitsCurrent !== null && hitsMax !== null && hitsMax > 0
+      ? Math.max(0, Math.min(100, (hitsCurrent / hitsMax) * 100))
+      : null;
+
+  const resolveHitsTone = (): InspectTone => {
+    if (hitsCurrent === null) return 'default';
+    if (obj.type === 'rampart' || obj.type === 'constructedWall') {
+      if (hitsCurrent < 50_000) return 'danger';
+      if (hitsCurrent < 500_000) return 'warning';
+      return 'success';
+    }
+    if (hitsPercent !== null) {
+      if (hitsPercent < 35) return 'danger';
+      if (hitsPercent < 75) return 'warning';
+      return 'success';
+    }
+    return 'accent';
+  };
+
+  const hitsLabel: '血量' | '耐久' =
+    obj.type === 'creep' || obj.type === 'powerCreep' ? '血量' : '耐久';
+
+  const hits: ObjectInspectHits | null =
     hitsCurrent !== null
       ? {
+          label: hitsLabel,
           current: hitsCurrent,
           max: hitsMax,
-          percent:
-            hitsMax !== null && hitsMax > 0
-              ? Math.max(0, Math.min(100, (hitsCurrent / hitsMax) * 100))
-              : null,
+          percent: hitsPercent,
+          tone: resolveHitsTone(),
         }
       : null;
+
+  const fatigue =
+    obj.type === 'creep' ? Math.max(0, Math.round(finiteNumber(obj.fatigue) ?? 0)) : null;
 
   const ttl = resolveTickDelta(obj.ageTime, nowTick);
 
@@ -475,34 +511,8 @@ export function buildObjectInspectSections(
 
   const sections: InspectSection[] = [];
 
-  // 1. Base status section
-  const baseRows: InspectMetricRow[] = [{label: '坐标', value: `(${obj.x}, ${obj.y})`}];
-
-  if (hits) {
-    baseRows.push({
-      label: '耐久',
-      value: hits.max ? `${formatHits(hits.current)} / ${formatHits(hits.max)}` : formatHits(hits.current),
-      tone:
-        hits.percent !== null && hits.percent < 35
-          ? 'danger'
-          : hits.percent !== null && hits.percent < 75
-            ? 'warning'
-            : 'default',
-    });
-  }
-
-  if (ttl !== null) {
-    baseRows.push({
-      label: '剩余寿命 (TTL)',
-      value: formatTicks(ttl),
-      tone: ttl < 150 ? 'warning' : 'default',
-    });
-  }
-
-  const fatigue = finiteNumber(obj.fatigue);
-  if (obj.type === 'creep' && fatigue !== null && fatigue > 0) {
-    baseRows.push({label: '疲劳值', value: String(fatigue), tone: 'warning'});
-  }
+  // 1. Base status section (only non-duplicated extra fields; omit card entirely when empty)
+  const baseRows: InspectMetricRow[] = [];
 
   if (obj.type === 'rampart') {
     baseRows.push({
@@ -545,11 +555,9 @@ export function buildObjectInspectSections(
     });
   }
 
-  if (say) {
-    baseRows.push({label: '发言气泡', value: `「${say}」`, tone: 'accent'});
+  if (baseRows.length > 0) {
+    sections.push({id: 'base', title: '基础状态', rows: baseRows});
   }
-
-  sections.push({id: 'base', title: '基础状态', rows: baseRows});
 
   // 2. Spawning queue section (Spawn)
   if (obj.type === 'spawn') {
@@ -769,6 +777,7 @@ export function buildObjectInspectSections(
     x: obj.x,
     y: obj.y,
     hits,
+    fatigue,
     owner,
     spawning,
     store,
