@@ -1,0 +1,384 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {WorldMapRenderer} from '../../renderer-web/world-map-renderer.ts';
+import type {RoomMap2Data} from '../room-map2.ts';
+import {
+  buildVisibleRoomWindowFromMessage,
+  computeWorldDataDelta,
+  resolveOfficialTileBaseUrl,
+  shouldSyncLiveRoomSession,
+  type SeamlessWorldSyncState,
+} from '../seamless-world-sync.ts';
+import {getWorldBoundsFromSize} from '../world-coords.ts';
+import {
+  OFFICIAL_MAP_TILE_CDN_BASE,
+  type MapRoomStat,
+  type MapRoomUser,
+} from '../world-map.ts';
+
+function makeRoomStat(shard: string, roomName: string, ownerUserId: string | null = null): MapRoomStat {
+  return {
+    roomName,
+    shard,
+    status: 'normal',
+    noviceUntil: null,
+    respawnUntil: null,
+    openTime: null,
+    ownerUserId,
+    ownerLevel: ownerUserId ? 8 : 0,
+    isClaimed: Boolean(ownerUserId),
+    isReserved: false,
+    sign: null,
+    mineral: {type: 'H', density: 2},
+    metrics: {energyHarvested8: 12000},
+    loadedModes: {owner0: true},
+  };
+}
+
+function makeRoomMap2(count = 1): RoomMap2Data {
+  const roads: Array<[number, number]> = [];
+  for (let i = 0; i < count; i++) {
+    roads.push([10 + i, 20]);
+  }
+  return {
+    w: [],
+    r: roads,
+    pb: [],
+    p: [],
+    s: [[25, 25]],
+    c: [[12, 12]],
+    m: [],
+    k: [],
+    users: {},
+  };
+}
+
+function makeUser(id: string, username: string): MapRoomUser {
+  return {
+    id,
+    username,
+    badge: null,
+  };
+}
+
+const VALID_TERRAIN_A = '0'.repeat(2500);
+const VALID_TERRAIN_B = '1'.repeat(2500);
+const SAMPLE_BADGE_A = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+const SAMPLE_BADGE_B = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4Ij48L3N2Zz4=';
+
+function makeBaseState(overrides: Partial<SeamlessWorldSyncState> = {}): SeamlessWorldSyncState {
+  const statW14N23 = makeRoomStat('shard0', 'W14N23', 'u1');
+  const statOtherShard = makeRoomStat('shard1', 'E23S11', 'u2');
+  const user1 = makeUser('u1', 'Alice');
+  const user2 = makeUser('u2', 'Bob');
+  const map2W14N23 = makeRoomMap2(2);
+  const map2OtherShard = makeRoomMap2(1);
+
+  return {
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(122, 122),
+    displayMode: 'owner0',
+    statsMax: {energyHarvested8: 50000},
+    selectedRoomName: null,
+    currentUserId: 'u1',
+    tileBaseUrl: OFFICIAL_MAP_TILE_CDN_BASE,
+    isDark: true,
+    roomsByKey: {
+      'shard0:W14N23': statW14N23,
+      'shard1:E23S11': statOtherShard,
+    },
+    usersById: {
+      u1: user1,
+      u2: user2,
+    },
+    terrainsByKey: {
+      'shard0:W14N23': VALID_TERRAIN_A,
+      'shard1:E23S11': VALID_TERRAIN_B,
+    },
+    roomMap2ByKey: {
+      'shard0:W14N23': map2W14N23,
+      'shard1:E23S11': map2OtherShard,
+    },
+    badgesByUsername: {
+      Alice: SAMPLE_BADGE_A,
+    },
+    ...overrides,
+  };
+}
+
+test('resolveOfficialTileBaseUrl returns CDN base only for live official/season supported shards', () => {
+  assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com', 'live', 'shard0'),
+    OFFICIAL_MAP_TILE_CDN_BASE,
+  );
+  assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com', 'live', 'shard3'),
+    OFFICIAL_MAP_TILE_CDN_BASE,
+  );
+  assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com/season', 'live', 'shardSeason'),
+    OFFICIAL_MAP_TILE_CDN_BASE,
+  );
+  // Season server does not serve shard0 on CloudFront
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/season', 'live', 'shard0'), null);
+  // PTR, private/custom servers, unsupported shards, demo & unauthenticated must return null
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com/ptr', 'live', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('http://192.168.1.5:21025', 'live', 'shard0'), null);
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'live', 'shard9'), null);
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'demo', 'shard0'), null);
+  assert.equal(
+    resolveOfficialTileBaseUrl('https://screeps.com', 'unauthenticated', 'shard0'),
+    null,
+  );
+  assert.equal(resolveOfficialTileBaseUrl('https://screeps.com', 'live', ''), null);
+});
+
+test('computeWorldDataDelta initial snapshot filters current shard and normalizes keys to bare roomName', () => {
+  const initial = makeBaseState({
+    selectedRoomName: ' w14n23 ',
+    terrainsByKey: {
+      'shard0:w14n23': VALID_TERRAIN_A,
+      'shard0:W15N22': 'invalid-short',
+      'shard1:E23S11': VALID_TERRAIN_B,
+    },
+  });
+
+  const delta = computeWorldDataDelta(null, initial);
+  assert.ok(delta);
+  assert.equal(delta.shard, 'shard0');
+  assert.equal(delta.resetShardData, undefined);
+  assert.equal(delta.displayMode, 'owner0');
+  assert.equal(delta.selectedRoomName, 'W14N23');
+  assert.equal(delta.currentUserId, 'u1');
+  assert.equal(delta.tileBaseUrl, OFFICIAL_MAP_TILE_CDN_BASE);
+  assert.equal(delta.isDark, true);
+  assert.deepEqual(delta.statsMax, {energyHarvested8: 50000});
+
+  // Rooms / terrains / roomMap2 must be keyed by uppercase roomName (NOT shard:roomName)
+  // and must exclude other shards and invalid terrains
+  assert.deepEqual(Object.keys(delta.rooms ?? {}), ['W14N23']);
+  assert.deepEqual(Object.keys(delta.terrains ?? {}), ['W14N23']);
+  assert.deepEqual(Object.keys(delta.roomMap2 ?? {}), ['W14N23']);
+  assert.deepEqual(Object.keys(delta.users ?? {}).sort(), ['u1', 'u2']);
+  assert.deepEqual(delta.badges, {Alice: SAMPLE_BADGE_A});
+});
+
+test('computeWorldDataDelta returns null when nothing materially changed', () => {
+  const prev = makeBaseState();
+  const next: SeamlessWorldSyncState = {
+    ...prev,
+    // New object references with identical values for bounds & statsMax
+    bounds: {...prev.bounds},
+    statsMax: {...prev.statsMax},
+  };
+
+  assert.equal(computeWorldDataDelta(prev, next), null);
+});
+
+test('computeWorldDataDelta emits only changed dictionary keys and ignores unchanged keys', () => {
+  const prev = makeBaseState();
+  const newRoom = makeRoomStat('shard0', 'W15N22', 'u2');
+  const otherShardRoom = makeRoomStat('shard2', 'W1S1', 'u1');
+  const next: SeamlessWorldSyncState = {
+    ...prev,
+    roomsByKey: {
+      ...prev.roomsByKey,
+      'shard0:W15N22': newRoom,
+      'shard2:W1S1': otherShardRoom,
+    },
+    badgesByUsername: {
+      ...prev.badgesByUsername,
+      Bob: SAMPLE_BADGE_B,
+      Invalid: 'https://example.com/not-data-uri.svg',
+    },
+  };
+
+  const delta = computeWorldDataDelta(prev, next);
+  assert.ok(delta);
+  assert.equal(delta.shard, undefined);
+  assert.equal(delta.resetShardData, undefined);
+  assert.equal(delta.bounds, undefined);
+  assert.equal(delta.displayMode, undefined);
+  assert.equal(delta.terrains, undefined);
+  assert.equal(delta.roomMap2, undefined);
+  assert.equal(delta.users, undefined);
+  assert.deepEqual(Object.keys(delta.rooms ?? {}), ['W15N22']);
+  assert.equal(delta.rooms?.W15N22, newRoom);
+  assert.deepEqual(delta.badges, {Bob: SAMPLE_BADGE_B});
+});
+
+test('computeWorldDataDelta sets resetShardData on shard change and emits only new shard data', () => {
+  const prev = makeBaseState();
+  const next: SeamlessWorldSyncState = {
+    ...prev,
+    shard: 'shard1',
+    selectedRoomName: null,
+  };
+
+  const delta = computeWorldDataDelta(prev, next);
+  assert.ok(delta);
+  assert.equal(delta.shard, 'shard1');
+  assert.equal(delta.resetShardData, true);
+  assert.deepEqual(Object.keys(delta.rooms ?? {}), ['E23S11']);
+  assert.deepEqual(Object.keys(delta.terrains ?? {}), ['E23S11']);
+  assert.deepEqual(Object.keys(delta.roomMap2 ?? {}), ['E23S11']);
+  // Global users & badges were unchanged so must NOT be resent
+  assert.equal(delta.users, undefined);
+  assert.equal(delta.badges, undefined);
+  // statsMax is re-sent on shard reset so renderer does not lose active statsMax
+  assert.deepEqual(delta.statsMax, {energyHarvested8: 50000});
+});
+
+test('computeWorldDataDelta tracks scalar transitions like displayMode, selectedRoomName, isDark, tileBaseUrl', () => {
+  const prev = makeBaseState();
+  const next: SeamlessWorldSyncState = {
+    ...prev,
+    displayMode: 'minerals0',
+    selectedRoomName: 'e12s5',
+    isDark: false,
+    tileBaseUrl: null,
+  };
+
+  const delta = computeWorldDataDelta(prev, next);
+  assert.ok(delta);
+  assert.deepEqual(delta, {
+    displayMode: 'minerals0',
+    selectedRoomName: 'E12S5',
+    isDark: false,
+    tileBaseUrl: null,
+  });
+});
+
+test('shouldSyncLiveRoomSession manages open/close lifecycle across tab focus, auth, and focus room', () => {
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: true,
+      focusedLiveRoom: ' e44n28 ',
+      shard: 'shard2',
+      authMode: 'live',
+    }),
+    {shouldOpen: true, roomName: 'E44N28', shard: 'shard2', reason: 'active'},
+  );
+
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: true,
+      focusedLiveRoom: 'W14N23',
+      shard: 'shard0',
+      authMode: 'demo',
+    }),
+    {shouldOpen: true, roomName: 'W14N23', shard: 'shard0', reason: 'active'},
+  );
+
+  // Leaving the world tab must close the live WS even while focusedLiveRoom is preserved
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: false,
+      focusedLiveRoom: 'E44N28',
+      shard: 'shard2',
+      authMode: 'live',
+    }),
+    {shouldOpen: false, roomName: null, shard: 'shard2', reason: 'unfocused'},
+  );
+
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: true,
+      focusedLiveRoom: null,
+      shard: 'shard2',
+      authMode: 'live',
+    }),
+    {shouldOpen: false, roomName: null, shard: 'shard2', reason: 'no_focused_room'},
+  );
+
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: true,
+      focusedLiveRoom: 'E44N28',
+      shard: 'shard2',
+      authMode: 'unauthenticated',
+    }),
+    {shouldOpen: false, roomName: null, shard: 'shard2', reason: 'unauthenticated'},
+  );
+
+  assert.deepEqual(
+    shouldSyncLiveRoomSession({
+      isScreenFocused: true,
+      focusedLiveRoom: 'INVALID_ROOM',
+      shard: 'shard2',
+      authMode: 'live',
+    }),
+    {shouldOpen: false, roomName: null, shard: 'shard2', reason: 'invalid_room'},
+  );
+});
+
+test('buildVisibleRoomWindowFromMessage converts outbound visibleWindowChanged to VisibleRoomWindow', () => {
+  const win = buildVisibleRoomWindowFromMessage({
+    type: 'visibleWindowChanged',
+    startWx: -1,
+    endWx: 0,
+    startWy: -1,
+    endWy: 0,
+    cols: 2,
+    rows: 2,
+    rooms: ['W0N0', 'E0N0', 'W0S0', 'E0S0'],
+    lod: 'detail',
+    cellPx: 96,
+  });
+
+  assert.equal(win.cols, 2);
+  assert.equal(win.rows, 2);
+  assert.equal(win.lod, 'detail');
+  assert.deepEqual(win.rooms, ['W0N0', 'E0N0', 'W0S0', 'E0S0']);
+  assert.equal(win.cells.length, 4);
+  assert.deepEqual(win.cells[0], {wx: -1, wy: -1, roomName: 'W0N0', sectorKind: 'highway'});
+  assert.deepEqual(win.cells[3], {wx: 0, wy: 0, roomName: 'E0S0', sectorKind: 'highway'});
+});
+
+test('computeWorldDataDelta payloads apply cleanly to WorldMapRenderer across initial load and shard switch', () => {
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    style: {width: '', height: ''},
+    getContext: () => null,
+  } as unknown as HTMLCanvasElement;
+
+  const renderer = new WorldMapRenderer({
+    canvas: fakeCanvas,
+    onAssetLoaded: () => {},
+  });
+
+  const s0 = makeBaseState();
+  renderer.initWorld({
+    shard: s0.shard,
+    bounds: s0.bounds,
+    currentUserId: s0.currentUserId,
+    displayMode: s0.displayMode,
+    tileBaseUrl: s0.tileBaseUrl,
+    isDark: s0.isDark,
+  });
+
+  const initialDelta = computeWorldDataDelta(null, s0);
+  assert.ok(initialDelta);
+  renderer.applyWorldData(initialDelta);
+
+  assert.equal(renderer.shard, 'shard0');
+  assert.equal(renderer.getRoomStat('W14N23')?.ownerUserId, 'u1');
+  assert.equal(renderer.getRoomStat('E23S11'), undefined);
+
+  // Switch shard -> renderer must drop shard0 rooms and load shard1 rooms keyed by bare roomName
+  const s1: SeamlessWorldSyncState = {
+    ...s0,
+    shard: 'shard1',
+    selectedRoomName: 'E23S11',
+  };
+  const shardDelta = computeWorldDataDelta(s0, s1);
+  assert.ok(shardDelta);
+  renderer.applyWorldData(shardDelta);
+
+  assert.equal(renderer.shard, 'shard1');
+  assert.equal(renderer.selectedRoomName, 'E23S11');
+  assert.equal(renderer.getRoomStat('W14N23'), undefined);
+  assert.equal(renderer.getRoomStat('E23S11')?.ownerUserId, 'u2');
+});

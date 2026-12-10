@@ -1,5 +1,3 @@
-import {Asset} from 'expo-asset';
-import {File as ExpoFile} from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import React, {
   forwardRef,
@@ -20,59 +18,16 @@ import {
   prepareOfficialRendererPayload,
   type OfficialRendererInboundMessage,
 } from '@core/official-renderer-bridge';
-import {ScreepsApiClient} from '@core/screeps-api';
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const OFFICIAL_RENDERER_HTML_MODULE = require('../../assets/official-renderer.html');
+import {
+  getCachedOfficialBadgeMap,
+  prefetchOfficialBadges,
+} from '@/utils/official-badge-cache';
+import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
 const INIT_TIMEOUT_MS = 6_000;
 const BASE_URL = 'https://screeps.local/';
-const BADGE_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
-
-let cachedHtmlPromise: Promise<string> | null = null;
-const officialBadgeSvgCache = new Map<string, string>();
-const officialBadgeFailureUntil = new Map<string, number>();
-const inFlightBadgeFetches = new Set<string>();
-
-async function loadOfficialRendererHtml(): Promise<string> {
-  if (!cachedHtmlPromise) {
-    cachedHtmlPromise = (async () => {
-      const asset = Asset.fromModule(OFFICIAL_RENDERER_HTML_MODULE);
-      await asset.downloadAsync();
-      const localUri = asset.localUri ?? asset.uri;
-      if (!localUri) {
-        throw new Error('离线渲染器资产路径不可用');
-      }
-
-      if (Platform.OS !== 'web' && asset.localUri) {
-        try {
-          const text = await new ExpoFile(asset.localUri).text();
-          if (text && text.includes('__SCREEPS_INLINE_RESOURCES__')) {
-            return text;
-          }
-        } catch {
-          // Fall through to fetch
-        }
-      }
-
-      const res = await fetch(localUri);
-      if (!res.ok) {
-        throw new Error(`加载离线渲染器失败 (${res.status})`);
-      }
-      const html = await res.text();
-      if (!html || !html.includes('__SCREEPS_INLINE_RESOURCES__')) {
-        throw new Error('离线渲染器 HTML 资产内容无效');
-      }
-      return html;
-    })().catch(err => {
-      cachedHtmlPromise = null;
-      throw err;
-    });
-  }
-  return cachedHtmlPromise;
-}
 
 export interface OfficialRoomWebViewProps {
   roomName: string;
@@ -204,53 +159,24 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     // Prefetch official player badge SVGs in live mode
     useEffect(() => {
       if (authMode !== 'live' || !serverUrl) return;
-      const usernames = new Set<string>();
+      const usernames: string[] = [];
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
         if (uid === '2' || uid === '3') continue;
         const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-        if (uname) usernames.add(uname);
+        if (uname) usernames.push(uname);
       }
-      if (usernames.size === 0) return;
+      if (usernames.length === 0) return;
 
       let cancelled = false;
-      const api = new ScreepsApiClient({
+      void prefetchOfficialBadges({
         serverUrl,
-        token: token ?? undefined,
+        token,
+        usernames,
+        isCancelled: () => cancelled,
+        onBadgeLoaded: () => {
+          setBadgeRevision(n => n + 1);
+        },
       });
-
-      const nowMs = Date.now();
-      for (const uname of usernames) {
-        const cacheKey = `${serverUrl}|${uname}`;
-        const failureUntil = officialBadgeFailureUntil.get(cacheKey) ?? 0;
-        if (
-          officialBadgeSvgCache.has(cacheKey) ||
-          inFlightBadgeFetches.has(cacheKey) ||
-          failureUntil > nowMs
-        ) {
-          continue;
-        }
-        inFlightBadgeFetches.add(cacheKey);
-        void api
-          .getBadgeSvg(uname)
-          .then(svg => {
-            if (svg) {
-              officialBadgeFailureUntil.delete(cacheKey);
-              officialBadgeSvgCache.set(cacheKey, svg);
-              if (!cancelled) {
-                setBadgeRevision(n => n + 1);
-              }
-            } else {
-              officialBadgeFailureUntil.set(cacheKey, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
-            }
-          })
-          .catch(() => {
-            // Keep procedural fallback badge on error and avoid per-tick re-fetch
-            officialBadgeFailureUntil.set(cacheKey, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
-          })
-          .finally(() => {
-            inFlightBadgeFetches.delete(cacheKey);
-          });
-      }
 
       return () => {
         cancelled = true;
@@ -260,19 +186,14 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const ownerBadgeMap = useMemo(() => {
       void badgeRevision;
       if (authMode !== 'live' || !serverUrl) return undefined;
-      const map: Record<string, string> = {};
-      let count = 0;
+      const usernames: string[] = [];
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
         if (uid === '2' || uid === '3') continue;
         const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-        if (!uname) continue;
-        const cached = officialBadgeSvgCache.get(`${serverUrl}|${uname}`);
-        if (cached) {
-          map[uname] = cached;
-          count += 1;
-        }
+        if (uname) usernames.push(uname);
       }
-      return count > 0 ? map : undefined;
+      const map = getCachedOfficialBadgeMap(serverUrl, usernames);
+      return Object.keys(map).length > 0 ? map : undefined;
     }, [authMode, badgeRevision, roomState.users, serverUrl]);
 
     const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {

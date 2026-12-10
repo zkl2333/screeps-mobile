@@ -55,6 +55,7 @@ export function WorldMapLayerSheet({
             accessibilityRole="button"
             accessibilityLabel="关闭图层面板"
             onPress={onClose}
+            hitSlop={8}
             style={({pressed}) => [
               styles.closeBtn,
               {backgroundColor: closeBtnBg, opacity: pressed ? 0.72 : 1},

@@ -2,11 +2,17 @@ import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import {usePathname, useRouter} from 'expo-router';
 import {
+  BarChart3,
   Check,
   ChevronDown,
+  ChevronLeft,
+  History,
   Home,
   Layers,
+  Maximize2,
   Minus,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -22,14 +28,24 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
+import {formatNumber} from '@core/format';
 import type {PlayerProfileSummary} from '@core/leaderboard';
+import type {ObjectInspectOwner} from '@core/live-room-inspector';
+import {
+  createEmptyLiveRoomState,
+  getObjectsAtTile,
+  normalizeRoomObjects,
+  selectActiveRoomFrameData,
+} from '@core/live-room-state';
 import {isValidRoomName} from '@core/screeps-routing';
+import {shouldSyncLiveRoomSession} from '@core/seamless-world-sync';
 import {
   getWorldBoundsFromSize,
   isWithinWorldBounds,
@@ -38,12 +54,14 @@ import {
 } from '@core/world-coords';
 import {getDisplayModeMeta, type MapRoomUser} from '@core/world-map';
 import {AppIcon} from '@/components/AppIcon';
+import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {
-  WorldMapCanvas,
-  type WorldMapCanvasHandle,
-} from '@/components/WorldMapCanvas';
+  SeamlessWorldWebView,
+  type SeamlessFocusChangeEvent,
+  type SeamlessWorldWebViewHandle,
+} from '@/components/SeamlessWorldWebView';
 import {WorldMapLayerSheet} from '@/components/WorldMapLayerSheet';
 import {
   WorldMapMyRoomsModal,
@@ -51,6 +69,11 @@ import {
 } from '@/components/WorldMapRoomSheet';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
+import {
+  useLiveRoomStore,
+  type LiveRoomLayerOptions,
+  type LiveRoomTileCoord,
+} from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
@@ -60,6 +83,18 @@ import {useTheme} from '@/theme/useTheme';
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const DEFAULT_WORLD_BOUNDS = getWorldBoundsFromSize();
 const VIEWPORT_FETCH_DEBOUNCE_MS = 260;
+const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
+
+const LIVE_LAYER_CONFIG: Array<{
+  key: keyof LiveRoomLayerOptions;
+  label: string;
+  desc: string;
+}> = [
+  {key: 'visuals', label: 'RoomVisual 标注', desc: '显示脚本绘制的图形、圈选与文本注释'},
+  {key: 'effects', label: '射线与动作特效', desc: '显示攻击激光、治疗、建造、维修与升级光束'},
+  {key: 'labels', label: 'creep 名称与气泡', desc: '在画布上展示 creep 名称与 say 发言气泡'},
+  {key: 'grid', label: '50×50 坐标网格', desc: '叠加细网格线辅助查看精确格子坐标'},
+];
 
 interface FloatingSurfaceProps {
   children: React.ReactNode;
@@ -114,6 +149,7 @@ export default function WorldScreen() {
   const userId = useAuthStore(s => s.userId);
   const username = useAuthStore(s => s.username);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const effectiveUserId = mode === 'demo' ? 'demo_user_001' : userId;
 
   const overview = useOverviewStore(s => s.overview);
   const selectedDetailRoom = useOverviewStore(s => s.selectedRoom);
@@ -152,18 +188,46 @@ export default function WorldScreen() {
   const ensureFallbackTerrains = useWorldMapStore(s => s.ensureFallbackTerrains);
   const syncRoomMap2Subscriptions = useWorldMapStore(s => s.syncRoomMap2Subscriptions);
 
-  const canvasRef = useRef<WorldMapCanvasHandle | null>(null);
+  const liveStoreRoomName = useLiveRoomStore(s => s.roomName);
+  const liveStoreShard = useLiveRoomStore(s => s.shard);
+  const liveStatus = useLiveRoomStore(s => s.status);
+  const livePaused = useLiveRoomStore(s => s.paused);
+  const liveLoading = useLiveRoomStore(s => s.loading);
+  const liveError = useLiveRoomStore(s => s.error);
+  const liveTerrainEncoded = useLiveRoomStore(s => s.terrainEncoded);
+  const liveRoomState = useLiveRoomStore(s => s.roomState);
+  const liveSelectedTile = useLiveRoomStore(s => s.selectedTile);
+  const liveSelectedObjectId = useLiveRoomStore(s => s.selectedObjectId);
+  const liveLayers = useLiveRoomStore(s => s.layers);
+  const toggleLivePaused = useLiveRoomStore(s => s.togglePaused);
+  const selectLiveTile = useLiveRoomStore(s => s.selectTile);
+  const selectLiveObjectId = useLiveRoomStore(s => s.selectObjectId);
+  const toggleLiveLayer = useLiveRoomStore(s => s.toggleLayer);
+  const reconnectLiveRoom = useLiveRoomStore(s => s.reconnect);
+
+  const seamlessRef = useRef<SeamlessWorldWebViewHandle | null>(null);
   const lastWindowRef = useRef<VisibleRoomWindow | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasSyncedDefaultShardRef = useRef(false);
+  const prevShardRef = useRef(shard);
+  const shardRef = useRef(shard);
+  shardRef.current = shard;
+  const worldOpenedLiveRoomKeyRef = useRef<string | null>(null);
 
+  const [focusedLiveRoom, setFocusedLiveRoom] = useState<string | null>(null);
+  const focusedLiveRoomRef = useRef<string | null>(null);
+  focusedLiveRoomRef.current = focusedLiveRoom;
+
+  const [isSeamlessFallback, setIsSeamlessFallback] = useState(Platform.OS === 'web');
   const [pendingFocusRoom, setPendingFocusRoom] = useState<{
     shard: string;
     roomName: string;
+    enterLive?: boolean;
   } | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
   const [layerSheetOpen, setLayerSheetOpen] = useState(false);
+  const [liveLayerModalOpen, setLiveLayerModalOpen] = useState(false);
   const [myRoomsOpen, setMyRoomsOpen] = useState(false);
   const [shardPickerOpen, setShardPickerOpen] = useState(false);
 
@@ -180,6 +244,7 @@ export default function WorldScreen() {
   useEffect(() => {
     if (mode === 'unauthenticated') {
       hasSyncedDefaultShardRef.current = false;
+      setFocusedLiveRoom(null);
       return;
     }
     if (!hasSyncedDefaultShardRef.current) {
@@ -207,7 +272,6 @@ export default function WorldScreen() {
   }, [ensureWorldSize, mapClientParams, mode, shard]);
 
   const activeBounds = worldSizeByShard[shard] ?? DEFAULT_WORLD_BOUNDS;
-
   const myRooms = useMemo(() => overview?.rooms ?? [], [overview?.rooms]);
 
   const initialFocusRoom = useMemo(() => {
@@ -218,6 +282,85 @@ export default function WorldScreen() {
     if (ownedOnShard) return ownedOnShard.name;
     return 'W0N0';
   }, [myRooms, pendingFocusRoom, shard]);
+
+  // React to shard switches after SeamlessWorldWebView has pushed resetShardData
+  useEffect(() => {
+    if (prevShardRef.current === shard) return;
+    prevShardRef.current = shard;
+    setFocusedLiveRoom(null);
+
+    if (pendingFocusRoom && pendingFocusRoom.shard === shard) {
+      const target = pendingFocusRoom;
+      setPendingFocusRoom(null);
+      if (target.enterLive && !isSeamlessFallback) {
+        seamlessRef.current?.fitLiveRoom(target.roomName, true);
+      } else {
+        seamlessRef.current?.focusRoom(target.roomName, 108, true);
+      }
+      return;
+    }
+
+    seamlessRef.current?.focusRoom(initialFocusRoom, 88, false);
+  }, [initialFocusRoom, isSeamlessFallback, pendingFocusRoom, shard]);
+
+  // Auto-open/switch/close live room WebSocket when entering/leaving seamless live focus or tab
+  useEffect(() => {
+    const decision = shouldSyncLiveRoomSession({
+      isScreenFocused: isFocused,
+      focusedLiveRoom,
+      shard,
+      authMode: mode,
+    });
+
+    if (decision.shouldOpen && decision.roomName) {
+      const key = mapRoomKey(decision.shard, decision.roomName);
+      const seedTerrain =
+        mode === 'live'
+          ? useWorldMapStore.getState().terrainsByKey[key] ??
+            useOverviewStore.getState().terrainByRoom[key] ??
+            null
+          : null;
+
+      worldOpenedLiveRoomKeyRef.current = key;
+      useLiveRoomStore.getState().openRoom(
+        {serverUrl, token, mode, userId},
+        decision.roomName,
+        decision.shard,
+        seedTerrain,
+      );
+      return;
+    }
+
+    if (worldOpenedLiveRoomKeyRef.current !== null) {
+      const store = useLiveRoomStore.getState();
+      const activeStoreKey = store.roomName ? mapRoomKey(store.shard, store.roomName) : null;
+      if (isFocused || activeStoreKey === worldOpenedLiveRoomKeyRef.current) {
+        store.closeRoom();
+      }
+      worldOpenedLiveRoomKeyRef.current = null;
+    }
+  }, [focusedLiveRoom, isFocused, mode, serverUrl, shard, token, userId]);
+
+  // Clean up live room session if WorldScreen itself unmounts
+  useEffect(() => {
+    return () => {
+      if (worldOpenedLiveRoomKeyRef.current !== null) {
+        const store = useLiveRoomStore.getState();
+        const activeStoreKey = store.roomName ? mapRoomKey(store.shard, store.roomName) : null;
+        if (activeStoreKey === worldOpenedLiveRoomKeyRef.current) {
+          store.closeRoom();
+        }
+        worldOpenedLiveRoomKeyRef.current = null;
+      }
+    };
+  }, []);
+
+  const releaseWorldLiveSessionBeforeRoute = useCallback(() => {
+    if (worldOpenedLiveRoomKeyRef.current !== null) {
+      useLiveRoomStore.getState().closeRoom();
+      worldOpenedLiveRoomKeyRef.current = null;
+    }
+  }, []);
 
   const scheduleViewportFetch = useCallback(
     (win: VisibleRoomWindow, force = false) => {
@@ -261,6 +404,44 @@ export default function WorldScreen() {
     [ensureFallbackTerrains, mapClientParams, mode, shard],
   );
 
+  const handleSeamlessFocusChanged = useCallback(
+    (event: SeamlessFocusChangeEvent) => {
+      if (event.shard && event.shard !== shardRef.current) {
+        return;
+      }
+      if (event.focusedRoom === focusedLiveRoomRef.current) {
+        return;
+      }
+
+      void Haptics.selectionAsync();
+      setFocusedLiveRoom(event.focusedRoom);
+
+      if (event.focusedRoom) {
+        Keyboard.dismiss();
+        selectRoom(null);
+      }
+    },
+    [selectRoom],
+  );
+
+  const handleWorldRoomTap = useCallback(
+    (roomName: string) => {
+      Keyboard.dismiss();
+      selectRoom(roomName);
+    },
+    [selectRoom],
+  );
+
+  const handleWorldRoomDoubleTap = useCallback(() => {
+    Keyboard.dismiss();
+    selectRoom(null);
+  }, [selectRoom]);
+
+  const handleSeamlessFallback = useCallback(() => {
+    setIsSeamlessFallback(true);
+    setFocusedLiveRoom(null);
+  }, []);
+
   // Sync on-demand roomMap2 WebSocket subscriptions with tab focus, shard, and unmount lifecycle
   useEffect(() => {
     const win = lastWindowRef.current;
@@ -290,6 +471,140 @@ export default function WorldScreen() {
       }
     };
   }, [displayMode, scheduleViewportFetch, shard]);
+
+  // Strictly match live room state for inspector & HUD
+  const {
+    terrainEncoded: matchedLiveTerrain,
+    roomState: matchedLiveRoomState,
+  } = useMemo(
+    () =>
+      selectActiveRoomFrameData({
+        activeRoomName: focusedLiveRoom,
+        activeShard: shard,
+        liveStoreRoomName,
+        liveStoreShard,
+        liveTerrainEncoded,
+        liveRoomState,
+        historyActive: false,
+        historyStoreRoomName: null,
+        historyStoreShard: null,
+        historyRoomState: null,
+        emptyState: EMPTY_LIVE_STATE,
+      }),
+    [
+      focusedLiveRoom,
+      liveRoomState,
+      liveStoreRoomName,
+      liveStoreShard,
+      liveTerrainEncoded,
+      shard,
+    ],
+  );
+
+  const normalizedLiveRoom = useMemo(
+    () =>
+      focusedLiveRoom
+        ? normalizeRoomObjects(matchedLiveRoomState, effectiveUserId, focusedLiveRoom)
+        : normalizeRoomObjects(EMPTY_LIVE_STATE, effectiveUserId, ''),
+    [effectiveUserId, focusedLiveRoom, matchedLiveRoomState],
+  );
+
+  // Follow selected object smoothly if it is a moving creep
+  const trackedLiveObject = useMemo(() => {
+    if (!focusedLiveRoom || !liveSelectedObjectId) return null;
+    return matchedLiveRoomState.objects[liveSelectedObjectId] ?? null;
+  }, [focusedLiveRoom, liveSelectedObjectId, matchedLiveRoomState.objects]);
+
+  const effectiveSelectedTile: LiveRoomTileCoord | null = useMemo(() => {
+    if (!focusedLiveRoom) return null;
+    if (
+      trackedLiveObject &&
+      Number.isInteger(trackedLiveObject.x) &&
+      Number.isInteger(trackedLiveObject.y)
+    ) {
+      return {x: trackedLiveObject.x, y: trackedLiveObject.y};
+    }
+    return liveSelectedTile;
+  }, [focusedLiveRoom, liveSelectedTile, trackedLiveObject]);
+
+  const liveTileObjects = useMemo(() => {
+    if (!effectiveSelectedTile) return [];
+    const fromMap = normalizedLiveRoom.byTile.get(
+      `${effectiveSelectedTile.x},${effectiveSelectedTile.y}`,
+    );
+    if (fromMap) return fromMap;
+    return getObjectsAtTile(
+      matchedLiveRoomState.objects,
+      effectiveSelectedTile.x,
+      effectiveSelectedTile.y,
+      normalizedLiveRoom.flags,
+    );
+  }, [
+    effectiveSelectedTile,
+    matchedLiveRoomState.objects,
+    normalizedLiveRoom.byTile,
+    normalizedLiveRoom.flags,
+  ]);
+
+  const activeLiveObject = useMemo(() => {
+    if (liveTileObjects.length === 0) return null;
+    if (liveSelectedObjectId) {
+      const matched = liveTileObjects.find(o => o._id === liveSelectedObjectId);
+      if (matched) return matched;
+    }
+    return liveTileObjects[0] ?? null;
+  }, [liveSelectedObjectId, liveTileObjects]);
+
+  const selectedTerrainChar = useMemo(() => {
+    if (!effectiveSelectedTile || !matchedLiveTerrain || matchedLiveTerrain.length !== 2500) {
+      return null;
+    }
+    return matchedLiveTerrain[effectiveSelectedTile.y * 50 + effectiveSelectedTile.x] ?? null;
+  }, [effectiveSelectedTile, matchedLiveTerrain]);
+
+  const handleSelectLiveTile = useCallback(
+    (tile: LiveRoomTileCoord, tappedRoomName?: string) => {
+      if (!focusedLiveRoomRef.current) return;
+      if (tappedRoomName && tappedRoomName !== focusedLiveRoomRef.current) return;
+      const objectsAt =
+        normalizedLiveRoom.byTile.get(`${tile.x},${tile.y}`) ??
+        getObjectsAtTile(matchedLiveRoomState.objects, tile.x, tile.y, normalizedLiveRoom.flags);
+      const topId = objectsAt[0]?._id ?? null;
+      selectLiveTile(tile, topId);
+    },
+    [
+      matchedLiveRoomState.objects,
+      normalizedLiveRoom.byTile,
+      normalizedLiveRoom.flags,
+      selectLiveTile,
+    ],
+  );
+
+  const liveStatusMeta = useMemo(() => {
+    if (livePaused) {
+      return {label: '已暂停', color: palette.warning};
+    }
+    if (liveStatus === 'demo') {
+      return {label: 'DEMO', color: palette.success};
+    }
+    if (liveStatus === 'live') {
+      return {label: 'LIVE', color: palette.success};
+    }
+    if (liveStatus === 'reconnecting') {
+      return {label: '重连中', color: palette.warning};
+    }
+    if (liveStatus === 'error') {
+      return {label: '连接异常', color: palette.danger};
+    }
+    return {label: '连接中', color: palette.accent};
+  }, [
+    livePaused,
+    liveStatus,
+    palette.accent,
+    palette.danger,
+    palette.success,
+    palette.warning,
+  ]);
 
   const activeDetailRoom = useMemo(() => {
     if (!selectedDetailRoom) return null;
@@ -337,27 +652,37 @@ export default function WorldScreen() {
     Keyboard.dismiss();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     selectRoom(normalized);
-    canvasRef.current?.focusRoom(normalized, 104, true);
+    seamlessRef.current?.focusRoom(normalized, 104, true);
     void fetchViewportStats(mapClientParams, [normalized], {shard, displayMode});
   };
 
   const handleJumpToOwnedRoom = (roomName: string, targetShard: string) => {
+    const enterLive = Boolean(focusedLiveRoom);
     if (targetShard !== shard) {
-      setPendingFocusRoom({shard: targetShard, roomName});
+      setPendingFocusRoom({shard: targetShard, roomName, enterLive});
+      setFocusedLiveRoom(null);
       setShard(targetShard);
-      selectRoom(roomName);
+      if (!enterLive) {
+        selectRoom(roomName);
+      }
+      return;
+    }
+
+    setPendingFocusRoom(null);
+    if (enterLive && !isSeamlessFallback) {
+      seamlessRef.current?.fitLiveRoom(roomName, true);
     } else {
-      setPendingFocusRoom(null);
       selectRoom(roomName);
-      canvasRef.current?.focusRoom(roomName, 108, true);
+      seamlessRef.current?.focusRoom(roomName, 108, true);
     }
   };
 
-  const handleOpenSelectedRoomDetail = async () => {
-    if (!selectedRoomName || mode === 'unauthenticated') return;
+  const handleOpenRoomStatsDetail = async (targetRoom: string | null) => {
+    if (!targetRoom || mode === 'unauthenticated') return;
+    void Haptics.selectionAsync();
     await lookupAndOpenRoom(
       {serverUrl, token: token ?? '', userId, mode},
-      selectedRoomName,
+      targetRoom,
       shard,
     );
   };
@@ -369,6 +694,17 @@ export default function WorldScreen() {
       {username: owner.username, userId: owner.id},
     );
   };
+
+  const handleOpenLiveInspectorOwnerProfile = useCallback(
+    (owner: ObjectInspectOwner) => {
+      if (owner.isNpc || mode === 'unauthenticated') return;
+      void openPlayerProfile(
+        {serverUrl, token, username, userId, defaultShard: shard, mode},
+        {username: owner.username, userId: owner.userId},
+      );
+    },
+    [mode, openPlayerProfile, serverUrl, shard, token, userId, username],
+  );
 
   const handleMessagePlayer = (profile: PlayerProfileSummary) => {
     useMessagesStore.setState(state => ({
@@ -395,10 +731,21 @@ export default function WorldScreen() {
     }
   };
 
+  const handleEnterRoomHistory = (targetRoom: string) => {
+    void Haptics.selectionAsync();
+    releaseWorldLiveSessionBeforeRoute();
+    router.push({
+      pathname: '/room/[roomName]',
+      params: {roomName: targetRoom, shard, mode: 'history'},
+    });
+  };
+
   const topOffset = Math.max(insets.top, 12) + 8;
   const bottomCardOffset = Platform.OS === 'ios' ? 96 : 80;
+  const liveInspectorBottomInset = insets.bottom + (Platform.OS === 'ios' ? 60 : 68);
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
+  const isLiveFocusMode = Boolean(focusedLiveRoom);
 
   const activeDetailTerrain = useMemo(() => {
     if (!activeDetailRoom) return null;
@@ -408,14 +755,14 @@ export default function WorldScreen() {
 
   return (
     <View style={styles.root}>
-      {/* Full-bleed interactive world map canvas */}
-      <WorldMapCanvas
-        ref={canvasRef}
+      {/* Full-bleed unified dual-layer seamless world + WebGL live room viewport */}
+      <SeamlessWorldWebView
+        ref={seamlessRef}
         shard={shard}
         serverUrl={serverUrl}
         token={token}
         mode={mode}
-        currentUserId={userId}
+        currentUserId={effectiveUserId}
         bounds={activeBounds}
         displayMode={displayMode}
         roomsByKey={roomsByKey}
@@ -425,299 +772,568 @@ export default function WorldScreen() {
         statsMaxByMode={statsMaxByMode}
         selectedRoomName={selectedRoomName}
         initialFocusRoom={initialFocusRoom}
-        onSelectRoom={roomName => {
-          Keyboard.dismiss();
-          selectRoom(roomName);
-        }}
+        isDark={isDark}
+        isScreenFocused={isFocused}
+        focusedLiveRoom={focusedLiveRoom}
+        liveStoreRoomName={liveStoreRoomName}
+        liveStoreShard={liveStoreShard}
+        liveTerrainEncoded={liveTerrainEncoded}
+        liveRoomState={liveRoomState}
+        liveGameTime={liveRoomState.gameTime}
+        liveSelectedTile={effectiveSelectedTile}
+        liveLayers={liveLayers}
         onVisibleWindowChange={handleVisibleWindowChange}
+        onSeamlessFocusChanged={handleSeamlessFocusChanged}
+        onWorldRoomTap={handleWorldRoomTap}
+        onWorldRoomDoubleTap={handleWorldRoomDoubleTap}
+        onSelectTile={handleSelectLiveTile}
         onTileImageError={handleTileImageError}
+        onFallback={handleSeamlessFallback}
       />
 
-      {/* Top floating Apple Maps control bar */}
-      <View
-        style={[styles.topOverlay, {top: topOffset}]}
-        pointerEvents="box-none">
-        <View style={styles.topRow}>
-          {/* Left: Shard selector capsule */}
-          <FloatingSurface style={styles.shardCapsule}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`切换分片，当前 ${shard}`}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setShardPickerOpen(true);
-              }}
-              style={({pressed}) => [
-                styles.shardBtn,
-                {opacity: pressed ? 0.72 : 1},
-              ]}>
-              <Text style={[styles.shardBtnText, {color: palette.textPrimary}]}>{shard}</Text>
-              <AppIcon
-                sf="chevron.down"
-                size={11}
-                weight="semibold"
-                color={palette.textSecondary}
-                fallback={<ChevronDown size={13} color={palette.textSecondary} />}
-              />
-            </Pressable>
-          </FloatingSurface>
-
-          {/* Center: Compact room coordinate search */}
-          <FloatingSurface style={styles.searchCapsule}>
-            <View style={styles.searchRow}>
-              <AppIcon
-                sf="magnifyingglass"
-                size={15}
-                color={palette.textMuted}
-                fallback={<Search size={15} color={palette.textMuted} />}
-              />
-              <TextInput
-                value={searchInput}
-                onChangeText={text => {
-                  setSearchInput(text.toUpperCase());
-                  if (searchError) setSearchError(null);
-                }}
-                placeholder="搜房间 W14N23"
-                placeholderTextColor={palette.textMuted}
-                autoCapitalize="characters"
-                autoCorrect={false}
-                returnKeyType="search"
-                onSubmitEditing={handleSearchSubmit}
-                style={[styles.searchInput, {color: palette.textPrimary}]}
-              />
-              {searchInput.length > 0 ? (
+      {/* Adaptive Top Floating Liquid Glass HUD */}
+      {isLiveFocusMode && focusedLiveRoom ? (
+        <View style={[styles.topOverlay, {top: topOffset}]} pointerEvents="box-none">
+          <View style={styles.topRow}>
+            {/* Left: Back to World Map + Room Title / Tick (tap to switch My Rooms) */}
+            <FloatingSurface style={styles.liveTitleCapsule}>
+              <View style={styles.liveTitleInner}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="清空搜索"
+                  accessibilityLabel="返回大地图"
                   onPress={() => {
-                    setSearchInput('');
-                    setSearchError(null);
+                    void Haptics.selectionAsync();
+                    seamlessRef.current?.exitLiveToWorld(108, true);
                   }}
-                  hitSlop={8}>
+                  style={({pressed}) => [
+                    styles.liveBackBtn,
+                    {opacity: pressed ? 0.65 : 1},
+                  ]}>
                   <AppIcon
-                    sf="xmark.circle.fill"
-                    size={15}
-                    color={palette.textMuted}
-                    fallback={<X size={15} color={palette.textMuted} />}
+                    sf="chevron.left"
+                    size={16}
+                    weight="semibold"
+                    color={palette.textPrimary}
+                    fallback={<ChevronLeft size={19} color={palette.textPrimary} />}
                   />
                 </Pressable>
-              ) : null}
-            </View>
-          </FloatingSurface>
 
-          {/* Right: Leaderboard quick entry (preserves 1.5B route) */}
-          <FloatingSurface style={styles.iconCapsule}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="切换我的房间"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setMyRoomsOpen(true);
+                  }}
+                  style={({pressed}) => [
+                    styles.liveRoomMetaBtn,
+                    {opacity: pressed ? 0.75 : 1},
+                  ]}>
+                  <View style={styles.liveRoomNameLine}>
+                    <Text
+                      style={[styles.liveRoomTitle, {color: palette.textPrimary}]}
+                      numberOfLines={1}>
+                      {focusedLiveRoom}
+                    </Text>
+                    <Text
+                      style={[styles.liveShardLabel, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      · {shard}
+                    </Text>
+                  </View>
+                  <View style={styles.liveTickLine}>
+                    <View
+                      style={[styles.liveStatusDot, {backgroundColor: liveStatusMeta.color}]}
+                    />
+                    <Text
+                      style={[styles.liveTickText, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {liveStatusMeta.label}
+                      {matchedLiveRoomState.gameTime !== null
+                        ? ` · #${formatNumber(matchedLiveRoomState.gameTime, 'full')}`
+                        : ''}
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
+            </FloatingSurface>
+
+            {/* Right: Pause/Resume, Live Layers, History Replay, Room Stats */}
+            <FloatingSurface style={styles.liveActionsCapsule}>
+              <View style={styles.liveActionsInner}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={livePaused ? '恢复实时流' : '暂停实时流'}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    toggleLivePaused();
+                  }}
+                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
+                  <AppIcon
+                    sf={livePaused ? 'play.fill' : 'pause.fill'}
+                    size={15}
+                    color={livePaused ? palette.warning : palette.textPrimary}
+                    fallback={
+                      livePaused ? (
+                        <Play size={16} color={palette.warning} />
+                      ) : (
+                        <Pause size={16} color={palette.textPrimary} />
+                      )
+                    }
+                  />
+                </Pressable>
+
+                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="实时房图层设置"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setLiveLayerModalOpen(true);
+                  }}
+                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
+                  <AppIcon
+                    sf="square.3.layers.3d"
+                    size={16}
+                    color={palette.accent}
+                    fallback={<Layers size={16} color={palette.accent} />}
+                  />
+                </Pressable>
+
+                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="打开房间历史回放"
+                  onPress={() => handleEnterRoomHistory(focusedLiveRoom)}
+                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
+                  <AppIcon
+                    sf="clock.arrow.circlepath"
+                    size={16}
+                    color={palette.textPrimary}
+                    fallback={<History size={16} color={palette.textPrimary} />}
+                  />
+                </Pressable>
+
+                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="打开房间统计详情"
+                  onPress={() => void handleOpenRoomStatsDetail(focusedLiveRoom)}
+                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
+                  <AppIcon
+                    sf="chart.bar.fill"
+                    size={15}
+                    color={palette.textPrimary}
+                    fallback={<BarChart3 size={16} color={palette.textPrimary} />}
+                  />
+                </Pressable>
+              </View>
+            </FloatingSurface>
+          </View>
+
+          {/* Non-blocking live connecting / error status pill */}
+          {liveError ? (
+            <View style={styles.statusSubRow} pointerEvents="box-none">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="实时连接异常，点击重连"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  reconnectLiveRoom();
+                }}
+                style={({pressed}) => [
+                  styles.errorPill,
+                  {backgroundColor: palette.danger, opacity: pressed ? 0.78 : 1},
+                ]}>
+                <Text style={styles.errorPillText} numberOfLines={1}>
+                  {liveError} · 点此重连
+                </Text>
+              </Pressable>
+            </View>
+          ) : liveLoading ? (
+            <View style={styles.statusSubRow} pointerEvents="none">
+              <FloatingSurface style={styles.modePillSurface}>
+                <View style={styles.modePillBtn}>
+                  <ActivityIndicator size="small" color={palette.accent} style={styles.miniSpinner} />
+                  <Text style={[styles.modePillText, {color: palette.textSecondary}]}>
+                    正在同步 {focusedLiveRoom} 实时流…
+                  </Text>
+                </View>
+              </FloatingSurface>
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <View style={[styles.topOverlay, {top: topOffset}]} pointerEvents="box-none">
+          <View style={styles.topRow}>
+            {/* Left: Shard selector capsule */}
+            <FloatingSurface style={styles.shardCapsule}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`切换分片，当前 ${shard}`}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setShardPickerOpen(true);
+                }}
+                style={({pressed}) => [
+                  styles.shardBtn,
+                  {opacity: pressed ? 0.72 : 1},
+                ]}>
+                <Text style={[styles.shardBtnText, {color: palette.textPrimary}]}>{shard}</Text>
+                <AppIcon
+                  sf="chevron.down"
+                  size={11}
+                  weight="semibold"
+                  color={palette.textSecondary}
+                  fallback={<ChevronDown size={13} color={palette.textSecondary} />}
+                />
+              </Pressable>
+            </FloatingSurface>
+
+            {/* Center: Compact room coordinate search */}
+            <FloatingSurface style={styles.searchCapsule}>
+              <View style={styles.searchRow}>
+                <AppIcon
+                  sf="magnifyingglass"
+                  size={15}
+                  color={palette.textMuted}
+                  fallback={<Search size={15} color={palette.textMuted} />}
+                />
+                <TextInput
+                  value={searchInput}
+                  onChangeText={text => {
+                    setSearchInput(text.toUpperCase());
+                    if (searchError) setSearchError(null);
+                  }}
+                  placeholder="搜房间 W14N23"
+                  placeholderTextColor={palette.textMuted}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  returnKeyType="search"
+                  onSubmitEditing={handleSearchSubmit}
+                  style={[styles.searchInput, {color: palette.textPrimary}]}
+                />
+                {searchInput.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="清空搜索"
+                    onPress={() => {
+                      setSearchInput('');
+                      setSearchError(null);
+                    }}
+                    hitSlop={8}>
+                    <AppIcon
+                      sf="xmark.circle.fill"
+                      size={15}
+                      color={palette.textMuted}
+                      fallback={<X size={15} color={palette.textMuted} />}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+            </FloatingSurface>
+
+            {/* Right: Leaderboard quick entry */}
+            <FloatingSurface style={styles.iconCapsule}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="打开排行榜与玩家搜索"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  router.push('/leaderboard');
+                }}
+                style={({pressed}) => [
+                  styles.squareIconBtn,
+                  {opacity: pressed ? 0.72 : 1},
+                ]}>
+                <AppIcon
+                  sf="trophy.fill"
+                  size={17}
+                  color={palette.accent}
+                  fallback={<Trophy size={17} color={palette.accent} />}
+                />
+              </Pressable>
+            </FloatingSurface>
+          </View>
+
+          {/* Sub-row: Active display mode legend pill + loading/error status */}
+          <View style={styles.statusSubRow} pointerEvents="box-none">
+            <FloatingSurface style={styles.modePillSurface}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="切换地图显示模式"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setLayerSheetOpen(true);
+                }}
+                style={({pressed}) => [
+                  styles.modePillBtn,
+                  {opacity: pressed ? 0.75 : 1},
+                ]}>
+                <View
+                  style={[
+                    styles.modeDot,
+                    {backgroundColor: activeModeMeta.legend[0]?.color ?? palette.accent},
+                  ]}
+                />
+                <Text style={[styles.modePillText, {color: palette.textPrimary}]}>
+                  {activeModeMeta.label}
+                </Text>
+                {loadingStats ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={palette.accent}
+                    style={styles.miniSpinner}
+                  />
+                ) : null}
+              </Pressable>
+            </FloatingSurface>
+
+            {searchError ? (
+              <View style={[styles.errorPill, {backgroundColor: palette.danger}]}>
+                <Text style={styles.errorPillText}>{searchError}</Text>
+              </View>
+            ) : mapError ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleForceRefresh}
+                style={[styles.errorPill, {backgroundColor: palette.warning}]}>
+                <Text style={styles.errorPillText} numberOfLines={1}>
+                  加载受限 · 点此重试
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      )}
+
+      {/* Adaptive Right Floating Vertical Controls */}
+      {isLiveFocusMode && focusedLiveRoom ? (
+        <View style={[styles.rightRail, {top: topOffset + 76}]} pointerEvents="box-none">
+          <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="打开排行榜与玩家搜索"
+              accessibilityLabel="放大房间视角"
               onPress={() => {
                 void Haptics.selectionAsync();
-                router.push('/leaderboard');
+                seamlessRef.current?.zoomBy(1.4, true);
               }}
-              style={({pressed}) => [
-                styles.squareIconBtn,
-                {opacity: pressed ? 0.72 : 1},
-              ]}>
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
               <AppIcon
-                sf="trophy.fill"
+                sf="plus"
                 size={17}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Plus size={18} color={palette.textPrimary} />}
+              />
+            </Pressable>
+
+            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="缩小房间视角"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                seamlessRef.current?.zoomBy(0.7, true);
+              }}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="minus"
+                size={17}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Minus size={18} color={palette.textPrimary} />}
+              />
+            </Pressable>
+
+            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="居中适配当前房间"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                seamlessRef.current?.fitLiveRoom(focusedLiveRoom, true);
+              }}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="viewfinder"
+                size={16}
+                weight="semibold"
                 color={palette.accent}
-                fallback={<Trophy size={17} color={palette.accent} />}
+                fallback={<Maximize2 size={16} color={palette.accent} />}
               />
             </Pressable>
           </FloatingSurface>
         </View>
-
-        {/* Sub-row: Active display mode legend pill + loading/error status */}
-        <View style={styles.statusSubRow} pointerEvents="box-none">
-          <FloatingSurface style={styles.modePillSurface}>
+      ) : (
+        <View style={[styles.rightRail, {top: topOffset + 96}]} pointerEvents="box-none">
+          <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="切换地图显示模式"
+              accessibilityLabel="地图图层与显示模式"
               onPress={() => {
                 void Haptics.selectionAsync();
                 setLayerSheetOpen(true);
               }}
-              style={({pressed}) => [
-                styles.modePillBtn,
-                {opacity: pressed ? 0.75 : 1},
-              ]}>
-              <View
-                style={[
-                  styles.modeDot,
-                  {backgroundColor: activeModeMeta.legend[0]?.color ?? palette.accent},
-                ]}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="square.3.layers.3d"
+                size={18}
+                color={palette.accent}
+                fallback={<Layers size={18} color={palette.accent} />}
               />
-              <Text style={[styles.modePillText, {color: palette.textPrimary}]}>
-                {activeModeMeta.label}
-              </Text>
-              {loadingStats ? (
-                <ActivityIndicator size="small" color={palette.accent} style={styles.miniSpinner} />
-              ) : null}
+            </Pressable>
+
+            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="快速跳转我的房间"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (myRooms.length === 1) {
+                  handleJumpToOwnedRoom(myRooms[0].name, myRooms[0].shard);
+                } else {
+                  setMyRoomsOpen(true);
+                }
+              }}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="location.fill"
+                size={17}
+                color={palette.textPrimary}
+                fallback={<Home size={18} color={palette.textPrimary} />}
+              />
             </Pressable>
           </FloatingSurface>
 
-          {searchError ? (
-            <View style={[styles.errorPill, {backgroundColor: palette.danger}]}>
-              <Text style={styles.errorPillText}>{searchError}</Text>
-            </View>
-          ) : mapError ? (
+          <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              onPress={handleForceRefresh}
-              style={[styles.errorPill, {backgroundColor: palette.warning}]}>
-              <Text style={styles.errorPillText} numberOfLines={1}>
-                加载受限 · 点此重试
-              </Text>
+              accessibilityLabel="放大地图"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                seamlessRef.current?.zoomBy(1.38, true);
+              }}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="plus"
+                size={17}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Plus size={18} color={palette.textPrimary} />}
+              />
             </Pressable>
-          ) : null}
+
+            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="缩小地图"
+              onPress={() => {
+                void Haptics.selectionAsync();
+                seamlessRef.current?.zoomBy(0.72, true);
+              }}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="minus"
+                size={17}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Minus size={18} color={palette.textPrimary} />}
+              />
+            </Pressable>
+
+            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="刷新当前视口地图数据"
+              onPress={handleForceRefresh}
+              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="arrow.clockwise"
+                size={16}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<RefreshCw size={16} color={palette.textPrimary} />}
+              />
+            </Pressable>
+          </FloatingSurface>
         </View>
-      </View>
+      )}
 
-      {/* Right floating vertical controls */}
-      <View
-        style={[styles.rightRail, {top: topOffset + 96}]}
-        pointerEvents="box-none">
-        <FloatingSurface style={styles.controlGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="地图图层与显示模式"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setLayerSheetOpen(true);
-            }}
-            style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="square.3.layers.3d"
-              size={18}
-              color={palette.accent}
-              fallback={<Layers size={18} color={palette.accent} />}
+      {/* Adaptive Bottom Overlay: Live Inspector Sheet vs World Room Card / Gesture Hint */}
+      {isLiveFocusMode ? (
+        <LiveRoomInspectorSheet
+          selectedTile={effectiveSelectedTile}
+          tileObjects={liveTileObjects}
+          activeObject={activeLiveObject}
+          terrainChar={selectedTerrainChar}
+          users={matchedLiveRoomState.users}
+          gameTime={matchedLiveRoomState.gameTime}
+          currentUserId={effectiveUserId}
+          summary={normalizedLiveRoom.summary}
+          serverUrl={serverUrl}
+          token={token}
+          mode={mode}
+          bottomInset={liveInspectorBottomInset}
+          onSelectObjectId={selectLiveObjectId}
+          onOpenPlayerProfile={handleOpenLiveInspectorOwnerProfile}
+          onClose={() => selectLiveTile(null, null)}
+        />
+      ) : (
+        <View
+          style={[styles.bottomOverlay, {bottom: bottomCardOffset}]}
+          pointerEvents="box-none">
+          {selectedRoomName ? (
+            <WorldMapRoomCard
+              roomName={selectedRoomName}
+              shard={shard}
+              stat={selectedRoomStat}
+              owner={selectedRoomOwner}
+              displayMode={displayMode}
+              currentUserId={effectiveUserId}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              detailLoading={roomDetailLoading}
+              onCenterRoom={() => {
+                seamlessRef.current?.focusRoom(selectedRoomName, 112, true);
+              }}
+              onEnterLiveRoom={() => {
+                void Haptics.selectionAsync();
+                if (isSeamlessFallback) {
+                  releaseWorldLiveSessionBeforeRoute();
+                  router.push({
+                    pathname: '/room/[roomName]',
+                    params: {roomName: selectedRoomName, shard},
+                  });
+                  return;
+                }
+                seamlessRef.current?.fitLiveRoom(selectedRoomName, true);
+              }}
+              onEnterRoomHistory={() => handleEnterRoomHistory(selectedRoomName)}
+              onOpenRoomDetail={() => void handleOpenRoomStatsDetail(selectedRoomName)}
+              onOpenPlayerProfile={handleOpenOwnerProfile}
+              onClose={() => selectRoom(null)}
             />
-          </Pressable>
-
-          <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="快速跳转我的房间"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (myRooms.length === 1) {
-                handleJumpToOwnedRoom(myRooms[0].name, myRooms[0].shard);
-              } else {
-                setMyRoomsOpen(true);
-              }
-            }}
-            style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="location.fill"
-              size={17}
-              color={palette.textPrimary}
-              fallback={<Home size={18} color={palette.textPrimary} />}
-            />
-          </Pressable>
-        </FloatingSurface>
-
-        <FloatingSurface style={styles.controlGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="放大地图"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              canvasRef.current?.zoomBy(1.38);
-            }}
-            style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="plus"
-              size={17}
-              weight="semibold"
-              color={palette.textPrimary}
-              fallback={<Plus size={18} color={palette.textPrimary} />}
-            />
-          </Pressable>
-
-          <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="缩小地图"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              canvasRef.current?.zoomBy(0.72);
-            }}
-            style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="minus"
-              size={17}
-              weight="semibold"
-              color={palette.textPrimary}
-              fallback={<Minus size={18} color={palette.textPrimary} />}
-            />
-          </Pressable>
-
-          <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="刷新当前视口地图数据"
-            onPress={handleForceRefresh}
-            style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="arrow.clockwise"
-              size={16}
-              weight="semibold"
-              color={palette.textPrimary}
-              fallback={<RefreshCw size={16} color={palette.textPrimary} />}
-            />
-          </Pressable>
-        </FloatingSurface>
-      </View>
-
-      {/* Bottom floating selected room card or subtle gesture hint */}
-      <View
-        style={[styles.bottomOverlay, {bottom: bottomCardOffset}]}
-        pointerEvents="box-none">
-        {selectedRoomName ? (
-          <WorldMapRoomCard
-            roomName={selectedRoomName}
-            shard={shard}
-            stat={selectedRoomStat}
-            owner={selectedRoomOwner}
-            displayMode={displayMode}
-            currentUserId={userId}
-            serverUrl={serverUrl}
-            token={token}
-            mode={mode}
-            detailLoading={roomDetailLoading}
-            onCenterRoom={() => {
-              canvasRef.current?.focusRoom(selectedRoomName, 112, true);
-            }}
-            onEnterLiveRoom={() => {
-              router.push({
-                pathname: '/room/[roomName]',
-                params: {roomName: selectedRoomName, shard},
-              });
-            }}
-            onEnterRoomHistory={() => {
-              router.push({
-                pathname: '/room/[roomName]',
-                params: {roomName: selectedRoomName, shard, mode: 'history'},
-              });
-            }}
-            onOpenRoomDetail={() => void handleOpenSelectedRoomDetail()}
-            onOpenPlayerProfile={handleOpenOwnerProfile}
-            onClose={() => selectRoom(null)}
-          />
-        ) : (
-          <View style={styles.hintWrap} pointerEvents="none">
-            <FloatingSurface style={styles.hintPill}>
-              <Text style={[styles.hintText, {color: palette.textSecondary}]}>
-                拖拽巡航 · 双指缩放 · 点选任意房间
-              </Text>
-            </FloatingSurface>
-          </View>
-        )}
-      </View>
+          ) : (
+            <View style={styles.hintWrap} pointerEvents="none">
+              <FloatingSurface style={styles.hintPill}>
+                <Text style={[styles.hintText, {color: palette.textSecondary}]}>
+                  拖拽巡航 · 双指放大无缝进房 · 点选房间
+                </Text>
+              </FloatingSurface>
+            </View>
+          )}
+        </View>
+      )}
 
       {/* Shard Picker Sheet */}
       <Modal
@@ -725,7 +1341,9 @@ export default function WorldScreen() {
         animationType="slide"
         presentationStyle="pageSheet"
         onRequestClose={() => setShardPickerOpen(false)}>
-        <SafeAreaView style={[styles.modalContainer, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
+        <SafeAreaView
+          style={[styles.modalContainer, {backgroundColor: sheetBg}]}
+          edges={['top', 'bottom']}>
           <View style={styles.grabberRow}>
             <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
           </View>
@@ -733,10 +1351,15 @@ export default function WorldScreen() {
             <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>选择 Shard 分片</Text>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="关闭分片选择器"
               onPress={() => setShardPickerOpen(false)}
-              style={[
+              hitSlop={8}
+              style={({pressed}) => [
                 styles.modalCloseBtn,
-                {backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted},
+                {
+                  backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted,
+                  opacity: pressed ? 0.72 : 1,
+                },
               ]}>
               <AppIcon
                 sf="xmark"
@@ -759,6 +1382,7 @@ export default function WorldScreen() {
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setPendingFocusRoom(null);
+                    setFocusedLiveRoom(null);
                     setShard(sh);
                     setShardPickerOpen(false);
                   }}
@@ -795,13 +1419,81 @@ export default function WorldScreen() {
         </SafeAreaView>
       </Modal>
 
-      {/* Layer / Display Mode Sheet */}
+      {/* World Map Display Mode Sheet */}
       <WorldMapLayerSheet
         visible={layerSheetOpen}
         displayMode={displayMode}
         onSelectMode={setDisplayMode}
         onClose={() => setLayerSheetOpen(false)}
       />
+
+      {/* Live Room Layer Settings Modal */}
+      <Modal
+        visible={liveLayerModalOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setLiveLayerModalOpen(false)}>
+        <SafeAreaView
+          style={[styles.modalContainer, {backgroundColor: sheetBg}]}
+          edges={['top', 'bottom']}>
+          <View style={styles.grabberRow}>
+            <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
+          </View>
+          <View style={styles.modalHeader}>
+            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>实时房图层设置</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭实时房图层设置"
+              onPress={() => setLiveLayerModalOpen(false)}
+              hitSlop={8}
+              style={({pressed}) => [
+                styles.modalCloseBtn,
+                {
+                  backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}>
+              <AppIcon
+                sf="xmark"
+                size={15}
+                weight="semibold"
+                color={palette.textSecondary}
+                fallback={<X size={16} color={palette.textSecondary} />}
+              />
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={styles.shardList}>
+            {LIVE_LAYER_CONFIG.map(item => (
+              <View
+                key={item.key}
+                style={[
+                  styles.liveLayerRow,
+                  {
+                    backgroundColor: cardBg,
+                    borderColor: palette.separator,
+                  },
+                ]}>
+                <View style={styles.liveLayerInfo}>
+                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                    {item.label}
+                  </Text>
+                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                    {item.desc}
+                  </Text>
+                </View>
+                <Switch
+                  value={liveLayers[item.key]}
+                  onValueChange={() => {
+                    void Haptics.selectionAsync();
+                    toggleLiveLayer(item.key);
+                  }}
+                  trackColor={{false: palette.bgMuted, true: palette.accent}}
+                />
+              </View>
+            ))}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
 
       {/* My Rooms Quick Jump Sheet */}
       <WorldMapMyRoomsModal
@@ -840,7 +1532,7 @@ export default function WorldScreen() {
         terrains={playerTerrains}
         serverUrl={serverUrl}
         token={token}
-        currentUserId={userId}
+        currentUserId={effectiveUserId}
         mode={mode}
         onClose={closePlayerProfile}
         onMessagePlayer={handleMessagePlayer}
@@ -916,6 +1608,80 @@ const styles = StyleSheet.create({
     height: 42,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  liveTitleCapsule: {
+    flex: 1,
+    borderRadius: RADIUS.pill,
+  },
+  liveTitleInner: {
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 4,
+    paddingRight: 12,
+    gap: 2,
+  },
+  liveBackBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveRoomMetaBtn: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: 1,
+  },
+  liveRoomNameLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 5,
+  },
+  liveRoomTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+  },
+  liveShardLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  liveTickLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  liveStatusDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.25,
+  },
+  liveTickText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  liveActionsCapsule: {
+    borderRadius: RADIUS.pill,
+  },
+  liveActionsInner: {
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 2,
+  },
+  liveTopIconBtn: {
+    width: 38,
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 20,
   },
   statusSubRow: {
     flexDirection: 'row',
@@ -1018,9 +1784,9 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.headline,
   },
   modalCloseBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1054,5 +1820,27 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  liveLayerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: SPACING.md,
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: SPACING.md,
+  },
+  liveLayerInfo: {
+    flex: 1,
+    gap: 3,
+  },
+  liveLayerLabel: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  liveLayerDesc: {
+    fontSize: 12,
+    lineHeight: 17,
   },
 });

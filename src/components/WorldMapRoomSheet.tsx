@@ -158,6 +158,7 @@ export function WorldMapRoomCard({
           accessibilityRole="button"
           accessibilityLabel="取消选中房间"
           onPress={onClose}
+          hitSlop={8}
           style={({pressed}) => [
             styles.closeIconBtn,
             {backgroundColor: innerPillBg, opacity: pressed ? 0.65 : 1},
@@ -451,6 +452,7 @@ export function WorldMapMyRoomsModal({
             accessibilityRole="button"
             accessibilityLabel="关闭我的房间列表"
             onPress={onClose}
+            hitSlop={8}
             style={({pressed}) => [
               styles.closeIconBtn,
               {backgroundColor: closeBtnBg, opacity: pressed ? 0.7 : 1},
@@ -587,9 +589,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   closeIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },

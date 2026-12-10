@@ -1,0 +1,424 @@
+import type {RoomMap2Data} from './room-map2.ts';
+import {isValidRoomName} from './screeps-routing.ts';
+import type {
+  SeamlessDisplayMode,
+  SeamlessUpdateWorldDataPayload,
+  SeamlessWorldOutboundMessage,
+} from './seamless-map.ts';
+import {
+  classifyRoomSector,
+  parseRoomName,
+  type VisibleRoomCell,
+  type VisibleRoomWindow,
+  type WorldBounds,
+} from './world-coords.ts';
+import {
+  buildOfficialMapTileUrl,
+  OFFICIAL_MAP_TILE_CDN_BASE,
+  type MapRoomStat,
+  type MapRoomUser,
+} from './world-map.ts';
+
+export type WorldAuthMode = 'live' | 'demo' | 'unauthenticated';
+
+export interface SeamlessWorldSyncState {
+  shard: string;
+  bounds: WorldBounds;
+  displayMode: SeamlessDisplayMode;
+  statsMax: Partial<Record<string, number>>;
+  selectedRoomName: string | null;
+  currentUserId: string | null;
+  tileBaseUrl: string | null;
+  isDark: boolean;
+  roomsByKey: Record<string, MapRoomStat>;
+  usersById: Record<string, MapRoomUser>;
+  terrainsByKey: Record<string, string>;
+  roomMap2ByKey: Record<string, RoomMap2Data>;
+  badgesByUsername: Record<string, string>;
+}
+
+export interface LiveRoomSessionSyncParams {
+  isScreenFocused: boolean;
+  focusedLiveRoom: string | null | undefined;
+  shard: string | null | undefined;
+  authMode: WorldAuthMode;
+}
+
+export interface LiveRoomSessionSyncDecision {
+  shouldOpen: boolean;
+  roomName: string | null;
+  shard: string;
+  reason: 'active' | 'unfocused' | 'unauthenticated' | 'no_focused_room' | 'invalid_room';
+}
+
+/**
+ * Resolves the CloudFront PNG tile base URL for the WebView world renderer.
+ * Reuses `buildOfficialMapTileUrl` rules so only live official / seasonal servers
+ * on supported shards receive the CDN base URL; private servers and demo mode return null.
+ */
+export function resolveOfficialTileBaseUrl(
+  serverUrl: string | null | undefined,
+  mode: WorldAuthMode,
+  shard: string | null | undefined,
+): string | null {
+  if (mode !== 'live') return null;
+  const cleanShard = typeof shard === 'string' ? shard.trim() : '';
+  if (!cleanShard) return null;
+  const sampleUrl = buildOfficialMapTileUrl(serverUrl, cleanShard, 'W0N0');
+  return sampleUrl !== null ? OFFICIAL_MAP_TILE_CDN_BASE : null;
+}
+
+function normalizeShardName(shard: string | null | undefined): string {
+  return typeof shard === 'string' ? shard.trim() : '';
+}
+
+function normalizeRoomNameOrNull(roomName: string | null | undefined): string | null {
+  if (typeof roomName !== 'string') return null;
+  const clean = roomName.trim().toUpperCase();
+  return clean ? clean : null;
+}
+
+function boundsEqual(a: WorldBounds, b: WorldBounds): boolean {
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.minWx === b.minWx &&
+    a.maxWx === b.maxWx &&
+    a.minWy === b.minWy &&
+    a.maxWy === b.maxWy
+  );
+}
+
+function statsMaxEqual(
+  a: Partial<Record<string, number>>,
+  b: Partial<Record<string, number>>,
+): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysB) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) return false;
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function extractRoomNameForShard(rawKey: string, cleanShard: string): string | null {
+  const sepIdx = rawKey.indexOf(':');
+  if (sepIdx < 0) {
+    return null;
+  }
+  const keyShard = rawKey.slice(0, sepIdx).trim();
+  if (keyShard !== cleanShard) {
+    return null;
+  }
+  const cleanRoom = rawKey.slice(sepIdx + 1).trim().toUpperCase();
+  if (!cleanRoom || !isValidRoomName(cleanRoom)) {
+    return null;
+  }
+  return cleanRoom;
+}
+
+function indexShardRecord<T>(
+  record: Record<string, T> | null | undefined,
+  cleanShard: string,
+  validate?: (value: T) => boolean,
+): Record<string, T> {
+  const out: Record<string, T> = {};
+  if (!record || typeof record !== 'object') return out;
+  for (const [rawKey, value] of Object.entries(record)) {
+    if (value === undefined || value === null) continue;
+    if (validate && !validate(value)) continue;
+    const roomName = extractRoomNameForShard(rawKey, cleanShard);
+    if (!roomName) continue;
+    out[roomName] = value;
+  }
+  return out;
+}
+
+function diffShardRecord<T>(
+  prevRecord: Record<string, T> | null | undefined,
+  nextRecord: Record<string, T> | null | undefined,
+  cleanShard: string,
+  fullEmit: boolean,
+  validate?: (value: T) => boolean,
+): Record<string, T> | undefined {
+  if (!nextRecord || typeof nextRecord !== 'object') return undefined;
+  if (!fullEmit && prevRecord === nextRecord) return undefined;
+
+  if (fullEmit) {
+    const all = indexShardRecord(nextRecord, cleanShard, validate);
+    return Object.keys(all).length > 0 ? all : undefined;
+  }
+
+  const prevIndexed = indexShardRecord(prevRecord, cleanShard, validate);
+  const delta: Record<string, T> = {};
+  let changedCount = 0;
+
+  for (const [rawKey, value] of Object.entries(nextRecord)) {
+    if (value === undefined || value === null) continue;
+    if (validate && !validate(value)) continue;
+    const roomName = extractRoomNameForShard(rawKey, cleanShard);
+    if (!roomName) continue;
+    if (prevIndexed[roomName] !== value) {
+      delta[roomName] = value;
+      changedCount += 1;
+    }
+  }
+
+  return changedCount > 0 ? delta : undefined;
+}
+
+function diffUsersRecord(
+  prevUsers: Record<string, MapRoomUser> | null | undefined,
+  nextUsers: Record<string, MapRoomUser> | null | undefined,
+  fullEmit: boolean,
+): Record<string, MapRoomUser> | undefined {
+  if (!nextUsers || typeof nextUsers !== 'object') return undefined;
+  if (!fullEmit && prevUsers === nextUsers) return undefined;
+
+  const delta: Record<string, MapRoomUser> = {};
+  let changedCount = 0;
+
+  for (const [uid, user] of Object.entries(nextUsers)) {
+    if (!uid || !user || typeof user !== 'object') continue;
+    if (fullEmit || !prevUsers || prevUsers[uid] !== user) {
+      delta[uid] = user;
+      changedCount += 1;
+    }
+  }
+
+  return changedCount > 0 ? delta : undefined;
+}
+
+function diffBadgesRecord(
+  prevBadges: Record<string, string> | null | undefined,
+  nextBadges: Record<string, string> | null | undefined,
+  fullEmit: boolean,
+): Record<string, string> | undefined {
+  if (!nextBadges || typeof nextBadges !== 'object') return undefined;
+  if (!fullEmit && prevBadges === nextBadges) return undefined;
+
+  const delta: Record<string, string> = {};
+  let changedCount = 0;
+
+  for (const [rawUsername, uri] of Object.entries(nextBadges)) {
+    const username = rawUsername.trim();
+    if (!username || typeof uri !== 'string' || !uri.startsWith('data:image/')) continue;
+    if (fullEmit || !prevBadges || prevBadges[rawUsername] !== uri) {
+      delta[username] = uri;
+      changedCount += 1;
+    }
+  }
+
+  return changedCount > 0 ? delta : undefined;
+}
+
+function isValidEncodedTerrain(value: string): boolean {
+  return typeof value === 'string' && value.length === 2500;
+}
+
+/**
+ * Computes a minimal incremental `updateWorldData` payload from RN state to WebView.
+ *
+ * - Converts `shard:roomName` keys in `roomsByKey`, `terrainsByKey`, and `roomMap2ByKey`
+ *   to uppercase `roomName` keys matching `WorldMapRenderer.applyWorldData`.
+ * - Sets `resetShardData: true` whenever `shard` changes and emits all data for the new shard.
+ * - Never re-emits unchanged keys; returns `null` when nothing materially changed.
+ */
+export function computeWorldDataDelta(
+  prevSnapshot: SeamlessWorldSyncState | null,
+  nextState: SeamlessWorldSyncState,
+): SeamlessUpdateWorldDataPayload | null {
+  const nextShard = normalizeShardName(nextState.shard);
+  const prevShard = prevSnapshot ? normalizeShardName(prevSnapshot.shard) : null;
+  const isInitial = prevSnapshot === null;
+  const shardChanged = !isInitial && prevShard !== nextShard;
+  const fullShardEmit = isInitial || shardChanged;
+
+  const payload: SeamlessUpdateWorldDataPayload = {};
+  let hasChanges = false;
+
+  if (isInitial || shardChanged) {
+    payload.shard = nextShard;
+    hasChanges = true;
+  }
+
+  if (shardChanged) {
+    payload.resetShardData = true;
+    hasChanges = true;
+  }
+
+  if (isInitial || !boundsEqual(prevSnapshot.bounds, nextState.bounds)) {
+    payload.bounds = {...nextState.bounds};
+    hasChanges = true;
+  }
+
+  if (isInitial || prevSnapshot.displayMode !== nextState.displayMode) {
+    payload.displayMode = nextState.displayMode;
+    hasChanges = true;
+  }
+
+  const nextSelected = normalizeRoomNameOrNull(nextState.selectedRoomName);
+  const prevSelected = prevSnapshot
+    ? normalizeRoomNameOrNull(prevSnapshot.selectedRoomName)
+    : undefined;
+  if (isInitial || prevSelected !== nextSelected) {
+    payload.selectedRoomName = nextSelected;
+    hasChanges = true;
+  }
+
+  const nextUserId = nextState.currentUserId ?? null;
+  const prevUserId = prevSnapshot ? (prevSnapshot.currentUserId ?? null) : undefined;
+  if (isInitial || prevUserId !== nextUserId) {
+    payload.currentUserId = nextUserId;
+    hasChanges = true;
+  }
+
+  if (isInitial || prevSnapshot.tileBaseUrl !== nextState.tileBaseUrl) {
+    payload.tileBaseUrl = nextState.tileBaseUrl;
+    hasChanges = true;
+  }
+
+  if (isInitial || prevSnapshot.isDark !== nextState.isDark) {
+    payload.isDark = nextState.isDark;
+    hasChanges = true;
+  }
+
+  const nextStatsMax = nextState.statsMax ?? {};
+  if (
+    (fullShardEmit && Object.keys(nextStatsMax).length > 0) ||
+    (!isInitial && !statsMaxEqual(prevSnapshot.statsMax ?? {}, nextStatsMax))
+  ) {
+    payload.statsMax = {...nextStatsMax};
+    hasChanges = true;
+  }
+
+  const roomsDelta = diffShardRecord(
+    prevSnapshot?.roomsByKey,
+    nextState.roomsByKey,
+    nextShard,
+    fullShardEmit,
+  );
+  if (roomsDelta) {
+    payload.rooms = roomsDelta;
+    hasChanges = true;
+  }
+
+  const terrainsDelta = diffShardRecord(
+    prevSnapshot?.terrainsByKey,
+    nextState.terrainsByKey,
+    nextShard,
+    fullShardEmit,
+    isValidEncodedTerrain,
+  );
+  if (terrainsDelta) {
+    payload.terrains = terrainsDelta;
+    hasChanges = true;
+  }
+
+  const roomMap2Delta = diffShardRecord(
+    prevSnapshot?.roomMap2ByKey,
+    nextState.roomMap2ByKey,
+    nextShard,
+    fullShardEmit,
+  );
+  if (roomMap2Delta) {
+    payload.roomMap2 = roomMap2Delta;
+    hasChanges = true;
+  }
+
+  // Users & badges are global across shards (WorldMapRenderer.clearShardData preserves them)
+  const usersDelta = diffUsersRecord(prevSnapshot?.usersById, nextState.usersById, isInitial);
+  if (usersDelta) {
+    payload.users = usersDelta;
+    hasChanges = true;
+  }
+
+  const badgesDelta = diffBadgesRecord(
+    prevSnapshot?.badgesByUsername,
+    nextState.badgesByUsername,
+    isInitial,
+  );
+  if (badgesDelta) {
+    payload.badges = badgesDelta;
+    hasChanges = true;
+  }
+
+  return hasChanges ? payload : null;
+}
+
+/**
+ * Decides whether the world screen should keep a live room WebSocket open for the focused room.
+ * Automatically pauses/closes when navigating away from the World tab and restores when returning.
+ */
+export function shouldSyncLiveRoomSession(
+  params: LiveRoomSessionSyncParams,
+): LiveRoomSessionSyncDecision {
+  const cleanShard = normalizeShardName(params.shard);
+
+  if (!params.isScreenFocused) {
+    return {shouldOpen: false, roomName: null, shard: cleanShard, reason: 'unfocused'};
+  }
+
+  if (params.authMode === 'unauthenticated') {
+    return {shouldOpen: false, roomName: null, shard: cleanShard, reason: 'unauthenticated'};
+  }
+
+  const cleanRoom = normalizeRoomNameOrNull(params.focusedLiveRoom);
+  if (!cleanRoom) {
+    return {shouldOpen: false, roomName: null, shard: cleanShard, reason: 'no_focused_room'};
+  }
+
+  if (!isValidRoomName(cleanRoom)) {
+    return {shouldOpen: false, roomName: null, shard: cleanShard, reason: 'invalid_room'};
+  }
+
+  return {
+    shouldOpen: true,
+    roomName: cleanRoom,
+    shard: cleanShard,
+    reason: 'active',
+  };
+}
+
+export type VisibleWindowChangedMessage = Extract<
+  SeamlessWorldOutboundMessage,
+  {type: 'visibleWindowChanged'}
+>;
+
+/**
+ * Converts a WebView `visibleWindowChanged` message into the RN `VisibleRoomWindow` structure
+ * expected by `world.tsx` (including classified `cells`).
+ */
+export function buildVisibleRoomWindowFromMessage(
+  msg: VisibleWindowChangedMessage,
+): VisibleRoomWindow {
+  const cells: VisibleRoomCell[] = [];
+  const rooms: string[] = [];
+
+  for (const rawRoom of msg.rooms) {
+    const parsed = parseRoomName(rawRoom);
+    if (!parsed) continue;
+    rooms.push(parsed.roomName);
+    cells.push({
+      wx: parsed.wx,
+      wy: parsed.wy,
+      roomName: parsed.roomName,
+      sectorKind: classifyRoomSector(parsed.wx, parsed.wy),
+    });
+  }
+
+  return {
+    startWx: msg.startWx,
+    endWx: msg.endWx,
+    startWy: msg.startWy,
+    endWy: msg.endWy,
+    cols: msg.cols,
+    rows: msg.rows,
+    rooms,
+    cells,
+    lod: msg.lod,
+  };
+}
