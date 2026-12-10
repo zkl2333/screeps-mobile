@@ -297,7 +297,7 @@ export default function LoginScreen() {
                       username={profile.username}
                       badge={profile.badge}
                       serverUrl={profile.serverUrl}
-                      mode="demo"
+                      mode="live"
                       size={32}
                     />
                   }

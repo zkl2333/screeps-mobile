@@ -6,6 +6,7 @@ import {
   computeGclProgress,
   computeGplProgress,
   formatHits,
+  formatNumber,
   formatStructureLabel,
 } from '../format.ts';
 import {
@@ -162,4 +163,53 @@ test('demo mock data provides coherent multi-shard snapshot, logs, and command e
   assert.ok(createDemoShardLiveStates().length >= 3);
   assert.ok(createDemoInitialLogs().length >= 5);
   assert.equal(evaluateDemoCommand('Game.time', 'shard0', 12345).result, '12345');
+});
+
+test('formatNumber formats compact Chinese units deterministically without Intl compact notation', () => {
+  // Billion-scale Credits (reproduces 13-digit wrapping on Hermes)
+  assert.equal(formatNumber(4_584_743_630.3), '45.8亿');
+  assert.equal(formatNumber(4_584_743_630.3, 'compact'), '45.8亿');
+  assert.equal(formatNumber(4_584_743_630.3, 'full'), '4,584,743,630.3');
+  assert.equal(formatNumber(100_000_000), '1亿');
+  assert.equal(formatNumber(125_000_000), '1.3亿');
+
+  // Wan/Yi rounding boundaries (never outputs 10000万 or 10,000 in compact mode)
+  assert.equal(formatNumber(9_999), '9,999');
+  assert.equal(formatNumber(9_999.94), '9,999.9');
+  assert.equal(formatNumber(9_999.95), '1万');
+  assert.equal(formatNumber(10_000), '1万');
+  assert.equal(formatNumber(12_500), '1.3万');
+  assert.equal(formatNumber(250_000), '25万');
+  assert.equal(formatNumber(99_995_000), '9999.5万');
+  assert.equal(formatNumber(99_999_499), '9999.9万');
+  assert.equal(formatNumber(99_999_500), '1亿');
+
+  // Sub-10,000 integers and decimals
+  assert.equal(formatNumber(0), '0');
+  assert.equal(formatNumber(-0), '0');
+  assert.equal(formatNumber(350), '350');
+  assert.equal(formatNumber(9_850), '9,850');
+  assert.equal(formatNumber(1_234.56), '1,234.6');
+  assert.equal(formatNumber(1_234.04), '1,234');
+  assert.equal(formatNumber(12.5), '12.5');
+  assert.equal(formatNumber(0.04), '0');
+
+  // Negative values
+  assert.equal(formatNumber(-0.04), '0');
+  assert.equal(formatNumber(-1_234.56), '-1,234.6');
+  assert.equal(formatNumber(-9_999.95), '-1万');
+  assert.equal(formatNumber(-250_000), '-25万');
+  assert.equal(formatNumber(-99_999_500), '-1亿');
+  assert.equal(formatNumber(-4_584_743_630.3), '-45.8亿');
+  assert.equal(formatNumber(-4_584_743_630.3, 'full'), '-4,584,743,630.3');
+
+  // Invalid / non-finite / string inputs
+  assert.equal(formatNumber(NaN), '0');
+  assert.equal(formatNumber(Infinity), '0');
+  assert.equal(formatNumber(-Infinity), '0');
+  assert.equal(formatNumber(undefined), '0');
+  assert.equal(formatNumber(null), '0');
+  assert.equal(formatNumber('not-a-number'), '0');
+  assert.equal(formatNumber('4584743630.3'), '45.8亿');
+  assert.equal(formatNumber(NaN, 'full'), '0');
 });

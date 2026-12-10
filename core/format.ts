@@ -1,7 +1,3 @@
-const compactFormatter = new Intl.NumberFormat('zh-CN', {
-  notation: 'compact',
-  maximumFractionDigits: 1,
-});
 const standardFormatter = new Intl.NumberFormat('zh-CN');
 
 export const STRUCTURE_LABELS: Record<string, string> = {
@@ -35,14 +31,52 @@ export const OFFICIAL_STAT_LABELS: Record<string, string> = {
   powerProcessed: '超能处理',
 };
 
+function trimTrailingZeros(text: string): string {
+  return text.replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+}
+
+function formatGroupedDecimal(absValue: number, maxFractionDigits: number): string {
+  const factor = Math.pow(10, maxFractionDigits);
+  const rounded = Math.round(absValue * factor) / factor;
+  const fixed = trimTrailingZeros(rounded.toFixed(maxFractionDigits));
+  const [intPart, fracPart] = fixed.split('.');
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return fracPart ? `${groupedInt}.${fracPart}` : groupedInt;
+}
+
+function formatCompactNumber(num: number): string {
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+
+  if (abs < 10_000) {
+    const rounded = Math.round(abs * 10) / 10;
+    if (rounded === 0) return '0';
+    if (rounded >= 10_000) {
+      return `${sign}1万`;
+    }
+    return `${sign}${formatGroupedDecimal(rounded, 1)}`;
+  }
+
+  if (abs < 100_000_000) {
+    const roundedWan = Math.round((abs / 10_000) * 10) / 10;
+    if (roundedWan >= 10_000) {
+      return `${sign}1亿`;
+    }
+    return `${sign}${trimTrailingZeros(roundedWan.toFixed(1))}万`;
+  }
+
+  const roundedYi = Math.round((abs / 100_000_000) * 10) / 10;
+  return `${sign}${trimTrailingZeros(roundedYi.toFixed(1))}亿`;
+}
+
 export function formatNumber(value: unknown, mode: 'compact' | 'full' = 'compact'): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';
-  return (mode === 'full' ? standardFormatter : compactFormatter).format(num);
-}
-
-function trimTrailingZeros(text: string): string {
-  return text.replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+  const normalized = num === 0 ? 0 : num;
+  if (mode === 'full') {
+    return standardFormatter.format(normalized);
+  }
+  return formatCompactNumber(normalized);
 }
 
 export function formatHits(value: unknown): string {

@@ -255,19 +255,31 @@ export default function AccountScreen() {
           <View style={styles.heroMetricsRow}>
             <View style={styles.heroMetricItem}>
               <Text style={[styles.heroMetricLabel, {color: palette.textMuted}]}>GCL</Text>
-              <Text style={[styles.heroMetricValue, {color: palette.textPrimary}]}>
+              <Text
+                style={[styles.heroMetricValue, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}>
                 Lv.{gcl.level}
               </Text>
             </View>
             <View style={styles.heroMetricItem}>
               <Text style={[styles.heroMetricLabel, {color: palette.textMuted}]}>GPL</Text>
-              <Text style={[styles.heroMetricValue, {color: palette.textPrimary}]}>
+              <Text
+                style={[styles.heroMetricValue, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}>
                 Lv.{gpl.level}
               </Text>
             </View>
             <View style={styles.heroMetricItem}>
               <Text style={[styles.heroMetricLabel, {color: palette.textMuted}]}>Credits</Text>
-              <Text style={[styles.heroMetricValue, {color: palette.textPrimary}]}>
+              <Text
+                style={[styles.heroMetricValue, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}>
                 {formatNumber(overview?.account.money ?? 0)}
               </Text>
             </View>
@@ -291,7 +303,8 @@ export default function AccountScreen() {
                     username={profile.username}
                     badge={profile.badge}
                     serverUrl={profile.serverUrl}
-                    mode={isActive ? 'live' : 'demo'}
+                    token={isActive ? token : null}
+                    mode="live"
                     size={36}
                   />
                   <View style={styles.profileRowMeta}>
