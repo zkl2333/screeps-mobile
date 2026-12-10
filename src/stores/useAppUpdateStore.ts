@@ -163,6 +163,9 @@ export interface AppUpdateState {
 
 const initialMeta = readInstalledMeta();
 
+let activeDownloadSeq = 0;
+let activeDownloadPromise: Promise<unknown> | null = null;
+
 export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
   hydrated: false,
   installedVersionName: initialMeta.versionName,
@@ -367,6 +370,8 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       return;
     }
 
+    const seq = ++activeDownloadSeq;
+
     set({
       downloadPhase: 'downloading',
       downloadProgress: 0,
@@ -375,7 +380,21 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       errorMessage: null,
     });
 
+    while (activeDownloadPromise) {
+      const pendingDownload = activeDownloadPromise;
+      await pendingDownload.catch(() => undefined);
+      if (seq !== activeDownloadSeq) {
+        return;
+      }
+      if (activeDownloadPromise === pendingDownload) {
+        activeDownloadPromise = null;
+      }
+    }
+
     const subscription = subscribeDownloadProgress((event: DownloadProgressEvent) => {
+      if (seq !== activeDownloadSeq) {
+        return;
+      }
       if (event.phase === 'verifying') {
         set({
           downloadPhase: 'verifying',
@@ -399,14 +418,22 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       }
     });
 
+    let downloadPromise: Promise<unknown> | null = null;
     try {
-      const result = await nativeModule.downloadAndVerifyApk(
+      const request = nativeModule.downloadAndVerifyApk(
         manifest.downloadUrl,
         manifest.versionName,
         manifest.versionCode,
         manifest.sha256,
         manifest.sizeBytes,
       );
+      downloadPromise = request;
+      activeDownloadPromise = request;
+
+      const result = await request;
+      if (seq !== activeDownloadSeq) {
+        return;
+      }
 
       set({
         readyApkPath: result.filePath,
@@ -415,6 +442,9 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       });
 
       const outcome = nativeModule.installApk(result.filePath);
+      if (seq !== activeDownloadSeq) {
+        return;
+      }
       if (outcome === 'LAUNCHED') {
         set({downloadPhase: 'ready', errorMessage: null});
       } else if (outcome === 'NEEDS_PERMISSION') {
@@ -426,6 +456,9 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
         });
       }
     } catch (error) {
+      if (seq !== activeDownloadSeq) {
+        return;
+      }
       const {code, message} = extractNativeErrorInfo(error);
       if (code === 'CANCELLED' || message.includes('CANCELLED')) {
         set({
@@ -442,11 +475,15 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       }
     } finally {
       subscription?.remove();
+      if (downloadPromise && activeDownloadPromise === downloadPromise) {
+        activeDownloadPromise = null;
+      }
     }
   },
 
   cancelUpdate: () => {
     if (Platform.OS !== 'android') return;
+    activeDownloadSeq += 1;
     const nativeModule = getAndroidAppUpdaterModule();
     try {
       nativeModule?.cancelDownload();
