@@ -23,6 +23,7 @@ import {ProgressBar} from '@/components/ProgressBar';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -331,6 +332,10 @@ export function PlayerProfileSheet({
                               ]}>
                               <RoomTerrainThumb
                                 encodedTerrain={encoded}
+                                roomName={roomName}
+                                shard={shard}
+                                serverUrl={serverUrl}
+                                mode={mode}
                                 showRclBadge={false}
                                 borderRadius={10}
                               />
@@ -362,10 +367,12 @@ export function PlayerProfileSheet({
           onClose={handleCloseRoom}
           onEnterLiveRoom={(roomName, shard) => {
             handleCloseSheet();
-            router.push({
-              pathname: '/room/[roomName]',
-              params: {roomName, shard},
+            useWorldMapStore.getState().requestSeamlessRoomNavigation({
+              shard,
+              roomName,
+              enterLive: true,
             });
+            router.navigate('/(tabs)/world');
           }}
           onRefresh={() => {
             if (selectedRoomRef && mode !== 'unauthenticated') {

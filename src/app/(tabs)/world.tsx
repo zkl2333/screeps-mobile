@@ -53,6 +53,7 @@ import {
   type VisibleRoomWindow,
 } from '@core/world-coords';
 import {getDisplayModeMeta, type MapRoomUser} from '@core/world-map';
+import {planSeamlessNavigationDispatch} from '@core/world-navigation';
 import {AppIcon} from '@/components/AppIcon';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
@@ -178,11 +179,13 @@ export default function WorldScreen() {
   const roomMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
   const statsMaxByMode = useWorldMapStore(s => s.statsMaxByMode);
   const selectedRoomName = useWorldMapStore(s => s.selectedRoomName);
+  const pendingNavigation = useWorldMapStore(s => s.pendingNavigation);
   const loadingStats = useWorldMapStore(s => s.loadingStats);
   const mapError = useWorldMapStore(s => s.error);
   const setShard = useWorldMapStore(s => s.setShard);
   const setDisplayMode = useWorldMapStore(s => s.setDisplayMode);
   const selectRoom = useWorldMapStore(s => s.selectRoom);
+  const clearPendingNavigation = useWorldMapStore(s => s.clearPendingNavigation);
   const ensureWorldSize = useWorldMapStore(s => s.ensureWorldSize);
   const fetchViewportStats = useWorldMapStore(s => s.fetchViewportStats);
   const ensureFallbackTerrains = useWorldMapStore(s => s.ensureFallbackTerrains);
@@ -214,6 +217,7 @@ export default function WorldScreen() {
   shardRef.current = shard;
   const worldOpenedLiveRoomKeyRef = useRef<string | null>(null);
 
+  const [worldReady, setWorldReady] = useState(false);
   const [focusedLiveRoom, setFocusedLiveRoom] = useState<string | null>(null);
   const focusedLiveRoomRef = useRef<string | null>(null);
   focusedLiveRoomRef.current = focusedLiveRoom;
@@ -239,25 +243,34 @@ export default function WorldScreen() {
     return [...new Set(raw.filter(Boolean))];
   }, [defaultShard, overview?.shards]);
 
-  // Sync default shard once on login/account change
+  // Sync default shard once on login/account change (never clobber an explicit pending navigation)
   useEffect(() => {
     if (mode === 'unauthenticated') {
       hasSyncedDefaultShardRef.current = false;
       setFocusedLiveRoom(null);
+      setPendingFocusRoom(null);
       return;
     }
     if (!hasSyncedDefaultShardRef.current) {
       hasSyncedDefaultShardRef.current = true;
+      if (pendingNavigation || pendingFocusRoom) {
+        return;
+      }
       const target = availableShards.includes(defaultShard)
         ? defaultShard
         : (availableShards[0] ?? 'shard0');
       if (target && target !== shard) {
         setShard(target);
       }
-    } else if (availableShards.length > 0 && !availableShards.includes(shard)) {
+    } else if (
+      !pendingNavigation &&
+      !pendingFocusRoom &&
+      availableShards.length > 0 &&
+      !availableShards.includes(shard)
+    ) {
       setShard(availableShards[0]);
     }
-  }, [availableShards, defaultShard, mode, setShard, shard]);
+  }, [availableShards, defaultShard, mode, pendingFocusRoom, pendingNavigation, setShard, shard]);
 
   const mapClientParams = useMemo(
     () => ({serverUrl, token, mode}),
@@ -274,33 +287,117 @@ export default function WorldScreen() {
   const myRooms = useMemo(() => overview?.rooms ?? [], [overview?.rooms]);
 
   const initialFocusRoom = useMemo(() => {
+    if (pendingNavigation && pendingNavigation.shard === shard) {
+      return pendingNavigation.roomName;
+    }
     if (pendingFocusRoom && pendingFocusRoom.shard === shard) {
       return pendingFocusRoom.roomName;
     }
     const ownedOnShard = myRooms.find(r => r.shard === shard);
     if (ownedOnShard) return ownedOnShard.name;
     return 'W0N0';
-  }, [myRooms, pendingFocusRoom, shard]);
+  }, [myRooms, pendingFocusRoom, pendingNavigation, shard]);
 
-  // React to shard switches after SeamlessWorldWebView has pushed resetShardData
+  // Consume cross-tab / modal seamless room navigation requests (Overview / PlayerProfile -> World Live)
   useEffect(() => {
-    if (prevShardRef.current === shard) return;
-    prevShardRef.current = shard;
-    setFocusedLiveRoom(null);
+    const plan = planSeamlessNavigationDispatch({
+      isFocused,
+      worldReady,
+      currentShard: shard,
+      pending: pendingNavigation,
+    });
+    if (plan.kind === 'noop' || !pendingNavigation) {
+      return;
+    }
+
+    // Consume first to prevent duplicate execution across re-renders
+    clearPendingNavigation(pendingNavigation.seq);
+
+    // Dismiss any blocking overlays or keyboard on WorldScreen
+    Keyboard.dismiss();
+    setSearchError(null);
+    setLayerSheetOpen(false);
+    setLiveLayerModalOpen(false);
+    setMyRoomsOpen(false);
+    setShardPickerOpen(false);
+    closeRoomDetail();
+    closePlayerProfile();
+
+    if (plan.kind === 'switch_shard') {
+      setPendingFocusRoom({
+        shard: plan.targetShard,
+        roomName: plan.roomName,
+        enterLive: plan.enterLive,
+      });
+      setFocusedLiveRoom(null);
+      setShard(plan.targetShard);
+      if (!plan.enterLive) {
+        selectRoom(plan.roomName);
+      }
+      return;
+    }
+
+    if (plan.kind === 'queue_until_ready') {
+      setPendingFocusRoom({
+        shard: plan.targetShard,
+        roomName: plan.roomName,
+        enterLive: plan.enterLive,
+      });
+      if (!plan.enterLive) {
+        selectRoom(plan.roomName);
+      }
+      return;
+    }
+
+    setPendingFocusRoom(null);
+    if (plan.kind === 'fit_live_now') {
+      selectRoom(null);
+      seamlessRef.current?.fitLiveRoom(plan.roomName, true);
+    } else {
+      selectRoom(plan.roomName);
+      seamlessRef.current?.focusRoom(plan.roomName, 108, true);
+    }
+  }, [
+    clearPendingNavigation,
+    closePlayerProfile,
+    closeRoomDetail,
+    isFocused,
+    pendingNavigation,
+    selectRoom,
+    setShard,
+    shard,
+    worldReady,
+  ]);
+
+  // React to shard switches & cold-boot worldReady once SeamlessWorldWebView has synced shard data
+  useEffect(() => {
+    const shardChanged = prevShardRef.current !== shard;
+    if (shardChanged) {
+      prevShardRef.current = shard;
+      setFocusedLiveRoom(null);
+    }
+
+    if (!worldReady) {
+      return;
+    }
 
     if (pendingFocusRoom && pendingFocusRoom.shard === shard) {
       const target = pendingFocusRoom;
       setPendingFocusRoom(null);
       if (target.enterLive) {
+        selectRoom(null);
         seamlessRef.current?.fitLiveRoom(target.roomName, true);
       } else {
+        selectRoom(target.roomName);
         seamlessRef.current?.focusRoom(target.roomName, 108, true);
       }
       return;
     }
 
-    seamlessRef.current?.focusRoom(initialFocusRoom, 88, false);
-  }, [initialFocusRoom, pendingFocusRoom, shard]);
+    if (shardChanged) {
+      seamlessRef.current?.focusRoom(initialFocusRoom, 88, false);
+    }
+  }, [initialFocusRoom, pendingFocusRoom, selectRoom, shard, worldReady]);
 
   // Auto-open/switch/close live room WebSocket when entering/leaving seamless live focus or tab
   useEffect(() => {
@@ -384,6 +481,7 @@ export default function WorldScreen() {
 
   const handleVisibleWindowChange = useCallback(
     (win: VisibleRoomWindow) => {
+      setWorldReady(true);
       lastWindowRef.current = win;
       scheduleViewportFetch(win, false);
       const shouldStreamMap2 =
@@ -405,6 +503,7 @@ export default function WorldScreen() {
 
   const handleSeamlessFocusChanged = useCallback(
     (event: SeamlessFocusChangeEvent) => {
+      setWorldReady(true);
       if (event.shard && event.shard !== shardRef.current) {
         return;
       }
@@ -439,6 +538,7 @@ export default function WorldScreen() {
   const handleSeamlessEngineError = useCallback((reason: string | null) => {
     if (reason) {
       setFocusedLiveRoom(null);
+      setWorldReady(false);
     }
   }, []);
 
@@ -662,6 +762,14 @@ export default function WorldScreen() {
       setPendingFocusRoom({shard: targetShard, roomName, enterLive});
       setFocusedLiveRoom(null);
       setShard(targetShard);
+      if (!enterLive) {
+        selectRoom(roomName);
+      }
+      return;
+    }
+
+    if (!worldReady) {
+      setPendingFocusRoom({shard: targetShard, roomName, enterLive});
       if (!enterLive) {
         selectRoom(roomName);
       }

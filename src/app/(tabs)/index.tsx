@@ -692,6 +692,10 @@ export default function OverviewScreen() {
           <RoomTerrainThumb
             encodedTerrain={encodedTerrain}
             miniMap={item.miniMap}
+            roomName={item.name}
+            shard={item.shard}
+            serverUrl={serverUrl}
+            mode={mode}
             rcl={item.rcl}
             hasAlert={hasAlert}
             alertTone={hasCritical ? 'critical' : 'warning'}
@@ -743,6 +747,10 @@ export default function OverviewScreen() {
             <RoomTerrainThumb
               encodedTerrain={encodedTerrain}
               miniMap={item.miniMap}
+              roomName={item.name}
+              shard={item.shard}
+              serverUrl={serverUrl}
+              mode={mode}
               hasAlert={hasAlert}
               showRclBadge={false}
               borderRadius={8}
@@ -819,7 +827,7 @@ export default function OverviewScreen() {
         key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${terrainCount}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${terrainCount}:${mode}:${serverUrl}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}

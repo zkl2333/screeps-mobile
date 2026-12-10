@@ -26,6 +26,14 @@ import {
   type MapRoomUser,
   type WorldMapDisplayMode,
 } from '@core/world-map';
+import {
+  normalizeSeamlessRoomNavigation,
+  shouldClearPendingNavigation,
+  type PendingSeamlessNavigation,
+  type SeamlessRoomNavigationInput,
+} from '@core/world-navigation';
+
+export type {PendingSeamlessNavigation};
 
 export interface WorldMapClientParams {
   serverUrl: string;
@@ -45,6 +53,7 @@ const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
 
 let sessionEpoch = 0;
 let statsReqSeq = 0;
+let navigationReqSeq = 0;
 const sizeReqSeqByShard = new Map<string, number>();
 const activeSizeShards = new Set<string>();
 const activeTerrainReqs = new Set<string>();
@@ -153,12 +162,15 @@ interface WorldMapState {
   roomMap2Connected: boolean;
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
+  pendingNavigation: PendingSeamlessNavigation | null;
   loadingStats: boolean;
   error: string | null;
 
   setShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
   selectRoom: (roomName: string | null) => void;
+  requestSeamlessRoomNavigation: (params: SeamlessRoomNavigationInput) => void;
+  clearPendingNavigation: (seq?: number) => void;
   clearError: () => void;
 
   ensureWorldSize: (params: WorldMapClientParams, shard: string) => Promise<WorldBounds>;
@@ -229,6 +241,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     roomMap2Connected: false,
     statsMaxByMode: {},
     selectedRoomName: null,
+    pendingNavigation: null,
     loadingStats: false,
     error: null,
 
@@ -257,6 +270,19 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
     selectRoom: roomName => {
       set({selectedRoomName: roomName ? roomName.trim().toUpperCase() : null});
+    },
+
+    requestSeamlessRoomNavigation: params => {
+      const nextSeq = ++navigationReqSeq;
+      const normalized = normalizeSeamlessRoomNavigation(params, nextSeq);
+      if (!normalized) return;
+      set({pendingNavigation: normalized});
+    },
+
+    clearPendingNavigation: seq => {
+      const current = get().pendingNavigation;
+      if (!shouldClearPendingNavigation(current, seq)) return;
+      set({pendingNavigation: null});
     },
 
     clearError: () => set({error: null}),
@@ -692,6 +718,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         roomMap2Connected: false,
         statsMaxByMode: {},
         selectedRoomName: null,
+        pendingNavigation: null,
         loadingStats: false,
         error: null,
       });

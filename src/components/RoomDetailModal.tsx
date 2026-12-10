@@ -22,12 +22,15 @@ import {
   formatTicks,
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
+import {ROOM_THUMB_OVERLAY_COLORS, ROOM_THUMB_TERRAIN_COLORS} from '@core/room-thumb';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useAuthStore} from '@/stores/useAuthStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -58,6 +61,8 @@ export function RoomDetailModal({
 }: RoomDetailModalProps) {
   const {palette, isDark} = useTheme();
   const router = useRouter();
+  const serverUrl = useAuthStore(s => s.serverUrl);
+  const mode = useAuthStore(s => s.mode);
   const storeTerrain = useOverviewStore(s =>
     room ? s.terrainByRoom[`${room.shard}:${room.name}`] : undefined,
   );
@@ -165,10 +170,12 @@ export function RoomDetailModal({
                   if (onEnterLiveRoom) {
                     onEnterLiveRoom(room.name, room.shard);
                   } else {
-                    router.push({
-                      pathname: '/room/[roomName]',
-                      params: {roomName: room.name, shard: room.shard},
+                    useWorldMapStore.getState().requestSeamlessRoomNavigation({
+                      shard: room.shard,
+                      roomName: room.name,
+                      enterLive: true,
                     });
+                    router.navigate('/(tabs)/world');
                   }
                 }}
                 style={({pressed}) => [
@@ -225,6 +232,10 @@ export function RoomDetailModal({
               <RoomTerrainThumb
                 encodedTerrain={resolvedTerrain}
                 miniMap={room.miniMap}
+                roomName={room.name}
+                shard={room.shard}
+                serverUrl={serverUrl}
+                mode={mode}
                 rcl={room.rcl}
                 hasAlert={room.hostileCreeps > 0 || room.incomingNukes.count > 0}
                 alertTone={room.incomingNukes.count > 0 || room.hostileCreeps > 0 ? 'critical' : 'warning'}
@@ -239,17 +250,54 @@ export function RoomDetailModal({
               </Text>
               <View style={styles.legendPills}>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendSwatch, {backgroundColor: '#2B2B2E'}]} />
+                  <View
+                    style={[
+                      styles.legendSwatch,
+                      {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.plain},
+                    ]}
+                  />
                   <Text style={[styles.legendLabel, {color: palette.textMuted}]}>平地</Text>
                 </View>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendSwatch, {backgroundColor: '#0D0D0F'}]} />
+                  <View
+                    style={[
+                      styles.legendSwatch,
+                      {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.wall},
+                    ]}
+                  />
                   <Text style={[styles.legendLabel, {color: palette.textMuted}]}>墙壁</Text>
                 </View>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendSwatch, {backgroundColor: '#2A3321'}]} />
+                  <View
+                    style={[
+                      styles.legendSwatch,
+                      {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.swamp},
+                    ]}
+                  />
                   <Text style={[styles.legendLabel, {color: palette.textMuted}]}>沼泽</Text>
                 </View>
+                {room.miniMap ? (
+                  <>
+                    <View style={styles.legendItem}>
+                      <View
+                        style={[
+                          styles.legendSwatch,
+                          {backgroundColor: ROOM_THUMB_OVERLAY_COLORS.structure},
+                        ]}
+                      />
+                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>己方</Text>
+                    </View>
+                    <View style={styles.legendItem}>
+                      <View
+                        style={[
+                          styles.legendSwatch,
+                          {backgroundColor: ROOM_THUMB_OVERLAY_COLORS.source},
+                        ]}
+                      />
+                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>能量源</Text>
+                    </View>
+                  </>
+                ) : null}
               </View>
             </View>
           </View>
