@@ -1071,8 +1071,8 @@ export async function ensureAppStoreProfile({
   const bidId = matchedBundle.id;
 
   // Step 2: Inspect existing profiles for this bundleId.
+  // Note: /bundleIds/{id}/profiles rejects `include=certificates` with HTTP 400 PARAMETER_ERROR.ILLEGAL.
   const profilesQuery = new URLSearchParams({
-    include: 'certificates',
     limit: '50',
   });
   const bundleProfiles = await ascListAll({

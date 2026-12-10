@@ -670,6 +670,8 @@ test('ensureAppStoreProfile reuses active non-expired matching profile (inline c
     created: false,
   });
   assert.equal(requests.length, 2);
+  assert.equal(requests[1].url.includes('include='), false);
+  assert.ok(requests[1].url.endsWith('/bundleIds/bid-main/profiles?limit=50'));
 });
 
 test('ensureAppStoreProfile falls back to /profiles/{id}/certificates and /profiles/{id} when omitted inline', async () => {
@@ -743,6 +745,7 @@ test('ensureAppStoreProfile falls back to /profiles/{id}/certificates and /profi
   assert.equal(result.name, 'Existing AppStore Profile');
   assert.equal(result.profileContentBase64, profileContentB64);
   assert.equal(calls.length, 4);
+  assert.ok(calls[1].endsWith('/bundleIds/bid-1/profiles?limit=50'));
 });
 
 test('ensureAppStoreProfile deletes stale/conflicting same-name profiles and creates a fresh IOS_APP_STORE profile', async () => {

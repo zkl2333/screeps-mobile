@@ -246,8 +246,19 @@ jobs:
             --output "${PROFILE_PATH}")"
           echo "Resolved ASC AppStore profile: ${PROFILE_META}"
 
-          PROFILE_UUID="$(security cms -D -i "${PROFILE_PATH}" | plutil -extract UUID raw -)"
-          PROFILE_NAME="$(security cms -D -i "${PROFILE_PATH}" | plutil -extract Name raw -)"
+          KC_PATH="${WORK_SIGN}/ci-ios.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::${KC_PASS}"
+
+          ORIG_KEYCHAINS_RAW="$(security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"[[:space:]]*$/\1/')"
+          ORIG_KEYCHAINS_B64="$(printf '%s' "${ORIG_KEYCHAINS_RAW}" | base64 | tr -d '\n')"
+
+          security create-keychain -p "${KC_PASS}" "${KC_PATH}"
+          security set-keychain-settings -lut 3600 "${KC_PATH}"
+          security unlock-keychain -p "${KC_PASS}" "${KC_PATH}"
+
+          PROFILE_UUID="$(security cms -D -k "${KC_PATH}" -i "${PROFILE_PATH}" | plutil -extract UUID raw -)"
+          PROFILE_NAME="$(security cms -D -k "${KC_PATH}" -i "${PROFILE_PATH}" | plutil -extract Name raw -)"
           if [ -z "${PROFILE_UUID}" ] || [ -z "${PROFILE_NAME}" ]; then
             echo "::error::Failed to extract UUID or Name from provisioning profile." >&2
             exit 1
@@ -259,17 +270,6 @@ jobs:
           cp "${PROFILE_PATH}" "${XCODE_PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
           cp "${PROFILE_PATH}" "${LEGACY_PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
           echo "Installed provisioning profile '${PROFILE_NAME}' (${PROFILE_UUID})"
-
-          KC_PATH="${WORK_SIGN}/ci-ios.keychain-db"
-          KC_PASS="$(openssl rand -hex 24)"
-          echo "::add-mask::${KC_PASS}"
-
-          ORIG_KEYCHAINS_RAW="$(security list-keychains -d user | sed -E 's/^[[:space:]]*"([^"]+)"[[:space:]]*$/\1/')"
-          ORIG_KEYCHAINS_B64="$(printf '%s' "${ORIG_KEYCHAINS_RAW}" | base64 | tr -d '\n')"
-
-          security create-keychain -p "${KC_PASS}" "${KC_PATH}"
-          security set-keychain-settings -lut 3600 "${KC_PATH}"
-          security unlock-keychain -p "${KC_PASS}" "${KC_PATH}"
 
           security import "${DEC_CER}" -k "${KC_PATH}" -A -T /usr/bin/codesign -T /usr/bin/security >/dev/null
           security import "${DEC_P12}" -k "${KC_PATH}" -P "" -A -T /usr/bin/codesign -T /usr/bin/security >/dev/null
