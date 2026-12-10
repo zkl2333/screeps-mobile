@@ -28,7 +28,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -60,6 +59,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
+import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {
   SeamlessWorldWebView,
   type SeamlessFocusChangeEvent,
@@ -74,7 +74,6 @@ import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
   useLiveRoomStore,
-  type LiveRoomLayerOptions,
   type LiveRoomTileCoord,
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
@@ -87,17 +86,6 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const DEFAULT_WORLD_BOUNDS = getWorldBoundsFromSize();
 const VIEWPORT_FETCH_DEBOUNCE_MS = 260;
 const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
-
-const LIVE_LAYER_CONFIG: Array<{
-  key: keyof LiveRoomLayerOptions;
-  label: string;
-  desc: string;
-}> = [
-  {key: 'visuals', label: 'RoomVisual 标注', desc: '显示脚本绘制的图形、圈选与文本注释'},
-  {key: 'effects', label: '射线与动作特效', desc: '显示攻击激光、治疗、建造、维修与升级光束'},
-  {key: 'labels', label: 'creep 名称与气泡', desc: '在画布上展示 creep 名称与 say 发言气泡'},
-  {key: 'grid', label: '50×50 坐标网格', desc: '叠加细网格线辅助查看精确格子坐标'},
-];
 
 interface FloatingSurfaceProps {
   children: React.ReactNode;
@@ -206,6 +194,9 @@ export default function WorldScreen() {
   const selectLiveTile = useLiveRoomStore(s => s.selectTile);
   const selectLiveObjectId = useLiveRoomStore(s => s.selectObjectId);
   const toggleLiveLayer = useLiveRoomStore(s => s.toggleLayer);
+  const setLiveLighting = useLiveRoomStore(s => s.setLighting);
+  const setLiveSwampTexture = useLiveRoomStore(s => s.setSwampTexture);
+  const resetLiveLayers = useLiveRoomStore(s => s.resetLayers);
   const reconnectLiveRoom = useLiveRoomStore(s => s.reconnect);
 
   const seamlessRef = useRef<SeamlessWorldWebViewHandle | null>(null);
@@ -1004,7 +995,7 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="实时房图层设置"
+                  accessibilityLabel="显示设置"
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setLiveLayerModalOpen(true);
@@ -1536,73 +1527,16 @@ export default function WorldScreen() {
         onClose={() => setLayerSheetOpen(false)}
       />
 
-      {/* Live Room Layer Settings Modal */}
-      <Modal
+      {/* Official Live Room Display Options Sheet */}
+      <RoomDisplayOptionsSheet
         visible={liveLayerModalOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setLiveLayerModalOpen(false)}>
-        <SafeAreaView
-          style={[styles.modalContainer, {backgroundColor: sheetBg}]}
-          edges={['top', 'bottom']}>
-          <View style={styles.grabberRow}>
-            <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
-          </View>
-          <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>实时房图层设置</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭实时房图层设置"
-              onPress={() => setLiveLayerModalOpen(false)}
-              hitSlop={8}
-              style={({pressed}) => [
-                styles.modalCloseBtn,
-                {
-                  backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted,
-                  opacity: pressed ? 0.72 : 1,
-                },
-              ]}>
-              <AppIcon
-                sf="xmark"
-                size={15}
-                weight="semibold"
-                color={palette.textSecondary}
-                fallback={<X size={16} color={palette.textSecondary} />}
-              />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={styles.shardList}>
-            {LIVE_LAYER_CONFIG.map(item => (
-              <View
-                key={item.key}
-                style={[
-                  styles.liveLayerRow,
-                  {
-                    backgroundColor: cardBg,
-                    borderColor: palette.separator,
-                  },
-                ]}>
-                <View style={styles.liveLayerInfo}>
-                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
-                    {item.label}
-                  </Text>
-                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                    {item.desc}
-                  </Text>
-                </View>
-                <Switch
-                  value={liveLayers[item.key]}
-                  onValueChange={() => {
-                    void Haptics.selectionAsync();
-                    toggleLiveLayer(item.key);
-                  }}
-                  trackColor={{false: palette.bgMuted, true: palette.accent}}
-                />
-              </View>
-            ))}
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+        layers={liveLayers}
+        onToggleLayer={toggleLiveLayer}
+        onSetLighting={setLiveLighting}
+        onSetSwampTexture={setLiveSwampTexture}
+        onResetDefaults={resetLiveLayers}
+        onClose={() => setLiveLayerModalOpen(false)}
+      />
 
       {/* My Rooms Quick Jump Sheet */}
       <WorldMapMyRoomsModal

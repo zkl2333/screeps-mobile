@@ -24,8 +24,14 @@ import {
   prepareOfficialRendererPayload,
   type OfficialRendererInboundMessage,
 } from '@core/official-renderer-bridge';
+import {
+  createRoomTickDurationEstimatorState,
+  estimateNextTickDuration,
+  resolveShardBaselineTickSeconds,
+} from '@core/room-tick-duration';
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
+import {useOverviewStore} from '@/stores/useOverviewStore';
 import {
   getFallbackBadgeDataUri,
   getOfficialBadgeSnapshot,
@@ -93,12 +99,17 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const fallbackTriggeredRef = useRef(Platform.OS === 'web');
     const hasSentInitialRoomRef = useRef(false);
     const lastSentRoomKeyRef = useRef<string | null>(null);
-    const prevGameTimeRef = useRef<number | null>(null);
-    const lastTickAtRef = useRef<number>(0);
+    const tickEstimatorRef = useRef(createRoomTickDurationEstimatorState());
+    const lastSentTerrainRef = useRef<string | null>(null);
+    const lastSentVisualRef = useRef<string>('');
+    const lastSentObjectCountRef = useRef<number>(0);
+    const lastSentBadgeMapRef = useRef<Record<string, string>>({});
     const layersRef = useRef(layers);
     layersRef.current = layers;
     const selectedTileRef = useRef(selectedTile);
     selectedTileRef.current = selectedTile;
+
+    const shardInfos = useOverviewStore(s => s.overview?.shardInfos);
 
     const resolvedRoomName = useMemo(() => {
       if (rawRoomName && rawRoomName.trim()) return rawRoomName.trim().toUpperCase();
@@ -111,6 +122,11 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       const parts = String(roomName ?? '').split(':');
       return parts.length > 1 ? parts[0].trim() : '';
     }, [roomName, shard]);
+
+    const baselineTickSeconds = useMemo(() => {
+      if (authMode === 'demo') return 1.5;
+      return resolveShardBaselineTickSeconds(shardInfos, resolvedShard);
+    }, [authMode, resolvedShard, shardInfos]);
 
     const triggerFallback = useCallback(
       (reason: string) => {
@@ -252,6 +268,9 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       return Object.keys(map).length > 0 ? map : undefined;
     }, [authMode, badgeRevision, hasInvaderInRoom, roomState.users, serverUrl]);
 
+    const ownerBadgeMapRef = useRef(ownerBadgeMap);
+    ownerBadgeMapRef.current = ownerBadgeMap;
+
     const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
       const wv = webViewRef.current;
       if (!wv) return;
@@ -293,48 +312,65 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       [fallbackReason, injectMessage, webViewReady],
     );
 
-    // Push room/frame updates once WebView is ready
+    // Push room/frame updates once WebView is ready (strictly decoupled from async badge fetches)
     useEffect(() => {
       if (fallbackReason || !webViewReady) return;
 
       const isRoomSwitch =
         !hasSentInitialRoomRef.current || lastSentRoomKeyRef.current !== roomName;
-      const nowMs = Date.now();
-      let computedDuration = 0;
+      const objectCount = Object.keys(roomState.objects ?? {}).length;
+      const hasValidTerrain =
+        typeof terrainEncoded === 'string' && terrainEncoded.length === 2500;
 
-      if (isRoomSwitch) {
-        prevGameTimeRef.current = gameTime;
-        lastTickAtRef.current = nowMs;
-        computedDuration = 0;
-      } else if (typeof tickDurationSeconds === 'number') {
-        computedDuration = Math.max(0, tickDurationSeconds);
-        prevGameTimeRef.current = gameTime;
-        lastTickAtRef.current = nowMs;
-      } else if (
-        gameTime !== null &&
-        prevGameTimeRef.current !== null &&
-        gameTime > prevGameTimeRef.current &&
-        gameTime - prevGameTimeRef.current <= 2
+      // In live mode before first WS frame arrives and without cached terrain, avoid pushing an empty shell
+      if (
+        authMode === 'live' &&
+        gameTime === null &&
+        objectCount === 0 &&
+        !hasValidTerrain &&
+        !isRoomSwitch
       ) {
-        const elapsedSec = lastTickAtRef.current > 0 ? (nowMs - lastTickAtRef.current) / 1000 : 1;
-        computedDuration = Math.max(0.25, Math.min(3.2, elapsedSec));
-        prevGameTimeRef.current = gameTime;
-        lastTickAtRef.current = nowMs;
-      } else if (gameTime !== prevGameTimeRef.current) {
-        prevGameTimeRef.current = gameTime;
-        lastTickAtRef.current = nowMs;
-        computedDuration = 0;
+        return;
       }
 
+      const nowMs = Date.now();
+      const estimated = estimateNextTickDuration(tickEstimatorRef.current, {
+        roomKey: roomName,
+        gameTime,
+        nowMs,
+        baselineSeconds: baselineTickSeconds,
+        explicitSeconds: typeof tickDurationSeconds === 'number' ? tickDurationSeconds : undefined,
+        isReset: isRoomSwitch,
+      });
+
+      const currentVisual = typeof roomState.visual === 'string' ? roomState.visual : '';
+      const terrainChanged = hasValidTerrain && terrainEncoded !== lastSentTerrainRef.current;
+      const visualChanged = currentVisual !== lastSentVisualRef.current;
+      const objectsBootstrapped = lastSentObjectCountRef.current === 0 && objectCount > 0;
+
+      // Never re-push same-tick frame with tickDuration=0 unless terrain/visual arrived or objects first appeared
+      if (
+        !isRoomSwitch &&
+        estimated.isSameTick &&
+        !terrainChanged &&
+        !visualChanged &&
+        !objectsBootstrapped
+      ) {
+        return;
+      }
+
+      tickEstimatorRef.current = estimated.state;
+
+      const currentBadges = ownerBadgeMapRef.current;
       const payload = prepareOfficialRendererPayload({
         roomName: resolvedRoomName,
         shard: resolvedShard,
         roomState,
         encodedTerrain: terrainEncoded,
         currentUserId,
-        ownerBadgeMap,
+        ownerBadgeMap: currentBadges,
         allowFallbackBadges: authMode !== 'live' || !serverUrl,
-        tickDuration: computedDuration,
+        tickDuration: estimated.tickDuration,
         layerOptions: layersRef.current,
         selectedTile: selectedTileRef.current,
         isReset: isRoomSwitch,
@@ -347,15 +383,26 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
           : 'updateFrame';
       hasSentInitialRoomRef.current = true;
       lastSentRoomKeyRef.current = roomName;
+      lastSentTerrainRef.current = hasValidTerrain ? terrainEncoded : null;
+      lastSentVisualRef.current = currentVisual;
+      lastSentObjectCountRef.current = objectCount;
+      if (isRoomSwitch) {
+        lastSentBadgeMapRef.current = {};
+      }
+      if (currentBadges) {
+        for (const [k, v] of Object.entries(currentBadges)) {
+          lastSentBadgeMapRef.current[k] = v;
+        }
+      }
 
       injectMessage({type: msgType, payload});
     }, [
       authMode,
+      baselineTickSeconds,
       currentUserId,
       fallbackReason,
       gameTime,
       injectMessage,
-      ownerBadgeMap,
       resolvedRoomName,
       resolvedShard,
       roomName,
@@ -365,6 +412,25 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       tickDurationSeconds,
       webViewReady,
     ]);
+
+    // Lightweight hot-swap badge sync -> never triggers renderer.applyState or interrupts tweens
+    useEffect(() => {
+      if (fallbackReason || !webViewReady || !hasSentInitialRoomRef.current || !ownerBadgeMap) {
+        return;
+      }
+      const diff: Record<string, string> = {};
+      let hasDiff = false;
+      for (const [key, uri] of Object.entries(ownerBadgeMap)) {
+        if (typeof uri === 'string' && uri && lastSentBadgeMapRef.current[key] !== uri) {
+          diff[key] = uri;
+          lastSentBadgeMapRef.current[key] = uri;
+          hasDiff = true;
+        }
+      }
+      if (hasDiff) {
+        injectMessage({type: 'updateBadges', payload: diff});
+      }
+    }, [fallbackReason, injectMessage, ownerBadgeMap, webViewReady]);
 
     // Lightweight selection sync
     useEffect(() => {
