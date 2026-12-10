@@ -7,6 +7,105 @@ export interface OfficialBadgeParams {
   flip?: boolean;
 }
 
+const INVADER_USER_ID = '2';
+const SOURCE_KEEPER_USER_ID = '3';
+const INVADER_CANONICAL_USERNAME = 'Invader';
+const SVG_DRAWABLE_ELEMENT_RE =
+  /<(path|circle|ellipse|rect|polygon|polyline|line|text|use|image)\b/i;
+
+export function isNpcUserId(userId: string | null | undefined): boolean {
+  if (typeof userId !== 'string') return false;
+  const clean = userId.trim();
+  return clean === INVADER_USER_ID || clean === SOURCE_KEEPER_USER_ID;
+}
+
+export function isInvaderUser(
+  userId?: string | null,
+  username?: string | null,
+): boolean {
+  const cleanId = typeof userId === 'string' ? userId.trim() : '';
+  if (cleanId === INVADER_USER_ID) return true;
+  const cleanName = typeof username === 'string' ? username.trim().toLowerCase() : '';
+  return cleanName === 'invader';
+}
+
+export function isSourceKeeperUser(
+  userId?: string | null,
+  username?: string | null,
+): boolean {
+  const cleanId = typeof userId === 'string' ? userId.trim() : '';
+  if (cleanId === SOURCE_KEEPER_USER_ID) return true;
+  const cleanName = typeof username === 'string' ? username.trim().toLowerCase() : '';
+  return cleanName === 'source keeper';
+}
+
+/**
+ * Resolves the canonical username to query against `/api/user/badge-svg`.
+ * Returns `'Invader'` for Invader (`userId === '2'` or username `'Invader'`),
+ * `null` for Source Keeper or bare numeric `'2'`/`'3'` usernames without Invader userId.
+ */
+export function resolveOfficialBadgeUsername(
+  userId?: string | null,
+  username?: string | null,
+): string | null {
+  if (isSourceKeeperUser(userId, username)) {
+    return null;
+  }
+  const cleanId = typeof userId === 'string' ? userId.trim() : '';
+  const cleanName = typeof username === 'string' ? username.trim() : '';
+  if (cleanId === INVADER_USER_ID || cleanName.toLowerCase() === 'invader') {
+    return INVADER_CANONICAL_USERNAME;
+  }
+  if (!cleanName || cleanName === INVADER_USER_ID || cleanName === SOURCE_KEEPER_USER_ID) {
+    return null;
+  }
+  return cleanName;
+}
+
+/**
+ * Determines whether the app should fetch an official badge SVG for this user.
+ * Normal players and Invader return `true`; Source Keeper and raw numeric `'2'`/`'3'` usernames return `false`.
+ */
+export function shouldFetchOfficialBadge(
+  userId?: string | null,
+  username?: string | null,
+): boolean {
+  if (isSourceKeeperUser(userId, username)) {
+    return false;
+  }
+  const cleanName = typeof username === 'string' ? username.trim() : '';
+  if (cleanName === INVADER_USER_ID || cleanName === SOURCE_KEEPER_USER_ID) {
+    return false;
+  }
+  if (isInvaderUser(userId, username)) {
+    return true;
+  }
+  return Boolean(cleanName);
+}
+
+/**
+ * Built-in vector fallback badge for Invader (dark crimson serrated gear + glowing core eye)
+ * used offline, in demo mode, or before the official `/api/user/badge-svg?username=Invader` SVG loads.
+ */
+export function buildInvaderFallbackBadgeSvg(): string {
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">',
+    '<defs><clipPath id="invader_badge_clip"><circle cx="50" cy="50" r="48" /></clipPath></defs>',
+    '<circle cx="50" cy="50" r="48" fill="#1A060A" />',
+    '<g clip-path="url(#invader_badge_clip)">',
+    '<circle cx="50" cy="50" r="42" fill="#3B0A12" />',
+    '<polygon points="50,6 57,21 72,11 71,27 89,26 80,41 94,50 80,59 89,74 71,73 72,89 57,79 50,94 43,79 28,89 29,73 11,74 20,59 6,50 20,41 11,26 29,27 28,11 43,21" fill="#991B1B" />',
+    '<polygon points="50,15 56,28 69,21 67,35 81,35 73,47 85,50 73,53 81,65 67,65 69,79 56,72 50,85 44,72 31,79 33,65 19,65 27,53 15,50 27,47 19,35 33,35 31,21 44,28" fill="#DC2626" />',
+    '<circle cx="50" cy="50" r="24" fill="#120508" stroke="#7F1D1D" stroke-width="3" />',
+    '<path d="M31,50 Q50,33 69,50 Q50,67 31,50 Z" fill="#EF4444" />',
+    '<circle cx="50" cy="50" r="9" fill="#1A060A" />',
+    '<circle cx="50" cy="50" r="4.5" fill="#FCA5A5" />',
+    '</g>',
+    '<circle cx="50" cy="50" r="48" fill="none" stroke="rgba(248,113,113,0.45)" stroke-width="2" />',
+    '</svg>',
+  ].join('');
+}
+
 const OFFICIAL_COLOR_PALETTE = [
   '#2B2D42',
   '#8D99AE',
@@ -125,6 +224,9 @@ function buildPatternShapes(pattern: number, color2: string, color3: string, par
 }
 
 export function buildFallbackBadgeSvg(badge?: OfficialBadgeParams | null, seed = 'Commander'): string {
+  if (isInvaderUser(null, seed)) {
+    return buildInvaderFallbackBadgeSvg();
+  }
   const seedHash = hashString(seed || 'Commander');
   const bg = resolveBadgeColor(badge?.color1, seedHash);
   const c2 = resolveBadgeColor(badge?.color2, (seedHash >> 4) + 3);
@@ -187,6 +289,13 @@ export function sanitizeSvgXml(rawXml: string): string {
   // Ensure root <svg> has viewBox if missing but width/height numeric exists
   const openTagMatch = xml.match(/^<svg\b([^>]*)>/i);
   if (!openTagMatch) return '';
+
+  // Reject empty <svg></svg> documents with no drawable graphics (e.g. Source Keeper 46-byte response)
+  const innerSvg = xml.slice(openTagMatch[0].length, xml.length - 6);
+  if (!SVG_DRAWABLE_ELEMENT_RE.test(innerSvg)) {
+    return '';
+  }
+
   const attrs = openTagMatch[1] ?? '';
   if (!/\bviewBox\s*=/i.test(attrs)) {
     const wMatch = attrs.match(/\bwidth\s*=\s*["'](\d+(?:\.\d+)?)(?:px)?["']/i);

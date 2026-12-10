@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import {buildInvaderFallbackBadgeSvg} from '../badge.ts';
 import {
   buildInjectBridgeScript,
   buildOfficialTerrainObjects,
   encodeSvgToDataUri,
   parseOfficialRendererMessage,
   prepareOfficialRendererPayload,
+  resolveUserBadgeDataUri,
   type OfficialRendererInboundMessage,
 } from '../official-renderer-bridge.ts';
 import type {LiveRoomState} from '../live-room-state.ts';
@@ -120,10 +122,11 @@ test('prepareOfficialRendererPayload packs terrain, objects, flags, badges and t
   assert.match(decodedSvg, /width="128"/);
   assert.match(decodedSvg, /height="128"/);
 
-  // Special NPC users auto-seeded without player badges
+  // Special NPC users auto-seeded: Invader gets fallback/official badge, Source Keeper gets none
   assert.equal(payload.users['2'].username, 'Invader');
-  assert.equal(payload.users['2'].badgeDataUri, undefined);
+  assert.ok(payload.users['2'].badgeDataUri?.startsWith('data:image/svg+xml;base64,'));
   assert.equal(payload.users['3'].username, 'Source Keeper');
+  assert.equal(payload.users['3'].badgeDataUri, undefined);
 
   // Objects sanitized & broken object dropped
   assert.equal(payload.objects.length, 4); // c1 + s1 + r1 + Rally flag
@@ -170,8 +173,9 @@ test('prepareOfficialRendererPayload generates fallback badge data URI when offi
   assert.ok(payload.users.u_unknown.badgeDataUri?.startsWith('data:image/svg+xml;base64,'));
 });
 
-test('encodeSvgToDataUri strips script tags and returns empty string on invalid XML', () => {
+test('encodeSvgToDataUri strips script tags and returns empty string on invalid or empty SVG XML', () => {
   assert.equal(encodeSvgToDataUri('not svg'), '');
+  assert.equal(encodeSvgToDataUri('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), '');
   const uri = encodeSvgToDataUri(
     '<svg viewBox="0 0 100 100"><script>alert(1)</script><rect width="100" height="100"/></svg>',
   );
@@ -180,6 +184,39 @@ test('encodeSvgToDataUri strips script tags and returns empty string on invalid 
     'utf8',
   );
   assert.doesNotMatch(decoded, /<script/i);
+});
+
+test('resolveUserBadgeDataUri returns official or fallback badge for Invader and undefined for Source Keeper', () => {
+  const officialInvaderUri = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDAiLz48L3N2Zz4=';
+  const expectedFallbackUri = encodeSvgToDataUri(buildInvaderFallbackBadgeSvg());
+
+  // Invader prefers official badge from ownerBadgeMap['Invader'] or ownerBadgeMap['2']
+  assert.equal(
+    resolveUserBadgeDataUri('2', 'Invader', null, {Invader: officialInvaderUri}),
+    officialInvaderUri,
+  );
+  assert.equal(
+    resolveUserBadgeDataUri('2', '2', null, {'2': officialInvaderUri}),
+    officialInvaderUri,
+  );
+
+  // Invader falls back to built-in Invader SVG when absent or when official SVG is empty
+  assert.equal(resolveUserBadgeDataUri('2', 'Invader', null, undefined), expectedFallbackUri);
+  assert.equal(
+    resolveUserBadgeDataUri('2', 'Invader', null, {
+      Invader: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    }),
+    expectedFallbackUri,
+  );
+
+  // Source Keeper always returns undefined even if ownerBadgeMap has entries
+  assert.equal(
+    resolveUserBadgeDataUri('3', 'Source Keeper', null, {
+      'Source Keeper': officialInvaderUri,
+      '3': officialInvaderUri,
+    }),
+    undefined,
+  );
 });
 
 test('parseOfficialRendererMessage validates ready, tileTap bounds, cameraChanged, rendererError and malformed JSON', () => {

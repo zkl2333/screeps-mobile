@@ -2,7 +2,12 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {StyleSheet, View, type StyleProp, type ViewStyle} from 'react-native';
 import {SvgXml} from 'react-native-svg';
 
-import {buildFallbackBadgeSvg, type OfficialBadgeParams} from '@core/badge';
+import {
+  buildFallbackBadgeSvg,
+  isInvaderUser,
+  shouldFetchOfficialBadge,
+  type OfficialBadgeParams,
+} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 
 const officialBadgeCache = new Map<string, string>();
@@ -27,11 +32,13 @@ export function PlayerBadge({
   style,
 }: PlayerBadgeProps) {
   const cleanName = (username || '').trim();
-  const cacheKey = serverUrl && cleanName ? `${serverUrl}|${cleanName}` : '';
+  const queryName = isInvaderUser(null, cleanName) ? 'Invader' : cleanName;
+  const canFetchOfficial = shouldFetchOfficialBadge(null, queryName);
+  const cacheKey = serverUrl && canFetchOfficial ? `${serverUrl}|${queryName}` : '';
 
   const fallbackXml = useMemo(
-    () => buildFallbackBadgeSvg(badge, cleanName || 'Commander'),
-    [badge, cleanName],
+    () => buildFallbackBadgeSvg(badge, queryName || 'Commander'),
+    [badge, queryName],
   );
 
   const [officialXml, setOfficialXml] = useState<string | null>(() =>
@@ -39,7 +46,7 @@ export function PlayerBadge({
   );
 
   useEffect(() => {
-    if (mode !== 'live' || !cacheKey || !serverUrl || !cleanName) {
+    if (mode !== 'live' || !canFetchOfficial || !cacheKey || !serverUrl || !queryName) {
       setOfficialXml(null);
       return;
     }
@@ -55,7 +62,7 @@ export function PlayerBadge({
       serverUrl,
       token: token ?? undefined,
     });
-    void api.getBadgeSvg(cleanName).then(xml => {
+    void api.getBadgeSvg(queryName).then(xml => {
       if (cancelled || !xml) return;
       officialBadgeCache.set(cacheKey, xml);
       setOfficialXml(xml);
@@ -64,7 +71,7 @@ export function PlayerBadge({
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, cleanName, mode, serverUrl, token]);
+  }, [cacheKey, canFetchOfficial, mode, queryName, serverUrl, token]);
 
   const activeXml = officialXml || fallbackXml;
 

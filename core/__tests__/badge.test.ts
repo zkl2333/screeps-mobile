@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {buildFallbackBadgeSvg, sanitizeSvgXml} from '../badge.ts';
+import {
+  buildFallbackBadgeSvg,
+  buildInvaderFallbackBadgeSvg,
+  isInvaderUser,
+  isNpcUserId,
+  isSourceKeeperUser,
+  resolveOfficialBadgeUsername,
+  sanitizeSvgXml,
+  shouldFetchOfficialBadge,
+} from '../badge.ts';
 
 test('buildFallbackBadgeSvg generates deterministic valid SVG from seed and badge params', () => {
   const svgA = buildFallbackBadgeSvg(null, 'AlphaCmd');
@@ -52,4 +61,71 @@ test('sanitizeSvgXml strips unsafe tags/attributes and normalizes viewBox', () =
 
   assert.equal(sanitizeSvgXml('<html><body>not svg</body></html>'), '');
   assert.equal(sanitizeSvgXml(''), '');
+});
+
+test('sanitizeSvgXml rejects empty SVG documents with no drawable child elements', () => {
+  // Official Source Keeper 46-byte empty SVG response
+  assert.equal(sanitizeSvgXml('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), '');
+  assert.equal(sanitizeSvgXml('<svg viewBox="0 0 100 100">   </svg>'), '');
+  assert.equal(sanitizeSvgXml('<svg><defs></defs><g></g></svg>'), '');
+  assert.equal(sanitizeSvgXml('<svg><script>alert(1)</script></svg>'), '');
+});
+
+test('NPC predicates and badge fetch policy distinguish Invader, Source Keeper, and human players', () => {
+  assert.equal(isNpcUserId('2'), true);
+  assert.equal(isNpcUserId('3'), true);
+  assert.equal(isNpcUserId(' 2 '), true);
+  assert.equal(isNpcUserId('u_alice'), false);
+  assert.equal(isNpcUserId(null), false);
+
+  assert.equal(isInvaderUser('2', undefined), true);
+  assert.equal(isInvaderUser(null, 'Invader'), true);
+  assert.equal(isInvaderUser(null, ' invader '), true);
+  assert.equal(isInvaderUser('3', 'Source Keeper'), false);
+  assert.equal(isInvaderUser('u1', 'Alice'), false);
+
+  assert.equal(isSourceKeeperUser('3', undefined), true);
+  assert.equal(isSourceKeeperUser(null, 'Source Keeper'), true);
+  assert.equal(isSourceKeeperUser(null, ' source keeper '), true);
+  assert.equal(isSourceKeeperUser('2', 'Invader'), false);
+  assert.equal(isSourceKeeperUser('u1', 'Alice'), false);
+
+  // Official badge fetch policy
+  assert.equal(shouldFetchOfficialBadge('u1', 'Alice'), true);
+  assert.equal(shouldFetchOfficialBadge(null, 'Alice'), true);
+  assert.equal(shouldFetchOfficialBadge('2', 'Invader'), true);
+  assert.equal(shouldFetchOfficialBadge(null, 'Invader'), true);
+  assert.equal(shouldFetchOfficialBadge('2', null), true);
+  assert.equal(shouldFetchOfficialBadge('3', 'Source Keeper'), false);
+  assert.equal(shouldFetchOfficialBadge(null, 'Source Keeper'), false);
+  assert.equal(shouldFetchOfficialBadge(null, 'source keeper'), false);
+  assert.equal(shouldFetchOfficialBadge('3', null), false);
+  assert.equal(shouldFetchOfficialBadge(null, '2'), false);
+  assert.equal(shouldFetchOfficialBadge(null, '3'), false);
+  assert.equal(shouldFetchOfficialBadge('2', '2'), false);
+  assert.equal(shouldFetchOfficialBadge(null, ''), false);
+
+  // Canonical badge query username
+  assert.equal(resolveOfficialBadgeUsername('2', undefined), 'Invader');
+  assert.equal(resolveOfficialBadgeUsername('2', '2'), 'Invader');
+  assert.equal(resolveOfficialBadgeUsername(null, 'invader'), 'Invader');
+  assert.equal(resolveOfficialBadgeUsername('3', 'Source Keeper'), null);
+  assert.equal(resolveOfficialBadgeUsername(null, '2'), null);
+  assert.equal(resolveOfficialBadgeUsername(null, '3'), null);
+  assert.equal(resolveOfficialBadgeUsername('u1', 'Alice'), 'Alice');
+});
+
+test('buildInvaderFallbackBadgeSvg produces valid SVG and buildFallbackBadgeSvg delegates Invader seed to it', () => {
+  const invaderSvg = buildInvaderFallbackBadgeSvg();
+  assert.ok(invaderSvg.startsWith('<svg '));
+  assert.ok(invaderSvg.endsWith('</svg>'));
+  assert.equal(sanitizeSvgXml(invaderSvg), invaderSvg);
+
+  // Invader seed always yields the dedicated Invader crest regardless of badge params
+  assert.equal(buildFallbackBadgeSvg(null, 'Invader'), invaderSvg);
+  assert.equal(
+    buildFallbackBadgeSvg({type: 1, color1: '#00ff00', color2: '#0000ff'}, ' invader '),
+    invaderSvg,
+  );
+  assert.notEqual(buildFallbackBadgeSvg(null, 'Alice'), invaderSvg);
 });

@@ -51,6 +51,109 @@ export interface LiveRoomSessionSyncDecision {
   reason: 'active' | 'unfocused' | 'unauthenticated' | 'no_focused_room' | 'invalid_room';
 }
 
+export type SeamlessBootStage =
+  | 'loading_html'
+  | 'waiting_focus'
+  | 'mounting_webview'
+  | 'loading_document'
+  | 'waiting_ready'
+  | 'waiting_world_ready'
+  | 'ready';
+
+export type SeamlessBootStageEvent =
+  | 'html_loaded_unfocused'
+  | 'mount_webview'
+  | 'load_start'
+  | 'load_end'
+  | 'bridge_ready'
+  | 'world_ready';
+
+export interface SeamlessWebViewBootParams {
+  isScreenFocused: boolean;
+  hasBeenFocusedOnce: boolean;
+  hasPreparedHtml: boolean;
+  worldReady: boolean;
+  hasEngineError: boolean;
+}
+
+export interface SeamlessWebViewBootState {
+  shouldPreloadHtml: boolean;
+  shouldMountWebView: boolean;
+  shouldRenderWebView: boolean;
+  shouldRunTimeoutGuard: boolean;
+}
+
+const SEAMLESS_BOOT_STAGE_RANK: Record<SeamlessBootStage, number> = {
+  loading_html: 0,
+  waiting_focus: 1,
+  mounting_webview: 2,
+  loading_document: 3,
+  waiting_ready: 4,
+  waiting_world_ready: 5,
+  ready: 6,
+};
+
+/**
+ * Pure boot-lifecycle decision for SeamlessWorldWebView:
+ * - Always allows preloading the offline HTML bundle in the background for zero disk latency on tab switch.
+ * - Defers mounting `<WebView>` until the World screen has been focused at least once (iOS WKWebView skips
+ *   loading while detached from a window), and keeps it mounted permanently once activated.
+ * - Runs the startup timeout guard only while foregrounded, mounted, HTML is prepared, and not yet ready/errored.
+ */
+export function resolveSeamlessWebViewBootState(
+  params: SeamlessWebViewBootParams,
+): SeamlessWebViewBootState {
+  const shouldMountWebView = params.hasBeenFocusedOnce || params.isScreenFocused;
+  const shouldRenderWebView =
+    !params.hasEngineError && params.hasPreparedHtml && shouldMountWebView;
+  const shouldRunTimeoutGuard =
+    !params.hasEngineError &&
+    !params.worldReady &&
+    shouldMountWebView &&
+    params.hasPreparedHtml &&
+    params.isScreenFocused;
+
+  return {
+    shouldPreloadHtml: true,
+    shouldMountWebView,
+    shouldRenderWebView,
+    shouldRunTimeoutGuard,
+  };
+}
+
+/**
+ * Monotonically advances the WebView boot stage so out-of-order native callbacks
+ * (e.g. a late `onLoadEnd` arriving after the JS bridge `ready` event) never regress the stage.
+ */
+export function advanceSeamlessBootStage(
+  current: SeamlessBootStage,
+  event: SeamlessBootStageEvent,
+): SeamlessBootStage {
+  let target: SeamlessBootStage;
+  switch (event) {
+    case 'html_loaded_unfocused':
+      target = 'waiting_focus';
+      break;
+    case 'mount_webview':
+      target = 'mounting_webview';
+      break;
+    case 'load_start':
+      target = 'loading_document';
+      break;
+    case 'load_end':
+      target = 'waiting_ready';
+      break;
+    case 'bridge_ready':
+      target = 'waiting_world_ready';
+      break;
+    case 'world_ready':
+      target = 'ready';
+      break;
+  }
+
+  return SEAMLESS_BOOT_STAGE_RANK[target] > SEAMLESS_BOOT_STAGE_RANK[current] ? target : current;
+}
+
 /**
  * Resolves the CloudFront PNG tile base URL for the WebView world renderer.
  * Reuses `buildOfficialMapTileUrl` rules so only live official / seasonal servers

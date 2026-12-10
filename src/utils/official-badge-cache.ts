@@ -1,4 +1,11 @@
-import {buildFallbackBadgeSvg, sanitizeSvgXml, type OfficialBadgeParams} from '@core/badge';
+import {
+  buildFallbackBadgeSvg,
+  buildInvaderFallbackBadgeSvg,
+  isInvaderUser,
+  sanitizeSvgXml,
+  shouldFetchOfficialBadge,
+  type OfficialBadgeParams,
+} from '@core/badge';
 import {utf8ToBase64} from '@core/official-renderer-bridge';
 import {ScreepsApiClient} from '@core/screeps-api';
 
@@ -11,7 +18,8 @@ const inFlightBadgeFetches = new Map<string, Promise<string | null>>();
 const fallbackBadgeDataUriCache = new Map<string, string>();
 
 function badgeCacheKey(serverUrl: string, username: string): string {
-  return `${serverUrl}|${username}`;
+  const canonical = isInvaderUser(null, username) ? 'Invader' : username.trim();
+  return `${serverUrl}|${canonical}`;
 }
 
 /**
@@ -46,14 +54,19 @@ export function getFallbackBadgeDataUri(
 ): string | null {
   const cleanName = username.trim();
   if (!cleanName) return null;
-  const key = badge
-    ? `${cleanName}|${badge.type ?? ''}|${badge.color1 ?? ''}|${badge.color2 ?? ''}|${badge.color3 ?? ''}|${badge.param ?? ''}|${badge.flip ? 1 : 0}`
-    : `${cleanName}|default`;
+  const isInvader = isInvaderUser(null, cleanName);
+  const key = isInvader
+    ? 'Invader|npc'
+    : badge
+      ? `${cleanName}|${badge.type ?? ''}|${badge.color1 ?? ''}|${badge.color2 ?? ''}|${badge.color3 ?? ''}|${badge.param ?? ''}|${badge.flip ? 1 : 0}`
+      : `${cleanName}|default`;
 
   const cached = fallbackBadgeDataUriCache.get(key);
   if (cached) return cached;
 
-  const svg = buildFallbackBadgeSvg(badge ?? null, cleanName);
+  const svg = isInvader
+    ? buildInvaderFallbackBadgeSvg()
+    : buildFallbackBadgeSvg(badge ?? null, cleanName);
   const encoded = encodeOfficialBadgeSvgDataUri(svg);
   if (!encoded) return null;
 
@@ -81,7 +94,7 @@ export function getCachedOfficialBadgeMap(
   if (!serverUrl) return out;
   for (const raw of usernames) {
     const cleanName = raw.trim();
-    if (!cleanName || cleanName === '2' || cleanName === '3') continue;
+    if (!shouldFetchOfficialBadge(null, cleanName)) continue;
     const uri = officialBadgeDataUriCache.get(badgeCacheKey(serverUrl, cleanName));
     if (uri) {
       out[cleanName] = uri;
@@ -123,8 +136,10 @@ export async function prefetchOfficialBadges(
   const seen = new Set<string>();
 
   for (const raw of usernames) {
-    const uname = typeof raw === 'string' ? raw.trim() : '';
-    if (!uname || uname === '2' || uname === '3' || seen.has(uname)) continue;
+    const rawName = typeof raw === 'string' ? raw.trim() : '';
+    if (!shouldFetchOfficialBadge(null, rawName)) continue;
+    const uname = isInvaderUser(null, rawName) ? 'Invader' : rawName;
+    if (seen.has(uname)) continue;
     seen.add(uname);
 
     const key = badgeCacheKey(serverUrl, uname);

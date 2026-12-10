@@ -21,6 +21,12 @@ import {
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
 import {
+  isInvaderUser,
+  isSourceKeeperUser,
+  resolveOfficialBadgeUsername,
+  shouldFetchOfficialBadge,
+} from '@core/badge';
+import {
   createEmptyLiveRoomState,
   selectActiveRoomFrameData,
   type LiveRoomState,
@@ -36,9 +42,12 @@ import {
 import type {RoomMap2Data} from '@core/room-map2';
 import {SEAMLESS_DEFAULT_CELL_PX} from '@core/seamless-map';
 import {
+  advanceSeamlessBootStage,
   buildVisibleRoomWindowFromMessage,
   computeWorldDataDelta,
   resolveOfficialTileBaseUrl,
+  resolveSeamlessWebViewBootState,
+  type SeamlessBootStage,
   type SeamlessWorldSyncState,
 } from '@core/seamless-world-sync';
 import type {VisibleRoomWindow, WorldBounds} from '@core/world-coords';
@@ -53,7 +62,7 @@ import {
 } from '@/utils/official-badge-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
-const INIT_TIMEOUT_MS = 8_000;
+const INIT_TIMEOUT_MS = 12_000;
 const BASE_URL = 'https://screeps.local/';
 const MAX_BADGE_PREFETCH_PER_WINDOW = 64;
 const SEAMLESS_INLINE_BOOT_JS = [
@@ -82,12 +91,6 @@ const SEAMLESS_INLINE_BOOT_JS = [
 const SEAMLESS_BOOT_SCRIPT = `${SEAMLESS_INLINE_BOOT_JS}\ntrue;`;
 const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
 
-type SeamlessBootStage =
-  | 'loading_html'
-  | 'mounting_webview'
-  | 'waiting_world_ready'
-  | 'ready';
-
 interface SeamlessEngineError {
   source: string;
   message: string;
@@ -96,8 +99,11 @@ interface SeamlessEngineError {
 
 const BOOT_STAGE_LABEL: Record<SeamlessBootStage, string> = {
   loading_html: '读取离线引擎 HTML',
-  mounting_webview: '等待 WebView 就绪 (ready)',
-  waiting_world_ready: '初始化世界地图 (worldReady)',
+  waiting_focus: '等待进入世界页前台',
+  mounting_webview: '挂载 WebView（等待系统窗口就绪）',
+  loading_document: '加载离线引擎文档',
+  waiting_ready: '等待引擎脚手架就绪',
+  waiting_world_ready: '初始化世界地图',
   ready: '运行中',
 };
 
@@ -149,6 +155,7 @@ export interface SeamlessWorldWebViewProps {
   onWorldRoomDoubleTap?: (roomName: string, wx: number, wy: number) => void;
   onSelectTile: (tile: LiveRoomTileCoord, roomName?: string) => void;
   onTileImageError?: (roomName: string) => void;
+  onWorldReady?: () => void;
   onEngineError?: (reason: string | null) => void;
 }
 
@@ -188,6 +195,7 @@ export const SeamlessWorldWebView = forwardRef<
     onWorldRoomDoubleTap,
     onSelectTile,
     onTileImageError,
+    onWorldReady,
     onEngineError,
   },
   ref,
@@ -195,6 +203,7 @@ export const SeamlessWorldWebView = forwardRef<
   const webViewRef = useRef<WebView<object> | null>(null);
 
   const [htmlContent, setHtmlContent] = useState<string | null>(null);
+  const [hasActivatedWebView, setHasActivatedWebView] = useState<boolean>(isScreenFocused);
   const [worldReady, setWorldReady] = useState(false);
   const [maskVisible, setMaskVisible] = useState(true);
   const [bootStage, setBootStage] = useState<SeamlessBootStage>('loading_html');
@@ -272,6 +281,20 @@ export const SeamlessWorldWebView = forwardRef<
     return `${inlineBootTag}${htmlContent}`;
   }, [htmlContent]);
 
+  useEffect(() => {
+    if (isScreenFocused && !hasActivatedWebView) {
+      setHasActivatedWebView(true);
+    }
+  }, [hasActivatedWebView, isScreenFocused]);
+
+  const bootState = resolveSeamlessWebViewBootState({
+    isScreenFocused,
+    hasBeenFocusedOnce: hasActivatedWebView,
+    hasPreparedHtml: Boolean(preparedHtml),
+    worldReady,
+    hasEngineError: Boolean(engineError),
+  });
+
   const reportEngineError = useCallback(
     (source: string, message: string) => {
       const stage = bootStageRef.current;
@@ -293,14 +316,17 @@ export const SeamlessWorldWebView = forwardRef<
     prevLiveGameTimeRef.current = null;
     lastLiveTickAtRef.current = 0;
     overlayOpacity.setValue(1);
+    setHasActivatedWebView(isScreenFocused);
     setWorldReady(false);
     setMaskVisible(true);
-    setBootStage('loading_html');
+    setBootStage(
+      preparedHtml ? (isScreenFocused ? 'mounting_webview' : 'waiting_focus') : 'loading_html',
+    );
     setLastBridgeEvent(null);
     setEngineError(null);
     onEngineError?.(null);
     setRetryKey(k => k + 1);
-  }, [onEngineError, overlayOpacity]);
+  }, [isScreenFocused, onEngineError, overlayOpacity, preparedHtml]);
 
   const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
     const wv = webViewRef.current;
@@ -344,16 +370,15 @@ export const SeamlessWorldWebView = forwardRef<
     [sendCameraCommand],
   );
 
-  // Load shared offline bundled HTML asset once (or on retry)
+  // Preload shared offline bundled HTML asset in background so tab switch has zero disk latency
   useEffect(() => {
-    if (Platform.OS === 'web') return;
+    if (Platform.OS === 'web' || !bootState.shouldPreloadHtml || htmlContent) return;
     let cancelled = false;
     setBootStage('loading_html');
     void loadOfficialRendererHtml()
       .then(html => {
         if (!cancelled) {
           setHtmlContent(html);
-          setBootStage('mounting_webview');
         }
       })
       .catch(err => {
@@ -368,11 +393,22 @@ export const SeamlessWorldWebView = forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [reportEngineError, retryKey]);
+  }, [bootState.shouldPreloadHtml, htmlContent, reportEngineError, retryKey]);
 
-  // Startup timeout guard -> surface exact stuck stage instead of silent fallback
+  // Reflect waiting_focus vs mounting_webview once HTML is prepared
   useEffect(() => {
-    if (engineError || worldReady || !preparedHtml) return;
+    if (engineError || !preparedHtml) return;
+    setBootStage(prev =>
+      advanceSeamlessBootStage(
+        prev,
+        bootState.shouldMountWebView ? 'mount_webview' : 'html_loaded_unfocused',
+      ),
+    );
+  }, [bootState.shouldMountWebView, engineError, preparedHtml, retryKey]);
+
+  // Startup timeout guard -> only runs while foregrounded, mounted, HTML ready, and not yet worldReady
+  useEffect(() => {
+    if (!bootState.shouldRunTimeoutGuard) return;
     const timer = setTimeout(() => {
       const stage = bootStageRef.current;
       const lastEvt = lastBridgeEventRef.current ?? '无';
@@ -383,7 +419,7 @@ export const SeamlessWorldWebView = forwardRef<
       );
     }, INIT_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [engineError, htmlContent, preparedHtml, reportEngineError, worldReady]);
+  }, [bootState.shouldRunTimeoutGuard, htmlContent, reportEngineError]);
 
   // Fade out loading mask once worldReady arrives
   useEffect(() => {
@@ -403,10 +439,12 @@ export const SeamlessWorldWebView = forwardRef<
     const addRoomOwner = (roomName: string) => {
       const stat = roomsByKey[mapRoomKey(shard, roomName)];
       if (!stat?.ownerUserId) return;
-      const user = usersById[stat.ownerUserId];
-      const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-      if (uname && uname !== '2' && uname !== '3') {
-        names.add(uname);
+      const uid = stat.ownerUserId;
+      const user = usersById[uid];
+      if (isSourceKeeperUser(uid, user?.username)) return;
+      const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+      if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
+        names.add(badgeUsername);
       }
     };
 
@@ -444,8 +482,23 @@ export const SeamlessWorldWebView = forwardRef<
   const badgesByUsername = useMemo(() => {
     void badgeRevision;
     const map: Record<string, string> = {};
+    const invaderUri =
+      (mode === 'live' && serverUrl ? getCachedOfficialBadgeUri(serverUrl, 'Invader') : null) ??
+      getFallbackBadgeDataUri('Invader');
+    if (invaderUri) {
+      map.Invader = invaderUri;
+      map['2'] = invaderUri;
+    }
+
     for (const [uid, user] of Object.entries(usersById)) {
-      if (uid === '2' || uid === '3' || !user) continue;
+      if (!user || isSourceKeeperUser(uid, user.username)) continue;
+      if (isInvaderUser(uid, user.username)) {
+        if (invaderUri) {
+          map.Invader = invaderUri;
+          map['2'] = invaderUri;
+        }
+        continue;
+      }
       const uname = typeof user.username === 'string' ? user.username.trim() : '';
       if (!uname) continue;
       const officialUri =
@@ -537,18 +590,32 @@ export const SeamlessWorldWebView = forwardRef<
     ],
   );
 
+  const hasInvaderInLiveRoom = useMemo(() => {
+    if (!focusedLiveRoom || !isLiveStoreMatched) return false;
+    if (matchedLiveRoomState.users?.['2']) return true;
+    for (const obj of Object.values(matchedLiveRoomState.objects ?? {})) {
+      if (obj?.user === '2') return true;
+    }
+    return false;
+  }, [focusedLiveRoom, isLiveStoreMatched, matchedLiveRoomState.objects, matchedLiveRoomState.users]);
+
   // Prefetch official badges for users present inside the focused live room
   useEffect(() => {
     if (engineError || !focusedLiveRoom || !isLiveStoreMatched || mode !== 'live' || !serverUrl) {
       return;
     }
-    const usernames: string[] = [];
+    const usernames = new Set<string>();
     for (const [uid, user] of Object.entries(matchedLiveRoomState.users ?? {})) {
-      if (uid === '2' || uid === '3') continue;
-      const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-      if (uname) usernames.push(uname);
+      if (isSourceKeeperUser(uid, user?.username)) continue;
+      const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+      if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
+        usernames.add(badgeUsername);
+      }
     }
-    if (usernames.length === 0) return;
+    if (hasInvaderInLiveRoom) {
+      usernames.add('Invader');
+    }
+    if (usernames.size === 0) return;
 
     let cancelled = false;
     void prefetchOfficialBadges({
@@ -567,6 +634,7 @@ export const SeamlessWorldWebView = forwardRef<
   }, [
     engineError,
     focusedLiveRoom,
+    hasInvaderInLiveRoom,
     isLiveStoreMatched,
     matchedLiveRoomState.users,
     mode,
@@ -579,15 +647,28 @@ export const SeamlessWorldWebView = forwardRef<
     if (mode !== 'live' || !serverUrl || !focusedLiveRoom || !isLiveStoreMatched) {
       return undefined;
     }
-    const usernames: string[] = [];
+    const usernames = new Set<string>();
     for (const [uid, user] of Object.entries(matchedLiveRoomState.users ?? {})) {
-      if (uid === '2' || uid === '3') continue;
-      const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-      if (uname) usernames.push(uname);
+      if (isSourceKeeperUser(uid, user?.username)) continue;
+      const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+      if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
+        usernames.add(badgeUsername);
+      }
+    }
+    if (hasInvaderInLiveRoom || getCachedOfficialBadgeUri(serverUrl, 'Invader')) {
+      usernames.add('Invader');
     }
     const map = getCachedOfficialBadgeMap(serverUrl, usernames);
     return Object.keys(map).length > 0 ? map : undefined;
-  }, [badgeRevision, focusedLiveRoom, isLiveStoreMatched, matchedLiveRoomState.users, mode, serverUrl]);
+  }, [
+    badgeRevision,
+    focusedLiveRoom,
+    hasInvaderInLiveRoom,
+    isLiveStoreMatched,
+    matchedLiveRoomState.users,
+    mode,
+    serverUrl,
+  ]);
 
   // Synchronize live WebGL stage: pause immediately on zoom_out or tab_blur, push setRoom / updateFrame when matched
   useEffect(() => {
@@ -729,7 +810,7 @@ export const SeamlessWorldWebView = forwardRef<
         case 'ready': {
           if (!hasSentInitWorldRef.current) {
             hasSentInitWorldRef.current = true;
-            setBootStage('waiting_world_ready');
+            setBootStage(prev => advanceSeamlessBootStage(prev, 'bridge_ready'));
             injectMessage({
               type: 'initWorld',
               payload: {...latestInitPayloadRef.current},
@@ -740,8 +821,9 @@ export const SeamlessWorldWebView = forwardRef<
 
         case 'worldReady': {
           prevWorldSnapshotRef.current = null;
-          setBootStage('ready');
+          setBootStage(prev => advanceSeamlessBootStage(prev, 'world_ready'));
           setWorldReady(true);
+          onWorldReady?.();
           break;
         }
 
@@ -798,6 +880,7 @@ export const SeamlessWorldWebView = forwardRef<
       onSeamlessFocusChanged,
       onSelectTile,
       onVisibleWindowChange,
+      onWorldReady,
       onWorldRoomDoubleTap,
       onWorldRoomTap,
       reportEngineError,
@@ -806,7 +889,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   return (
     <View style={styles.container}>
-      {!engineError && preparedHtml ? (
+      {bootState.shouldRenderWebView && preparedHtml ? (
         <WebView<object>
           key={retryKey}
           ref={webViewRef}
@@ -826,6 +909,16 @@ export const SeamlessWorldWebView = forwardRef<
           setDisplayZoomControls={false}
           scalesPageToFit={false}
           mixedContentMode="never"
+          onLoadStart={() => {
+            setLastBridgeEvent(prev => prev ?? 'webview:onLoadStart');
+            setBootStage(prev => advanceSeamlessBootStage(prev, 'load_start'));
+          }}
+          onLoadEnd={() => {
+            setLastBridgeEvent(prev =>
+              !prev || prev === 'webview:onLoadStart' ? 'webview:onLoadEnd' : prev,
+            );
+            setBootStage(prev => advanceSeamlessBootStage(prev, 'load_end'));
+          }}
           onMessage={handleWebViewMessage}
           onError={evt => {
             const code = evt.nativeEvent?.code;

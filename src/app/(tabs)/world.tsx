@@ -35,6 +35,7 @@ import {
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
+import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
 import type {PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
@@ -535,6 +536,10 @@ export default function WorldScreen() {
     selectRoom(null);
   }, [selectRoom]);
 
+  const handleWorldReady = useCallback(() => {
+    setWorldReady(true);
+  }, []);
+
   const handleSeamlessEngineError = useCallback((reason: string | null) => {
     if (reason) {
       setFocusedLiveRoom(null);
@@ -796,7 +801,14 @@ export default function WorldScreen() {
   };
 
   const handleOpenOwnerProfile = (owner: MapRoomUser) => {
-    if (mode === 'unauthenticated') return;
+    if (
+      mode === 'unauthenticated' ||
+      isNpcUserId(owner.id) ||
+      isInvaderUser(owner.id, owner.username) ||
+      isSourceKeeperUser(owner.id, owner.username)
+    ) {
+      return;
+    }
     void openPlayerProfile(
       {serverUrl, token, username, userId, defaultShard: shard, mode},
       {username: owner.username, userId: owner.id},
@@ -896,6 +908,7 @@ export default function WorldScreen() {
         onWorldRoomDoubleTap={handleWorldRoomDoubleTap}
         onSelectTile={handleSelectLiveTile}
         onTileImageError={handleTileImageError}
+        onWorldReady={handleWorldReady}
         onEngineError={handleSeamlessEngineError}
       />
 

@@ -4,10 +4,13 @@ import test from 'node:test';
 import {WorldMapRenderer} from '../../renderer-web/world-map-renderer.ts';
 import type {RoomMap2Data} from '../room-map2.ts';
 import {
+  advanceSeamlessBootStage,
   buildVisibleRoomWindowFromMessage,
   computeWorldDataDelta,
   resolveOfficialTileBaseUrl,
+  resolveSeamlessWebViewBootState,
   shouldSyncLiveRoomSession,
+  type SeamlessBootStage,
   type SeamlessWorldSyncState,
 } from '../seamless-world-sync.ts';
 import {getWorldBoundsFromSize} from '../world-coords.ts';
@@ -381,4 +384,157 @@ test('computeWorldDataDelta payloads apply cleanly to WorldMapRenderer across in
   assert.equal(renderer.selectedRoomName, 'E23S11');
   assert.equal(renderer.getRoomStat('W14N23'), undefined);
   assert.equal(renderer.getRoomStat('E23S11')?.ownerUserId, 'u2');
+});
+
+test('resolveSeamlessWebViewBootState defers mount and timeout until first focus, pauses timeout on blur, and keeps mounted once activated', () => {
+  // 1. Cold boot unfocused on another tab: allow HTML preload, do not mount WebView or run timeout
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: false,
+      hasBeenFocusedOnce: false,
+      hasPreparedHtml: true,
+      worldReady: false,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: false,
+      shouldRenderWebView: false,
+      shouldRunTimeoutGuard: false,
+    },
+  );
+
+  // 2. First focus while HTML is still loading: activated, but wait for HTML before rendering/timing
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: true,
+      hasBeenFocusedOnce: false,
+      hasPreparedHtml: false,
+      worldReady: false,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: false,
+      shouldRunTimeoutGuard: false,
+    },
+  );
+
+  // 3. First focus with HTML ready: mount WebView and start timeout guard
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: true,
+      hasBeenFocusedOnce: false,
+      hasPreparedHtml: true,
+      worldReady: false,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: true,
+      shouldRunTimeoutGuard: true,
+    },
+  );
+
+  // 4. Switch away before worldReady: keep WebView mounted, pause timeout guard
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: false,
+      hasBeenFocusedOnce: true,
+      hasPreparedHtml: true,
+      worldReady: false,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: true,
+      shouldRunTimeoutGuard: false,
+    },
+  );
+
+  // 5. Return to World tab while still not ready: resume timeout guard
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: true,
+      hasBeenFocusedOnce: true,
+      hasPreparedHtml: true,
+      worldReady: false,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: true,
+      shouldRunTimeoutGuard: true,
+    },
+  );
+
+  // 6. Switch away after worldReady: stay permanently mounted with timeout disabled
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: false,
+      hasBeenFocusedOnce: true,
+      hasPreparedHtml: true,
+      worldReady: true,
+      hasEngineError: false,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: true,
+      shouldRunTimeoutGuard: false,
+    },
+  );
+
+  // 7. Engine error stops rendering WebView and stops timeout guard
+  assert.deepEqual(
+    resolveSeamlessWebViewBootState({
+      isScreenFocused: true,
+      hasBeenFocusedOnce: true,
+      hasPreparedHtml: true,
+      worldReady: false,
+      hasEngineError: true,
+    }),
+    {
+      shouldPreloadHtml: true,
+      shouldMountWebView: true,
+      shouldRenderWebView: false,
+      shouldRunTimeoutGuard: false,
+    },
+  );
+});
+
+test('advanceSeamlessBootStage progresses monotonically and ignores late onLoadStart/onLoadEnd after ready', () => {
+  let stage: SeamlessBootStage = 'loading_html';
+  stage = advanceSeamlessBootStage(stage, 'html_loaded_unfocused');
+  assert.equal(stage, 'waiting_focus');
+
+  stage = advanceSeamlessBootStage(stage, 'mount_webview');
+  assert.equal(stage, 'mounting_webview');
+
+  stage = advanceSeamlessBootStage(stage, 'load_start');
+  assert.equal(stage, 'loading_document');
+
+  stage = advanceSeamlessBootStage(stage, 'load_end');
+  assert.equal(stage, 'waiting_ready');
+
+  stage = advanceSeamlessBootStage(stage, 'bridge_ready');
+  assert.equal(stage, 'waiting_world_ready');
+
+  stage = advanceSeamlessBootStage(stage, 'world_ready');
+  assert.equal(stage, 'ready');
+
+  // Out-of-order: bridge `ready` arrives before native `onLoadEnd` -> late load events must not regress stage
+  const afterEarlyReady = advanceSeamlessBootStage('loading_document', 'bridge_ready');
+  assert.equal(afterEarlyReady, 'waiting_world_ready');
+  assert.equal(advanceSeamlessBootStage(afterEarlyReady, 'load_start'), 'waiting_world_ready');
+  assert.equal(advanceSeamlessBootStage(afterEarlyReady, 'load_end'), 'waiting_world_ready');
+
+  // Late load events after `ready` must also be ignored
+  assert.equal(advanceSeamlessBootStage('ready', 'load_start'), 'ready');
+  assert.equal(advanceSeamlessBootStage('ready', 'load_end'), 'ready');
+  assert.equal(advanceSeamlessBootStage('ready', 'bridge_ready'), 'ready');
 });

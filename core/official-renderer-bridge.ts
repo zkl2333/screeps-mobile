@@ -1,4 +1,10 @@
-import {buildFallbackBadgeSvg, sanitizeSvgXml} from './badge.ts';
+import {
+  buildFallbackBadgeSvg,
+  buildInvaderFallbackBadgeSvg,
+  isInvaderUser,
+  isSourceKeeperUser,
+  sanitizeSvgXml,
+} from './badge.ts';
 import {
   parseRoomFlags,
   type LiveRoomFlag,
@@ -395,13 +401,31 @@ function normalizeEffects(rawEffects: unknown): Array<Record<string, unknown>> |
   return clean.length > 0 ? clean : undefined;
 }
 
-function resolveUserBadgeDataUri(
+export function resolveUserBadgeDataUri(
   uid: string,
   username: string,
   badgeParams: any,
   ownerBadgeMap?: Record<string, string>,
 ): string | undefined {
-  if (uid === '2' || uid === '3') return undefined;
+  if (isSourceKeeperUser(uid, username)) return undefined;
+
+  if (isInvaderUser(uid, username)) {
+    const invaderCustomRaw =
+      ownerBadgeMap?.Invader ??
+      ownerBadgeMap?.['2'] ??
+      (ownerBadgeMap && username ? ownerBadgeMap[username] : undefined);
+
+    if (typeof invaderCustomRaw === 'string' && invaderCustomRaw.trim()) {
+      const trimmed = invaderCustomRaw.trim();
+      if (trimmed.startsWith('data:image/')) {
+        return trimmed;
+      }
+      const encoded = encodeSvgToDataUri(trimmed);
+      if (encoded) return encoded;
+    }
+
+    return encodeSvgToDataUri(buildInvaderFallbackBadgeSvg()) || undefined;
+  }
 
   const customRaw =
     (ownerBadgeMap && username ? ownerBadgeMap[username] : undefined) ??
@@ -436,7 +460,11 @@ export function prepareOfficialRendererPayload(
       const username =
         typeof rawUser.username === 'string' && rawUser.username.trim()
           ? rawUser.username.trim()
-          : String(uid);
+          : uid === '2'
+            ? 'Invader'
+            : uid === '3'
+              ? 'Source Keeper'
+              : String(uid);
       const explicitColor =
         typeof rawUser.color === 'string' && rawUser.color.startsWith('#')
           ? rawUser.color
@@ -460,7 +488,18 @@ export function prepareOfficialRendererPayload(
   }
 
   if (!safeUsers['2']) {
-    safeUsers['2'] = {_id: '2', username: 'Invader', color: '#f87171'};
+    const invaderBadgeDataUri = resolveUserBadgeDataUri(
+      '2',
+      'Invader',
+      null,
+      params.ownerBadgeMap,
+    );
+    safeUsers['2'] = {
+      _id: '2',
+      username: 'Invader',
+      color: '#f87171',
+      ...(invaderBadgeDataUri ? {badgeDataUri: invaderBadgeDataUri} : {}),
+    };
   }
   if (!safeUsers['3']) {
     safeUsers['3'] = {_id: '3', username: 'Source Keeper', color: '#fb923c'};

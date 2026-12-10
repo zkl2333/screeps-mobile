@@ -11,6 +11,11 @@ import React, {
 import {ActivityIndicator, Animated, Platform, StyleSheet, Text, View} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
+import {
+  isSourceKeeperUser,
+  resolveOfficialBadgeUsername,
+  shouldFetchOfficialBadge,
+} from '@core/badge';
 import type {LiveRoomState, NormalizedLiveRoom} from '@core/live-room-state';
 import {
   buildInjectBridgeScript,
@@ -156,16 +161,29 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       });
     }, [overlayOpacity, webViewReady]);
 
+    const hasInvaderInRoom = useMemo(() => {
+      if (roomState.users?.['2']) return true;
+      for (const obj of Object.values(roomState.objects ?? {})) {
+        if (obj?.user === '2') return true;
+      }
+      return false;
+    }, [roomState.objects, roomState.users]);
+
     // Prefetch official player badge SVGs in live mode
     useEffect(() => {
       if (authMode !== 'live' || !serverUrl) return;
-      const usernames: string[] = [];
+      const usernames = new Set<string>();
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
-        if (uid === '2' || uid === '3') continue;
-        const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-        if (uname) usernames.push(uname);
+        if (isSourceKeeperUser(uid, user?.username)) continue;
+        const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+        if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
+          usernames.add(badgeUsername);
+        }
       }
-      if (usernames.length === 0) return;
+      if (hasInvaderInRoom) {
+        usernames.add('Invader');
+      }
+      if (usernames.size === 0) return;
 
       let cancelled = false;
       void prefetchOfficialBadges({
@@ -181,20 +199,25 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       return () => {
         cancelled = true;
       };
-    }, [authMode, roomState.users, serverUrl, token]);
+    }, [authMode, hasInvaderInRoom, roomState.users, serverUrl, token]);
 
     const ownerBadgeMap = useMemo(() => {
       void badgeRevision;
       if (authMode !== 'live' || !serverUrl) return undefined;
-      const usernames: string[] = [];
+      const usernames = new Set<string>();
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
-        if (uid === '2' || uid === '3') continue;
-        const uname = typeof user?.username === 'string' ? user.username.trim() : '';
-        if (uname) usernames.push(uname);
+        if (isSourceKeeperUser(uid, user?.username)) continue;
+        const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+        if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
+          usernames.add(badgeUsername);
+        }
+      }
+      if (hasInvaderInRoom) {
+        usernames.add('Invader');
       }
       const map = getCachedOfficialBadgeMap(serverUrl, usernames);
       return Object.keys(map).length > 0 ? map : undefined;
-    }, [authMode, badgeRevision, roomState.users, serverUrl]);
+    }, [authMode, badgeRevision, hasInvaderInRoom, roomState.users, serverUrl]);
 
     const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
       const wv = webViewRef.current;

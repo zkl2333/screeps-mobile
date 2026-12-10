@@ -22,6 +22,7 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
+import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
@@ -123,6 +124,22 @@ export function WorldMapRoomCard({
   const tags = getRoomBadges(roomName, stat, nowMs);
   const modeMeta = getDisplayModeMeta(displayMode);
   const isMe = Boolean(stat?.ownerUserId && currentUserId && stat.ownerUserId === currentUserId);
+  const ownerUserId = stat?.ownerUserId ?? null;
+  const isInvader = isInvaderUser(ownerUserId, owner?.username);
+  const isSourceKeeper = isSourceKeeperUser(ownerUserId, owner?.username);
+  const isNpc = isNpcUserId(ownerUserId) || isInvader || isSourceKeeper;
+  const resolvedOwner: MapRoomUser | undefined =
+    owner ??
+    (ownerUserId === '2'
+      ? {id: '2', username: 'Invader', badge: null}
+      : ownerUserId === '3'
+        ? {id: '3', username: 'Source Keeper', badge: null}
+        : undefined);
+  const resolvedOwnerUsername = isInvader
+    ? 'Invader'
+    : isSourceKeeper
+      ? 'Source Keeper'
+      : (resolvedOwner?.username ?? '');
 
   const metricLabel =
     displayMode === 'energyHarvested8'
@@ -173,50 +190,88 @@ export function WorldMapRoomCard({
         </Pressable>
       </View>
 
-      {/* Owner / Reserver clickable row -> opens PlayerProfileSheet */}
-      {owner && stat?.ownerUserId ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`查看玩家 ${owner.username} 主页`}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            onOpenPlayerProfile(owner);
-          }}
-          style={({pressed}) => [
-            styles.ownerRow,
-            {backgroundColor: innerPillBg, opacity: pressed ? 0.75 : 1},
-          ]}>
-          <PlayerBadge
-            username={owner.username}
-            badge={owner.badge}
-            serverUrl={serverUrl}
-            token={token}
-            mode={mode}
-            size={30}
-          />
-          <View style={styles.ownerInfo}>
-            <View style={styles.ownerNameLine}>
-              <Text style={[styles.ownerName, {color: palette.textPrimary}]} numberOfLines={1}>
-                {owner.username}
-              </Text>
-              {isMe ? (
-                <View style={[styles.meBadge, {backgroundColor: palette.successSoft}]}>
-                  <Text style={[styles.meBadgeText, {color: palette.success}]}>己方</Text>
+      {/* Owner / Reserver row -> opens PlayerProfileSheet for human players only; non-clickable for NPCs */}
+      {resolvedOwner && ownerUserId ? (
+        isNpc ? (
+          <View style={[styles.ownerRow, {backgroundColor: innerPillBg}]}>
+            <PlayerBadge
+              username={resolvedOwnerUsername}
+              badge={resolvedOwner.badge}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              size={30}
+            />
+            <View style={styles.ownerInfo}>
+              <View style={styles.ownerNameLine}>
+                <Text style={[styles.ownerName, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {resolvedOwnerUsername}
+                </Text>
+                <View
+                  style={[
+                    styles.meBadge,
+                    {backgroundColor: isInvader ? palette.dangerSoft : palette.warningSoft},
+                  ]}>
+                  <Text
+                    style={[
+                      styles.meBadgeText,
+                      {color: isInvader ? palette.danger : palette.warning},
+                    ]}>
+                    NPC
+                  </Text>
                 </View>
-              ) : null}
+              </View>
+              <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
+                {stat?.isClaimed
+                  ? `NPC 控制 · RCL ${stat.ownerLevel}`
+                  : 'NPC 预订中'}
+              </Text>
             </View>
-            <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
-              {stat.isClaimed ? `控制器 RCL ${stat.ownerLevel}` : '控制器预订中'}
-            </Text>
           </View>
-          <AppIcon
-            sf="chevron.right"
-            size={13}
-            weight="semibold"
-            color={palette.textMuted}
-            fallback={<ChevronRight size={16} color={palette.textMuted} />}
-          />
-        </Pressable>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`查看玩家 ${resolvedOwnerUsername} 主页`}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onOpenPlayerProfile(resolvedOwner);
+            }}
+            style={({pressed}) => [
+              styles.ownerRow,
+              {backgroundColor: innerPillBg, opacity: pressed ? 0.75 : 1},
+            ]}>
+            <PlayerBadge
+              username={resolvedOwnerUsername}
+              badge={resolvedOwner.badge}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              size={30}
+            />
+            <View style={styles.ownerInfo}>
+              <View style={styles.ownerNameLine}>
+                <Text style={[styles.ownerName, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {resolvedOwnerUsername}
+                </Text>
+                {isMe ? (
+                  <View style={[styles.meBadge, {backgroundColor: palette.successSoft}]}>
+                    <Text style={[styles.meBadgeText, {color: palette.success}]}>己方</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
+                {stat?.isClaimed ? `控制器 RCL ${stat.ownerLevel}` : '控制器预订中'}
+              </Text>
+            </View>
+            <AppIcon
+              sf="chevron.right"
+              size={13}
+              weight="semibold"
+              color={palette.textMuted}
+              fallback={<ChevronRight size={16} color={palette.textMuted} />}
+            />
+          </Pressable>
+        )
       ) : null}
 
       {/* Mineral + Metric + Sign chips */}
