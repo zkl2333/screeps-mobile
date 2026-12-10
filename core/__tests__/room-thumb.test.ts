@@ -46,15 +46,27 @@ test('resolveRoomThumbTileUrl returns CloudFront PNG URL for official live serve
   );
 });
 
-test('resolveRoomThumbTileUrl supports seasonal live server only on shardSeason', () => {
+test('resolveRoomThumbTileUrl blocks stale seasonal CloudFront and uses dynamic season mapUrl when resolved', () => {
+  const season12MapUrl = 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/';
   assert.equal(
     resolveRoomThumbTileUrl({
       serverUrl: 'https://screeps.com/season',
       mode: 'live',
       shard: 'shardSeason',
-      roomName: 'w1n1',
+      roomName: 'w19n24',
     }),
-    `${OFFICIAL_MAP_TILE_CDN_BASE}/shardSeason/W1N1.png`,
+    null,
+  );
+
+  assert.equal(
+    resolveRoomThumbTileUrl({
+      serverUrl: 'https://screeps.com/season',
+      mode: 'live',
+      shard: 'shardSeason',
+      roomName: 'w19n24',
+      customMapTileBaseUrl: season12MapUrl,
+    }),
+    'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/shardSeason/W19N24.png',
   );
 
   assert.equal(
@@ -63,6 +75,7 @@ test('resolveRoomThumbTileUrl supports seasonal live server only on shardSeason'
       mode: 'live',
       shard: 'shard0',
       roomName: 'W1N1',
+      customMapTileBaseUrl: season12MapUrl,
     }),
     null,
   );

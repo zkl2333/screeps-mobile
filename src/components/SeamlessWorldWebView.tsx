@@ -68,6 +68,7 @@ import {
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
+import {useServerMapTileBaseUrl} from '@/utils/server-capabilities';
 
 const INIT_TIMEOUT_MS = 12_000;
 const BASE_URL = 'https://screeps.local/';
@@ -257,9 +258,11 @@ export const SeamlessWorldWebView = forwardRef<
     return resolveShardBaselineTickSeconds(shardInfos, shard);
   }, [mode, shard, shardInfos]);
 
+  const customMapTileBaseUrl = useServerMapTileBaseUrl(serverUrl, token, mode);
+
   const tileBaseUrl = useMemo(
-    () => resolveOfficialTileBaseUrl(serverUrl, mode, shard),
-    [mode, serverUrl, shard],
+    () => resolveOfficialTileBaseUrl(serverUrl, mode, shard, customMapTileBaseUrl),
+    [customMapTileBaseUrl, mode, serverUrl, shard],
   );
 
   // Keep latest init props in ref so `ready` handler always uses current values without rebinding
@@ -806,10 +809,14 @@ export const SeamlessWorldWebView = forwardRef<
     liveTickEstimatorRef.current = estimated.state;
 
     const currentBadges = liveOwnerBadgeMapRef.current;
+    const effectiveRoomState =
+      matchedLiveRoomState.gameTime === null && effectiveGameTime !== null
+        ? {...matchedLiveRoomState, gameTime: effectiveGameTime}
+        : matchedLiveRoomState;
     const payload = prepareOfficialRendererPayload({
       roomName: focusedLiveRoom,
       shard,
-      roomState: matchedLiveRoomState,
+      roomState: effectiveRoomState,
       encodedTerrain: matchedLiveTerrain,
       currentUserId,
       ownerBadgeMap: currentBadges,

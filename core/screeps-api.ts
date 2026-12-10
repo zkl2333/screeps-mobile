@@ -44,6 +44,13 @@ export interface ScreepsMeResponse {
   [key: string]: unknown;
 }
 
+export interface ScreepsVersionFeature {
+  name?: string;
+  version?: number;
+  mapUrl?: string;
+  [key: string]: unknown;
+}
+
 export interface ScreepsVersionResponse {
   ok?: number;
   protocol?: number;
@@ -53,10 +60,42 @@ export interface ScreepsVersionResponse {
     shards?: string[];
     historyChunkSize?: number;
     customObjectTypes?: Record<string, unknown>;
+    features?: ScreepsVersionFeature[];
     [key: string]: unknown;
   };
   packageVersion?: string;
   [key: string]: unknown;
+}
+
+/**
+ * Extracts a validated dynamic map tile base URL from `/api/version` (`serverData.features`
+ * `name === 'map-url-replace'`), stripping any trailing slash.
+ * Returns `null` when absent or not a valid `http(s)://` URL.
+ */
+export function extractServerMapTileBaseUrl(versionPayload: unknown): string | null {
+  if (!versionPayload || typeof versionPayload !== 'object') return null;
+  const serverData = (versionPayload as Record<string, unknown>).serverData;
+  if (!serverData || typeof serverData !== 'object') return null;
+  const features = (serverData as Record<string, unknown>).features;
+  if (!Array.isArray(features)) return null;
+
+  for (const item of features) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.name !== 'map-url-replace') continue;
+    if (typeof rec.mapUrl !== 'string') continue;
+    const trimmed = rec.mapUrl.trim();
+    if (!/^https?:\/\//i.test(trimmed)) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const clean = trimmed.replace(/\/+$/, '');
+      if (clean) return clean;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 export interface ScreepsSignInResponse {
@@ -498,6 +537,15 @@ export class ScreepsApiClient {
 
   getServerVersion(): Promise<ScreepsVersionResponse> {
     return this.get<ScreepsVersionResponse>('/api/version');
+  }
+
+  async getServerMapTileBaseUrl(): Promise<string | null> {
+    try {
+      const version = await this.getServerVersion();
+      return extractServerMapTileBaseUrl(version);
+    } catch {
+      return null;
+    }
   }
 
   signInWithPassword(email: string, password: string): Promise<ScreepsSignInResponse> {

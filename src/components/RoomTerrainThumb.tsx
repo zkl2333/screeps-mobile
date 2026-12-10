@@ -19,6 +19,7 @@ import {
   type RoomMiniMapOverlay,
 } from '@core/terrain';
 import {useTheme} from '@/theme/useTheme';
+import {useServerMapTileBaseUrl} from '@/utils/server-capabilities';
 
 interface RoomTerrainThumbProps {
   roomMap2?: RoomMap2Data | null;
@@ -28,6 +29,7 @@ interface RoomTerrainThumbProps {
   shard?: string | null;
   serverUrl?: string | null;
   mode?: RoomThumbAuthMode;
+  customMapTileBaseUrl?: string | null;
   rcl?: number;
   hasAlert?: boolean;
   alertTone?: 'critical' | 'warning';
@@ -44,6 +46,7 @@ export function RoomTerrainThumb({
   shard,
   serverUrl,
   mode,
+  customMapTileBaseUrl,
   rcl,
   hasAlert = false,
   alertTone = 'critical',
@@ -53,9 +56,24 @@ export function RoomTerrainThumb({
 }: RoomTerrainThumbProps) {
   const {palette} = useTheme();
 
+  const discoveredMapTileBaseUrl = useServerMapTileBaseUrl(
+    customMapTileBaseUrl !== undefined ? null : serverUrl,
+    undefined,
+    customMapTileBaseUrl !== undefined ? undefined : mode,
+  );
+  const effectiveMapTileBaseUrl =
+    customMapTileBaseUrl !== undefined ? customMapTileBaseUrl : discoveredMapTileBaseUrl;
+
   const tileUrl = useMemo(
-    () => resolveRoomThumbTileUrl({serverUrl, mode, shard, roomName}),
-    [mode, roomName, serverUrl, shard],
+    () =>
+      resolveRoomThumbTileUrl({
+        serverUrl,
+        mode,
+        shard,
+        roomName,
+        customMapTileBaseUrl: effectiveMapTileBaseUrl,
+      }),
+    [effectiveMapTileBaseUrl, mode, roomName, serverUrl, shard],
   );
 
   // Track the exact URL that failed instead of a boolean so FlashList cell recycling

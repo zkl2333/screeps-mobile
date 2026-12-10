@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {ScreepsApiClient, ScreepsApiError} from '../screeps-api.ts';
+import {extractServerMapTileBaseUrl, ScreepsApiClient, ScreepsApiError} from '../screeps-api.ts';
 
 test('ScreepsApiClient attaches X-Token and X-Username headers and routes shards', async () => {
   const calls: Array<{url: string; init: RequestInit}> = [];
@@ -335,4 +335,58 @@ test('ScreepsApiClient supports Power Creeps, CPU Shards, and Code Branches offi
   assert.equal(calls[10].body, JSON.stringify({branch: 'main', newName: 'backup-1'}));
   assert.equal(calls[11].body, JSON.stringify({branch: 'backup-1'}));
   assert.equal(calls.some(c => c.url.includes('/api/user/memory')), false);
+});
+
+test('extractServerMapTileBaseUrl and getServerMapTileBaseUrl parse map-url-replace cleanly', async () => {
+  assert.equal(
+    extractServerMapTileBaseUrl({
+      ok: 1,
+      serverData: {
+        features: [
+          {name: 'other', version: 1},
+          {
+            name: 'map-url-replace',
+            version: 1,
+            mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/',
+          },
+        ],
+      },
+    }),
+    'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+  );
+
+  // Rejects missing, empty, or non-http(s) URLs
+  assert.equal(extractServerMapTileBaseUrl({ok: 1, serverData: {features: []}}), null);
+  assert.equal(
+    extractServerMapTileBaseUrl({
+      serverData: {features: [{name: 'map-url-replace', mapUrl: 'javascript:alert(1)'}]},
+    }),
+    null,
+  );
+  assert.equal(extractServerMapTileBaseUrl(null), null);
+
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    fetch: (async () =>
+      new Response(
+        JSON.stringify({
+          ok: 1,
+          serverData: {
+            features: [
+              {
+                name: 'map-url-replace',
+                version: 1,
+                mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/',
+              },
+            ],
+          },
+        }),
+        {status: 200},
+      )) as typeof fetch,
+  });
+
+  assert.equal(
+    await client.getServerMapTileBaseUrl(),
+    'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+  );
 });

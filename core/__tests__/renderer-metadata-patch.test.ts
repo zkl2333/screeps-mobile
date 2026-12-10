@@ -11,8 +11,11 @@ import {
   computeCreepEnergyScale,
   computeCreepPowerScale,
   computeCreepResourcesTotalScale,
+  computeSafeSpawnSpawningAngle,
   patchCreepMetadataForSmoothResourceTween,
   patchMetadataForDynamicDisplayOptions,
+  patchSpawnMetadataForSafeSpawningAndLighting,
+  SPAWN_ARC_START_ANGLE,
 } from '../renderer-metadata-patch.ts';
 
 test('creep resource scale calculations avoid white fringe on pure energy and handle zero capacity safely', () => {
@@ -205,4 +208,97 @@ test('normalizeOfficialRendererLayerOptions migrates legacy labels field and val
   });
   assert.equal(fallback.lighting, 'normal');
   assert.equal(fallback.swampTexture, 'animated');
+});
+
+test('patchSpawnMetadataForSafeSpawningAndLighting clamps spawningAngle safely and marks glow processor once', () => {
+  const start = SPAWN_ARC_START_ANGLE;
+  const maxEnd = start + Math.PI * 2;
+
+  // Frame #1 where WS omits gameTime -> gameTime=0 must NEVER produce negative wraparound angle
+  assert.equal(
+    computeSafeSpawnSpawningAngle({
+      state: {spawning: {needTime: 150, spawnTime: 250_532}},
+      stateExtra: {gameTime: 0},
+    }),
+    start,
+  );
+
+  // Initial spawning tick where spawnTime - gameTime > needTime -> clamped to startAngle
+  assert.equal(
+    computeSafeSpawnSpawningAngle({
+      state: {spawning: {needTime: 150, spawnTime: 250_700}},
+      stateExtra: {gameTime: 250_500},
+    }),
+    start,
+  );
+
+  // Mid-spawn (50% complete) -> startAngle + Math.PI
+  const halfAngle = computeSafeSpawnSpawningAngle({
+    state: {spawning: {needTime: 150, spawnTime: 250_532}},
+    stateExtra: {gameTime: 250_457},
+  });
+  assert.ok(Math.abs(halfAngle - (start + Math.PI)) < 1e-9);
+  assert.ok(halfAngle >= start && halfAngle <= maxEnd);
+
+  // Spawn completed (gameTime >= spawnTime) -> clamped strictly within [start, start + 2π)
+  const doneAngle = computeSafeSpawnSpawningAngle({
+    state: {spawning: {needTime: 150, spawnTime: 250_532}},
+    stateExtra: {gameTime: 250_540},
+  });
+  assert.ok(doneAngle > start + Math.PI * 1.99 && doneAngle < maxEnd);
+
+  // Non-spawning or invalid spawning payload -> returns startAngle
+  assert.equal(computeSafeSpawnSpawningAngle({state: {spawning: null}, stateExtra: {gameTime: 1000}}), start);
+  assert.equal(
+    computeSafeSpawnSpawningAngle({
+      state: {spawning: {needTime: 0, spawnTime: 1005}},
+      stateExtra: {gameTime: 1000},
+    }),
+    start,
+  );
+
+  // Metadata patching & idempotency
+  const mockMeta: any = {
+    objects: {
+      spawn: {
+        calculations: [
+          {
+            id: 'spawningAngle',
+            func: ({state, stateExtra}: any) =>
+              start + (2 * Math.PI * (state.spawning.needTime - (state.spawning.spawnTime - stateExtra.gameTime))) / state.spawning.needTime,
+          },
+        ],
+        processors: [
+          {
+            type: 'sprite',
+            layer: 'lighting',
+            props: ['store'],
+            shouldRun: ({state}: any) => state.store.energy > 0,
+            payload: {texture: 'glow', width: 100, height: 100, alpha: 1},
+          },
+          {
+            id: 'light',
+            type: 'sprite',
+            layer: 'lighting',
+            once: true,
+            payload: {texture: 'glow', width: 600, height: 600, alpha: 0.5},
+          },
+        ],
+      },
+    },
+  };
+
+  assert.equal(patchSpawnMetadataForSafeSpawningAndLighting(mockMeta), true);
+  assert.equal(patchSpawnMetadataForSafeSpawningAndLighting(mockMeta), false);
+
+  const patchedCalc = mockMeta.objects.spawn.calculations[0].func;
+  assert.equal(
+    patchedCalc({
+      state: {spawning: {needTime: 150, spawnTime: 250_532}},
+      stateExtra: {gameTime: 0},
+    }),
+    start,
+  );
+  assert.equal(mockMeta.objects.spawn.processors[0].once, true);
+  assert.equal(mockMeta.objects.spawn.processors[1].once, true);
 });

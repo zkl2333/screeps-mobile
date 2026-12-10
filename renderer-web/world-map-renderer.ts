@@ -425,8 +425,9 @@ export class WorldMapRenderer {
     }
     this.currentUserId = payload.currentUserId ?? null;
     this.displayMode = payload.displayMode || 'owner0';
-    if (payload.tileBaseUrl !== undefined) {
+    if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
+      this.tileImageCache.clear();
     }
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
@@ -469,8 +470,11 @@ export class WorldMapRenderer {
     if (payload.currentUserId !== undefined) {
       this.currentUserId = payload.currentUserId;
     }
-    if (payload.tileBaseUrl !== undefined) {
+    let tileBaseUrlChanged = false;
+    if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
+      this.tileImageCache.clear();
+      tileBaseUrlChanged = true;
     }
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
@@ -561,6 +565,10 @@ export class WorldMapRenderer {
         this.roomMap2.set(roomName, data);
       }
     }
+
+    if (tileBaseUrlChanged) {
+      this.onAssetLoaded();
+    }
   }
 
   public getRoomStat(roomName: string): SeamlessWorldRoomData | undefined {
@@ -581,13 +589,18 @@ export class WorldMapRenderer {
     if (this.tileBaseUrl === null) return null;
     if (typeof this.tileBaseUrl === 'string' && this.tileBaseUrl.trim()) {
       const base = this.tileBaseUrl.trim();
+      const encodedShard = encodeURIComponent(this.shard);
+      const encodedRoom = encodeURIComponent(roomName);
       if (base.includes('{shard}') || base.includes('{room}')) {
         return base
-          .replace(/\{shard\}/g, encodeURIComponent(this.shard))
-          .replace(/\{room\}/g, encodeURIComponent(roomName));
+          .replace(/\{shard\}/g, encodedShard)
+          .replace(/\{room\}/g, encodedRoom);
       }
       const trimmed = base.replace(/\/+$/, '');
-      return `${trimmed}/${encodeURIComponent(this.shard)}/${encodeURIComponent(roomName)}.png`;
+      if (trimmed.endsWith(`/${encodedShard}`)) {
+        return `${trimmed}/${encodedRoom}.png`;
+      }
+      return `${trimmed}/${encodedShard}/${encodedRoom}.png`;
     }
     if (this.authMode === 'demo') return null;
     return buildOfficialMapTileUrl(this.serverUrl, this.shard, roomName);

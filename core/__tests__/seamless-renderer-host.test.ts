@@ -722,3 +722,75 @@ test('WorldMapRenderer caches 50x50 roomMap2 offscreen canvases, invalidates on 
   renderer.applyWorldData({resetShardData: true});
   assert.equal(renderer.getCacheSizes().roomMap2, 0);
 });
+
+test('WorldMapRenderer clears tileCache on tileBaseUrl change and resolves shard-suffixed seasonal S3 URLs without duplicating shard', t => {
+  installFakeDom(t);
+  const mainCanvas = createFakeCanvas();
+  const requestedSrcs: string[] = [];
+  const prevImage = (globalThis as any).Image;
+  (globalThis as any).Image = class {
+    decoding = 'async';
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(val: string) {
+      requestedSrcs.push(val);
+    }
+  };
+  t.after(() => {
+    (globalThis as any).Image = prevImage;
+  });
+
+  let assetLoadedCalls = 0;
+  const renderer = new WorldMapRenderer({
+    canvas: mainCanvas,
+    onAssetLoaded: () => {
+      assetLoadedCalls += 1;
+    },
+  });
+  const bounds = getWorldBoundsFromSize(122);
+  renderer.initWorld({
+    shard: 'shardSeason',
+    bounds,
+    serverUrl: 'https://screeps.com/season',
+    authMode: 'live',
+    currentUserId: null,
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+  });
+
+  const viewport = {width: 240, height: 240};
+  const camera = {offsetX: 0, offsetY: 0, cellPx: 120};
+
+  // Before /api/version resolves, tileBaseUrl is null -> zero tile fetches (never hits stale CloudFront)
+  renderer.render({viewport, dpr: 1, camera, focusedRoom: null, liveStageVisible: false});
+  assert.equal(requestedSrcs.length, 0);
+  assert.equal(renderer.getCacheSizes().tiles, 0);
+
+  // /api/version resolves Season 12 dynamic base URL -> triggers onAssetLoaded and fetches S3 tiles cleanly
+  renderer.applyWorldData({
+    tileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/shardSeason',
+  });
+  assert.equal(assetLoadedCalls, 1);
+
+  renderer.render({viewport, dpr: 1, camera, focusedRoom: null, liveStageVisible: false});
+  assert.ok(requestedSrcs.length > 0, 'expected seasonal S3 tile image fetches');
+  for (const url of requestedSrcs) {
+    assert.ok(
+      url.startsWith('https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/shardSeason/'),
+      `unexpected tile URL: ${url}`,
+    );
+    assert.equal(
+      url.includes('/shardSeason/shardSeason/'),
+      false,
+      `must not duplicate shard segment: ${url}`,
+    );
+  }
+  assert.ok(renderer.getCacheSizes().tiles > 0);
+
+  // Switching tileBaseUrl again (e.g. season rollover) clears stale tileCache immediately
+  renderer.applyWorldData({
+    tileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season13/map/shardSeason',
+  });
+  assert.equal(renderer.getCacheSizes().tiles, 0);
+  assert.equal(assetLoadedCalls, 2);
+});

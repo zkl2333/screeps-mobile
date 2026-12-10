@@ -35,12 +35,14 @@ export interface ResolveRoomThumbTileUrlParams {
   mode?: RoomThumbAuthMode;
   shard?: string | null;
   roomName?: string | null;
+  customMapTileBaseUrl?: string | null;
 }
 
 /**
- * Resolves the official CloudFront room map tile PNG URL for `RoomTerrainThumb`.
+ * Resolves the PNG room map tile URL for `RoomTerrainThumb`.
  * Returns `null` unless `mode === 'live'` and the server/shard/room combination is
- * supported by `buildOfficialMapTileUrl` (official main server shards or seasonal server).
+ * supported by `buildOfficialMapTileUrl` (official main server shards, or seasonal/custom
+ * servers once `customMapTileBaseUrl` from `/api/version` is resolved).
  */
 export function resolveRoomThumbTileUrl(
   params: ResolveRoomThumbTileUrlParams,
@@ -53,5 +55,10 @@ export function resolveRoomThumbTileUrl(
   if (!cleanShard || !cleanRoom) {
     return null;
   }
-  return buildOfficialMapTileUrl(params.serverUrl, cleanShard, cleanRoom);
+  return buildOfficialMapTileUrl(
+    params.serverUrl,
+    cleanShard,
+    cleanRoom,
+    params.customMapTileBaseUrl,
+  );
 }

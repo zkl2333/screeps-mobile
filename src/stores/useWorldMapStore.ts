@@ -39,6 +39,7 @@ import {
   setCachedTerrain,
   setCachedUserDirectoryEntries,
 } from '@/utils/cache-manager';
+import {getCachedServerMapTileBaseUrl} from '@/utils/server-capabilities';
 
 export type {PendingSeamlessNavigation};
 
@@ -511,11 +512,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     ensureFallbackTerrains: async (params, shard, rooms, options?: {bypassOfficialCheck?: boolean}) => {
       if (params.mode !== 'live' || rooms.length === 0) return;
 
-      // Official main & seasonal servers render CloudFront PNG tiles directly via expo-image,
-      // unless explicitly bypassed as an onError fallback for a failed tile.
+      // Official main server & dynamically resolved map-url-replace servers render PNG tiles
+      // directly, unless explicitly bypassed as an onError fallback for a failed tile.
+      const customMapTileBaseUrl = getCachedServerMapTileBaseUrl(params.serverUrl);
       if (
         !options?.bypassOfficialCheck &&
-        buildOfficialMapTileUrl(params.serverUrl, shard, rooms[0]) !== null
+        buildOfficialMapTileUrl(params.serverUrl, shard, rooms[0], customMapTileBaseUrl) !== null
       ) {
         return;
       }

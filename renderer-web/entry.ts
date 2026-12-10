@@ -7,6 +7,7 @@ import {
 import {
   patchCreepMetadataForSmoothResourceTween,
   patchMetadataForDynamicDisplayOptions,
+  patchSpawnMetadataForSafeSpawningAndLighting,
 } from '../core/renderer-metadata-patch.ts';
 import {resolveSeamlessFrameClockMode} from '../core/seamless-frame-sync.ts';
 import {
@@ -1179,6 +1180,7 @@ class OfficialRoomHost {
 
         patchCreepMetadataForSmoothResourceTween(metadata);
         patchMetadataForDynamicDisplayOptions(metadata);
+        patchSpawnMetadataForSafeSpawningAndLighting(metadata);
         GameRenderer.compileMetadata(metadata);
 
         const dpr = resolveDpr();
@@ -1188,6 +1190,31 @@ class OfficialRoomHost {
         }
 
         const resourceMap = window.__SCREEPS_INLINE_RESOURCES__ || {};
+
+        // Preload core lighting/effect textures into PIXI.Assets synchronous cache so
+        // `@screeps/renderer`'s sprite processor creates direct `PIXI.Sprite` instances
+        // (receiving `lightingLayer`'s `SCREEN` blendMode instead of wrapping in a Container).
+        const corePreloadKeys = ['glow', 'flare1', 'flare2', 'flare3', 'cover'];
+        const preloadAliases: string[] = [];
+        for (const key of corePreloadKeys) {
+          const src = resourceMap[key];
+          if (typeof src === 'string' && src) {
+            try {
+              PIXI.Assets?.add?.({alias: key, src});
+              preloadAliases.push(key);
+            } catch {
+              // ignore individual asset registration errors
+            }
+          }
+        }
+        if (preloadAliases.length > 0 && typeof PIXI.Assets?.load === 'function') {
+          try {
+            await PIXI.Assets.load(preloadAliases);
+          } catch {
+            // non-fatal: renderer falls back to async texture loading
+          }
+        }
+
         this.measureViewport();
 
         const renderer = new GameRenderer({

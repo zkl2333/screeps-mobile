@@ -334,9 +334,10 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       }
 
       const nowMs = Date.now();
+      const effectiveGameTime = roomState.gameTime ?? gameTime;
       const estimated = estimateNextTickDuration(tickEstimatorRef.current, {
         roomKey: roomName,
-        gameTime,
+        gameTime: effectiveGameTime,
         nowMs,
         baselineSeconds: baselineTickSeconds,
         explicitSeconds: typeof tickDurationSeconds === 'number' ? tickDurationSeconds : undefined,
@@ -362,10 +363,14 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       tickEstimatorRef.current = estimated.state;
 
       const currentBadges = ownerBadgeMapRef.current;
+      const effectiveRoomState =
+        roomState.gameTime === null && effectiveGameTime !== null
+          ? {...roomState, gameTime: effectiveGameTime}
+          : roomState;
       const payload = prepareOfficialRendererPayload({
         roomName: resolvedRoomName,
         shard: resolvedShard,
-        roomState,
+        roomState: effectiveRoomState,
         encodedTerrain: terrainEncoded,
         currentUserId,
         ownerBadgeMap: currentBadges,

@@ -271,23 +271,63 @@ export function getHeatColor(
   return 'rgba(165, 243, 252, 0.88)';
 }
 
+const SAFE_CUSTOM_SHARD_RE = /^[a-zA-Z0-9_-]+$/;
+
 /**
- * Returns official CloudFront PNG map tile URL for official main server shards
- * (shard0..shard3, shardX) and official seasonal server shard (shardSeason).
- * Returns null for PTR, private/custom servers, unsupported shards, or invalid room names.
+ * Validates and normalizes a custom map tile base URL (e.g. from `/api/version`
+ * `map-url-replace` feature). Strips trailing slashes; returns `null` if invalid.
+ */
+export function normalizeMapTileBaseUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const clean = trimmed.replace(/\/+$/, '');
+    return clean || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns PNG map tile URL for official main server shards (`shard0..shard3`, `shardX`)
+ * or any server providing a dynamic `customMapTileBaseUrl` (such as seasonal server's
+ * `/api/version` `map-url-replace` S3 URL or custom/private servers).
+ *
+ * CRITICAL: Seasonal server (`preset === 'season'` or `shard === 'shardSeason'`) MUST
+ * return `null` when `customMapTileBaseUrl` has not yet been resolved, so it never falls
+ * back to the stale 2023 CloudFront `shardSeason` map tiles.
  */
 export function buildOfficialMapTileUrl(
   serverUrl: string | null | undefined,
   shard: string,
   roomName: string,
+  customMapTileBaseUrl?: string | null,
 ): string | null {
   const cleanRoom = String(roomName ?? '').trim().toUpperCase();
   if (!isValidRoomName(cleanRoom)) return null;
   const cleanShard = String(shard ?? '').trim();
-  if (!isValidShard(cleanShard)) return null;
+  if (!cleanShard) return null;
+
   const preset = inferServerPreset(serverUrl ?? '');
-  if (preset !== 'official' && preset !== 'season') return null;
-  if (preset === 'season' && cleanShard !== 'shardSeason') return null;
+  const cleanCustomBase = normalizeMapTileBaseUrl(customMapTileBaseUrl);
+
+  if (cleanCustomBase) {
+    if (!SAFE_CUSTOM_SHARD_RE.test(cleanShard)) return null;
+    if (preset === 'season' && cleanShard !== 'shardSeason') return null;
+    const encodedShard = encodeURIComponent(cleanShard);
+    const encodedRoom = encodeURIComponent(cleanRoom);
+    if (cleanCustomBase.endsWith(`/${encodedShard}`)) {
+      return `${cleanCustomBase}/${encodedRoom}.png`;
+    }
+    return `${cleanCustomBase}/${encodedShard}/${encodedRoom}.png`;
+  }
+
+  if (!isValidShard(cleanShard)) return null;
+  if (preset === 'season' || cleanShard === 'shardSeason') return null;
+  if (preset !== 'official') return null;
   return `${OFFICIAL_MAP_TILE_CDN_BASE}/${encodeURIComponent(cleanShard)}/${encodeURIComponent(cleanRoom)}.png`;
 }
 

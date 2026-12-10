@@ -14,6 +14,7 @@ import {
 } from './world-coords.ts';
 import {
   buildOfficialMapTileUrl,
+  normalizeMapTileBaseUrl,
   OFFICIAL_MAP_TILE_CDN_BASE,
   type MapRoomStat,
   type MapRoomUser,
@@ -155,20 +156,35 @@ export function advanceSeamlessBootStage(
 }
 
 /**
- * Resolves the CloudFront PNG tile base URL for the WebView world renderer.
- * Reuses `buildOfficialMapTileUrl` rules so only live official / seasonal servers
- * on supported shards receive the CDN base URL; private servers and demo mode return null.
+ * Resolves the PNG tile base URL for the WebView world renderer.
+ * - When `customMapTileBaseUrl` (from `/api/version` `map-url-replace`) is valid, returns
+ *   `${cleanBaseUrl}/${encodeURIComponent(cleanShard)}` (so seasonal and custom servers use
+ *   their dynamic tile host without duplicating shard segments).
+ * - For official main server shards (`shard0..shard3`, `shardX`) without custom override,
+ *   returns `OFFICIAL_MAP_TILE_CDN_BASE`.
+ * - For seasonal server (`shardSeason`) without `customMapTileBaseUrl`, PTR, private servers
+ *   without `map-url-replace`, or non-live modes, returns `null`.
  */
 export function resolveOfficialTileBaseUrl(
   serverUrl: string | null | undefined,
   mode: WorldAuthMode,
   shard: string | null | undefined,
+  customMapTileBaseUrl?: string | null,
 ): string | null {
   if (mode !== 'live') return null;
   const cleanShard = typeof shard === 'string' ? shard.trim() : '';
   if (!cleanShard) return null;
-  const sampleUrl = buildOfficialMapTileUrl(serverUrl, cleanShard, 'W0N0');
-  return sampleUrl !== null ? OFFICIAL_MAP_TILE_CDN_BASE : null;
+  const sampleUrl = buildOfficialMapTileUrl(serverUrl, cleanShard, 'W0N0', customMapTileBaseUrl);
+  if (sampleUrl === null) return null;
+  const cleanCustomBase = normalizeMapTileBaseUrl(customMapTileBaseUrl);
+  if (cleanCustomBase) {
+    const encodedShard = encodeURIComponent(cleanShard);
+    if (cleanCustomBase.endsWith(`/${encodedShard}`)) {
+      return cleanCustomBase;
+    }
+    return `${cleanCustomBase}/${encodedShard}`;
+  }
+  return OFFICIAL_MAP_TILE_CDN_BASE;
 }
 
 function normalizeShardName(shard: string | null | undefined): string {

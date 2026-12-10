@@ -34,6 +34,10 @@ import {
   getOfficialBadgeDiskBytes,
   hydrateOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
+import {
+  clearServerCapabilitiesCache,
+  hydrateServerCapabilitiesCache,
+} from '@/utils/server-capabilities';
 
 export type {StorageCategoryId, StorageCategorySummary, StorageSegment};
 export {
@@ -508,6 +512,7 @@ export function hydrateAllCaches(): Promise<void> {
   if (!hydrateAllPromise) {
     hydrateAllPromise = Promise.all([
       hydrateOfficialBadgeCache(),
+      hydrateServerCapabilitiesCache(),
       terrainCache.hydrate(),
       userDirectoryCache.hydrate(),
       playerProfileCache.hydrate(),
@@ -870,6 +875,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
         await Promise.all([
           ExpoImage.clearDiskCache().catch(() => false),
           ExpoImage.clearMemoryCache().catch(() => false),
+          clearServerCapabilitiesCache().catch(() => undefined),
         ]);
       } catch {
         // Ignore platform image cache clear errors

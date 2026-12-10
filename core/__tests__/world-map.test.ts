@@ -217,7 +217,8 @@ test('computeFixedWorldTransform projects room coordinates to exact screen coord
   }
 });
 
-test('buildOfficialMapTileUrl returns CloudFront URL for official main and seasonal shards', () => {
+test('buildOfficialMapTileUrl resolves official CloudFront, dynamic season S3, and blocks stale season fallback', () => {
+  const season12MapUrl = 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/';
   assert.equal(
     buildOfficialMapTileUrl('https://screeps.com', 'shard0', 'W14N23'),
     'https://d3os7yery2usni.cloudfront.net/map/shard0/W14N23.png',
@@ -234,18 +235,30 @@ test('buildOfficialMapTileUrl returns CloudFront URL for official main and seaso
     buildOfficialMapTileUrl('https://screeps.com/api', ' shardX ', ' e47n32 '),
     'https://d3os7yery2usni.cloudfront.net/map/shardX/E47N32.png',
   );
+  // Season server MUST NOT fall back to stale 2023 CloudFront shardSeason tiles
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W19N24'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season/api', 'shardSeason', 'w1n1'), null);
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com', 'shardSeason', 'W19N24'), null);
+  // Once /api/version map-url-replace arrives, seasonal server uses the dynamic S3 URL
   assert.equal(
-    buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W19N28'),
-    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
+    buildOfficialMapTileUrl('https://screeps.com/season', 'shardSeason', 'W19N24', season12MapUrl),
+    'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/shardSeason/W19N24.png',
   );
   assert.equal(
-    buildOfficialMapTileUrl('https://screeps.com/season/api', 'shardSeason', 'w1n1'),
-    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W1N1.png',
+    buildOfficialMapTileUrl('https://screeps.com/season/api', 'shardSeason', 'w1n1', season12MapUrl),
+    'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/shardSeason/W1N1.png',
   );
+  // Private servers with map-url-replace also benefit automatically
   assert.equal(
-    buildOfficialMapTileUrl('https://screeps.com', 'shardSeason', 'W19N28'),
-    'https://d3os7yery2usni.cloudfront.net/map/shardSeason/W19N28.png',
+    buildOfficialMapTileUrl(
+      'http://192.168.1.10:21025',
+      'shard0',
+      'W1N1',
+      'http://192.168.1.10:21025/assets/map/',
+    ),
+    'http://192.168.1.10:21025/assets/map/shard0/W1N1.png',
   );
+  assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shard0', 'W1N1', season12MapUrl), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shard0', 'W1N1'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/season', 'shardX', 'E47N32'), null);
   assert.equal(buildOfficialMapTileUrl('https://screeps.com/ptr', 'shard0', 'W1N1'), null);

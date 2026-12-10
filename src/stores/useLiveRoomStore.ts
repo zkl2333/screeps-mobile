@@ -329,6 +329,33 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       let wsAuthenticated = false;
       let restFallbackAllowed = false;
       let pendingRestSnapshot: LiveRoomState | null = null;
+      let fetchedGameTime: number | null = null;
+
+      // 1b. Parallel gameTime bootstrap so WS Frame #1 (which omits gameTime) has accurate tick
+      //     immediately for spawn progress arcs and countdown timers.
+      void api
+        .getGameTime(cleanShard || undefined)
+        .then(res => {
+          const parsed = Number(res?.time);
+          if (!Number.isInteger(parsed) || parsed <= 0) return;
+          if (currentSeq !== sessionSeq) return;
+          fetchedGameTime = parsed;
+          if (pendingRestSnapshot && pendingRestSnapshot.gameTime === null) {
+            pendingRestSnapshot = {...pendingRestSnapshot, gameTime: parsed};
+          }
+          if (latestLiveState.gameTime !== null) return;
+          const patchedState: LiveRoomState = {
+            ...latestLiveState,
+            gameTime: parsed,
+          };
+          latestLiveState = patchedState;
+          if (!get().paused) {
+            set(state => (state.roomState.gameTime === null ? {roomState: patchedState} : state));
+          }
+        })
+        .catch(() => {
+          // Non-fatal: subsequent WS tick delta will supply gameTime
+        });
 
       const applyRestFallbackSnapshot = (bootstrapped: LiveRoomState) => {
         if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
@@ -386,7 +413,11 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         .then(res => {
           if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
           restSnapshotError = null;
-          const bootstrapped = bootstrapRoomStateFromObjects(res.objects, res.users, null);
+          const bootstrapped = bootstrapRoomStateFromObjects(
+            res.objects,
+            res.users,
+            fetchedGameTime,
+          );
           if (restFallbackAllowed) {
             applyRestFallbackSnapshot(bootstrapped);
           } else {
@@ -481,7 +512,9 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
 
           stopRestFallbackTimer();
           pendingRestSnapshot = null;
-          const baseState = hasReceivedWsFrame ? latestLiveState : createEmptyLiveRoomState();
+          const baseState = hasReceivedWsFrame
+            ? latestLiveState
+            : {...createEmptyLiveRoomState(), gameTime: fetchedGameTime};
           const nextState = applyRoomDelta(baseState, frame.payload);
           hasReceivedWsFrame = true;
           activeChannelError = null;

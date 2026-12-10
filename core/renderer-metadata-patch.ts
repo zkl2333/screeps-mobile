@@ -223,3 +223,89 @@ export function patchMetadataForDynamicDisplayOptions(metadata: any): boolean {
 
   return patched;
 }
+
+export const SPAWN_ARC_START_ANGLE = -Math.PI / 2;
+const SPAWN_ARC_FULL_CIRCLE_EPSILON = 0.9999;
+const SPAWN_ARC_MIN_RATIO = 0.0001;
+
+/**
+ * Computes a safe clockwise end angle in `[-Math.PI / 2, 3 * Math.PI / 2)` for a
+ * spawning `spawn`'s progress arc. Prevents negative-angle wraparound in PixiJS
+ * `Graphics.arc(..., false)` when Frame #1 omits `gameTime` (0) or when
+ * `spawnTime - gameTime > needTime` on the initial spawning tick.
+ */
+export function computeSafeSpawnSpawningAngle(params: {
+  state?: {spawning?: {needTime?: unknown; spawnTime?: unknown} | null};
+  stateExtra?: {gameTime?: unknown};
+}): number {
+  const spawning = params?.state?.spawning;
+  if (!spawning || typeof spawning !== 'object') {
+    return SPAWN_ARC_START_ANGLE;
+  }
+
+  const needTime = Number(spawning.needTime);
+  const gameTime = Number(params?.stateExtra?.gameTime);
+  const spawnTime = Number(spawning.spawnTime);
+
+  if (!(needTime > 0) || !(gameTime > 0) || !Number.isFinite(spawnTime)) {
+    return SPAWN_ARC_START_ANGLE;
+  }
+
+  const remaining = spawnTime - gameTime;
+  const rawRatio = (needTime - remaining) / needTime;
+  const ratio = Math.max(0, Math.min(1, rawRatio));
+
+  if (ratio <= SPAWN_ARC_MIN_RATIO) {
+    return SPAWN_ARC_START_ANGLE;
+  }
+  if (ratio >= 1) {
+    return SPAWN_ARC_START_ANGLE + Math.PI * 2 * SPAWN_ARC_FULL_CIRCLE_EPSILON;
+  }
+  return SPAWN_ARC_START_ANGLE + Math.PI * 2 * ratio;
+}
+
+/**
+ * Idempotently patches `@screeps/renderer-metadata`'s `spawn` definition so:
+ * 1. `spawningAngle` never returns a negative sweep `< -Math.PI / 2` (which causes
+ *    PixiJS `Graphics.arc` to wrap clockwise and paint a glowing white solid disc).
+ * 2. The 100x100 `lighting` glow sprite processor sets `once: true` (matching
+ *    `extension` and `tower`) so energy transitions never re-stack glow containers.
+ *
+ * Must be called BEFORE `GameRenderer.compileMetadata(metadata)`.
+ */
+export function patchSpawnMetadataForSafeSpawningAndLighting(metadata: any): boolean {
+  const spawn = metadata?.objects?.spawn;
+  if (!spawn || (!Array.isArray(spawn.calculations) && !Array.isArray(spawn.processors))) {
+    return false;
+  }
+  if (spawn.__screepsSafeSpawnPatched) {
+    return false;
+  }
+
+  let patched = false;
+
+  if (Array.isArray(spawn.calculations)) {
+    const angleCalc = spawn.calculations.find((c: any) => c?.id === 'spawningAngle');
+    if (angleCalc) {
+      angleCalc.func = computeSafeSpawnSpawningAngle;
+      patched = true;
+    }
+  }
+
+  if (Array.isArray(spawn.processors)) {
+    for (const proc of spawn.processors) {
+      if (
+        proc &&
+        proc.layer === 'lighting' &&
+        proc.payload?.texture === 'glow' &&
+        !proc.once
+      ) {
+        proc.once = true;
+        patched = true;
+      }
+    }
+  }
+
+  spawn.__screepsSafeSpawnPatched = true;
+  return patched;
+}
