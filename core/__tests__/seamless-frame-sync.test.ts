@@ -271,6 +271,62 @@ test('stepSeamlessMotion decays inertia smoothly to rest and stops cleanly at wo
   assert.equal(hitEdge.nextCamera?.offsetX, clampedStart.offsetX);
 });
 
+test('stepSeamlessMotion preserves inertia velocity on very short dt away from bounds and zeroes only clamped axes at bounds', () => {
+  const interiorCam: SeamlessCamera = {offsetX: 180, offsetY: 400, cellPx: 280};
+  // Speed above minSpeed (18px/s), but over dt = 0.2ms displacement is ~0.006px (< 0.01px)
+  const shortDtStep = stepSeamlessMotion({
+    state: createSeamlessInertiaMotion({vx: 30, vy: -25, startAt: 4000}),
+    now: 4000.2,
+    currentCamera: interiorCam,
+    viewport: VIEWPORT,
+    bounds: BOUNDS,
+  });
+
+  assert.equal(shortDtStep.stepped, true);
+  assert.equal(shortDtStep.completed, false);
+  assert.ok(shortDtStep.nextState !== null && shortDtStep.nextState.kind === 'inertia');
+  assert.ok(
+    shortDtStep.nextState.vx > 25,
+    `short dt away from bounds must not zero vx, got ${shortDtStep.nextState.vx}`,
+  );
+  assert.ok(
+    shortDtStep.nextState.vy < -20,
+    `short dt away from bounds must not zero vy, got ${shortDtStep.nextState.vy}`,
+  );
+  assert.ok(shortDtStep.nextCamera!.offsetX > interiorCam.offsetX);
+  assert.ok(shortDtStep.nextCamera!.offsetY < interiorCam.offsetY);
+
+  // When hitting only the horizontal world boundary diagonally, vx must be zeroed while vy continues
+  const rightEdgeCam = stepSeamlessMotion({
+    state: createSeamlessTweenMotion({
+      start: {offsetX: 1_000_000, offsetY: 400, cellPx: 280},
+      target: {offsetX: 1_000_000, offsetY: 400, cellPx: 280},
+      startAt: 4100,
+      durationMs: 0,
+      reason: 'command',
+    }),
+    now: 4100,
+    currentCamera: interiorCam,
+    viewport: VIEWPORT,
+    bounds: BOUNDS,
+  }).nextCamera!;
+
+  const diagonalHit = stepSeamlessMotion({
+    state: createSeamlessInertiaMotion({vx: 600, vy: -300, startAt: 4100}),
+    now: 4116,
+    currentCamera: rightEdgeCam,
+    viewport: VIEWPORT,
+    bounds: BOUNDS,
+  });
+  assert.equal(diagonalHit.stepped, true);
+  assert.equal(diagonalHit.completed, false);
+  assert.ok(diagonalHit.nextState !== null && diagonalHit.nextState.kind === 'inertia');
+  assert.equal(diagonalHit.nextState.vx, 0, 'blocked X axis velocity must be cleared immediately');
+  assert.ok(diagonalHit.nextState.vy < -200, 'unblocked Y axis velocity must keep gliding');
+  assert.equal(diagonalHit.nextCamera?.offsetX, rightEdgeCam.offsetX);
+  assert.ok(diagonalHit.nextCamera!.offsetY < rightEdgeCam.offsetY);
+});
+
 test('attachSeamlessGestures drives live-mode tween/inertia from external clock and hands off to local rAF when exiting live room', t => {
   const clock = installControlledClock(t, 5000);
   const {element} = createFakeTouchElement();

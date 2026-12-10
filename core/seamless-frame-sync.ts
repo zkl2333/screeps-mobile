@@ -192,19 +192,22 @@ export function stepSeamlessMotion(params: SeamlessMotionStepParams): SeamlessMo
     };
   }
 
+  const unclampedOffsetX = currentCamera.offsetX + vx * dt;
+  const unclampedOffsetY = currentCamera.offsetY + vy * dt;
+
   const nextCamera = clampSeamlessCamera(
     {
-      offsetX: currentCamera.offsetX + vx * dt,
-      offsetY: currentCamera.offsetY + vy * dt,
+      offsetX: unclampedOffsetX,
+      offsetY: unclampedOffsetY,
       cellPx: currentCamera.cellPx,
     },
     viewport,
     bounds,
   );
 
-  // Zero-bounce boundary stop
-  if (Math.abs(nextCamera.offsetX - currentCamera.offsetX) < 0.01) vx = 0;
-  if (Math.abs(nextCamera.offsetY - currentCamera.offsetY) < 0.01) vy = 0;
+  // Zero-bounce boundary stop: only zero an axis when clampSeamlessCamera actually clipped it
+  if (Math.abs(nextCamera.offsetX - unclampedOffsetX) > 1e-4) vx = 0;
+  if (Math.abs(nextCamera.offsetY - unclampedOffsetY) > 1e-4) vy = 0;
 
   const stillMoving = Math.hypot(vx, vy) >= minSpeed;
 
