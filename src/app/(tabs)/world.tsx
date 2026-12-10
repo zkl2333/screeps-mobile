@@ -218,7 +218,6 @@ export default function WorldScreen() {
   const focusedLiveRoomRef = useRef<string | null>(null);
   focusedLiveRoomRef.current = focusedLiveRoom;
 
-  const [isSeamlessFallback, setIsSeamlessFallback] = useState(Platform.OS === 'web');
   const [pendingFocusRoom, setPendingFocusRoom] = useState<{
     shard: string;
     roomName: string;
@@ -292,7 +291,7 @@ export default function WorldScreen() {
     if (pendingFocusRoom && pendingFocusRoom.shard === shard) {
       const target = pendingFocusRoom;
       setPendingFocusRoom(null);
-      if (target.enterLive && !isSeamlessFallback) {
+      if (target.enterLive) {
         seamlessRef.current?.fitLiveRoom(target.roomName, true);
       } else {
         seamlessRef.current?.focusRoom(target.roomName, 108, true);
@@ -301,7 +300,7 @@ export default function WorldScreen() {
     }
 
     seamlessRef.current?.focusRoom(initialFocusRoom, 88, false);
-  }, [initialFocusRoom, isSeamlessFallback, pendingFocusRoom, shard]);
+  }, [initialFocusRoom, pendingFocusRoom, shard]);
 
   // Auto-open/switch/close live room WebSocket when entering/leaving seamless live focus or tab
   useEffect(() => {
@@ -437,9 +436,10 @@ export default function WorldScreen() {
     selectRoom(null);
   }, [selectRoom]);
 
-  const handleSeamlessFallback = useCallback(() => {
-    setIsSeamlessFallback(true);
-    setFocusedLiveRoom(null);
+  const handleSeamlessEngineError = useCallback((reason: string | null) => {
+    if (reason) {
+      setFocusedLiveRoom(null);
+    }
   }, []);
 
   // Sync on-demand roomMap2 WebSocket subscriptions with tab focus, shard, and unmount lifecycle
@@ -669,7 +669,7 @@ export default function WorldScreen() {
     }
 
     setPendingFocusRoom(null);
-    if (enterLive && !isSeamlessFallback) {
+    if (enterLive) {
       seamlessRef.current?.fitLiveRoom(roomName, true);
     } else {
       selectRoom(roomName);
@@ -788,7 +788,7 @@ export default function WorldScreen() {
         onWorldRoomDoubleTap={handleWorldRoomDoubleTap}
         onSelectTile={handleSelectLiveTile}
         onTileImageError={handleTileImageError}
-        onFallback={handleSeamlessFallback}
+        onEngineError={handleSeamlessEngineError}
       />
 
       {/* Adaptive Top Floating Liquid Glass HUD */}
@@ -1308,14 +1308,6 @@ export default function WorldScreen() {
               }}
               onEnterLiveRoom={() => {
                 void Haptics.selectionAsync();
-                if (isSeamlessFallback) {
-                  releaseWorldLiveSessionBeforeRoute();
-                  router.push({
-                    pathname: '/room/[roomName]',
-                    params: {roomName: selectedRoomName, shard},
-                  });
-                  return;
-                }
                 seamlessRef.current?.fitLiveRoom(selectedRoomName, true);
               }}
               onEnterRoomHistory={() => handleEnterRoomHistory(selectedRoomName)}

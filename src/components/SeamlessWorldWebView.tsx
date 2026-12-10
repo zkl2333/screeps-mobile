@@ -8,7 +8,16 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import {ActivityIndicator, Animated, Platform, StyleSheet, Text, View} from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
 import {
@@ -34,7 +43,6 @@ import {
 } from '@core/seamless-world-sync';
 import type {VisibleRoomWindow, WorldBounds} from '@core/world-coords';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
-import {WorldMapCanvas, type WorldMapCanvasHandle} from '@/components/WorldMapCanvas';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
 import {
@@ -48,8 +56,50 @@ import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 const INIT_TIMEOUT_MS = 8_000;
 const BASE_URL = 'https://screeps.local/';
 const MAX_BADGE_PREFETCH_PER_WINDOW = 64;
-const SEAMLESS_BOOT_SCRIPT = "window.__SCREEPS_HOST_MODE__ = 'seamlessWorld'; true;";
+const SEAMLESS_INLINE_BOOT_JS = [
+  "window.__SCREEPS_HOST_MODE__ = 'seamlessWorld';",
+  '(function(){',
+  '  if (window.__SCREEPS_ERR_HOOKED__) return;',
+  '  window.__SCREEPS_ERR_HOOKED__ = true;',
+  '  function report(prefix, detail) {',
+  '    try {',
+  '      if (window.ReactNativeWebView) {',
+  "        window.ReactNativeWebView.postMessage(JSON.stringify({type: 'rendererError', message: prefix + ': ' + String(detail || 'Unknown error')}));",
+  '      }',
+  '    } catch (_) {}',
+  '  }',
+  "  window.addEventListener('error', function(e) {",
+  '    var detail = (e && e.error && (e.error.stack || e.error.message)) || (e && e.message) || String(e);',
+  "    report('JS Error', detail);",
+  '  });',
+  "  window.addEventListener('unhandledrejection', function(e) {",
+  '    var r = e && e.reason;',
+  '    var detail = (r && (r.stack || r.message)) || String(r || "Unhandled promise rejection");',
+  "    report('Promise Rejection', detail);",
+  '  });',
+  '})();',
+].join('\n');
+const SEAMLESS_BOOT_SCRIPT = `${SEAMLESS_INLINE_BOOT_JS}\ntrue;`;
 const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
+
+type SeamlessBootStage =
+  | 'loading_html'
+  | 'mounting_webview'
+  | 'waiting_world_ready'
+  | 'ready';
+
+interface SeamlessEngineError {
+  source: string;
+  message: string;
+  stage: SeamlessBootStage;
+}
+
+const BOOT_STAGE_LABEL: Record<SeamlessBootStage, string> = {
+  loading_html: '读取离线引擎 HTML',
+  mounting_webview: '等待 WebView 就绪 (ready)',
+  waiting_world_ready: '初始化世界地图 (worldReady)',
+  ready: '运行中',
+};
 
 export interface SeamlessWorldWebViewHandle {
   focusRoom: (roomName: string, cellPx?: number, animate?: boolean) => void;
@@ -99,7 +149,7 @@ export interface SeamlessWorldWebViewProps {
   onWorldRoomDoubleTap?: (roomName: string, wx: number, wy: number) => void;
   onSelectTile: (tile: LiveRoomTileCoord, roomName?: string) => void;
   onTileImageError?: (roomName: string) => void;
-  onFallback?: (reason: string) => void;
+  onEngineError?: (reason: string | null) => void;
 }
 
 export const SeamlessWorldWebView = forwardRef<
@@ -138,24 +188,35 @@ export const SeamlessWorldWebView = forwardRef<
     onWorldRoomDoubleTap,
     onSelectTile,
     onTileImageError,
-    onFallback,
+    onEngineError,
   },
   ref,
 ) {
   const webViewRef = useRef<WebView<object> | null>(null);
-  const fallbackCanvasRef = useRef<WorldMapCanvasHandle | null>(null);
 
   const [htmlContent, setHtmlContent] = useState<string | null>(null);
   const [worldReady, setWorldReady] = useState(false);
   const [maskVisible, setMaskVisible] = useState(true);
-  const [fallbackReason, setFallbackReason] = useState<string | null>(
-    Platform.OS === 'web' ? 'Web 端使用兼容地图画布' : null,
+  const [bootStage, setBootStage] = useState<SeamlessBootStage>('loading_html');
+  const [lastBridgeEvent, setLastBridgeEvent] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const [engineError, setEngineError] = useState<SeamlessEngineError | null>(
+    Platform.OS === 'web'
+      ? {
+          source: 'platform',
+          message: '当前 Web 端不支持 react-native-webview 无缝引擎，请在 iOS / Android 真机或模拟器运行。',
+          stage: 'loading_html',
+        }
+      : null,
   );
   const [badgeRevision, setBadgeRevision] = useState(0);
   const [visibleRooms, setVisibleRooms] = useState<string[]>([]);
 
   const overlayOpacity = useRef(new Animated.Value(1)).current;
-  const fallbackTriggeredRef = useRef(Platform.OS === 'web');
+  const bootStageRef = useRef<SeamlessBootStage>('loading_html');
+  bootStageRef.current = bootStage;
+  const lastBridgeEventRef = useRef<string | null>(null);
+  lastBridgeEventRef.current = lastBridgeEvent;
   const hasSentInitWorldRef = useRef(false);
   const prevWorldSnapshotRef = useRef<SeamlessWorldSyncState | null>(null);
   const pendingCommandsRef = useRef<SeamlessWorldCameraCommand[]>([]);
@@ -202,15 +263,44 @@ export const SeamlessWorldWebView = forwardRef<
     isDark,
   };
 
-  const triggerFallback = useCallback(
-    (reason: string) => {
-      if (fallbackTriggeredRef.current) return;
-      fallbackTriggeredRef.current = true;
-      setFallbackReason(reason);
-      onFallback?.(reason);
+  const preparedHtml = useMemo(() => {
+    if (!htmlContent) return null;
+    const inlineBootTag = `<script>${SEAMLESS_INLINE_BOOT_JS}</script>`;
+    if (htmlContent.includes('<head>')) {
+      return htmlContent.replace('<head>', `<head>${inlineBootTag}`);
+    }
+    return `${inlineBootTag}${htmlContent}`;
+  }, [htmlContent]);
+
+  const reportEngineError = useCallback(
+    (source: string, message: string) => {
+      const stage = bootStageRef.current;
+      console.error(`[SeamlessWorldWebView][${source}][${stage}] ${message}`);
+      setEngineError({source, message, stage});
+      onEngineError?.(`[${source}] ${message}`);
     },
-    [onFallback],
+    [onEngineError],
   );
+
+  const handleRetryEngine = useCallback(() => {
+    if (Platform.OS === 'web') return;
+    hasSentInitWorldRef.current = false;
+    prevWorldSnapshotRef.current = null;
+    pendingCommandsRef.current = [];
+    lastVisibleGridSigRef.current = '';
+    lastSentLiveRoomKeyRef.current = null;
+    hadActiveLiveStageRef.current = false;
+    prevLiveGameTimeRef.current = null;
+    lastLiveTickAtRef.current = 0;
+    overlayOpacity.setValue(1);
+    setWorldReady(false);
+    setMaskVisible(true);
+    setBootStage('loading_html');
+    setLastBridgeEvent(null);
+    setEngineError(null);
+    onEngineError?.(null);
+    setRetryKey(k => k + 1);
+  }, [onEngineError, overlayOpacity]);
 
   const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
     const wv = webViewRef.current;
@@ -220,16 +310,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   const sendCameraCommand = useCallback(
     (command: SeamlessWorldCameraCommand) => {
-      if (fallbackReason) {
-        if (command.action === 'focusRoom') {
-          fallbackCanvasRef.current?.focusRoom(
-            command.roomName,
-            command.cellPx,
-            command.animate,
-          );
-        } else if (command.action === 'zoomBy') {
-          fallbackCanvasRef.current?.zoomBy(command.factor);
-        }
+      if (engineError) {
         return;
       }
 
@@ -241,7 +322,7 @@ export const SeamlessWorldWebView = forwardRef<
 
       injectMessage({type: 'worldCameraCommand', payload: command});
     },
-    [fallbackReason, injectMessage, worldReady],
+    [engineError, injectMessage, worldReady],
   );
 
   useImperativeHandle(
@@ -263,35 +344,46 @@ export const SeamlessWorldWebView = forwardRef<
     [sendCameraCommand],
   );
 
-  // Load shared offline bundled HTML asset once
+  // Load shared offline bundled HTML asset once (or on retry)
   useEffect(() => {
-    if (fallbackReason) return;
+    if (Platform.OS === 'web') return;
     let cancelled = false;
+    setBootStage('loading_html');
     void loadOfficialRendererHtml()
       .then(html => {
         if (!cancelled) {
           setHtmlContent(html);
+          setBootStage('mounting_webview');
         }
       })
       .catch(err => {
         if (!cancelled) {
-          const msg = err instanceof Error ? err.message : '世界地图离线渲染器加载失败';
-          triggerFallback(msg);
+          const msg =
+            err instanceof Error
+              ? `${err.message}${err.stack ? `\n${err.stack}` : ''}`
+              : String(err || '世界地图离线渲染器加载失败');
+          reportEngineError('asset_load', msg);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [fallbackReason, triggerFallback]);
+  }, [reportEngineError, retryKey]);
 
-  // Startup timeout guard -> smooth fallback to WorldMapCanvas
+  // Startup timeout guard -> surface exact stuck stage instead of silent fallback
   useEffect(() => {
-    if (fallbackReason || worldReady || !htmlContent) return;
+    if (engineError || worldReady || !preparedHtml) return;
     const timer = setTimeout(() => {
-      triggerFallback('无缝世界渲染器启动超时，已自动切换为兼容视图');
+      const stage = bootStageRef.current;
+      const lastEvt = lastBridgeEventRef.current ?? '无';
+      const kb = htmlContent ? `${Math.round(htmlContent.length / 1024)} KB` : '0 KB';
+      reportEngineError(
+        'boot_timeout',
+        `无缝世界引擎启动超时 (${INIT_TIMEOUT_MS / 1000}s)\n阶段：${BOOT_STAGE_LABEL[stage]} (${stage})\nHTML 大小：${kb}\n最近桥接事件：${lastEvt}`,
+      );
     }, INIT_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [fallbackReason, htmlContent, triggerFallback, worldReady]);
+  }, [engineError, htmlContent, preparedHtml, reportEngineError, worldReady]);
 
   // Fade out loading mask once worldReady arrives
   useEffect(() => {
@@ -329,7 +421,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Prefetch official player badge SVGs for visible world owners in live mode (bounded concurrency)
   useEffect(() => {
-    if (fallbackReason || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
+    if (engineError || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
       return;
     }
     let cancelled = false;
@@ -346,7 +438,7 @@ export const SeamlessWorldWebView = forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [fallbackReason, mode, serverUrl, token, visibleOwnerUsernames]);
+  }, [engineError, mode, serverUrl, token, visibleOwnerUsernames]);
 
   // Build world badge URI map (official cached SVG preferred; procedural fallback for immediate display & demo)
   const badgesByUsername = useMemo(() => {
@@ -372,7 +464,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Incremental world data sync -> never serialize the full world on every render
   useEffect(() => {
-    if (fallbackReason || !worldReady) return;
+    if (engineError || !worldReady) return;
 
     const nextSnapshot: SeamlessWorldSyncState = {
       shard,
@@ -401,7 +493,7 @@ export const SeamlessWorldWebView = forwardRef<
     bounds,
     currentUserId,
     displayMode,
-    fallbackReason,
+    engineError,
     injectMessage,
     isDark,
     roomMap2ByKey,
@@ -447,7 +539,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Prefetch official badges for users present inside the focused live room
   useEffect(() => {
-    if (fallbackReason || !focusedLiveRoom || !isLiveStoreMatched || mode !== 'live' || !serverUrl) {
+    if (engineError || !focusedLiveRoom || !isLiveStoreMatched || mode !== 'live' || !serverUrl) {
       return;
     }
     const usernames: string[] = [];
@@ -473,7 +565,7 @@ export const SeamlessWorldWebView = forwardRef<
       cancelled = true;
     };
   }, [
-    fallbackReason,
+    engineError,
     focusedLiveRoom,
     isLiveStoreMatched,
     matchedLiveRoomState.users,
@@ -499,7 +591,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Synchronize live WebGL stage: pause immediately on zoom_out or tab_blur, push setRoom / updateFrame when matched
   useEffect(() => {
-    if (fallbackReason || !worldReady) return;
+    if (engineError || !worldReady) return;
 
     if (!focusedLiveRoom || !isScreenFocused) {
       if (hadActiveLiveStageRef.current || lastSentLiveRoomKeyRef.current !== null) {
@@ -573,7 +665,7 @@ export const SeamlessWorldWebView = forwardRef<
     injectMessage({type: isRoomSwitch ? 'setRoom' : 'updateFrame', payload});
   }, [
     currentUserId,
-    fallbackReason,
+    engineError,
     focusedLiveRoom,
     injectMessage,
     isLiveStoreMatched,
@@ -589,7 +681,7 @@ export const SeamlessWorldWebView = forwardRef<
   // Lightweight live selection sync
   useEffect(() => {
     if (
-      fallbackReason ||
+      engineError ||
       !worldReady ||
       !focusedLiveRoom ||
       lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}`
@@ -597,12 +689,12 @@ export const SeamlessWorldWebView = forwardRef<
       return;
     }
     injectMessage({type: 'setSelection', payload: liveSelectedTile});
-  }, [fallbackReason, focusedLiveRoom, injectMessage, liveSelectedTile, shard, worldReady]);
+  }, [engineError, focusedLiveRoom, injectMessage, liveSelectedTile, shard, worldReady]);
 
   // Lightweight live layers sync
   useEffect(() => {
     if (
-      fallbackReason ||
+      engineError ||
       !worldReady ||
       !focusedLiveRoom ||
       lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}`
@@ -610,26 +702,34 @@ export const SeamlessWorldWebView = forwardRef<
       return;
     }
     injectMessage({type: 'setLayers', payload: liveLayers});
-  }, [fallbackReason, focusedLiveRoom, injectMessage, liveLayers, shard, worldReady]);
+  }, [engineError, focusedLiveRoom, injectMessage, liveLayers, shard, worldReady]);
 
   // Flush queued camera commands once worldReady turns true
   useEffect(() => {
-    if (fallbackReason || !worldReady || pendingCommandsRef.current.length === 0) return;
+    if (engineError || !worldReady || pendingCommandsRef.current.length === 0) return;
     const queued = pendingCommandsRef.current.splice(0, pendingCommandsRef.current.length);
     for (const cmd of queued) {
       injectMessage({type: 'worldCameraCommand', payload: cmd});
     }
-  }, [fallbackReason, injectMessage, worldReady]);
+  }, [engineError, injectMessage, worldReady]);
 
   const handleWebViewMessage = useCallback(
     (event: WebViewMessageEvent) => {
-      const parsed = parseOfficialRendererMessage(event.nativeEvent.data);
-      if (!parsed) return;
+      const rawData = event.nativeEvent.data;
+      const parsed = parseOfficialRendererMessage(rawData);
+      if (!parsed) {
+        const preview = typeof rawData === 'string' ? rawData.slice(0, 120) : String(rawData);
+        setLastBridgeEvent(`unparsed:${preview}`);
+        return;
+      }
+
+      setLastBridgeEvent(parsed.type);
 
       switch (parsed.type) {
         case 'ready': {
           if (!hasSentInitWorldRef.current) {
             hasSentInitWorldRef.current = true;
+            setBootStage('waiting_world_ready');
             injectMessage({
               type: 'initWorld',
               payload: {...latestInitPayloadRef.current},
@@ -640,6 +740,7 @@ export const SeamlessWorldWebView = forwardRef<
 
         case 'worldReady': {
           prevWorldSnapshotRef.current = null;
+          setBootStage('ready');
           setWorldReady(true);
           break;
         }
@@ -684,7 +785,7 @@ export const SeamlessWorldWebView = forwardRef<
         }
 
         case 'rendererError': {
-          triggerFallback(`无缝世界渲染异常（${parsed.message}），已自动切换为兼容视图`);
+          reportEngineError('renderer', parsed.message);
           break;
         }
 
@@ -699,41 +800,17 @@ export const SeamlessWorldWebView = forwardRef<
       onVisibleWindowChange,
       onWorldRoomDoubleTap,
       onWorldRoomTap,
-      triggerFallback,
+      reportEngineError,
     ],
   );
 
-  if (fallbackReason) {
-    return (
-      <WorldMapCanvas
-        ref={fallbackCanvasRef}
-        shard={shard}
-        serverUrl={serverUrl}
-        token={token}
-        mode={mode}
-        currentUserId={currentUserId}
-        bounds={bounds}
-        displayMode={displayMode}
-        roomsByKey={roomsByKey}
-        usersById={usersById}
-        terrainsByKey={terrainsByKey}
-        roomMap2ByKey={roomMap2ByKey}
-        statsMaxByMode={statsMaxByMode}
-        selectedRoomName={selectedRoomName}
-        initialFocusRoom={initialFocusRoom}
-        onSelectRoom={roomName => onWorldRoomTap(roomName, 0, 0)}
-        onVisibleWindowChange={onVisibleWindowChange}
-        onTileImageError={onTileImageError}
-      />
-    );
-  }
-
   return (
     <View style={styles.container}>
-      {htmlContent ? (
+      {!engineError && preparedHtml ? (
         <WebView<object>
+          key={retryKey}
           ref={webViewRef}
-          source={{html: htmlContent, baseUrl: BASE_URL}}
+          source={{html: preparedHtml, baseUrl: BASE_URL}}
           injectedJavaScriptBeforeContentLoaded={SEAMLESS_BOOT_SCRIPT}
           style={styles.webview}
           originWhitelist={['*']}
@@ -751,27 +828,76 @@ export const SeamlessWorldWebView = forwardRef<
           mixedContentMode="never"
           onMessage={handleWebViewMessage}
           onError={evt => {
+            const code = evt.nativeEvent?.code;
             const desc = evt.nativeEvent?.description || 'WebView 加载失败';
-            triggerFallback(`世界地图容器错误（${desc}），已自动切换为兼容视图`);
+            const domain = evt.nativeEvent?.domain;
+            reportEngineError(
+              'webview_error',
+              `${desc}${code !== undefined ? ` (code=${code})` : ''}${domain ? ` [${domain}]` : ''}`,
+            );
           }}
-          onRenderProcessGone={() => {
-            triggerFallback('世界地图渲染进程终止，已自动切换为兼容视图');
+          onHttpError={evt => {
+            const status = evt.nativeEvent?.statusCode;
+            const url = evt.nativeEvent?.url || '';
+            reportEngineError('webview_http', `HTTP ${status} (${url})`);
+          }}
+          onRenderProcessGone={evt => {
+            const didCrash = evt.nativeEvent?.didCrash;
+            reportEngineError(
+              'render_process_gone',
+              `WebView 渲染进程终止 (didCrash=${String(didCrash)})`,
+            );
           }}
           onContentProcessDidTerminate={() => {
-            triggerFallback('世界地图内容进程终止，已自动切换为兼容视图');
+            reportEngineError('content_process_terminated', 'iOS WKWebView 内容进程终止');
           }}
         />
       ) : null}
 
-      {maskVisible ? (
+      {!engineError && maskVisible ? (
         <Animated.View
           style={[styles.loadingMask, {opacity: overlayOpacity}]}
           pointerEvents="none">
           <View style={styles.loadingBadge}>
             <ActivityIndicator size="small" color="#38BDF8" />
-            <Text style={styles.loadingText}>正在启动无缝世界引擎…</Text>
+            <Text style={styles.loadingText}>
+              正在启动无缝世界引擎（{BOOT_STAGE_LABEL[bootStage]}）…
+            </Text>
           </View>
         </Animated.View>
+      ) : null}
+
+      {engineError ? (
+        <View style={styles.errorOverlay}>
+          <View style={styles.errorCard}>
+            <View style={styles.errorHeaderRow}>
+              <View style={styles.errorBadge}>
+                <Text style={styles.errorBadgeText}>ENGINE ERROR</Text>
+              </View>
+              <Text style={styles.errorSourceText}>{engineError.source}</Text>
+            </View>
+            <Text style={styles.errorTitle}>无缝世界引擎异常</Text>
+            <Text style={styles.errorMeta}>
+              OS: {Platform.OS} · 阶段: {BOOT_STAGE_LABEL[engineError.stage]} ({engineError.stage})
+              {'\n'}HTML: {htmlContent ? `${Math.round(htmlContent.length / 1024)} KB` : '未加载'} ·
+              最近事件: {lastBridgeEvent ?? '无'}
+            </Text>
+            <ScrollView style={styles.errorDetailScroll} contentContainerStyle={styles.errorDetailContent}>
+              <Text selectable style={styles.errorMessageText}>
+                {engineError.message}
+              </Text>
+            </ScrollView>
+            {Platform.OS !== 'web' ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="重试加载无缝世界引擎"
+                onPress={handleRetryEngine}
+                style={({pressed}) => [styles.retryBtn, {opacity: pressed ? 0.78 : 1}]}>
+                <Text style={styles.retryBtnText}>重试加载引擎</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
       ) : null}
     </View>
   );
@@ -811,5 +937,90 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: '#CBD5E1',
+  },
+  errorOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: '#0B0E14',
+    paddingHorizontal: 20,
+    paddingTop: 148,
+    paddingBottom: 112,
+    justifyContent: 'center',
+  },
+  errorCard: {
+    borderRadius: 18,
+    padding: 16,
+    backgroundColor: '#161B26',
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.45)',
+    gap: 10,
+    maxHeight: '100%',
+  },
+  errorHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  errorBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(239, 68, 68, 0.2)',
+  },
+  errorBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#F87171',
+    letterSpacing: 0.6,
+  },
+  errorSourceText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#94A3B8',
+    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'}),
+  },
+  errorTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#F8FAFC',
+  },
+  errorMeta: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#94A3B8',
+    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'}),
+  },
+  errorDetailScroll: {
+    maxHeight: 240,
+    borderRadius: 10,
+    backgroundColor: '#0D1119',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(148, 163, 184, 0.2)',
+  },
+  errorDetailContent: {
+    padding: 12,
+  },
+  errorMessageText: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#FCA5A5',
+    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'}),
+  },
+  retryBtn: {
+    marginTop: 4,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });
