@@ -1,0 +1,367 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional SemVer versionName (leave blank to keep current versionName and bump versionCode only)'
+        required: false
+        default: ''
+        type: string
+      release_notes:
+        description: 'Release notes written into the GitHub Release body'
+        required: false
+        default: ''
+        type: string
+      archs:
+        description: 'Android ABIs to package'
+        required: false
+        default: 'arm64-v8a'
+        type: choice
+        options:
+          - arm64-v8a
+          - all
+      dry_run:
+        description: 'Dry run: build, test, and verify signing without committing, tagging, or publishing a GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build-android-release:
+    name: Build & Sign Android Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run typecheck, unit tests, and rebuild offline renderer
+        run: |
+          npm run typecheck
+          npm test
+          npm run build:renderer
+
+      - name: Bump Android release metadata
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          ARGS=(bump)
+          if [ -n "${INPUT_VERSION_NAME// /}" ]; then
+            ARGS+=(--version-name "${INPUT_VERSION_NAME}")
+          fi
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+
+          META_JSON="$(node scripts/android-release-meta.mjs "${ARGS[@]}")"
+          echo "Release metadata: ${META_JSON}"
+
+          VER="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.versionName));' "${META_JSON}")"
+          CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.versionCode));' "${META_JSON}")"
+          PREV_VER="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.previousVersionName));' "${META_JSON}")"
+          PREV_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.previousVersionCode));' "${META_JSON}")"
+
+          {
+            echo "version_name=${VER}"
+            echo "version_code=${CODE}"
+            echo "previous_version_name=${PREV_VER}"
+            echo "previous_version_code=${PREV_CODE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Prepare Android release signing materials
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const requiredSecrets = [
+            'ANDROID_KEYSTORE_B64',
+            'ANDROID_KEYSTORE_PASSWORD',
+            'ANDROID_KEY_ALIAS',
+            'ANDROID_KEY_PASSWORD',
+          ];
+          const missing = requiredSecrets.filter(
+            name => !process.env[name] || !process.env[name].trim(),
+          );
+          if (missing.length > 0) {
+            console.error(`Missing required GitHub Secrets: ${missing.join(', ')}`);
+            process.exit(1);
+          }
+
+          const runnerTemp = process.env.RUNNER_TEMP;
+          if (!runnerTemp) {
+            console.error('RUNNER_TEMP is not set.');
+            process.exit(1);
+          }
+
+          const signingDir = path.join(runnerTemp, 'screeps-mobile-signing');
+          fs.mkdirSync(signingDir, {recursive: true, mode: 0o700});
+          fs.chmodSync(signingDir, 0o700);
+
+          const keystorePath = path.join(signingDir, 'release.jks');
+          const keystoreBuf = Buffer.from(
+            process.env.ANDROID_KEYSTORE_B64.replace(/\s+/g, ''),
+            'base64',
+          );
+          if (keystoreBuf.length === 0) {
+            console.error('Decoded ANDROID_KEYSTORE_B64 is empty.');
+            process.exit(1);
+          }
+          fs.writeFileSync(keystorePath, keystoreBuf, {mode: 0o600});
+          fs.chmodSync(keystorePath, 0o600);
+
+          const escapePropValue = value =>
+            String(value)
+              .replace(/\\/g, '\\\\')
+              .replace(/\r/g, '\\r')
+              .replace(/\n/g, '\\n')
+              .replace(/^([ \t\f]+)/, match =>
+                match
+                  .split('')
+                  .map(ch => `\\${ch}`)
+                  .join(''),
+              );
+
+          const propsPath = path.join(signingDir, 'signing.properties');
+          const propsContent = [
+            `storeFile=${escapePropValue(keystorePath)}`,
+            `storePassword=${escapePropValue(process.env.ANDROID_KEYSTORE_PASSWORD)}`,
+            `keyAlias=${escapePropValue(process.env.ANDROID_KEY_ALIAS.trim())}`,
+            `keyPassword=${escapePropValue(process.env.ANDROID_KEY_PASSWORD)}`,
+          ].join('\n') + '\n';
+
+          fs.writeFileSync(propsPath, propsContent, {mode: 0o600});
+          fs.chmodSync(propsPath, 0o600);
+
+          fs.appendFileSync(
+            process.env.GITHUB_ENV,
+            `SCREEPS_MOBILE_SIGNING_PROPERTIES=${propsPath}\nANDROID_REQUIRE_RELEASE_SIGNING=true\n`,
+          );
+          console.log('Release signing materials restored into RUNNER_TEMP (mode 0700/0600).');
+          NODE
+
+      - name: Prebuild Android native project
+        env:
+          ANDROID_ARCHS: ${{ inputs.archs }}
+          ANDROID_COMPRESS_NATIVE_LIBS: 'true'
+          ANDROID_MINIFY_RELEASE: 'true'
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform android --clean --no-install
+          echo "=== Key android/gradle.properties entries ==="
+          grep -E '^(reactNativeArchitectures|android\.enableMinifyInReleaseBuilds|android\.enableShrinkResourcesInReleaseBuilds|expo\.useLegacyPackaging)=' android/gradle.properties
+          grep -Fq '@screeps-mobile-release-signing:start' android/app/build.gradle
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m" \
+            assembleRelease
+
+      - name: Verify APK signature, fingerprint, and checksum
+        id: verify
+        env:
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+          VER: ${{ steps.meta.outputs.version_name }}
+          CODE: ${{ steps.meta.outputs.version_code }}
+          INPUT_ARCHS: ${{ inputs.archs }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Expected release APK not found at ${RAW_APK}" >&2
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools"
+          if [ ! -d "${BUILD_TOOLS_DIR}" ]; then
+            echo "Android build-tools directory not found at ${BUILD_TOOLS_DIR}" >&2
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${BUILD_TOOLS_DIR}" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1 || true)"
+          if [ -z "${APKSIGNER}" ] || [ ! -x "${APKSIGNER}" ]; then
+            echo "Could not locate executable apksigner under ${BUILD_TOOLS_DIR}" >&2
+            exit 1
+          fi
+          echo "Using apksigner: ${APKSIGNER}"
+
+          VERIFY_OUTPUT="$("${APKSIGNER}" verify --print-certs "${RAW_APK}")"
+          echo "${VERIFY_OUTPUT}"
+
+          ACTUAL_CERT_SHA256="$(printf '%s\n' "${VERIFY_OUTPUT}" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT_SHA256="$(printf '%s' "${ANDROID_EXPECTED_CERT_SHA256}" | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "${EXPECTED_CERT_SHA256}" ]; then
+            echo "Missing required GitHub Secret: ANDROID_EXPECTED_CERT_SHA256" >&2
+            exit 1
+          fi
+          if [ -z "${ACTUAL_CERT_SHA256}" ]; then
+            echo "Failed to extract Signer #1 SHA-256 digest from apksigner output." >&2
+            exit 1
+          fi
+          if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "APK signing certificate SHA-256 mismatch!" >&2
+            echo "Expected: ${EXPECTED_CERT_SHA256}" >&2
+            echo "Actual:   ${ACTUAL_CERT_SHA256}" >&2
+            exit 1
+          fi
+          echo "Verified Signer #1 SHA-256 fingerprint matches ANDROID_EXPECTED_CERT_SHA256."
+
+          if [ "${INPUT_ARCHS}" = "all" ]; then
+            ARCH_TAG="universal"
+          else
+            ARCH_TAG="${INPUT_ARCHS}"
+          fi
+
+          OUT_DIR="${RUNNER_TEMP}/release-output"
+          mkdir -p "${OUT_DIR}"
+          APK_FILENAME="screeps-mobile-android-v${VER}-b${CODE}-${ARCH_TAG}.apk"
+          APK_PATH="${OUT_DIR}/${APK_FILENAME}"
+          cp "${RAW_APK}" "${APK_PATH}"
+
+          APK_BYTES="$(stat -c%s "${APK_PATH}")"
+          APK_MB="$(node -e 'const b = Number(process.argv[1]); process.stdout.write((b / (1024 * 1024)).toFixed(2));' "${APK_BYTES}")"
+          APK_SHA256="$(sha256sum "${APK_PATH}" | awk '{print $1}')"
+
+          {
+            echo "apk_path=${APK_PATH}"
+            echo "apk_filename=${APK_FILENAME}"
+            echo "apk_bytes=${APK_BYTES}"
+            echo "apk_mb=${APK_MB}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "cert_sha256=${ACTUAL_CERT_SHA256}"
+            echo "arch_tag=${ARCH_TAG}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## Android Release Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Mode | $([ "${INPUT_DRY_RUN}" = "true" ] && echo "Dry Run" || echo "Release") |"
+            echo "| Version | \`v${VER}\` (versionCode \`${CODE}\`) |"
+            echo "| Architectures | \`${INPUT_ARCHS}\` (\`${ARCH_TAG}\`) |"
+            echo "| APK File | \`${APK_FILENAME}\` |"
+            echo "| APK Size | ${APK_MB} MB (${APK_BYTES} B) |"
+            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
+            echo "| Cert SHA-256 | \`${ACTUAL_CERT_SHA256}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload dry-run APK artifact
+        if: ${{ inputs.dry_run == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.verify.outputs.apk_filename }}
+          path: ${{ steps.verify.outputs.apk_path }}
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Commit bumped app.json, tag, and publish GitHub Release
+        if: ${{ inputs.dry_run != true && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.meta.outputs.version_name }}
+          CODE: ${{ steps.meta.outputs.version_code }}
+          INPUT_ARCHS: ${{ inputs.archs }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          APK_PATH: ${{ steps.verify.outputs.apk_path }}
+          APK_FILENAME: ${{ steps.verify.outputs.apk_filename }}
+          APK_BYTES: ${{ steps.verify.outputs.apk_bytes }}
+          APK_MB: ${{ steps.verify.outputs.apk_mb }}
+          APK_SHA256: ${{ steps.verify.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add app.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(android): release v${VER} (vc${CODE}) [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          TAG="android-v${VER}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1 && \
+             [ -z "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            git tag -a "${TAG}" -m "Android Release v${VER} (versionCode ${CODE})"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            if [ -n "${INPUT_RELEASE_NOTES// /}" ]; then
+              printf '%s\n\n' "${INPUT_RELEASE_NOTES}"
+            fi
+            echo "### Release Metadata"
+            echo ""
+            echo "- **Version**: \`v${VER}\`"
+            echo "- **versionCode**: \`${CODE}\`"
+            echo "- **Architectures**: \`${INPUT_ARCHS}\`"
+            echo "- **APK File**: \`${APK_FILENAME}\`"
+            echo "- **APK Size**: ${APK_MB} MB (${APK_BYTES} B)"
+            echo "- **APK SHA-256**: \`${APK_SHA256}\`"
+            echo "- **Signing Cert SHA-256**: \`${CERT_SHA256}\`"
+          } > "${NOTES_FILE}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "Android v${VER}" \
+              --notes-file "${NOTES_FILE}"
+            gh release upload "${TAG}" "${APK_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${APK_PATH}" \
+              --title "Android v${VER}" \
+              --notes-file "${NOTES_FILE}"
+          fi
+
+      - name: Clean up temporary signing materials
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/screeps-mobile-signing"
