@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   collectProfileRooms,
   planProfileRoomMap2Batch,
+  resolveProfileRoomMap2OwnershipAction,
   resolveProfileRoomPreviewOverlay,
   type ProfileRoomRef,
 } from '../profile-room-preview.ts';
@@ -245,4 +246,80 @@ test('resolveProfileRoomPreviewOverlay prioritizes profileMap2 over worldMap2 ov
     overviewRoomsByKey: {[key]: {miniMap: overviewMiniMap}},
   });
   assert.deepEqual(empty, {roomMap2: null, miniMap: null, source: 'none'});
+});
+
+test('resolveProfileRoomMap2OwnershipAction isolates hidden background mounts from active sessions', () => {
+  // Visible caller always claims ownership (from empty, self, or another mount)
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: null,
+      callerOwnerId: 'sheet-leaderboard',
+      visible: true,
+    }),
+    'claim',
+  );
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-world',
+      callerOwnerId: 'sheet-leaderboard',
+      visible: true,
+    }),
+    'claim',
+  );
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-leaderboard',
+      callerOwnerId: 'sheet-leaderboard',
+      visible: true,
+    }),
+    'claim',
+  );
+
+  // Hidden non-owner mount (e.g. background world.tsx reacting to profile update) must be ignored
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-leaderboard',
+      callerOwnerId: 'sheet-world',
+      visible: false,
+    }),
+    'ignore',
+  );
+
+  // Hidden caller when no active owner exists is also ignored
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: null,
+      callerOwnerId: 'sheet-world',
+      visible: false,
+    }),
+    'ignore',
+  );
+
+  // Blank/missing caller ID cannot claim or release
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-leaderboard',
+      callerOwnerId: '   ',
+      visible: true,
+    }),
+    'ignore',
+  );
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-leaderboard',
+      callerOwnerId: null,
+      visible: false,
+    }),
+    'ignore',
+  );
+
+  // Active owner becoming hidden or unmounting releases the session
+  assert.equal(
+    resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: 'sheet-leaderboard',
+      callerOwnerId: 'sheet-leaderboard',
+      visible: false,
+    }),
+    'release',
+  );
 });

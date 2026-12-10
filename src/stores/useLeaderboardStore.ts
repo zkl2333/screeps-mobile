@@ -23,6 +23,7 @@ import {
   PROFILE_ROOM_MAP2_MAX_CONCURRENT,
   collectProfileRooms,
   planProfileRoomMap2Batch,
+  resolveProfileRoomMap2OwnershipAction,
   type ProfileRoomRef,
 } from '@core/profile-room-preview';
 import {
@@ -47,6 +48,7 @@ export interface LeaderboardClientParams {
 }
 
 export interface ProfileRoomMap2SyncParams {
+  ownerId: string;
   visible: boolean;
   profile: PlayerProfileSummary | null;
   serverUrl: string;
@@ -68,6 +70,7 @@ let profileMap2FlushTimer: ReturnType<typeof setTimeout> | null = null;
 let profileMap2WsClient: ScreepsWsClient | null = null;
 let profileMap2UseShardlessChannel = false;
 let activeProfileMap2SessionKey = '';
+let activeProfileMap2OwnerId: string | null = null;
 const profileMap2UnsubsByKey = new Map<string, () => void>();
 const profileMap2RoomByKey = new Map<string, ProfileRoomRef>();
 const profileMap2LoadedKeys = new Set<string>();
@@ -112,6 +115,7 @@ function teardownProfileRoomMap2(): void {
   }
   profileMap2UseShardlessChannel = false;
   activeProfileMap2SessionKey = '';
+  activeProfileMap2OwnerId = null;
 }
 
 function trimProfileRoomMap2Cache(
@@ -186,7 +190,7 @@ interface LeaderboardState {
   ) => Promise<void>;
   closePlayerProfile: () => void;
   syncPlayerProfileRoomMap2: (params: ProfileRoomMap2SyncParams) => void;
-  stopPlayerProfileRoomMap2: () => void;
+  stopPlayerProfileRoomMap2: (ownerId: string) => void;
   reset: () => void;
 }
 
@@ -581,25 +585,52 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     });
   },
 
-  stopPlayerProfileRoomMap2: () => {
-    teardownProfileRoomMap2();
+  stopPlayerProfileRoomMap2: ownerId => {
+    const action = resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: activeProfileMap2OwnerId,
+      callerOwnerId: ownerId,
+      visible: false,
+    });
+    if (action === 'release') {
+      teardownProfileRoomMap2();
+    }
   },
 
   syncPlayerProfileRoomMap2: params => {
-    const {visible, profile, serverUrl, token, mode} = params;
-    if (!visible || !profile || mode === 'unauthenticated') {
+    const {ownerId, visible, profile, serverUrl, token, mode} = params;
+    const ownershipAction = resolveProfileRoomMap2OwnershipAction({
+      activeOwnerId: activeProfileMap2OwnerId,
+      callerOwnerId: ownerId,
+      visible,
+    });
+
+    if (ownershipAction === 'ignore') {
+      return;
+    }
+
+    if (ownershipAction === 'release') {
       teardownProfileRoomMap2();
+      return;
+    }
+
+    const cleanOwnerId = ownerId.trim();
+
+    if (!profile || mode === 'unauthenticated') {
+      teardownProfileRoomMap2();
+      activeProfileMap2OwnerId = cleanOwnerId;
       return;
     }
 
     const rooms = collectProfileRooms(profile.roomsByShard);
     if (rooms.length === 0) {
       teardownProfileRoomMap2();
+      activeProfileMap2OwnerId = cleanOwnerId;
       return;
     }
 
     if (mode === 'demo') {
       teardownProfileRoomMap2();
+      activeProfileMap2OwnerId = cleanOwnerId;
       const existing = get().playerRoomMap2ByKey;
       const worldState = useWorldMapStore.getState();
       const generated: Array<[string, RoomMap2Data]> = [];
@@ -629,6 +660,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
 
     if (!serverUrl || !token) {
       teardownProfileRoomMap2();
+      activeProfileMap2OwnerId = cleanOwnerId;
       return;
     }
 
@@ -638,10 +670,12 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       sessionKey === activeProfileMap2SessionKey &&
       (profileMap2DelayTimer !== null || profileMap2WsClient !== null)
     ) {
+      activeProfileMap2OwnerId = cleanOwnerId;
       return;
     }
 
     teardownProfileRoomMap2();
+    activeProfileMap2OwnerId = cleanOwnerId;
     activeProfileMap2SessionKey = sessionKey;
     const epoch = profileMap2Epoch;
 

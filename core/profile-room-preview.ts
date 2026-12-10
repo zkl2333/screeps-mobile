@@ -36,10 +36,40 @@ export interface ResolveProfileRoomPreviewOverlayParams {
   overviewRoomsByKey?: Readonly<Record<string, OverviewRoomMiniMapSource | null | undefined>> | null;
 }
 
+export type ProfileRoomMap2OwnershipAction = 'claim' | 'release' | 'ignore';
+
+export interface ResolveProfileRoomMap2OwnershipActionParams {
+  activeOwnerId: string | null | undefined;
+  callerOwnerId: string | null | undefined;
+  visible: boolean;
+}
+
 export interface ProfileRoomPreviewOverlay {
   roomMap2: RoomMap2Data | null;
   miniMap: RoomMiniMapOverlay | null;
   source: 'profileMap2' | 'worldMap2' | 'overviewMiniMap' | 'none';
+}
+
+/**
+ * Decide whether a PlayerProfileSheet instance should claim, release, or ignore
+ * the shared `roomMap2` subscription session so hidden background mounts never
+ * tear down another mounted sheet's active subscription.
+ */
+export function resolveProfileRoomMap2OwnershipAction(
+  params: ResolveProfileRoomMap2OwnershipActionParams,
+): ProfileRoomMap2OwnershipAction {
+  const activeOwner = typeof params.activeOwnerId === 'string' ? params.activeOwnerId.trim() : '';
+  const callerOwner = typeof params.callerOwnerId === 'string' ? params.callerOwnerId.trim() : '';
+
+  if (params.visible) {
+    return callerOwner ? 'claim' : 'ignore';
+  }
+
+  if (activeOwner && callerOwner && activeOwner === callerOwner) {
+    return 'release';
+  }
+
+  return 'ignore';
 }
 
 function toKeySet(keys: ReadonlySet<string> | readonly string[]): Set<string> {

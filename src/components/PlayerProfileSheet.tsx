@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
 import {MessageSquare, X} from 'lucide-react-native';
-import React, {useEffect, useMemo} from 'react';
+import React, {useEffect, useMemo, useRef} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -46,6 +46,7 @@ interface PlayerProfileSheetProps {
 }
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+let nextProfileSheetOwnerSeq = 0;
 
 export function PlayerProfileSheet({
   visible,
@@ -61,6 +62,12 @@ export function PlayerProfileSheet({
 }: PlayerProfileSheetProps) {
   const {palette, isDark} = useTheme();
   const router = useRouter();
+  const ownerIdRef = useRef<string | null>(null);
+  if (!ownerIdRef.current) {
+    nextProfileSheetOwnerSeq += 1;
+    ownerIdRef.current = `profile-sheet-${nextProfileSheetOwnerSeq}`;
+  }
+  const ownerId = ownerIdRef.current;
 
   const overview = useOverviewStore(s => s.overview);
   const worldMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
@@ -70,19 +77,20 @@ export function PlayerProfileSheet({
 
   useEffect(() => {
     syncPlayerProfileRoomMap2({
+      ownerId,
       visible,
       profile,
       serverUrl,
       token,
       mode,
     });
-  }, [mode, profile, serverUrl, syncPlayerProfileRoomMap2, token, visible]);
+  }, [mode, ownerId, profile, serverUrl, syncPlayerProfileRoomMap2, token, visible]);
 
   useEffect(() => {
     return () => {
-      stopPlayerProfileRoomMap2();
+      stopPlayerProfileRoomMap2(ownerId);
     };
-  }, [stopPlayerProfileRoomMap2]);
+  }, [ownerId, stopPlayerProfileRoomMap2]);
 
   const overviewRoomsByKey = useMemo(() => {
     const map: Record<string, OverviewRoomMiniMapSource> = {};
@@ -93,13 +101,13 @@ export function PlayerProfileSheet({
   }, [overview?.rooms]);
 
   const handleCloseSheet = () => {
-    stopPlayerProfileRoomMap2();
+    stopPlayerProfileRoomMap2(ownerId);
     onClose();
   };
 
   const handleEnterLiveRoom = (roomName: string, shard: string) => {
     void Haptics.selectionAsync();
-    stopPlayerProfileRoomMap2();
+    stopPlayerProfileRoomMap2(ownerId);
     onClose();
     useWorldMapStore.getState().requestSeamlessRoomNavigation({
       shard,

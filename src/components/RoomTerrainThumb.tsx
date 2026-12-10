@@ -205,7 +205,9 @@ export function RoomTerrainThumb({
         style,
       ]}>
       <View style={styles.placeholder}>
-        <View style={styles.placeholderGrid} />
+        {!showOfficialTile && !hasMap2Overlay && !hasMiniOverlay ? (
+          <View style={styles.placeholderGrid} />
+        ) : null}
       </View>
 
       {showOfficialTile && tileUrl ? (
