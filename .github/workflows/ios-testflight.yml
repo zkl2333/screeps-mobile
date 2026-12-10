@@ -1,0 +1,358 @@
+name: iOS TestFlight Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional marketing version X.Y.Z (leave blank to use app.json expo.version)'
+        required: false
+        default: ''
+        type: string
+      test_notes:
+        description: 'Optional TestFlight beta test notes written to zh-Hans betaBuildLocalizations'
+        required: false
+        default: ''
+        type: string
+      distribute_external:
+        description: 'Add VALID build to external TestFlight group and submit for Beta Review when needed'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Dry run: run static checks, prebuild, and unsigned archive without uploading to TestFlight'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight-release
+  cancel-in-progress: false
+
+jobs:
+  ios-testflight:
+    name: Build & Upload iOS TestFlight (Cloud Signing)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'FF626RNCT6' }}
+
+    steps:
+      - name: Validate release branch guard
+        if: ${{ inputs.dry_run != true && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Production iOS TestFlight releases (dry_run=false) are only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to validate non-main branches." >&2
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run static quality gates and icon opacity check
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm test
+          npm run build:renderer
+          node scripts/ios-testflight-asc.mjs check-icon --icon assets/images/icon.png
+
+      - name: Read app config & prepare ASC metadata
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+
+          CONFIG_ARGS=(read-config --app-json app.json)
+          if [ -n "${INPUT_VERSION_NAME// /}" ]; then
+            CONFIG_ARGS+=(--version-override "${INPUT_VERSION_NAME}")
+          fi
+
+          CONFIG_JSON="$(node scripts/ios-testflight-asc.mjs "${CONFIG_ARGS[@]}")"
+          echo "Resolved iOS config: ${CONFIG_JSON}"
+
+          APP_SCHEME="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).scheme));' "${CONFIG_JSON}")"
+          BUNDLE_ID="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).bundleId));' "${CONFIG_JSON}")"
+          MARKETING_VERSION="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).marketingVersion));' "${CONFIG_JSON}")"
+          FLOOR_BUILD="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).floorBuildNumber));' "${CONFIG_JSON}")"
+
+          MISSING_SECRETS=()
+          [ -z "${ASC_KEY_ID// /}" ] && MISSING_SECRETS+=(ASC_KEY_ID)
+          [ -z "${ASC_ISSUER_ID// /}" ] && MISSING_SECRETS+=(ASC_ISSUER_ID)
+          [ -z "${ASC_KEY_P8// /}" ] && MISSING_SECRETS+=(ASC_KEY_P8)
+
+          APP_ID=""
+          P8_PATH=""
+          ASC_CHECKED="false"
+          NEXT_BUILD="$(( FLOOR_BUILD > 0 ? FLOOR_BUILD : 1 ))"
+
+          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              echo "::error::Missing required GitHub Secrets for TestFlight release: ${MISSING_SECRETS[*]}" >&2
+              exit 1
+            fi
+            echo "::notice::Dry run with incomplete ASC Secrets (missing: ${MISSING_SECRETS[*]}): skipping read-only ASC resolve-app/next-build validation and using buildNumber=${NEXT_BUILD}."
+          else
+            SECRETS_DIR="${RUNNER_TEMP}/ios-secrets"
+            P8_PATH="${SECRETS_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+            node scripts/ios-testflight-asc.mjs write-p8 --output "${P8_PATH}" >/dev/null
+
+            APP_ID="$(node scripts/ios-testflight-asc.mjs resolve-app \
+              --key-id "${ASC_KEY_ID}" \
+              --issuer-id "${ASC_ISSUER_ID}" \
+              --p8 "${P8_PATH}" \
+              --bundle-id "${BUNDLE_ID}")"
+
+            NEXT_BUILD="$(node scripts/ios-testflight-asc.mjs next-build \
+              --key-id "${ASC_KEY_ID}" \
+              --issuer-id "${ASC_ISSUER_ID}" \
+              --p8 "${P8_PATH}" \
+              --app-id "${APP_ID}" \
+              --floor "${FLOOR_BUILD}")"
+
+            ASC_CHECKED="true"
+            echo "Verified ASC connectivity: appId=${APP_ID}, nextBuild=${NEXT_BUILD}"
+          fi
+
+          HEAD_SHA="$(git rev-parse --short HEAD)"
+          HEAD_SHA_FULL="$(git rev-parse HEAD)"
+
+          {
+            echo "scheme=${APP_SCHEME}"
+            echo "bundle_id=${BUNDLE_ID}"
+            echo "marketing_version=${MARKETING_VERSION}"
+            echo "build_number=${NEXT_BUILD}"
+            echo "app_id=${APP_ID}"
+            echo "p8_path=${P8_PATH}"
+            echo "asc_checked=${ASC_CHECKED}"
+            echo "head_sha=${HEAD_SHA}"
+            echo "head_sha_full=${HEAD_SHA_FULL}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "iOS target: ${BUNDLE_ID} (${APP_SCHEME}) v${MARKETING_VERSION} (build ${NEXT_BUILD}) @ ${HEAD_SHA}"
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: cocoapods-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}
+          restore-keys: |
+            cocoapods-cache-${{ runner.os }}-
+
+      - name: Prebuild iOS native project and install Pods
+        env:
+          LANG: en_US.UTF-8
+          APP_SCHEME: ${{ steps.meta.outputs.scheme }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform ios --clean
+
+          WORKSPACE_PATH="ios/${APP_SCHEME}.xcworkspace"
+          if [ ! -d "${WORKSPACE_PATH}" ]; then
+            echo "::error::Expected Xcode workspace not found at ${WORKSPACE_PATH}" >&2
+            ls -la ios
+            exit 1
+          fi
+
+          INFO_PLIST="ios/${APP_SCHEME}/Info.plist"
+          if [ ! -f "${INFO_PLIST}" ]; then
+            echo "::error::Expected Info.plist not found at ${INFO_PLIST}" >&2
+            exit 1
+          fi
+
+          # Expo prebuild writes literal version strings into Info.plist; sync with resolved CI version/build.
+          plutil -replace CFBundleShortVersionString -string "${MARKETING_VERSION}" "${INFO_PLIST}"
+          plutil -replace CFBundleVersion -string "${BUILD_NUMBER}" "${INFO_PLIST}"
+
+      - name: Archive iOS release build (unsigned for Cloud Signing)
+        id: archive
+        env:
+          APP_SCHEME: ${{ steps.meta.outputs.scheme }}
+          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+
+          DERIVED_DATA="${RUNNER_TEMP}/DerivedData"
+          ARCHIVE_PATH="${RUNNER_TEMP}/${APP_SCHEME}.xcarchive"
+
+          xcodebuild \
+            -workspace "ios/${APP_SCHEME}.xcworkspace" \
+            -scheme "${APP_SCHEME}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "${DERIVED_DATA}" \
+            -archivePath "${ARCHIVE_PATH}" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
+
+          APP_INFO_PLIST="${ARCHIVE_PATH}/Products/Applications/${APP_SCHEME}.app/Info.plist"
+          if [ ! -f "${APP_INFO_PLIST}" ]; then
+            echo "::error::Archived app Info.plist not found at ${APP_INFO_PLIST}" >&2
+            exit 1
+          fi
+
+          ACTUAL_BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${APP_INFO_PLIST}")"
+          ACTUAL_VER="$(plutil -extract CFBundleShortVersionString raw "${APP_INFO_PLIST}")"
+          ACTUAL_BUILD="$(plutil -extract CFBundleVersion raw "${APP_INFO_PLIST}")"
+          echo "Archived app metadata: bundleId=${ACTUAL_BUNDLE_ID}, version=${ACTUAL_VER}, build=${ACTUAL_BUILD}"
+
+          if [ "${ACTUAL_BUNDLE_ID}" != "${BUNDLE_ID}" ] || [ "${ACTUAL_VER}" != "${MARKETING_VERSION}" ] || [ "${ACTUAL_BUILD}" != "${BUILD_NUMBER}" ]; then
+            echo "::error::Archived app metadata mismatch! Expected ${BUNDLE_ID} v${MARKETING_VERSION} (${BUILD_NUMBER}), got ${ACTUAL_BUNDLE_ID} v${ACTUAL_VER} (${ACTUAL_BUILD})." >&2
+            exit 1
+          fi
+
+          echo "archive_path=${ARCHIVE_PATH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cloud sign & upload archive directly to TestFlight
+        if: ${{ inputs.dry_run != true }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          P8_PATH: ${{ steps.meta.outputs.p8_path }}
+          ARCHIVE_PATH: ${{ steps.archive.outputs.archive_path }}
+        run: |
+          set -euo pipefail
+          EXPORT_DIR="${RUNNER_TEMP}/export"
+          EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+          mkdir -p "${EXPORT_DIR}"
+
+          node scripts/ios-testflight-asc.mjs write-export-options \
+            --team-id "${APPLE_TEAM_ID}" \
+            --output "${EXPORT_PLIST}" \
+            --upload-symbols true \
+            --manage-app-version-and-build-number false >/dev/null
+          plutil -lint "${EXPORT_PLIST}"
+
+          xcodebuild -exportArchive \
+            -archivePath "${ARCHIVE_PATH}" \
+            -exportPath "${EXPORT_DIR}" \
+            -exportOptionsPlist "${EXPORT_PLIST}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${P8_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+
+      - name: Wait for ASC VALID, set beta notes, and optionally distribute externally
+        if: ${{ inputs.dry_run != true }}
+        id: asc
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          P8_PATH: ${{ steps.meta.outputs.p8_path }}
+          APP_ID: ${{ steps.meta.outputs.app_id }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          INPUT_TEST_NOTES: ${{ inputs.test_notes }}
+          INPUT_DISTRIBUTE_EXTERNAL: ${{ inputs.distribute_external }}
+        run: |
+          set -euo pipefail
+
+          BUILD_ID="$(node scripts/ios-testflight-asc.mjs wait-valid \
+            --key-id "${ASC_KEY_ID}" \
+            --issuer-id "${ASC_ISSUER_ID}" \
+            --p8 "${P8_PATH}" \
+            --app-id "${APP_ID}" \
+            --marketing-version "${MARKETING_VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --timeout-seconds 1200)"
+
+          if [ -n "${INPUT_TEST_NOTES// /}" ]; then
+            node scripts/ios-testflight-asc.mjs set-notes \
+              --key-id "${ASC_KEY_ID}" \
+              --issuer-id "${ASC_ISSUER_ID}" \
+              --p8 "${P8_PATH}" \
+              --build-id "${BUILD_ID}" \
+              --locale "zh-Hans" \
+              --notes "${INPUT_TEST_NOTES}"
+          fi
+
+          EXTERNAL_STATE="SKIPPED"
+          if [ "${INPUT_DISTRIBUTE_EXTERNAL}" = "true" ]; then
+            EXTERNAL_STATE="$(node scripts/ios-testflight-asc.mjs distribute-external \
+              --key-id "${ASC_KEY_ID}" \
+              --issuer-id "${ASC_ISSUER_ID}" \
+              --p8 "${P8_PATH}" \
+              --app-id "${APP_ID}" \
+              --build-id "${BUILD_ID}")"
+          fi
+
+          {
+            echo "build_id=${BUILD_ID}"
+            echo "external_state=${EXTERNAL_STATE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Write iOS TestFlight summary
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DISTRIBUTE_EXTERNAL: ${{ inputs.distribute_external }}
+          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
+          APP_SCHEME: ${{ steps.meta.outputs.scheme }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          APP_ID: ${{ steps.meta.outputs.app_id }}
+          ASC_CHECKED: ${{ steps.meta.outputs.asc_checked }}
+          HEAD_SHA_FULL: ${{ steps.meta.outputs.head_sha_full }}
+          BUILD_ID: ${{ steps.asc.outputs.build_id }}
+          EXTERNAL_STATE: ${{ steps.asc.outputs.external_state }}
+        run: |
+          set -euo pipefail
+          MODE_LABEL="Release (TestFlight Upload + VALID)"
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            if [ "${ASC_CHECKED}" = "true" ]; then
+              MODE_LABEL="Dry Run (Unsigned Archive + Read-Only ASC Check)"
+            else
+              MODE_LABEL="Dry Run (Unsigned Archive Only; ASC Secrets Not Set)"
+            fi
+          fi
+
+          {
+            echo "## iOS TestFlight Release Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Mode | ${MODE_LABEL} |"
+            echo "| Bundle ID | \`${BUNDLE_ID}\` (scheme \`${APP_SCHEME}\`) |"
+            echo "| Marketing Version | \`${MARKETING_VERSION}\` |"
+            echo "| Build Number | \`${BUILD_NUMBER}\` |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| Commit SHA | \`${HEAD_SHA_FULL}\` |"
+            if [ -n "${APP_ID}" ]; then
+              echo "| ASC App ID | \`${APP_ID}\` |"
+            fi
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              echo "| ASC Build ID | \`${BUILD_ID}\` |"
+              echo "| External Distribution | \`${EXTERNAL_STATE}\` (requested: \`${INPUT_DISTRIBUTE_EXTERNAL}\`) |"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary secrets and build artifacts
+        if: always()
+        run: |
+          rm -rf \
+            "${RUNNER_TEMP}/ios-secrets" \
+            "${RUNNER_TEMP}/DerivedData" \
+            "${RUNNER_TEMP}"/*.xcarchive \
+            "${RUNNER_TEMP}/export" \
+            "${RUNNER_TEMP}/ExportOptions.plist" || true
