@@ -309,20 +309,23 @@ test('ios-testflight.yml configures ccache + RN prebuilt caches safely without b
   assert.match(ccacheCacheStep.with['restore-keys'], /hashFiles\('package-lock\.json', 'app\.json'\)/);
   assert.match(ccacheCacheStep.with['restore-keys'], /ios-ccache-\$\{\{ runner\.os \}\}-xcode27-/);
 
-  // Verify ccache setup exports required env vars and installs only when missing
+  // Verify ccache setup exports required env vars (including CCACHE_BINARY for Xcode 27 SWBBuildService) and installs only when missing
   const setupRun = steps[ccacheSetupIdx].run;
   assert.match(setupRun, /command -v ccache/);
   assert.match(setupRun, /HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache/);
   for (const envVar of [
     'USE_CCACHE=1',
+    'CCACHE_BINARY=${CCACHE_BIN}',
     'CCACHE_DIR=',
-    'CCACHE_BASEDIR=${GITHUB_WORKSPACE}',
+    'CCACHE_BASEDIR=${CCACHE_BASEDIR_PATH}',
     'CCACHE_MAXSIZE=2G',
     'CCACHE_COMPRESS=true',
     'CCACHE_CONFIGPATH=',
   ]) {
     assert.ok(setupRun.includes(envVar), `Expected ${envVar} in ccache setup step`);
   }
+  assert.match(setupRun, /export CCACHE_BINARY="\$\{CCACHE_BIN\}"/);
+  assert.match(setupRun, /dirname "\$\{RUNNER_TEMP\}"/);
   assert.ok(setupRun.includes('GITHUB_ENV'));
 
   // Verify prebuild checks pbxproj ccache injection
@@ -348,6 +351,12 @@ test('ios-testflight.yml configures ccache + RN prebuilt caches safely without b
   );
   assert.match(archiveRun, /scripts\/ios-ccache-helper\.mjs summarize-stats/);
   assert.match(archiveRun, /ccache_summary=/);
+  assert.ok(
+    archiveRun.includes(
+      '::warning::ccache recorded 0 cacheable compilations during xcodebuild archive; check CCACHE_BINARY forwarding.',
+    ),
+    'Expected 0 / 0 ccache warning in archive step',
+  );
 
   // Validate bash syntax for every modified shell step using `bash -n`
   for (const idx of [ccacheSetupIdx, prebuildIdx, archiveIdx, summaryIdx, cleanupIdx]) {

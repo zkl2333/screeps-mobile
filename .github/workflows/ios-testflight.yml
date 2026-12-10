@@ -352,11 +352,25 @@ jobs:
           CCACHE_DIR_PATH="${HOME}/.cache/ccache"
           mkdir -p "${CCACHE_DIR_PATH}"
 
+          CCACHE_BASEDIR_PATH="${GITHUB_WORKSPACE}"
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            RUNNER_WORK_ROOT="$(dirname "${RUNNER_TEMP}")"
+            RUNNER_WORK_ROOT="${RUNNER_WORK_ROOT%/}"
+            if [ -n "${RUNNER_WORK_ROOT}" ]; then
+              case "${GITHUB_WORKSPACE}" in
+                "${RUNNER_WORK_ROOT}/"*)
+                  CCACHE_BASEDIR_PATH="${RUNNER_WORK_ROOT}"
+                  ;;
+              esac
+            fi
+          fi
+
           RN_CCACHE_CONF="${GITHUB_WORKSPACE}/node_modules/react-native/scripts/xcode/ccache.conf"
           {
             echo "USE_CCACHE=1"
+            echo "CCACHE_BINARY=${CCACHE_BIN}"
             echo "CCACHE_DIR=${CCACHE_DIR_PATH}"
-            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_BASEDIR=${CCACHE_BASEDIR_PATH}"
             echo "CCACHE_NOHASHDIR=true"
             echo "CCACHE_MAXSIZE=2G"
             echo "CCACHE_COMPRESS=true"
@@ -368,8 +382,9 @@ jobs:
           } >> "${GITHUB_ENV}"
 
           export USE_CCACHE=1
+          export CCACHE_BINARY="${CCACHE_BIN}"
           export CCACHE_DIR="${CCACHE_DIR_PATH}"
-          export CCACHE_BASEDIR="${GITHUB_WORKSPACE}"
+          export CCACHE_BASEDIR="${CCACHE_BASEDIR_PATH}"
           export CCACHE_NOHASHDIR=true
           export CCACHE_MAXSIZE=2G
           export CCACHE_COMPRESS=true
@@ -377,7 +392,7 @@ jobs:
             export CCACHE_CONFIGPATH="${RN_CCACHE_CONF}"
           fi
 
-          echo "Using ccache: ${CCACHE_BIN}"
+          echo "Using ccache: ${CCACHE_BIN} (basedir: ${CCACHE_BASEDIR_PATH})"
           ccache --version
           ccache --show-config || true
 
@@ -504,6 +519,11 @@ jobs:
           printf '%s\n' "${CCACHE_STATS_RAW}"
           CCACHE_SUMMARY="$(printf '%s' "${CCACHE_STATS_RAW}" | node scripts/ios-ccache-helper.mjs summarize-stats)"
           echo "ccache summary: ${CCACHE_SUMMARY}"
+          case "${CCACHE_SUMMARY}" in
+            *"0 / 0"*)
+              echo "::warning::ccache recorded 0 cacheable compilations during xcodebuild archive; check CCACHE_BINARY forwarding."
+              ;;
+          esac
 
           APP_INFO_PLIST="${ARCHIVE_PATH}/Products/Applications/${APP_SCHEME}.app/Info.plist"
           if [ ! -f "${APP_INFO_PLIST}" ]; then
