@@ -111,6 +111,7 @@ export interface PrepareOfficialRendererPayloadParams {
   encodedTerrain: string | null;
   currentUserId: string | null;
   ownerBadgeMap?: Record<string, string>;
+  allowFallbackBadges?: boolean;
   tickDuration?: number;
   layerOptions?: OfficialRendererLayerOptions;
   selectedTile?: OfficialRendererTileCoord | null;
@@ -406,6 +407,7 @@ export function resolveUserBadgeDataUri(
   username: string,
   badgeParams: any,
   ownerBadgeMap?: Record<string, string>,
+  allowFallback = true,
 ): string | undefined {
   if (isSourceKeeperUser(uid, username)) return undefined;
 
@@ -424,6 +426,7 @@ export function resolveUserBadgeDataUri(
       if (encoded) return encoded;
     }
 
+    if (!allowFallback) return undefined;
     return encodeSvgToDataUri(buildInvaderFallbackBadgeSvg()) || undefined;
   }
 
@@ -440,6 +443,7 @@ export function resolveUserBadgeDataUri(
     if (encoded) return encoded;
   }
 
+  if (!allowFallback) return undefined;
   const fallbackSvg = buildFallbackBadgeSvg(badgeParams ?? null, username || uid);
   return encodeSvgToDataUri(fallbackSvg) || undefined;
 }
@@ -451,6 +455,7 @@ export function prepareOfficialRendererPayload(
   const cleanShard = String(params.shard ?? '').trim();
   const roomState = params.roomState;
   const currentUserId = params.currentUserId ?? null;
+  const allowFallbackBadges = params.allowFallbackBadges ?? true;
   const safeGameTime = finiteOr(roomState?.gameTime, 0);
 
   const safeUsers: Record<string, OfficialRendererUser> = {};
@@ -476,6 +481,7 @@ export function prepareOfficialRendererPayload(
         username,
         rawUser.badge,
         params.ownerBadgeMap,
+        allowFallbackBadges,
       );
       safeUsers[uid] = {
         ...rawUser,
@@ -493,6 +499,7 @@ export function prepareOfficialRendererPayload(
       'Invader',
       null,
       params.ownerBadgeMap,
+      allowFallbackBadges,
     );
     safeUsers['2'] = {
       _id: '2',
@@ -527,7 +534,13 @@ export function prepareOfficialRendererPayload(
       }
       if (typeof item.user === 'string' && !safeUsers[item.user]) {
         const uid = item.user;
-        const badgeDataUri = resolveUserBadgeDataUri(uid, uid, null, params.ownerBadgeMap);
+        const badgeDataUri = resolveUserBadgeDataUri(
+          uid,
+          uid,
+          null,
+          params.ownerBadgeMap,
+          allowFallbackBadges,
+        );
         safeUsers[uid] = {
           _id: uid,
           username: uid,

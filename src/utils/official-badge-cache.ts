@@ -1,52 +1,172 @@
+import {File as ExpoFile, Paths} from 'expo-file-system';
+import {Platform} from 'react-native';
+
 import {
   buildFallbackBadgeSvg,
   buildInvaderFallbackBadgeSvg,
   isInvaderUser,
-  sanitizeSvgXml,
-  shouldFetchOfficialBadge,
   type OfficialBadgeParams,
 } from '@core/badge';
-import {utf8ToBase64} from '@core/official-renderer-bridge';
+import {
+  BADGE_NEGATIVE_CACHE_TTL_MS,
+  encodeOfficialBadgeSvgDataUri,
+  OfficialBadgeCacheStore,
+  type BadgeCacheStorage,
+  type EnsureOfficialBadgeParams,
+  type OfficialBadgeEntrySnapshot,
+  type PrefetchOfficialBadgesStoreParams,
+} from '@core/badge-cache';
 import {ScreepsApiClient} from '@core/screeps-api';
 
-export const BADGE_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_BADGE_CONCURRENCY = 4;
+export {BADGE_NEGATIVE_CACHE_TTL_MS, encodeOfficialBadgeSvgDataUri};
+export type {
+  EnsureOfficialBadgeParams,
+  OfficialBadgeEntrySnapshot,
+  PrefetchOfficialBadgesStoreParams as PrefetchOfficialBadgesParams,
+};
 
-const officialBadgeDataUriCache = new Map<string, string>();
-const officialBadgeFailureUntil = new Map<string, number>();
-const inFlightBadgeFetches = new Map<string, Promise<string | null>>();
+const CACHE_FILE_NAME = 'screeps-official-badge-cache-v1.json';
+const WEB_STORAGE_KEY = 'screeps_official_badge_cache_v1';
+
 const fallbackBadgeDataUriCache = new Map<string, string>();
 
-function badgeCacheKey(serverUrl: string, username: string): string {
-  const canonical = isInvaderUser(null, username) ? 'Invader' : username.trim();
-  return `${serverUrl}|${canonical}`;
+function getWebLocalStorage(): Storage | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Restricted browser context (e.g. private browsing / sandboxed iframe)
+  }
+  return null;
 }
 
-/**
- * Sanitizes a raw SVG document, ensures explicit 128x128 dimensions for reliable
- * WKWebView / Canvas 2D / PixiJS decoding, and encodes it as a base64 data URI.
- */
-export function encodeOfficialBadgeSvgDataUri(rawSvg: string): string | null {
-  const sanitized = sanitizeSvgXml(rawSvg);
-  if (!sanitized) return null;
-
-  let withDims = sanitized;
-  const openMatch = withDims.match(/^<svg\b([^>]*)>/i);
-  if (openMatch) {
-    const attrs = openMatch[1] ?? '';
-    const adds: string[] = [];
-    if (!/\bwidth\s*=/i.test(attrs)) adds.push('width="128"');
-    if (!/\bheight\s*=/i.test(attrs)) adds.push('height="128"');
-    if (adds.length > 0) {
-      withDims = withDims.replace(/^<svg\b/i, `<svg ${adds.join(' ')}`);
-    }
+function createPlatformBadgeStorage(): BadgeCacheStorage {
+  if (Platform.OS === 'web') {
+    return {
+      async read(): Promise<string | null> {
+        const storage = getWebLocalStorage();
+        if (!storage) return null;
+        try {
+          return storage.getItem(WEB_STORAGE_KEY);
+        } catch {
+          return null;
+        }
+      },
+      async write(serialized: string): Promise<void> {
+        const storage = getWebLocalStorage();
+        if (!storage) return;
+        try {
+          storage.setItem(WEB_STORAGE_KEY, serialized);
+        } catch {
+          // Quota exceeded or disabled storage -> degrade gracefully to memory cache
+        }
+      },
+    };
   }
 
-  return `data:image/svg+xml;base64,${utf8ToBase64(withDims)}`;
+  return {
+    async read(): Promise<string | null> {
+      try {
+        const file = new ExpoFile(Paths.cache, CACHE_FILE_NAME);
+        if (!file.exists) return null;
+        return await file.text();
+      } catch {
+        return null;
+      }
+    },
+    async write(serialized: string): Promise<void> {
+      try {
+        const file = new ExpoFile(Paths.cache, CACHE_FILE_NAME);
+        if (!file.exists) {
+          file.create({intermediates: true, overwrite: true});
+        }
+        await file.write(serialized, {encoding: 'utf8'});
+      } catch {
+        // Non-fatal disk error -> keep in-memory cache working
+      }
+    },
+  };
+}
+
+const sharedBadgeStore = new OfficialBadgeCacheStore({
+  storage: createPlatformBadgeStorage(),
+  fetcher: async ({serverUrl, token, username}) => {
+    const api = new ScreepsApiClient({
+      serverUrl,
+      token: token ?? undefined,
+    });
+    return api.getBadgeSvg(username);
+  },
+});
+
+/**
+ * Idempotently hydrates the shared official badge cache from local disk (or localStorage on web).
+ * Safe to invoke concurrently at app boot and from lazy consumers.
+ */
+export function hydrateOfficialBadgeCache(): Promise<void> {
+  return sharedBadgeStore.hydrate();
+}
+
+export function subscribeOfficialBadgeCache(listener: () => void): () => void {
+  return sharedBadgeStore.subscribe(listener);
+}
+
+export function getOfficialBadgeCacheRevision(): number {
+  return sharedBadgeStore.getRevision();
+}
+
+export function getOfficialBadgeSnapshot(
+  serverUrl: string | null | undefined,
+  username: string | null | undefined,
+): OfficialBadgeEntrySnapshot {
+  return sharedBadgeStore.getSnapshot(serverUrl, username);
+}
+
+export function getOfficialBadgeRenderToken(
+  serverUrl: string | null | undefined,
+  username: string | null | undefined,
+): string {
+  return sharedBadgeStore.getRenderToken(serverUrl, username);
+}
+
+export function ensureOfficialBadge(params: EnsureOfficialBadgeParams): Promise<string | null> {
+  return sharedBadgeStore.ensureBadge(params);
+}
+
+export function getCachedOfficialBadgeXml(
+  serverUrl: string,
+  username: string,
+): string | null {
+  return sharedBadgeStore.getCachedXml(serverUrl, username);
+}
+
+export function getCachedOfficialBadgeUri(
+  serverUrl: string,
+  username: string,
+): string | null {
+  return sharedBadgeStore.getCachedDataUri(serverUrl, username);
+}
+
+export function getCachedOfficialBadgeMap(
+  serverUrl: string,
+  usernames: Iterable<string>,
+): Record<string, string> {
+  return sharedBadgeStore.getCachedDataUriMap(serverUrl, usernames);
 }
 
 /**
- * Returns a cached procedural fallback badge data URI for demo mode or before official SVGs load.
+ * Fetches official player badge SVGs with global bounded concurrency, in-flight deduplication,
+ * 5-minute negative caching, and debounced disk persistence shared across all surfaces.
+ */
+export function prefetchOfficialBadges(
+  params: PrefetchOfficialBadgesStoreParams,
+): Promise<void> {
+  return sharedBadgeStore.prefetchBadges(params);
+}
+
+/**
+ * Returns a cached procedural fallback badge data URI for demo mode or explicitly failed official fetches.
  */
 export function getFallbackBadgeDataUri(
   username: string,
@@ -78,154 +198,4 @@ export function getFallbackBadgeDataUri(
   }
   fallbackBadgeDataUriCache.set(key, encoded);
   return encoded;
-}
-
-export function getCachedOfficialBadgeUri(serverUrl: string, username: string): string | null {
-  const cleanName = username.trim();
-  if (!serverUrl || !cleanName) return null;
-  return officialBadgeDataUriCache.get(badgeCacheKey(serverUrl, cleanName)) ?? null;
-}
-
-export function getCachedOfficialBadgeMap(
-  serverUrl: string,
-  usernames: Iterable<string>,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!serverUrl) return out;
-  for (const raw of usernames) {
-    const cleanName = raw.trim();
-    if (!shouldFetchOfficialBadge(null, cleanName)) continue;
-    const uri = officialBadgeDataUriCache.get(badgeCacheKey(serverUrl, cleanName));
-    if (uri) {
-      out[cleanName] = uri;
-    }
-  }
-  return out;
-}
-
-export interface PrefetchOfficialBadgesParams {
-  serverUrl: string;
-  token?: string | null;
-  usernames: Iterable<string>;
-  concurrency?: number;
-  isCancelled?: () => boolean;
-  onBadgeLoaded?: (username: string, dataUri: string) => void;
-}
-
-/**
- * Fetches official player badge SVGs with bounded concurrency and 5-minute negative caching,
- * deduplicating in-flight requests across Live Room and World Map surfaces.
- */
-export async function prefetchOfficialBadges(
-  params: PrefetchOfficialBadgesParams,
-): Promise<void> {
-  const {
-    serverUrl,
-    token,
-    usernames,
-    concurrency = DEFAULT_BADGE_CONCURRENCY,
-    isCancelled,
-    onBadgeLoaded,
-  } = params;
-
-  if (!serverUrl) return;
-
-  const nowMs = Date.now();
-  const toFetch: string[] = [];
-  const toAwait: Array<{username: string; promise: Promise<string | null>}> = [];
-  const seen = new Set<string>();
-
-  for (const raw of usernames) {
-    const rawName = typeof raw === 'string' ? raw.trim() : '';
-    if (!shouldFetchOfficialBadge(null, rawName)) continue;
-    const uname = isInvaderUser(null, rawName) ? 'Invader' : rawName;
-    if (seen.has(uname)) continue;
-    seen.add(uname);
-
-    const key = badgeCacheKey(serverUrl, uname);
-    if (officialBadgeDataUriCache.has(key)) continue;
-
-    const existingPromise = inFlightBadgeFetches.get(key);
-    if (existingPromise) {
-      toAwait.push({username: uname, promise: existingPromise});
-      continue;
-    }
-
-    const failureUntil = officialBadgeFailureUntil.get(key) ?? 0;
-    if (failureUntil > nowMs) continue;
-
-    toFetch.push(uname);
-  }
-
-  // Attach listeners to already in-flight badge fetches so callers still get notified
-  for (const item of toAwait) {
-    void item.promise.then(uri => {
-      if (uri && !isCancelled?.()) {
-        onBadgeLoaded?.(item.username, uri);
-      }
-    });
-  }
-
-  if (toFetch.length === 0) return;
-
-  const api = new ScreepsApiClient({
-    serverUrl,
-    token: token ?? undefined,
-  });
-
-  let cursor = 0;
-  const workerCount = Math.max(1, Math.min(concurrency, toFetch.length));
-
-  const runWorker = async () => {
-    while (cursor < toFetch.length) {
-      if (isCancelled?.()) return;
-      const uname = toFetch[cursor++];
-      const key = badgeCacheKey(serverUrl, uname);
-
-      // Re-check cache / in-flight in case another caller started it while queued
-      const cached = officialBadgeDataUriCache.get(key);
-      if (cached) {
-        if (!isCancelled?.()) {
-          onBadgeLoaded?.(uname, cached);
-        }
-        continue;
-      }
-      const existing = inFlightBadgeFetches.get(key);
-      if (existing) {
-        const uri = await existing;
-        if (uri && !isCancelled?.()) {
-          onBadgeLoaded?.(uname, uri);
-        }
-        continue;
-      }
-
-      const fetchPromise: Promise<string | null> = api
-        .getBadgeSvg(uname)
-        .then(svg => {
-          const dataUri = svg ? encodeOfficialBadgeSvgDataUri(svg) : null;
-          if (dataUri) {
-            officialBadgeFailureUntil.delete(key);
-            officialBadgeDataUriCache.set(key, dataUri);
-            return dataUri;
-          }
-          officialBadgeFailureUntil.set(key, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
-          return null;
-        })
-        .catch(() => {
-          officialBadgeFailureUntil.set(key, Date.now() + BADGE_NEGATIVE_CACHE_TTL_MS);
-          return null;
-        })
-        .finally(() => {
-          inFlightBadgeFetches.delete(key);
-        });
-
-      inFlightBadgeFetches.set(key, fetchPromise);
-      const dataUri = await fetchPromise;
-      if (dataUri && !isCancelled?.()) {
-        onBadgeLoaded?.(uname, dataUri);
-      }
-    }
-  };
-
-  await Promise.all(Array.from({length: workerCount}, () => runWorker()));
 }

@@ -217,6 +217,48 @@ test('resolveUserBadgeDataUri returns official or fallback badge for Invader and
     }),
     undefined,
   );
+
+  // When allowFallback is false (live mode while loading), absent users & Invader return undefined instead of fake badges
+  assert.equal(resolveUserBadgeDataUri('2', 'Invader', null, undefined, false), undefined);
+  assert.equal(resolveUserBadgeDataUri('u1', 'Alice', {type: 1}, undefined, false), undefined);
+  assert.equal(
+    resolveUserBadgeDataUri('2', 'Invader', null, {Invader: officialInvaderUri}, false),
+    officialInvaderUri,
+  );
+  assert.equal(
+    resolveUserBadgeDataUri('u1', 'Alice', {type: 1}, {Alice: officialInvaderUri}, false),
+    officialInvaderUri,
+  );
+});
+
+test('prepareOfficialRendererPayload omits uncached badges when allowFallbackBadges is false', () => {
+  const officialUri =
+    'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDAiLz48L3N2Zz4=';
+  const payload = prepareOfficialRendererPayload({
+    roomName: 'W2N2',
+    roomState: {
+      gameTime: 42,
+      objects: {},
+      users: {
+        u1: {_id: 'u1', username: 'LoadedPlayer', badge: {type: 1}},
+        u2: {_id: 'u2', username: 'PendingPlayer', badge: {type: 2}},
+      },
+      flags: '',
+      visual: '',
+      info: {},
+    },
+    encodedTerrain: null,
+    currentUserId: 'u1',
+    ownerBadgeMap: {
+      LoadedPlayer: officialUri,
+    },
+    allowFallbackBadges: false,
+  });
+
+  assert.equal(payload.users.u1.badgeDataUri, officialUri);
+  assert.equal(payload.users.u2.badgeDataUri, undefined);
+  assert.equal(payload.users['2'].badgeDataUri, undefined);
+  assert.equal(payload.users['3'].badgeDataUri, undefined);
 });
 
 test('parseOfficialRendererMessage validates ready, tileTap bounds, cameraChanged, rendererError and malformed JSON', () => {

@@ -16,6 +16,7 @@ import {
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
 } from '@core/badge';
+import {resolveWebViewBadgeUri} from '@core/badge-cache';
 import type {LiveRoomState, NormalizedLiveRoom} from '@core/live-room-state';
 import {
   buildInjectBridgeScript,
@@ -26,8 +27,10 @@ import {
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {
-  getCachedOfficialBadgeMap,
+  getFallbackBadgeDataUri,
+  getOfficialBadgeSnapshot,
   prefetchOfficialBadges,
+  subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
@@ -169,6 +172,13 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       return false;
     }, [roomState.objects, roomState.users]);
 
+    // Subscribe to shared badge cache so hydration and cross-surface fetches refresh room badges
+    useEffect(() => {
+      return subscribeOfficialBadgeCache(() => {
+        setBadgeRevision(n => n + 1);
+      });
+    }, []);
+
     // Prefetch official player badge SVGs in live mode
     useEffect(() => {
       if (authMode !== 'live' || !serverUrl) return;
@@ -191,9 +201,6 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         token,
         usernames,
         isCancelled: () => cancelled,
-        onBadgeLoaded: () => {
-          setBadgeRevision(n => n + 1);
-        },
       });
 
       return () => {
@@ -204,18 +211,44 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const ownerBadgeMap = useMemo(() => {
       void badgeRevision;
       if (authMode !== 'live' || !serverUrl) return undefined;
-      const usernames = new Set<string>();
+      const map: Record<string, string> = {};
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
         if (isSourceKeeperUser(uid, user?.username)) continue;
         const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
-        if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
-          usernames.add(badgeUsername);
+        if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) continue;
+        const snapshot = getOfficialBadgeSnapshot(serverUrl, badgeUsername);
+        const uri = resolveWebViewBadgeUri({
+          mode: authMode,
+          hasServerUrl: true,
+          canFetchOfficial: true,
+          cacheStatus: snapshot.status,
+          officialDataUri: snapshot.dataUri,
+          getFallbackUri: () => getFallbackBadgeDataUri(badgeUsername, user?.badge),
+        });
+        if (uri) {
+          map[badgeUsername] = uri;
+          if (badgeUsername === 'Invader') {
+            map['2'] = uri;
+          }
         }
       }
-      if (hasInvaderInRoom) {
-        usernames.add('Invader');
+      if (!map.Invader) {
+        const invaderSnapshot = getOfficialBadgeSnapshot(serverUrl, 'Invader');
+        const invaderUri = hasInvaderInRoom
+          ? resolveWebViewBadgeUri({
+              mode: authMode,
+              hasServerUrl: true,
+              canFetchOfficial: true,
+              cacheStatus: invaderSnapshot.status,
+              officialDataUri: invaderSnapshot.dataUri,
+              getFallbackUri: () => getFallbackBadgeDataUri('Invader'),
+            })
+          : invaderSnapshot.dataUri;
+        if (invaderUri) {
+          map.Invader = invaderUri;
+          map['2'] = invaderUri;
+        }
       }
-      const map = getCachedOfficialBadgeMap(serverUrl, usernames);
       return Object.keys(map).length > 0 ? map : undefined;
     }, [authMode, badgeRevision, hasInvaderInRoom, roomState.users, serverUrl]);
 
@@ -300,6 +333,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         encodedTerrain: terrainEncoded,
         currentUserId,
         ownerBadgeMap,
+        allowFallbackBadges: authMode !== 'live' || !serverUrl,
         tickDuration: computedDuration,
         layerOptions: layersRef.current,
         selectedTile: selectedTileRef.current,
@@ -316,6 +350,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
 
       injectMessage({type: msgType, payload});
     }, [
+      authMode,
       currentUserId,
       fallbackReason,
       gameTime,
@@ -325,6 +360,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       resolvedShard,
       roomName,
       roomState,
+      serverUrl,
       terrainEncoded,
       tickDurationSeconds,
       webViewReady,

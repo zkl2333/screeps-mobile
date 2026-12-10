@@ -1,0 +1,478 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  BADGE_CACHE_SCHEMA_VERSION,
+  buildOfficialBadgeCacheKey,
+  deserializeBadgeCachePayload,
+  encodeOfficialBadgeSvgDataUri,
+  normalizeBadgeServerUrl,
+  OfficialBadgeCacheStore,
+  resolvePlayerBadgePresentation,
+  resolveWebViewBadgeUri,
+  serializeBadgeCacheEntries,
+  type BadgeCacheEntry,
+  type BadgeCacheStorage,
+} from '../badge-cache.ts';
+
+const SAMPLE_SVG_A =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#38bdf8"/></svg>';
+const SAMPLE_SVG_B =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="80" fill="#f59e0b"/></svg>';
+const SAMPLE_SVG_C =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><polygon points="50,10 90,90 10,90" fill="#22c55e"/></svg>';
+const SAMPLE_SVG_INVADER =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="32" fill="#ef4444"/></svg>';
+
+function createMemoryStorage(initial: string | null = null): BadgeCacheStorage & {
+  value: string | null;
+  readCount: number;
+  writeCount: number;
+} {
+  return {
+    value: initial,
+    readCount: 0,
+    writeCount: 0,
+    async read() {
+      this.readCount += 1;
+      return this.value;
+    },
+    async write(serialized: string) {
+      this.writeCount += 1;
+      this.value = serialized;
+    },
+  };
+}
+
+test('normalizeBadgeServerUrl and buildOfficialBadgeCacheKey canonicalize keys and reject unfetchable users', () => {
+  assert.equal(normalizeBadgeServerUrl('  https://screeps.com/// '), 'https://screeps.com');
+  assert.equal(
+    buildOfficialBadgeCacheKey('https://screeps.com/', ' Alice '),
+    'https://screeps.com|Alice',
+  );
+  assert.equal(
+    buildOfficialBadgeCacheKey('https://screeps.com', 'invader'),
+    'https://screeps.com|Invader',
+  );
+  assert.equal(buildOfficialBadgeCacheKey('https://screeps.com', 'Source Keeper'), null);
+  assert.equal(buildOfficialBadgeCacheKey('https://screeps.com', '2'), null);
+  assert.equal(buildOfficialBadgeCacheKey('https://screeps.com', '3'), null);
+  assert.equal(buildOfficialBadgeCacheKey('', 'Alice'), null);
+});
+
+test('encodeOfficialBadgeSvgDataUri sanitizes SVG, injects 128x128 dimensions, and rejects empty SVGs', () => {
+  assert.equal(encodeOfficialBadgeSvgDataUri('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), null);
+  assert.equal(encodeOfficialBadgeSvgDataUri('not an svg'), null);
+
+  const uri = encodeOfficialBadgeSvgDataUri(
+    '<svg viewBox="0 0 100 100"><script>alert(1)</script><circle cx="50" cy="50" r="30"/></svg>',
+  );
+  assert.ok(uri && uri.startsWith('data:image/svg+xml;base64,'));
+  const decoded = Buffer.from(uri.replace('data:image/svg+xml;base64,', ''), 'base64').toString('utf8');
+  assert.match(decoded, /width="128"/);
+  assert.match(decoded, /height="128"/);
+  assert.doesNotMatch(decoded, /<script/i);
+});
+
+test('serializeBadgeCacheEntries and deserializeBadgeCachePayload handle round-trip, LRU truncation, and corrupted inputs', () => {
+  const entries = new Map<string, BadgeCacheEntry>([
+    ['https://screeps.com|Oldest', {xml: SAMPLE_SVG_A, dataUri: null, fetchedAt: 1000, accessedAt: 1000}],
+    ['https://screeps.com|Middle', {xml: SAMPLE_SVG_B, dataUri: null, fetchedAt: 2000, accessedAt: 2000}],
+    ['https://screeps.com|Newest', {xml: SAMPLE_SVG_C, dataUri: null, fetchedAt: 3000, accessedAt: 3000}],
+  ]);
+
+  const json = serializeBadgeCacheEntries(entries, 2);
+  const parsed = deserializeBadgeCachePayload(json, {maxEntries: 10, nowMs: 5000});
+  assert.equal(parsed.corrupted, false);
+  assert.deepEqual(
+    parsed.entries.map(([k]) => k),
+    ['https://screeps.com|Middle', 'https://screeps.com|Newest'],
+  );
+
+  // Corrupted JSON & version mismatch
+  assert.deepEqual(deserializeBadgeCachePayload('{broken json'), {entries: [], corrupted: true});
+  assert.deepEqual(
+    deserializeBadgeCachePayload(JSON.stringify({version: BADGE_CACHE_SCHEMA_VERSION + 1, entries: {}})),
+    {entries: [], corrupted: true},
+  );
+  assert.deepEqual(deserializeBadgeCachePayload('[]'), {entries: [], corrupted: true});
+
+  // Partial corruption: drops invalid entries while preserving valid ones and marking corrupted=true
+  const mixedPayload = JSON.stringify({
+    version: BADGE_CACHE_SCHEMA_VERSION,
+    entries: {
+      'https://screeps.com|Good': {xml: SAMPLE_SVG_A, fetchedAt: 1000, accessedAt: 1500},
+      'badkey_without_pipe': {xml: SAMPLE_SVG_B, fetchedAt: 1000, accessedAt: 1000},
+      'https://screeps.com|EmptySvg': {
+        xml: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        fetchedAt: 1000,
+        accessedAt: 1000,
+      },
+      'https://screeps.com|DirtySvg': {
+        xml: '<svg viewBox="0 0 100 100"><script>bad()</script><circle cx="50" cy="50" r="20"/></svg>',
+        fetchedAt: 1200,
+        accessedAt: 1200,
+      },
+    },
+  });
+  const recovered = deserializeBadgeCachePayload(mixedPayload, {maxEntries: 10, nowMs: 9000});
+  assert.equal(recovered.corrupted, true);
+  assert.equal(recovered.entries.length, 2);
+  assert.equal(recovered.entries[0][0], 'https://screeps.com|DirtySvg');
+  assert.doesNotMatch(recovered.entries[0][1].xml, /<script/i);
+  assert.equal(recovered.entries[1][0], 'https://screeps.com|Good');
+});
+
+test('OfficialBadgeCacheStore deduplicates concurrent fetches, enforces negative cache TTL, and derives consistent Data URIs', async () => {
+  let nowMs = 100_000;
+  const fetchCalls: string[] = [];
+  let releaseAlice!: (svg: string | null) => void;
+
+  const store = new OfficialBadgeCacheStore({
+    storage: null,
+    now: () => nowMs,
+    negativeTtlMs: 30_000,
+    maxConcurrency: 2,
+    fetcher: async ({username}) => {
+      fetchCalls.push(username);
+      if (username === 'Alice') {
+        return new Promise<string | null>(resolve => {
+          releaseAlice = resolve;
+        });
+      }
+      if (username === 'Invader') {
+        return SAMPLE_SVG_INVADER;
+      }
+      return null; // Simulate failure / empty badge for MissingUser
+    },
+  });
+
+  // Concurrent requests from PlayerBadge (ensureBadge) + World/Room (prefetchBadges) share one request
+  const loadedCallbacks: Array<{username: string; uri: string}> = [];
+  const p1 = store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  const p2 = store.ensureBadge({serverUrl: 'https://screeps.com/', username: ' Alice '});
+  const p3 = store.prefetchBadges({
+    serverUrl: 'https://screeps.com',
+    usernames: ['Alice', 'invader', 'MissingUser', 'Source Keeper'],
+    onBadgeLoaded: (username, uri) => loadedCallbacks.push({username, uri}),
+  });
+
+  // Wait a microtask for hydration/enqueue
+  await Promise.resolve();
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').status, 'loading');
+  assert.equal(store.getRenderToken('https://screeps.com', 'Alice'), 'loading');
+
+  releaseAlice(SAMPLE_SVG_A);
+  const [r1, r2] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1, SAMPLE_SVG_A);
+  assert.equal(r2, SAMPLE_SVG_A);
+
+  // Alice only fetched once; Source Keeper never fetched
+  assert.deepEqual(
+    fetchCalls.slice().sort(),
+    ['Alice', 'Invader', 'MissingUser'],
+  );
+
+  // XML and Data URI consistency across both accessors
+  const aliceSnap = store.getSnapshot('https://screeps.com', 'Alice');
+  assert.equal(aliceSnap.status, 'ready');
+  assert.equal(aliceSnap.xml, SAMPLE_SVG_A);
+  assert.equal(aliceSnap.dataUri, encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_A));
+  assert.equal(store.getCachedDataUri('https://screeps.com/', 'Alice'), aliceSnap.dataUri);
+  assert.deepEqual(
+    store.getCachedDataUriMap('https://screeps.com', ['Alice', 'Invader', 'MissingUser']),
+    {
+      Alice: encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_A)!,
+      Invader: encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_INVADER)!,
+    },
+  );
+  assert.ok(loadedCallbacks.some(c => c.username === 'Alice' && c.uri === aliceSnap.dataUri));
+  assert.ok(loadedCallbacks.some(c => c.username === 'Invader'));
+
+  // MissingUser entered negative cache
+  assert.equal(store.getSnapshot('https://screeps.com', 'MissingUser').status, 'failed');
+  assert.equal(store.getRenderToken('https://screeps.com', 'MissingUser'), 'failed');
+
+  // Re-requesting within negative TTL does not hit fetcher again
+  const callCountBefore = fetchCalls.length;
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'MissingUser'}), null);
+  assert.equal(fetchCalls.length, callCountBefore);
+
+  // After negative TTL expires, status returns to idle and fetch retries
+  nowMs += 31_000;
+  assert.equal(store.getSnapshot('https://screeps.com', 'MissingUser').status, 'idle');
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'MissingUser'});
+  assert.equal(fetchCalls.length, callCountBefore + 1);
+});
+
+test('OfficialBadgeCacheStore hydrates idempotently from storage, self-heals corrupted disk files, and persists LRU eviction', async () => {
+  let nowMs = 500_000;
+  const initialPersisted = JSON.stringify({
+    version: BADGE_CACHE_SCHEMA_VERSION,
+    entries: {
+      'https://screeps.com|DiskUser': {
+        xml: SAMPLE_SVG_A,
+        fetchedAt: nowMs - 10_000,
+        accessedAt: nowMs - 5_000,
+      },
+      'corrupted_entry': {xml: 'invalid', fetchedAt: 0, accessedAt: 0},
+    },
+  });
+  const storage = createMemoryStorage(initialPersisted);
+  const fetched: string[] = [];
+
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    now: () => nowMs,
+    maxEntries: 2,
+    persistDebounceMs: 0,
+    fetcher: async ({username}) => {
+      fetched.push(username);
+      if (username === 'UserB') return SAMPLE_SVG_B;
+      if (username === 'UserC') return SAMPLE_SVG_C;
+      return null;
+    },
+  });
+
+  // Concurrent hydrate() calls only read storage once
+  await Promise.all([store.hydrate(), store.hydrate(), store.hydrate()]);
+  assert.equal(storage.readCount, 1);
+  assert.equal(store.isHydrated(), true);
+  assert.equal(store.getCachedXml('https://screeps.com', 'DiskUser'), SAMPLE_SVG_A);
+
+  // Self-healed write removed the corrupted entry
+  await store.flushPersistence();
+  assert.ok(storage.writeCount >= 1);
+  assert.equal(deserializeBadgeCachePayload(storage.value!).corrupted, false);
+
+  // Disk hit never triggers network fetch
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'DiskUser'}), SAMPLE_SVG_A);
+  assert.deepEqual(fetched, []);
+
+  // Touch DiskUser at t+1000, add UserB at t+2000, touch DiskUser at t+3000, add UserC at t+4000 -> UserB evicted (maxEntries=2)
+  nowMs += 1_000;
+  store.getCachedXml('https://screeps.com', 'DiskUser');
+  nowMs += 1_000;
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'UserB'});
+  nowMs += 1_000;
+  store.getCachedXml('https://screeps.com', 'DiskUser');
+  nowMs += 1_000;
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'UserC'});
+  await store.flushPersistence();
+
+  assert.equal(store.getEntryCount(), 2);
+  assert.equal(store.getCachedXml('https://screeps.com', 'DiskUser'), SAMPLE_SVG_A);
+  assert.equal(store.getCachedXml('https://screeps.com', 'UserC'), SAMPLE_SVG_C);
+  assert.equal(store.getCachedXml('https://screeps.com', 'UserB'), null);
+
+  // Re-hydrating a fresh store from persisted JSON restores the exact 2 LRU entries
+  const coldStore = new OfficialBadgeCacheStore({
+    storage: createMemoryStorage(storage.value),
+    now: () => nowMs,
+    fetcher: async () => null,
+  });
+  await coldStore.hydrate();
+  assert.equal(coldStore.getCachedXml('https://screeps.com', 'DiskUser'), SAMPLE_SVG_A);
+  assert.equal(coldStore.getCachedXml('https://screeps.com', 'UserC'), SAMPLE_SVG_C);
+  assert.equal(coldStore.getCachedXml('https://screeps.com', 'UserB'), null);
+});
+
+test('OfficialBadgeCacheStore supports stale-while-revalidate without flashing or degrading on refresh failure', async () => {
+  let nowMs = 1_000_000;
+  let serverSvg: string | null = SAMPLE_SVG_A;
+  let fetchCount = 0;
+  let listenerCalls = 0;
+  const storage = createMemoryStorage(null);
+
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    now: () => nowMs,
+    ttlMs: 10_000,
+    staleRefreshCooldownMs: 60_000,
+    persistDebounceMs: 0,
+    fetcher: async () => {
+      fetchCount += 1;
+      return serverSvg;
+    },
+  });
+  store.subscribe(() => {
+    listenerCalls += 1;
+  });
+
+  await store.hydrate();
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'}), SAMPLE_SVG_A);
+  assert.equal(fetchCount, 1);
+
+  // Advance past TTL -> stale snapshot still returns old SVG immediately (status: 'ready', isStale: true)
+  nowMs += 15_000;
+  const staleSnap = store.getSnapshot('https://screeps.com', 'Alice');
+  assert.equal(staleSnap.status, 'ready');
+  assert.equal(staleSnap.isStale, true);
+  assert.equal(staleSnap.xml, SAMPLE_SVG_A);
+
+  // Transient refresh failure preserves old SVG and enters cooldown
+  serverSvg = null;
+  const listenerBeforeFail = listenerCalls;
+  const immediateResult = await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  assert.equal(immediateResult, SAMPLE_SVG_A);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(fetchCount, 2);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').xml, SAMPLE_SVG_A);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').status, 'ready');
+  assert.equal(listenerCalls, listenerBeforeFail);
+
+  // Within cooldown, no duplicate background refresh
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(fetchCount, 2);
+
+  // After cooldown, server returns updated SVG -> updates cache, dataUri, disk, and notifies subscribers
+  nowMs += 65_000;
+  serverSvg = SAMPLE_SVG_B;
+  const beforeUpdateNotify = listenerCalls;
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(fetchCount, 3);
+  const updatedSnap = store.getSnapshot('https://screeps.com', 'Alice');
+  assert.equal(updatedSnap.xml, SAMPLE_SVG_B);
+  assert.equal(updatedSnap.dataUri, encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_B));
+  assert.equal(updatedSnap.isStale, false);
+  assert.ok(listenerCalls > beforeUpdateNotify);
+});
+
+test('resolvePlayerBadgePresentation decides official vs placeholder vs fallback across all modes and cache states', () => {
+  // Live mode: cache hit renders official immediately
+  assert.deepEqual(
+    resolvePlayerBadgePresentation({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'ready',
+      officialXml: SAMPLE_SVG_A,
+    }),
+    {kind: 'official', shouldRequestOfficial: false},
+  );
+
+  // Live mode: idle or loading renders neutral placeholder (never flashes colored fallback)
+  assert.deepEqual(
+    resolvePlayerBadgePresentation({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'idle',
+      officialXml: null,
+    }),
+    {kind: 'placeholder', shouldRequestOfficial: true},
+  );
+  assert.deepEqual(
+    resolvePlayerBadgePresentation({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'loading',
+      officialXml: null,
+    }),
+    {kind: 'placeholder', shouldRequestOfficial: true},
+  );
+
+  // Live mode: explicit failure / negative cache falls back to procedural badge
+  assert.deepEqual(
+    resolvePlayerBadgePresentation({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'failed',
+      officialXml: null,
+    }),
+    {kind: 'fallback', shouldRequestOfficial: false},
+  );
+
+  // Demo / unauthenticated / missing serverUrl / unfetchable NPC -> fallback immediately
+  for (const params of [
+    {mode: 'demo' as const, hasServerUrl: true, canFetchOfficial: true, cacheStatus: 'idle' as const, officialXml: null},
+    {mode: 'unauthenticated' as const, hasServerUrl: true, canFetchOfficial: true, cacheStatus: 'idle' as const, officialXml: null},
+    {mode: 'live' as const, hasServerUrl: false, canFetchOfficial: true, cacheStatus: 'idle' as const, officialXml: null},
+    {mode: 'live' as const, hasServerUrl: true, canFetchOfficial: false, cacheStatus: 'idle' as const, officialXml: null},
+  ]) {
+    assert.deepEqual(resolvePlayerBadgePresentation(params), {
+      kind: 'fallback',
+      shouldRequestOfficial: false,
+    });
+  }
+});
+
+test('resolveWebViewBadgeUri suppresses fake fallback during live loading and allows it in demo or after explicit failure', () => {
+  let fallbackCalls = 0;
+  const getFallback = () => {
+    fallbackCalls += 1;
+    return 'data:image/svg+xml;base64,FALLBACK';
+  };
+  const officialUri = 'data:image/svg+xml;base64,OFFICIAL';
+
+  // Live hit -> official URI without touching fallback
+  assert.equal(
+    resolveWebViewBadgeUri({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'ready',
+      officialDataUri: officialUri,
+      getFallbackUri: getFallback,
+    }),
+    officialUri,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  // Live idle / loading -> null without touching fallback
+  assert.equal(
+    resolveWebViewBadgeUri({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'idle',
+      officialDataUri: null,
+      getFallbackUri: getFallback,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveWebViewBadgeUri({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'loading',
+      officialDataUri: null,
+      getFallbackUri: getFallback,
+    }),
+    null,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  // Live explicit failure -> fallback allowed
+  assert.equal(
+    resolveWebViewBadgeUri({
+      mode: 'live',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'failed',
+      officialDataUri: null,
+      getFallbackUri: getFallback,
+    }),
+    'data:image/svg+xml;base64,FALLBACK',
+  );
+  assert.equal(fallbackCalls, 1);
+
+  // Demo mode -> fallback allowed immediately
+  assert.equal(
+    resolveWebViewBadgeUri({
+      mode: 'demo',
+      hasServerUrl: true,
+      canFetchOfficial: true,
+      cacheStatus: 'idle',
+      officialDataUri: null,
+      getFallbackUri: getFallback,
+    }),
+    'data:image/svg+xml;base64,FALLBACK',
+  );
+  assert.equal(fallbackCalls, 2);
+});

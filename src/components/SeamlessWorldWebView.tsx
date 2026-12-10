@@ -26,6 +26,7 @@ import {
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
 } from '@core/badge';
+import {resolveWebViewBadgeUri} from '@core/badge-cache';
 import {
   createEmptyLiveRoomState,
   selectActiveRoomFrameData,
@@ -55,10 +56,10 @@ import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-ma
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
 import {
-  getCachedOfficialBadgeMap,
-  getCachedOfficialBadgeUri,
   getFallbackBadgeDataUri,
+  getOfficialBadgeSnapshot,
   prefetchOfficialBadges,
+  subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
@@ -457,6 +458,13 @@ export const SeamlessWorldWebView = forwardRef<
     return Array.from(names);
   }, [roomsByKey, selectedRoomName, shard, usersById, visibleRooms]);
 
+  // Subscribe to shared official badge cache so disk hydration & cross-screen loads refresh world/room badges
+  useEffect(() => {
+    return subscribeOfficialBadgeCache(() => {
+      setBadgeRevision(n => n + 1);
+    });
+  }, []);
+
   // Prefetch official player badge SVGs for visible world owners in live mode (bounded concurrency)
   useEffect(() => {
     if (engineError || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
@@ -469,22 +477,29 @@ export const SeamlessWorldWebView = forwardRef<
       usernames: visibleOwnerUsernames,
       concurrency: 4,
       isCancelled: () => cancelled,
-      onBadgeLoaded: () => {
-        setBadgeRevision(n => n + 1);
-      },
     });
     return () => {
       cancelled = true;
     };
   }, [engineError, mode, serverUrl, token, visibleOwnerUsernames]);
 
-  // Build world badge URI map (official cached SVG preferred; procedural fallback for immediate display & demo)
+  // Build world badge URI map:
+  // - In live mode: only include cached official SVGs, or fallback after explicit fetch failure (never flash fake badges while loading).
+  // - In demo / non-live mode: use procedural fallbacks immediately.
   const badgesByUsername = useMemo(() => {
     void badgeRevision;
     const map: Record<string, string> = {};
-    const invaderUri =
-      (mode === 'live' && serverUrl ? getCachedOfficialBadgeUri(serverUrl, 'Invader') : null) ??
-      getFallbackBadgeDataUri('Invader');
+    const hasServerUrl = Boolean(serverUrl);
+    const invaderSnapshot =
+      mode === 'live' && serverUrl ? getOfficialBadgeSnapshot(serverUrl, 'Invader') : null;
+    const invaderUri = resolveWebViewBadgeUri({
+      mode,
+      hasServerUrl,
+      canFetchOfficial: true,
+      cacheStatus: invaderSnapshot?.status ?? 'idle',
+      officialDataUri: invaderSnapshot?.dataUri ?? null,
+      getFallbackUri: () => getFallbackBadgeDataUri('Invader'),
+    });
     if (invaderUri) {
       map.Invader = invaderUri;
       map['2'] = invaderUri;
@@ -501,15 +516,21 @@ export const SeamlessWorldWebView = forwardRef<
       }
       const uname = typeof user.username === 'string' ? user.username.trim() : '';
       if (!uname) continue;
-      const officialUri =
-        mode === 'live' && serverUrl ? getCachedOfficialBadgeUri(serverUrl, uname) : null;
-      if (officialUri) {
-        map[uname] = officialUri;
-      } else if (user.badge) {
-        const fallbackUri = getFallbackBadgeDataUri(uname, user.badge);
-        if (fallbackUri) {
-          map[uname] = fallbackUri;
-        }
+      const canFetch = shouldFetchOfficialBadge(uid, uname);
+      const snapshot =
+        mode === 'live' && serverUrl && canFetch
+          ? getOfficialBadgeSnapshot(serverUrl, uname)
+          : null;
+      const resolvedUri = resolveWebViewBadgeUri({
+        mode,
+        hasServerUrl,
+        canFetchOfficial: canFetch,
+        cacheStatus: snapshot?.status ?? 'idle',
+        officialDataUri: snapshot?.dataUri ?? null,
+        getFallbackUri: () => (user.badge ? getFallbackBadgeDataUri(uname, user.badge) : null),
+      });
+      if (resolvedUri) {
+        map[uname] = resolvedUri;
       }
     }
     return map;
@@ -624,9 +645,6 @@ export const SeamlessWorldWebView = forwardRef<
       usernames,
       concurrency: 4,
       isCancelled: () => cancelled,
-      onBadgeLoaded: () => {
-        setBadgeRevision(n => n + 1);
-      },
     });
     return () => {
       cancelled = true;
@@ -647,18 +665,44 @@ export const SeamlessWorldWebView = forwardRef<
     if (mode !== 'live' || !serverUrl || !focusedLiveRoom || !isLiveStoreMatched) {
       return undefined;
     }
-    const usernames = new Set<string>();
+    const map: Record<string, string> = {};
     for (const [uid, user] of Object.entries(matchedLiveRoomState.users ?? {})) {
       if (isSourceKeeperUser(uid, user?.username)) continue;
       const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
-      if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
-        usernames.add(badgeUsername);
+      if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) continue;
+      const snapshot = getOfficialBadgeSnapshot(serverUrl, badgeUsername);
+      const uri = resolveWebViewBadgeUri({
+        mode,
+        hasServerUrl: true,
+        canFetchOfficial: true,
+        cacheStatus: snapshot.status,
+        officialDataUri: snapshot.dataUri,
+        getFallbackUri: () => getFallbackBadgeDataUri(badgeUsername, user?.badge),
+      });
+      if (uri) {
+        map[badgeUsername] = uri;
+        if (badgeUsername === 'Invader') {
+          map['2'] = uri;
+        }
       }
     }
-    if (hasInvaderInLiveRoom || getCachedOfficialBadgeUri(serverUrl, 'Invader')) {
-      usernames.add('Invader');
+    if (!map.Invader) {
+      const invaderSnapshot = getOfficialBadgeSnapshot(serverUrl, 'Invader');
+      const invaderUri = hasInvaderInLiveRoom
+        ? resolveWebViewBadgeUri({
+            mode,
+            hasServerUrl: true,
+            canFetchOfficial: true,
+            cacheStatus: invaderSnapshot.status,
+            officialDataUri: invaderSnapshot.dataUri,
+            getFallbackUri: () => getFallbackBadgeDataUri('Invader'),
+          })
+        : invaderSnapshot.dataUri;
+      if (invaderUri) {
+        map.Invader = invaderUri;
+        map['2'] = invaderUri;
+      }
     }
-    const map = getCachedOfficialBadgeMap(serverUrl, usernames);
     return Object.keys(map).length > 0 ? map : undefined;
   }, [
     badgeRevision,
@@ -735,6 +779,7 @@ export const SeamlessWorldWebView = forwardRef<
       encodedTerrain: matchedLiveTerrain,
       currentUserId,
       ownerBadgeMap: liveOwnerBadgeMap,
+      allowFallbackBadges: mode !== 'live' || !serverUrl,
       tickDuration: computedDuration,
       layerOptions: liveLayersRef.current,
       selectedTile: liveSelectedTileRef.current,
@@ -755,6 +800,8 @@ export const SeamlessWorldWebView = forwardRef<
     liveOwnerBadgeMap,
     matchedLiveRoomState,
     matchedLiveTerrain,
+    mode,
+    serverUrl,
     shard,
     worldReady,
   ]);

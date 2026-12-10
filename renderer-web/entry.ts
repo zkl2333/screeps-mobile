@@ -857,10 +857,25 @@ class OfficialRoomHost {
         return typeof url === 'string' && url.startsWith('screeps-badge://');
       },
       load: async (url: string) => {
+        const username = decodeURIComponent(url.slice('screeps-badge://'.length));
+        const createTransparentPlaceholderTexture = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 128;
+          canvas.height = 128;
+          const base = new PIXI.BaseTexture(canvas, {resolution: 1});
+          const tex = new PIXI.Texture(base);
+          this.badgeLoadedUriByUsername.delete(username);
+          this.badgeTextureByUsername.set(username, tex);
+          return tex;
+        };
+
         try {
-          const username = decodeURIComponent(url.slice('screeps-badge://'.length));
           const dataUri = this.badgeDataUriByUsername.get(username);
-          if (!dataUri) return PIXI.Texture.EMPTY;
+          if (!dataUri) {
+            // Register a per-user transparent 128x128 texture so syncUserBadges can
+            // hot-swap the real official SVG in place as soon as it arrives from RN.
+            return createTransparentPlaceholderTexture();
+          }
           const img = await loadImageElement(dataUri);
           const raster = rasterizeSvgToCanvas(img, 128);
           const base = raster
@@ -869,12 +884,39 @@ class OfficialRoomHost {
           const tex = new PIXI.Texture(base);
           this.badgeLoadedUriByUsername.set(username, dataUri);
           this.badgeTextureByUsername.set(username, tex);
+
+          // Handle race where a newer badge URI arrived while this image was decoding
+          const latestUri = this.badgeDataUriByUsername.get(username);
+          if (latestUri && latestUri !== dataUri) {
+            this.updateBadgeTextureInPlace(username, tex, latestUri);
+          }
           return tex;
         } catch {
-          return PIXI.Texture.EMPTY;
+          return createTransparentPlaceholderTexture();
         }
       },
     });
+  }
+
+  private updateBadgeTextureInPlace(username: string, tex: any, targetUri: string): void {
+    if (!this.PIXI || !tex || tex.destroyed || !tex.baseTexture) return;
+    this.badgeLoadedUriByUsername.set(username, targetUri);
+    void loadImageElement(targetUri)
+      .then(img => {
+        if (tex.destroyed || !tex.baseTexture) return;
+        if (this.badgeDataUriByUsername.get(username) !== targetUri) return;
+        const raster = rasterizeSvgToCanvas(img, 128);
+        const resource = raster
+          ? new this.PIXI.CanvasResource(raster.canvas)
+          : new this.PIXI.ImageResource(img);
+        tex.baseTexture.setResource(resource);
+        tex.baseTexture.update();
+      })
+      .catch(() => {
+        if (this.badgeLoadedUriByUsername.get(username) === targetUri) {
+          this.badgeLoadedUriByUsername.delete(username);
+        }
+      });
   }
 
   private syncUserBadges(users: Record<string, RendererUserRecord>): void {
@@ -887,33 +929,18 @@ class OfficialRoomHost {
 
       const username = user.username;
       const nextUri = user.badgeDataUri;
-      const prevUri = this.badgeDataUriByUsername.get(username);
       this.badgeDataUriByUsername.set(username, nextUri);
 
-      // Hot-swap already-loaded badge texture in place when real official SVG arrives from RN
+      // Hot-swap already-loaded (or transparent placeholder) badge texture in place when official SVG arrives from RN
       const existingTex = this.badgeTextureByUsername.get(username);
       if (
         existingTex &&
         !existingTex.destroyed &&
         existingTex.baseTexture &&
-        prevUri !== nextUri &&
         this.badgeLoadedUriByUsername.get(username) !== nextUri &&
         this.PIXI
       ) {
-        this.badgeLoadedUriByUsername.set(username, nextUri);
-        void loadImageElement(nextUri)
-          .then(img => {
-            if (existingTex.destroyed || !existingTex.baseTexture) return;
-            const raster = rasterizeSvgToCanvas(img, 128);
-            const resource = raster
-              ? new this.PIXI.CanvasResource(raster.canvas)
-              : new this.PIXI.ImageResource(img);
-            existingTex.baseTexture.setResource(resource);
-            existingTex.baseTexture.update();
-          })
-          .catch(() => {
-            // keep existing fallback texture on decode error
-          });
+        this.updateBadgeTextureInPlace(username, existingTex, nextUri);
       }
     }
   }

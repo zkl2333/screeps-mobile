@@ -9,6 +9,7 @@ import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useTheme} from '@/theme/useTheme';
+import {hydrateOfficialBadgeCache} from '@/utils/official-badge-cache';
 
 function RootNavigator() {
   const {palette, isDark} = useTheme();
@@ -24,6 +25,7 @@ function RootNavigator() {
   useEffect(() => {
     void loadSettings();
     void hydrateSession();
+    void hydrateOfficialBadgeCache();
   }, [hydrateSession, loadSettings]);
 
   useEffect(() => {
