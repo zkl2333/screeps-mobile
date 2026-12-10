@@ -1002,15 +1002,19 @@ export function createDemoLiveRoomSession(
       x: 32,
       y: 21,
       user: DEMO_USER_ID,
-      hits: 2_820,
+      hits: 3_045,
       hitsMax: 3_200,
       ageTime: baseTick + 1_240,
-      body: makeBody([
-        ['tough', 6, 'XGHO2'],
-        ['attack', 10, 'XUH2O'],
-        ['ranged_attack', 8, 'XKHO2'],
-        ['move', 8, 'XZHO2'],
-      ]),
+      body: [
+        {type: 'tough', hits: 0, boost: 'XGHO2'},
+        {type: 'tough', hits: 45, boost: 'XGHO2'},
+        ...makeBody([
+          ['tough', 4, 'XGHO2'],
+          ['attack', 10, 'XUH2O'],
+          ['ranged_attack', 8, 'XKHO2'],
+          ['move', 8, 'XZHO2'],
+        ]),
+      ],
       actionLog: {rangedAttack: {x: 35, y: 21}},
       say: {message: '⚔ 拦截', isPublic: true},
     },
@@ -1045,15 +1049,20 @@ export function createDemoLiveRoomSession(
     x: 35,
     y: 21,
     user: DEMO_INVADER_ID,
-    hits: 2_180,
+    hits: 2_560,
     hitsMax: 2_800,
     ageTime: baseTick + 920,
-    body: makeBody([
-      ['tough', 4],
-      ['ranged_attack', 10],
-      ['heal', 4],
-      ['move', 10],
-    ]),
+    body: [
+      {type: 'tough', hits: 0},
+      {type: 'tough', hits: 0},
+      {type: 'tough', hits: 60},
+      ...makeBody([
+        ['tough', 1],
+        ['ranged_attack', 10],
+        ['heal', 4],
+        ['move', 10],
+      ]),
+    ],
     actionLog: {rangedAttack: {x: 32, y: 21}},
   });
 
@@ -1130,9 +1139,15 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
     }
 
     if (spec.id === 'demo_creep_def_1') {
-      const curHits = typeof prevCreep.hits === 'number' ? prevCreep.hits : 2_820;
-      const nextHits = Math.min(3_200, Math.max(2_200, curHits + (step % 2 === 0 ? 140 : -180)));
+      // Simulate realistic front-row damage & healing via Screeps indexed body delta patch
+      const part0Hits = step % 4 === 0 ? 0 : step % 4 === 1 ? 0 : step % 4 === 2 ? 25 : 0;
+      const part1Hits = step % 4 === 0 ? 45 : step % 4 === 1 ? 28 : step % 4 === 2 ? 100 : 62;
+      const nextHits = 3_000 + part0Hits + part1Hits;
       patch.hits = nextHits;
+      patch.body = {
+        '0': {hits: part0Hits},
+        '1': {hits: part1Hits},
+      };
       patch.actionLog = {
         rangedAttack: {x: invaderPos[0], y: invaderPos[1]},
       };
@@ -1153,6 +1168,25 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
           [spec.actionKind]: {x: spec.actionTarget[0], y: spec.actionTarget[1]},
         };
       }
+    }
+
+    // Smoothly vary carried energy on working creeps so central energy yellow circle tweens visibly
+    if (spec.id === 'demo_creep_haul_1') {
+      const cap = 800;
+      const phase = step % spec.path.length;
+      const energy = phase < spec.path.length / 2 ? cap : Math.max(0, cap - (phase - 10) * 160);
+      patch.store = {energy};
+    } else if (spec.id === 'demo_creep_haul_2') {
+      const cap = 800;
+      const energy = [800, 640, 480, 320, 160, 0, 200, 450, 700][step % 9];
+      patch.store = {energy: Math.min(cap, energy)};
+    } else if (spec.id === 'demo_creep_haul_3') {
+      const energy = [600, 420, 240, 80, 0, 260, 480, 600][step % 8];
+      patch.store = {energy};
+    } else if (spec.id === 'demo_creep_harv_1') {
+      patch.store = {energy: [20, 50, 80, 100, 40, 70][step % 6]};
+    } else if (spec.id === 'demo_creep_upg_1') {
+      patch.store = {energy: [200, 155, 110, 65, 20, 180][step % 6]};
     }
 
     objectPatches[spec.id] = patch;

@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  DEFAULT_OFFICIAL_RENDERER_LAYERS,
+  inferCreepStoreCapacityFromBody,
+  normalizeOfficialRendererLayerOptions,
+  prepareOfficialRendererPayload,
+} from '../official-renderer-bridge.ts';
+import {
+  computeCreepEnergyScale,
+  computeCreepPowerScale,
+  computeCreepResourcesTotalScale,
+  patchCreepMetadataForSmoothResourceTween,
+  patchMetadataForDynamicDisplayOptions,
+} from '../renderer-metadata-patch.ts';
+
+test('creep resource scale calculations avoid white fringe on pure energy and handle zero capacity safely', () => {
+  // Pure energy creep: yellow circle scales cleanly, white/red stay 0 (no white fringe!)
+  const pureEnergy = {
+    state: {store: {energy: 300}, storeCapacity: 600},
+    calcs: {resourcesTotal: 300},
+  };
+  assert.equal(computeCreepEnergyScale(pureEnergy), 0.5);
+  assert.equal(computeCreepPowerScale(pureEnergy), 0);
+  assert.equal(computeCreepResourcesTotalScale(pureEnergy), 0);
+
+  // Empty energy -> smoothly targets 0
+  const emptyCreep = {
+    state: {store: {energy: 0}, storeCapacity: 600},
+    calcs: {resourcesTotal: 0},
+  };
+  assert.equal(computeCreepEnergyScale(emptyCreep), 0);
+  assert.equal(computeCreepPowerScale(emptyCreep), 0);
+  assert.equal(computeCreepResourcesTotalScale(emptyCreep), 0);
+
+  // Combat creep with zero CARRY parts (storeCapacity = 0)
+  const zeroCap = {
+    state: {store: {}, storeCapacity: 0},
+    calcs: {resourcesTotal: 0},
+  };
+  assert.equal(computeCreepEnergyScale(zeroCap), 0);
+  assert.equal(computeCreepPowerScale(zeroCap), 0);
+  assert.equal(computeCreepResourcesTotalScale(zeroCap), 0);
+
+  // Mixed energy + power + mineral
+  const mixed = {
+    state: {store: {energy: 200, power: 100, X: 300}, storeCapacity: 1000},
+    calcs: {resourcesTotal: 600},
+  };
+  assert.equal(computeCreepEnergyScale(mixed), 0.2);
+  assert.equal(computeCreepPowerScale(mixed), 0.3);
+  assert.equal(computeCreepResourcesTotalScale(mixed), 0.6);
+});
+
+test('patchCreepMetadataForSmoothResourceTween and patchMetadataForDynamicDisplayOptions are idempotent and preserve layering', () => {
+  const mockMetadata: any = {
+    objects: {
+      creep: {
+        calculations: [
+          {id: 'displayName', func: ({state, stateExtra}: any) => stateExtra.users[state.user].username},
+          {id: 'resourcesTotal', func: () => 0},
+        ],
+        processors: [
+          {type: 'container', once: true, payload: {id: 'mainContainer'}},
+          {type: 'userBadge', once: true, payload: {parentId: 'mainContainer', radius: 26}},
+          {type: 'circle', props: ['store', 'resourcesTotal'], payload: {parentId: 'mainContainer', color: 0xffffff, radius: {$calc: 'resourcesTotalRadius'}}},
+          {type: 'circle', props: ['store'], payload: {parentId: 'mainContainer', color: 0xf41f33, radius: {$calc: 'powerRadius'}}},
+          {type: 'circle', props: ['store'], payload: {parentId: 'mainContainer', color: 0xffe56d, radius: {$calc: 'energyRadius'}}},
+          {type: 'creepActions', props: '*', payload: {parentId: 'mainContainer'}},
+        ],
+      },
+      flag: {
+        processors: [
+          {type: 'sprite', props: ['color'], layer: 'effects', payload: {texture: 'flag'}},
+          {type: 'text', props: ['color'], layer: 'effects', payload: {text: {$state: 'name'}}},
+        ],
+      },
+    },
+  };
+
+  assert.equal(patchCreepMetadataForSmoothResourceTween(mockMetadata), true);
+  // Idempotent second call must be a no-op
+  assert.equal(patchCreepMetadataForSmoothResourceTween(mockMetadata), false);
+
+  const calcIds = mockMetadata.objects.creep.calculations.map((c: any) => c.id);
+  assert.ok(calcIds.includes('resourcesTotalScale'));
+  assert.ok(calcIds.includes('powerScale'));
+  assert.ok(calcIds.includes('energyScale'));
+
+  const procs = mockMetadata.objects.creep.processors;
+  // Original 3 static circles replaced by 6 persistent circle + runAction pairs, sitting between userBadge and creepActions
+  const badgeIdx = procs.findIndex((p: any) => p.type === 'userBadge');
+  const actionsIdx = procs.findIndex((p: any) => p.type === 'creepActions');
+  assert.equal(actionsIdx - badgeIdx, 7);
+
+  const energyCircle = procs.find((p: any) => p.id === 'creepEnergyCircle');
+  assert.ok(energyCircle);
+  assert.equal(energyCircle.once, true);
+  assert.equal(energyCircle.payload.radius, 20);
+  assert.equal(energyCircle.payload.color, 0xffe56d);
+  assert.deepEqual(energyCircle.payload.scale, {
+    x: {$calc: 'energyScale'},
+    y: {$calc: 'energyScale'},
+  });
+
+  const energyAction = procs.find(
+    (p: any) => p.type === 'runAction' && p.payload?.id === 'creepEnergyCircle',
+  );
+  assert.ok(energyAction);
+  assert.deepEqual(energyAction.props, ['energyScale']);
+  assert.equal(energyAction.actions[0].action, 'Ease');
+  assert.equal(energyAction.actions[0].params[0].action, 'ScaleTo');
+  assert.equal(energyAction.actions[0].params[1], 'EASE_IN_OUT_QUAD');
+
+  // Dynamic display options patch makes flag text reactive to showFlagsNames and guards missing users
+  assert.equal(patchMetadataForDynamicDisplayOptions(mockMetadata), true);
+  assert.equal(patchMetadataForDynamicDisplayOptions(mockMetadata), false);
+  const flagTextProc = mockMetadata.objects.flag.processors.find((p: any) => p.type === 'text');
+  assert.equal(flagTextProc.props, '*');
+
+  const displayNameCalc = mockMetadata.objects.creep.calculations.find(
+    (c: any) => c.id === 'displayName',
+  );
+  assert.equal(
+    displayNameCalc.func({calcs: {isOwner: false}, state: {name: 'c1', user: 'missing'}, stateExtra: {users: {}}}),
+    'c1',
+  );
+});
+
+test('creep storeCapacity normalization preserves 0 for non-carry creeps and infers boosted carry capacity', () => {
+  assert.equal(
+    inferCreepStoreCapacityFromBody([
+      {type: 'carry', hits: 100},
+      {type: 'carry', hits: 100, boost: 'XKH2O'},
+      {type: 'carry', hits: 0, boost: 'XKH2O'},
+      {type: 'move', hits: 100},
+    ]),
+    250,
+  );
+
+  const payload = prepareOfficialRendererPayload({
+    roomName: 'W14N23',
+    shard: 'shard0',
+    encodedTerrain: null,
+    currentUserId: 'u1',
+    roomState: {
+      gameTime: 100,
+      users: {u1: {_id: 'u1', username: 'Alice'}},
+      flags: '',
+      visual: '',
+      info: {},
+      objects: {
+        fighter: {
+          _id: 'fighter',
+          type: 'creep',
+          name: 'def_1',
+          x: 10,
+          y: 10,
+          user: 'u1',
+          storeCapacity: 0,
+          body: [{type: 'attack', hits: 100}, {type: 'move', hits: 100}],
+        },
+        haulerNoCap: {
+          _id: 'haulerNoCap',
+          type: 'creep',
+          name: 'haul_1',
+          x: 11,
+          y: 10,
+          user: 'u1',
+          store: {energy: 150},
+          body: [
+            {type: 'carry', hits: 100, boost: 'KH2O'},
+            {type: 'carry', hits: 100},
+          ],
+        },
+      },
+    },
+  });
+
+  const fighter = payload.objects.find(o => o._id === 'fighter');
+  const hauler = payload.objects.find(o => o._id === 'haulerNoCap');
+  assert.equal(fighter?.storeCapacity, 0);
+  assert.equal(hauler?.storeCapacity, 200);
+});
+
+test('normalizeOfficialRendererLayerOptions migrates legacy labels field and validates enums', () => {
+  const migrated = normalizeOfficialRendererLayerOptions({
+    labels: false,
+    lighting: 'low',
+    swampTexture: 'static',
+    grid: true,
+  });
+  assert.equal(migrated.showMyNames, false);
+  assert.equal(migrated.showFlagNames, false);
+  assert.equal(migrated.showCreepSpeech, false);
+  assert.equal(migrated.showHostileNames, DEFAULT_OFFICIAL_RENDERER_LAYERS.showHostileNames);
+  assert.equal(migrated.lighting, 'low');
+  assert.equal(migrated.swampTexture, 'static');
+  assert.equal(migrated.grid, true);
+
+  const fallback = normalizeOfficialRendererLayerOptions({
+    lighting: 'ultra',
+    swampTexture: 'invalid',
+  });
+  assert.equal(fallback.lighting, 'normal');
+  assert.equal(fallback.swampTexture, 'animated');
+});

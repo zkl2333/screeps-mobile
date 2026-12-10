@@ -41,6 +41,11 @@ import {
   type SeamlessWorldCameraCommand,
 } from '@core/official-renderer-bridge';
 import type {RoomMap2Data} from '@core/room-map2';
+import {
+  createRoomTickDurationEstimatorState,
+  estimateNextTickDuration,
+  resolveShardBaselineTickSeconds,
+} from '@core/room-tick-duration';
 import {SEAMLESS_DEFAULT_CELL_PX} from '@core/seamless-map';
 import {
   advanceSeamlessBootStage,
@@ -54,6 +59,7 @@ import {
 import type {VisibleRoomWindow, WorldBounds} from '@core/world-coords';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
+import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
 import {
   getFallbackBadgeDataUri,
@@ -235,12 +241,21 @@ export const SeamlessWorldWebView = forwardRef<
   // Live room sync refs
   const lastSentLiveRoomKeyRef = useRef<string | null>(null);
   const hadActiveLiveStageRef = useRef(false);
-  const prevLiveGameTimeRef = useRef<number | null>(null);
-  const lastLiveTickAtRef = useRef<number>(0);
+  const liveTickEstimatorRef = useRef(createRoomTickDurationEstimatorState());
+  const lastSentLiveTerrainRef = useRef<string | null>(null);
+  const lastSentLiveVisualRef = useRef<string>('');
+  const lastSentLiveObjectCountRef = useRef<number>(0);
+  const lastSentLiveBadgeMapRef = useRef<Record<string, string>>({});
   const liveLayersRef = useRef(liveLayers);
   liveLayersRef.current = liveLayers;
   const liveSelectedTileRef = useRef(liveSelectedTile);
   liveSelectedTileRef.current = liveSelectedTile;
+
+  const shardInfos = useOverviewStore(s => s.overview?.shardInfos);
+  const liveBaselineTickSeconds = useMemo(() => {
+    if (mode === 'demo') return 1.5;
+    return resolveShardBaselineTickSeconds(shardInfos, shard);
+  }, [mode, shard, shardInfos]);
 
   const tileBaseUrl = useMemo(
     () => resolveOfficialTileBaseUrl(serverUrl, mode, shard),
@@ -314,8 +329,11 @@ export const SeamlessWorldWebView = forwardRef<
     lastVisibleGridSigRef.current = '';
     lastSentLiveRoomKeyRef.current = null;
     hadActiveLiveStageRef.current = false;
-    prevLiveGameTimeRef.current = null;
-    lastLiveTickAtRef.current = 0;
+    liveTickEstimatorRef.current = createRoomTickDurationEstimatorState();
+    lastSentLiveTerrainRef.current = null;
+    lastSentLiveVisualRef.current = '';
+    lastSentLiveObjectCountRef.current = 0;
+    lastSentLiveBadgeMapRef.current = {};
     overlayOpacity.setValue(1);
     setHasActivatedWebView(isScreenFocused);
     setWorldReady(false);
@@ -714,6 +732,9 @@ export const SeamlessWorldWebView = forwardRef<
     serverUrl,
   ]);
 
+  const liveOwnerBadgeMapRef = useRef(liveOwnerBadgeMap);
+  liveOwnerBadgeMapRef.current = liveOwnerBadgeMap;
+
   // Synchronize live WebGL stage: pause immediately on zoom_out or tab_blur, push setRoom / updateFrame when matched
   useEffect(() => {
     if (engineError || !worldReady) return;
@@ -722,8 +743,11 @@ export const SeamlessWorldWebView = forwardRef<
       if (hadActiveLiveStageRef.current || lastSentLiveRoomKeyRef.current !== null) {
         hadActiveLiveStageRef.current = false;
         lastSentLiveRoomKeyRef.current = null;
-        prevLiveGameTimeRef.current = null;
-        lastLiveTickAtRef.current = 0;
+        liveTickEstimatorRef.current = createRoomTickDurationEstimatorState();
+        lastSentLiveTerrainRef.current = null;
+        lastSentLiveVisualRef.current = '';
+        lastSentLiveObjectCountRef.current = 0;
+        lastSentLiveBadgeMapRef.current = {};
         injectMessage({
           type: 'pauseLiveStage',
           payload: {reason: !focusedLiveRoom ? 'zoom_out' : 'tab_blur'},
@@ -736,12 +760,18 @@ export const SeamlessWorldWebView = forwardRef<
       return;
     }
 
+    const objectCount = Object.keys(matchedLiveRoomState.objects ?? {}).length;
+    const hasValidTerrain =
+      typeof matchedLiveTerrain === 'string' && matchedLiveTerrain.length === 2500;
     const hasRenderableData = Boolean(
-      matchedLiveTerrain ||
-        matchedLiveRoomState.gameTime !== null ||
-        Object.keys(matchedLiveRoomState.objects).length > 0,
+      hasValidTerrain || matchedLiveRoomState.gameTime !== null || objectCount > 0,
     );
     if (!hasRenderableData) {
+      return;
+    }
+
+    // In live mode, wait for first WS frame (or fallback REST snapshot) before bootstrapping empty stage
+    if (mode === 'live' && matchedLiveRoomState.gameTime === null && objectCount === 0 && !hasValidTerrain) {
       return;
     }
 
@@ -749,38 +779,42 @@ export const SeamlessWorldWebView = forwardRef<
     const isRoomSwitch = lastSentLiveRoomKeyRef.current !== roomKey;
     const nowMs = Date.now();
     const effectiveGameTime = matchedLiveRoomState.gameTime ?? liveGameTime;
-    let computedDuration = 0;
+    const estimated = estimateNextTickDuration(liveTickEstimatorRef.current, {
+      roomKey,
+      gameTime: effectiveGameTime,
+      nowMs,
+      baselineSeconds: liveBaselineTickSeconds,
+      isReset: isRoomSwitch,
+    });
 
-    if (isRoomSwitch) {
-      prevLiveGameTimeRef.current = effectiveGameTime;
-      lastLiveTickAtRef.current = nowMs;
-      computedDuration = 0;
-    } else if (
-      effectiveGameTime !== null &&
-      prevLiveGameTimeRef.current !== null &&
-      effectiveGameTime > prevLiveGameTimeRef.current &&
-      effectiveGameTime - prevLiveGameTimeRef.current <= 2
+    const currentVisual =
+      typeof matchedLiveRoomState.visual === 'string' ? matchedLiveRoomState.visual : '';
+    const terrainChanged = hasValidTerrain && matchedLiveTerrain !== lastSentLiveTerrainRef.current;
+    const visualChanged = currentVisual !== lastSentLiveVisualRef.current;
+    const objectsBootstrapped = lastSentLiveObjectCountRef.current === 0 && objectCount > 0;
+
+    if (
+      !isRoomSwitch &&
+      estimated.isSameTick &&
+      !terrainChanged &&
+      !visualChanged &&
+      !objectsBootstrapped
     ) {
-      const elapsedSec =
-        lastLiveTickAtRef.current > 0 ? (nowMs - lastLiveTickAtRef.current) / 1000 : 1;
-      computedDuration = Math.max(0.25, Math.min(3.2, elapsedSec));
-      prevLiveGameTimeRef.current = effectiveGameTime;
-      lastLiveTickAtRef.current = nowMs;
-    } else if (effectiveGameTime !== prevLiveGameTimeRef.current) {
-      prevLiveGameTimeRef.current = effectiveGameTime;
-      lastLiveTickAtRef.current = nowMs;
-      computedDuration = 0;
+      return;
     }
 
+    liveTickEstimatorRef.current = estimated.state;
+
+    const currentBadges = liveOwnerBadgeMapRef.current;
     const payload = prepareOfficialRendererPayload({
       roomName: focusedLiveRoom,
       shard,
       roomState: matchedLiveRoomState,
       encodedTerrain: matchedLiveTerrain,
       currentUserId,
-      ownerBadgeMap: liveOwnerBadgeMap,
+      ownerBadgeMap: currentBadges,
       allowFallbackBadges: mode !== 'live' || !serverUrl,
-      tickDuration: computedDuration,
+      tickDuration: estimated.tickDuration,
       layerOptions: liveLayersRef.current,
       selectedTile: liveSelectedTileRef.current,
       isReset: isRoomSwitch,
@@ -788,6 +822,17 @@ export const SeamlessWorldWebView = forwardRef<
 
     hadActiveLiveStageRef.current = true;
     lastSentLiveRoomKeyRef.current = roomKey;
+    lastSentLiveTerrainRef.current = hasValidTerrain ? matchedLiveTerrain : null;
+    lastSentLiveVisualRef.current = currentVisual;
+    lastSentLiveObjectCountRef.current = objectCount;
+    if (isRoomSwitch) {
+      lastSentLiveBadgeMapRef.current = {};
+    }
+    if (currentBadges) {
+      for (const [k, v] of Object.entries(currentBadges)) {
+        lastSentLiveBadgeMapRef.current[k] = v;
+      }
+    }
     injectMessage({type: isRoomSwitch ? 'setRoom' : 'updateFrame', payload});
   }, [
     currentUserId,
@@ -796,8 +841,8 @@ export const SeamlessWorldWebView = forwardRef<
     injectMessage,
     isLiveStoreMatched,
     isScreenFocused,
+    liveBaselineTickSeconds,
     liveGameTime,
-    liveOwnerBadgeMap,
     matchedLiveRoomState,
     matchedLiveTerrain,
     mode,
@@ -805,6 +850,31 @@ export const SeamlessWorldWebView = forwardRef<
     shard,
     worldReady,
   ]);
+
+  // Lightweight hot-swap live badge sync -> never triggers renderer.applyState
+  useEffect(() => {
+    if (
+      engineError ||
+      !worldReady ||
+      !focusedLiveRoom ||
+      lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}` ||
+      !liveOwnerBadgeMap
+    ) {
+      return;
+    }
+    const diff: Record<string, string> = {};
+    let hasDiff = false;
+    for (const [key, uri] of Object.entries(liveOwnerBadgeMap)) {
+      if (typeof uri === 'string' && uri && lastSentLiveBadgeMapRef.current[key] !== uri) {
+        diff[key] = uri;
+        lastSentLiveBadgeMapRef.current[key] = uri;
+        hasDiff = true;
+      }
+    }
+    if (hasDiff) {
+      injectMessage({type: 'updateBadges', payload: diff});
+    }
+  }, [engineError, focusedLiveRoom, injectMessage, liveOwnerBadgeMap, shard, worldReady]);
 
   // Lightweight live selection sync
   useEffect(() => {

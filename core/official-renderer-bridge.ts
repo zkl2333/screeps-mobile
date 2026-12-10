@@ -32,11 +32,85 @@ export type {
   SeamlessWorldOutboundMessage,
 } from './seamless-map.ts';
 
+export type RoomLightingMode = 'normal' | 'low' | 'disabled';
+export type RoomSwampTextureMode = 'animated' | 'static' | 'disabled';
+
 export interface OfficialRendererLayerOptions {
+  showMyNames: boolean;
+  showHostileNames: boolean;
+  showFlags: boolean;
+  showFlagNames: boolean;
+  showCreepSpeech: boolean;
   visuals: boolean;
   effects: boolean;
-  labels: boolean;
   grid: boolean;
+  lighting: RoomLightingMode;
+  swampTexture: RoomSwampTextureMode;
+}
+
+export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
+  showMyNames: true,
+  showHostileNames: false,
+  showFlags: true,
+  showFlagNames: true,
+  showCreepSpeech: true,
+  visuals: true,
+  effects: true,
+  grid: false,
+  lighting: 'normal',
+  swampTexture: 'animated',
+};
+
+export function normalizeOfficialRendererLayerOptions(
+  raw: unknown,
+  base: OfficialRendererLayerOptions = DEFAULT_OFFICIAL_RENDERER_LAYERS,
+): OfficialRendererLayerOptions {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {...base};
+  }
+  const obj = raw as Record<string, unknown>;
+  const legacyLabels = typeof obj.labels === 'boolean' ? obj.labels : undefined;
+
+  const lighting: RoomLightingMode =
+    obj.lighting === 'normal' || obj.lighting === 'low' || obj.lighting === 'disabled'
+      ? obj.lighting
+      : base.lighting;
+
+  const swampTexture: RoomSwampTextureMode =
+    obj.swampTexture === 'animated' ||
+    obj.swampTexture === 'static' ||
+    obj.swampTexture === 'disabled'
+      ? obj.swampTexture
+      : base.swampTexture;
+
+  return {
+    showMyNames:
+      typeof obj.showMyNames === 'boolean'
+        ? obj.showMyNames
+        : legacyLabels !== undefined
+          ? legacyLabels
+          : base.showMyNames,
+    showHostileNames:
+      typeof obj.showHostileNames === 'boolean' ? obj.showHostileNames : base.showHostileNames,
+    showFlags: typeof obj.showFlags === 'boolean' ? obj.showFlags : base.showFlags,
+    showFlagNames:
+      typeof obj.showFlagNames === 'boolean'
+        ? obj.showFlagNames
+        : legacyLabels !== undefined
+          ? legacyLabels
+          : base.showFlagNames,
+    showCreepSpeech:
+      typeof obj.showCreepSpeech === 'boolean'
+        ? obj.showCreepSpeech
+        : legacyLabels !== undefined
+          ? legacyLabels
+          : base.showCreepSpeech,
+    visuals: typeof obj.visuals === 'boolean' ? obj.visuals : base.visuals,
+    effects: typeof obj.effects === 'boolean' ? obj.effects : base.effects,
+    grid: typeof obj.grid === 'boolean' ? obj.grid : base.grid,
+    lighting,
+    swampTexture,
+  };
 }
 
 export interface OfficialRendererTileCoord {
@@ -80,6 +154,7 @@ export type OfficialRendererInboundMessage =
   | {type: 'init'; payload: OfficialRendererFramePayload}
   | {type: 'setRoom'; payload: OfficialRendererFramePayload}
   | {type: 'updateFrame'; payload: OfficialRendererFramePayload}
+  | {type: 'updateBadges'; payload: Record<string, string>}
   | {type: 'setSelection'; payload: OfficialRendererTileCoord | null}
   | {type: 'setLayers'; payload: Partial<OfficialRendererLayerOptions>}
   | {
@@ -367,6 +442,25 @@ function normalizeStoreCapacityResource(
   return capRes;
 }
 
+const CARRY_BOOST_MULTIPLIER: Record<string, number> = {
+  KH: 2,
+  KH2O: 3,
+  XKH2O: 4,
+};
+
+export function inferCreepStoreCapacityFromBody(body: Array<Record<string, unknown>>): number {
+  let capacity = 0;
+  for (const part of body) {
+    if (!part || part.type !== 'carry') continue;
+    const hits = finiteOr(part.hits, 100);
+    if (hits <= 0) continue;
+    const boost = typeof part.boost === 'string' ? part.boost : '';
+    const mult = CARRY_BOOST_MULTIPLIER[boost] ?? 1;
+    capacity += 50 * mult;
+  }
+  return capacity;
+}
+
 function normalizeCreepBody(rawBody: unknown): Array<Record<string, unknown>> {
   let parts: unknown[] = [];
   if (Array.isArray(rawBody)) {
@@ -570,14 +664,37 @@ export function prepareOfficialRendererPayload(
         item.type = 'energy';
       }
 
+      if (item.type === 'creep') {
+        item.body = normalizeCreepBody(item.body);
+      }
+
       const storeDefaults = STORE_DEFAULTS_BY_TYPE[item.type];
       if (storeDefaults) {
         item.store = normalizeStoreObject(item, storeDefaults);
-        const capFromLegacy = positiveFiniteOr(
-          item.storeCapacity,
-          positiveFiniteOr(item.energyCapacity, positiveFiniteOr(item.powerCapacity, null)),
-        );
-        item.storeCapacity = capFromLegacy ?? storeDefaults.storeCapacity;
+        if (item.type === 'creep') {
+          const resourcesTotal = Object.values(item.store as Record<string, number>).reduce(
+            (sum, val) => sum + (Number(val) || 0),
+            0,
+          );
+          const explicitCap = finiteOr(raw.storeCapacity, null);
+          if (explicitCap !== null && explicitCap >= 0) {
+            item.storeCapacity =
+              explicitCap === 0 && resourcesTotal === 0
+                ? 0
+                : Math.max(explicitCap, resourcesTotal);
+          } else {
+            const inferredCap = inferCreepStoreCapacityFromBody(
+              Array.isArray(item.body) ? item.body : [],
+            );
+            item.storeCapacity = Math.max(inferredCap, resourcesTotal);
+          }
+        } else {
+          const capFromLegacy = positiveFiniteOr(
+            item.storeCapacity,
+            positiveFiniteOr(item.energyCapacity, positiveFiniteOr(item.powerCapacity, null)),
+          );
+          item.storeCapacity = capFromLegacy ?? storeDefaults.storeCapacity;
+        }
         if (storeDefaults.storeCapacityResource) {
           item.storeCapacityResource = normalizeStoreCapacityResource(
             item,
@@ -606,7 +723,9 @@ export function prepareOfficialRendererPayload(
 
       if (item.type === 'creep') {
         item.name = typeof item.name === 'string' && item.name ? item.name : String(item._id);
-        item.body = normalizeCreepBody(item.body);
+        if (!Array.isArray(item.body)) {
+          item.body = normalizeCreepBody(item.body);
+        }
         item.spawning = Boolean(item.spawning);
       } else if (item.type === 'powerCreep') {
         item.name = typeof item.name === 'string' && item.name ? item.name : String(item._id);

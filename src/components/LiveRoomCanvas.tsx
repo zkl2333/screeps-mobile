@@ -82,23 +82,35 @@ const GRID_50_PATH = buildGridPath();
 interface StaticTerrainLayerProps {
   terrainEncoded: string | null;
   showGrid: boolean;
+  lighting: LiveRoomLayerOptions['lighting'];
+  swampTexture: LiveRoomLayerOptions['swampTexture'];
 }
 
 const StaticTerrainLayer = memo(function StaticTerrainLayer({
   terrainEncoded,
   showGrid,
+  lighting,
+  swampTexture,
 }: StaticTerrainLayerProps) {
   const decoded = useMemo(
     () => (terrainEncoded ? decodeTerrainRuns(terrainEncoded) : null),
     [terrainEncoded],
   );
+  const floorFill =
+    lighting === 'disabled' ? '#36373C' : lighting === 'low' ? '#303136' : '#2B2B2E';
+  const swampFill =
+    swampTexture === 'disabled'
+      ? '#34401B'
+      : lighting === 'disabled'
+        ? '#2E4322'
+        : '#25341E';
 
   return (
     <Svg width={BOARD_SIZE} height={BOARD_SIZE} viewBox="0 0 50 50">
       {/* Classic Screeps dark tactical room floor */}
-      <Rect x={0} y={0} width={50} height={50} fill="#2B2B2E" />
+      <Rect x={0} y={0} width={50} height={50} fill={floorFill} />
       {decoded?.valid && decoded.swampPath ? (
-        <Path d={decoded.swampPath} fill="#25341E" />
+        <Path d={decoded.swampPath} fill={swampFill} />
       ) : null}
       {decoded?.valid && decoded.wallPath ? (
         <>
@@ -741,7 +753,7 @@ function renderStructureOrBase(
 function renderDynamicEntity(
   obj: LiveRoomObject,
   currentUserId: string | null,
-  showLabels: boolean,
+  layers: LiveRoomLayerOptions,
 ): React.ReactNode {
   const cx = obj.x * TILE + TILE / 2;
   const cy = obj.y * TILE + TILE / 2;
@@ -844,7 +856,7 @@ function renderDynamicEntity(
         </G>
       ) : null}
 
-      {showLabels && sayMsg ? (
+      {layers.showCreepSpeech && sayMsg ? (
         <G>
           <Rect
             x={cx - Math.max(18, sayMsg.length * 4.2)}
@@ -866,7 +878,9 @@ function renderDynamicEntity(
         </G>
       ) : null}
 
-      {showLabels && obj.name ? (
+      {((tone === 'mine' && layers.showMyNames) ||
+        (tone !== 'mine' && layers.showHostileNames)) &&
+      obj.name ? (
         <SvgText
           x={cx}
           y={cy + 15.5}
@@ -1060,7 +1074,7 @@ const DynamicEntitiesLayer = memo(function DynamicEntitiesLayer({
 
       {/* 3. Dynamic layer: Dropped Resources + Creeps + Power Creeps */}
       {normalized.byLayer.dynamic.map(obj =>
-        renderDynamicEntity(obj, currentUserId, layers.labels),
+        renderDynamicEntity(obj, currentUserId, layers),
       )}
 
       {/* 4. Action Effect Beams */}
@@ -1130,8 +1144,11 @@ const DynamicEntitiesLayer = memo(function DynamicEntitiesLayer({
         const cx = obj.x * TILE + TILE / 2;
         const cy = obj.y * TILE + TILE / 2;
         if (obj.type === 'flag') {
+          if (!layers.showFlags) return null;
           const primary = getFlagColorHex(Number(obj.color) || 10);
           const secondary = getFlagColorHex(Number(obj.secondaryColor) || 10);
+          const flagName =
+            typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 14) : '';
           return (
             <G key={obj._id}>
               <Line
@@ -1151,6 +1168,17 @@ const DynamicEntitiesLayer = memo(function DynamicEntitiesLayer({
                 points={`${cx - 3.6},${cy - 3.4} ${cx + 3.2},${cy - 1.2} ${cx - 3.6},${cy + 0.8}`}
                 fill={secondary}
               />
+              {layers.showFlagNames && flagName ? (
+                <SvgText
+                  x={cx}
+                  y={cy + 14.5}
+                  fontSize={6.2}
+                  fontWeight="600"
+                  fill={primary}
+                  textAnchor="middle">
+                  {flagName}
+                </SvgText>
+              ) : null}
             </G>
           );
         }
@@ -1596,6 +1624,8 @@ export const LiveRoomCanvas = forwardRef<LiveRoomCanvasHandle, LiveRoomCanvasPro
                 <StaticTerrainLayer
                   terrainEncoded={terrainEncoded}
                   showGrid={layers.grid}
+                  lighting={layers.lighting}
+                  swampTexture={layers.swampTexture}
                 />
                 {/* Layer 2: Dynamic Entities, Action Beams, RoomVisual & Reticle */}
                 <DynamicEntitiesLayer

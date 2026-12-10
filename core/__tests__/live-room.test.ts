@@ -834,3 +834,100 @@ test('selectActiveRoomFrameData blocks stale room/shard terrain and state during
   assert.equal(historyMatched.terrainEncoded, terrainA);
   assert.equal(historyMatched.roomState, historyAState);
 });
+
+test('mergeObjectPatch preserves full 50-part boosted creep body array across indexed WebSocket damage and heal deltas', () => {
+  const fullBody = [
+    ...Array.from({length: 10}, () => ({type: 'tough', hits: 100, boost: 'XGHO2'})),
+    ...Array.from({length: 20}, () => ({type: 'attack', hits: 100, boost: 'XUH2O'})),
+    ...Array.from({length: 10}, () => ({type: 'heal', hits: 100, boost: 'XLHO2'})),
+    ...Array.from({length: 10}, () => ({type: 'move', hits: 100, boost: 'XZHO2'})),
+  ];
+
+  const baseState = bootstrapRoomStateFromObjects(
+    [
+      {
+        _id: 'creep_50',
+        type: 'creep',
+        name: 'Quad_Tank_1',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        hits: 5000,
+        hitsMax: 5000,
+        body: fullBody,
+      },
+    ],
+    {u1: {username: 'Tester'}},
+    1000,
+  );
+
+  // Screeps WS indexed delta: part 0 destroyed (0 hits), part 1 wounded (37 hits)
+  const damagedState = applyRoomDelta(baseState, {
+    gameTime: 1001,
+    objects: {
+      creep_50: {
+        hits: 4837,
+        body: {
+          '0': {hits: 0},
+          '1': {hits: 37},
+        },
+      },
+    },
+  });
+
+  const damagedCreep = damagedState.objects.creep_50;
+  assert.equal(Array.isArray(damagedCreep.body), true);
+  assert.equal(damagedCreep.body?.length, 50);
+  assert.deepEqual(damagedCreep.body?.[0], {type: 'tough', hits: 0, boost: 'XGHO2'});
+  assert.deepEqual(damagedCreep.body?.[1], {type: 'tough', hits: 37, boost: 'XGHO2'});
+  assert.deepEqual(damagedCreep.body?.[2], {type: 'tough', hits: 100, boost: 'XGHO2'});
+  assert.deepEqual(damagedCreep.body?.[49], {type: 'move', hits: 100, boost: 'XZHO2'});
+
+  const damagedSummary = summarizeCreepBody(damagedCreep.body);
+  assert.ok(damagedSummary);
+  assert.equal(damagedSummary.totalParts, 50);
+  assert.equal(damagedSummary.activeParts, 49);
+  assert.equal(damagedSummary.damagedParts, 2);
+  assert.equal(damagedSummary.woundedParts, 1);
+  assert.equal(damagedSummary.destroyedParts, 1);
+  assert.equal(damagedSummary.totalHits, 4837);
+  assert.equal(damagedSummary.maxHits, 5000);
+  assert.equal(damagedSummary.orderedParts.length, 50);
+  assert.equal(damagedSummary.orderedParts[0].status, 'destroyed');
+  assert.equal(damagedSummary.orderedParts[0].hits, 0);
+  assert.equal(damagedSummary.orderedParts[1].status, 'damaged');
+  assert.equal(damagedSummary.orderedParts[1].hits, 37);
+  assert.equal(damagedSummary.orderedParts[1].healthPercent, 37);
+  assert.equal(damagedSummary.orderedParts[2].status, 'intact');
+  const toughCategory = damagedSummary.parts.find(p => p.type === 'tough');
+  assert.equal(toughCategory?.active, 9);
+  assert.equal(toughCategory?.total, 10);
+  assert.equal(toughCategory?.hits, 837);
+  assert.equal(toughCategory?.maxHits, 1000);
+
+  // Screeps WS heal delta: part 0 and part 1 healed back to 100 hits
+  const healedState = applyRoomDelta(damagedState, {
+    gameTime: 1002,
+    objects: {
+      creep_50: {
+        hits: 5000,
+        body: {
+          '0': {hits: 100},
+          '1': {hits: 100},
+        },
+      },
+    },
+  });
+
+  const healedCreep = healedState.objects.creep_50;
+  assert.equal(Array.isArray(healedCreep.body), true);
+  assert.equal(healedCreep.body?.length, 50);
+  assert.deepEqual(healedCreep.body?.[0], {type: 'tough', hits: 100, boost: 'XGHO2'});
+  assert.deepEqual(healedCreep.body?.[1], {type: 'tough', hits: 100, boost: 'XGHO2'});
+  const healedSummary = summarizeCreepBody(healedCreep.body);
+  assert.equal(healedSummary?.activeParts, 50);
+  assert.equal(healedSummary?.damagedParts, 0);
+  assert.equal(healedSummary?.woundedParts, 0);
+  assert.equal(healedSummary?.destroyedParts, 0);
+  assert.equal(healedSummary?.totalHits, 5000);
+});

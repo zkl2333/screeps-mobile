@@ -15,6 +15,7 @@ import {formatHits, formatNumber, formatPercent, formatTicks} from '@core/format
 import {
   buildObjectInspectSections,
   getObjectTypeLabel,
+  type CreepBodyPartSlot,
   type InspectTone,
   type ObjectInspectOwner,
 } from '@core/live-room-inspector';
@@ -32,6 +33,15 @@ import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+const BODY_MATRIX_COLS = 10;
+
+function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPartSlot[][] {
+  const rows: CreepBodyPartSlot[][] = [];
+  for (let i = 0; i < slots.length; i += cols) {
+    rows.push(slots.slice(i, i + cols));
+  }
+  return rows;
+}
 
 interface LiveRoomInspectorSheetProps {
   selectedTile: LiveRoomTileCoord | null;
@@ -480,7 +490,7 @@ export function LiveRoomInspectorSheet({
           </Pressable>
         ) : null}
 
-        {/* Creep Body Parts */}
+        {/* Creep Body Parts: Per-part HP matrix (1..N damage order) + category summary */}
         {report.body ? (
           <View
             style={[
@@ -489,44 +499,223 @@ export function LiveRoomInspectorSheet({
             ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
-                body 部件 ({report.body.activeParts}/{report.body.totalParts})
+                身体部件 (存活 {report.body.activeParts}/{report.body.totalParts})
               </Text>
-              {report.body.boostedParts > 0 ? (
-                <View style={styles.boostHeaderBadge}>
-                  <Sparkles size={11} color={palette.warning} />
-                  <Text style={[styles.boostHeaderText, {color: palette.warning}]}>
-                    已强化 {report.body.boostedParts}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-            <View style={styles.chipWrap}>
-              {report.body.parts.map(part => (
-                <View
-                  key={part.type}
-                  style={[
-                    styles.bodyChip,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(255,255,255,0.06)'
-                        : 'rgba(0,0,0,0.04)',
-                      borderColor: part.boostType ? palette.warning : cardBorderCol,
-                    },
-                  ]}>
-                  <View style={[styles.partDot, {backgroundColor: part.color}]} />
-                  <Text style={[styles.bodyChipLabel, {color: palette.textPrimary}]}>
-                    {part.label}
-                  </Text>
-                  <Text style={[styles.bodyChipCount, {color: palette.textSecondary}]}>
-                    {part.active < part.total ? `${part.active}/${part.total}` : `×${part.total}`}
-                  </Text>
-                  {part.boostType ? (
-                    <Text style={[styles.bodyBoostTag, {color: palette.warning}]}>
-                      {part.boostType}
+              <View style={styles.bodyHeaderBadges}>
+                {report.body.woundedParts > 0 ? (
+                  <View style={[styles.bodyStatusPill, {backgroundColor: palette.warningSoft}]}>
+                    <Text style={[styles.bodyStatusText, {color: palette.warning}]}>
+                      受损 {report.body.woundedParts}
                     </Text>
-                  ) : null}
+                  </View>
+                ) : null}
+                {report.body.destroyedParts > 0 ? (
+                  <View style={[styles.bodyStatusPill, {backgroundColor: palette.dangerSoft}]}>
+                    <Text style={[styles.bodyStatusText, {color: palette.danger}]}>
+                      损毁 {report.body.destroyedParts}
+                    </Text>
+                  </View>
+                ) : null}
+                {report.body.boostedParts > 0 ? (
+                  <View style={styles.boostHeaderBadge}>
+                    <Sparkles size={11} color={palette.warning} />
+                    <Text style={[styles.boostHeaderText, {color: palette.warning}]}>
+                      已强化 {report.body.boostedParts}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+
+            {/* Ordered per-part HP matrix (10 columns per row, front-to-back damage order) */}
+            <View style={styles.bodyMatrixWrap}>
+              {chunkBodySlots(report.body.orderedParts, BODY_MATRIX_COLS).map((row, rowIdx) => (
+                <View key={`body_row_${rowIdx}`} style={styles.bodyMatrixRow}>
+                  {row.map(slot => {
+                    const isDestroyed = slot.status === 'destroyed';
+                    const isDamaged = slot.status === 'damaged';
+                    const isBoosted = Boolean(slot.boost);
+                    const slotBorderColor = isDamaged
+                      ? palette.warning
+                      : isDestroyed
+                        ? isDark
+                          ? 'rgba(148,163,184,0.28)'
+                          : 'rgba(15,23,42,0.2)'
+                        : isBoosted
+                          ? '#F59E0B'
+                          : isDark
+                            ? 'rgba(0,0,0,0.38)'
+                            : 'rgba(0,0,0,0.14)';
+
+                    return (
+                      <View
+                        key={`part_${slot.index}`}
+                        accessibilityLabel={`第 ${slot.index + 1} 部件 ${slot.label} 血量 ${slot.hits}/${slot.maxHits}${slot.boost ? ` 强化 ${slot.boost}` : ''}`}
+                        style={[
+                          styles.bodySlot,
+                          {
+                            backgroundColor: isDark
+                              ? 'rgba(255,255,255,0.07)'
+                              : 'rgba(15,23,42,0.08)',
+                            borderColor: slotBorderColor,
+                            borderWidth: isDamaged || isBoosted ? 1.5 : StyleSheet.hairlineWidth,
+                            borderStyle: isDestroyed ? 'dashed' : 'solid',
+                          },
+                        ]}>
+                        {isDestroyed ? (
+                          <>
+                            <View
+                              style={[
+                                styles.bodySlotDestroyedTopLine,
+                                {backgroundColor: slot.color},
+                              ]}
+                            />
+                            <Text
+                              style={[
+                                styles.bodySlotDestroyedMark,
+                                {color: palette.textMuted},
+                              ]}>
+                              ×
+                            </Text>
+                          </>
+                        ) : isDamaged ? (
+                          <View
+                            style={[
+                              styles.bodySlotFill,
+                              {
+                                height: `${Math.max(14, Math.round(slot.healthPercent))}%`,
+                                backgroundColor: slot.color,
+                              },
+                            ]}
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              styles.bodySlotFull,
+                              {backgroundColor: slot.color},
+                            ]}
+                          />
+                        )}
+
+                        {isBoosted && !isDestroyed ? (
+                          <View style={styles.bodySlotBoostDot} />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                  {row.length < BODY_MATRIX_COLS
+                    ? Array.from({length: BODY_MATRIX_COLS - row.length}).map((_, padIdx) => (
+                        <View
+                          key={`body_pad_${rowIdx}_${padIdx}`}
+                          style={styles.bodySlotSpacer}
+                        />
+                      ))
+                    : null}
                 </View>
               ))}
+            </View>
+
+            {/* Damaged / destroyed part callout strip */}
+            {report.body.woundedParts > 0 || report.body.destroyedParts > 0 ? (
+              <View
+                style={[
+                  styles.damagedStrip,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(245, 158, 11, 0.10)'
+                      : 'rgba(245, 158, 11, 0.08)',
+                    borderColor: isDark
+                      ? 'rgba(245, 158, 11, 0.25)'
+                      : 'rgba(245, 158, 11, 0.22)',
+                  },
+                ]}>
+                {(() => {
+                  const nonIntact = report.body.orderedParts.filter(s => s.status !== 'intact');
+                  const wounded = nonIntact.filter(s => s.status === 'damaged');
+                  const destroyed = nonIntact.filter(s => s.status === 'destroyed');
+                  const highlights = [...wounded, ...destroyed].slice(0, 4);
+                  const hiddenCount = nonIntact.length - highlights.length;
+                  return (
+                    <View style={styles.damagedListRow}>
+                      {highlights.map(slot => (
+                        <View
+                          key={`dmg_${slot.index}`}
+                          style={[
+                            styles.damagedTag,
+                            {
+                              backgroundColor:
+                                slot.status === 'destroyed'
+                                  ? palette.dangerSoft
+                                  : palette.warningSoft,
+                            },
+                          ]}>
+                          <View style={[styles.damagedTagDot, {backgroundColor: slot.color}]} />
+                          <Text
+                            style={[
+                              styles.damagedTagText,
+                              {
+                                color:
+                                  slot.status === 'destroyed'
+                                    ? palette.danger
+                                    : palette.warning,
+                              },
+                            ]}>
+                            #{slot.index + 1} {slot.label} {slot.hits}/{slot.maxHits}
+                          </Text>
+                        </View>
+                      ))}
+                      {hiddenCount > 0 ? (
+                        <Text style={[styles.damagedMoreText, {color: palette.textSecondary}]}>
+                          +{hiddenCount} 块受损
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })()}
+              </View>
+            ) : null}
+
+            {/* Category summary chips */}
+            <View style={styles.chipWrap}>
+              {report.body.parts.map(part => {
+                const isCategoryDamaged = part.hits < part.maxHits;
+                return (
+                  <View
+                    key={part.type}
+                    style={[
+                      styles.bodyChip,
+                      {
+                        backgroundColor: isDark
+                          ? 'rgba(255,255,255,0.06)'
+                          : 'rgba(0,0,0,0.04)',
+                        borderColor: isCategoryDamaged
+                          ? palette.warning
+                          : part.boostType
+                            ? palette.warning
+                            : cardBorderCol,
+                      },
+                    ]}>
+                    <View style={[styles.partDot, {backgroundColor: part.color}]} />
+                    <Text style={[styles.bodyChipLabel, {color: palette.textPrimary}]}>
+                      {part.label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.bodyChipCount,
+                        {color: isCategoryDamaged ? palette.warning : palette.textSecondary},
+                      ]}>
+                      {isCategoryDamaged
+                        ? `${part.active}/${part.total} · ${formatNumber(part.hits, 'full')}/${formatNumber(part.maxHits, 'full')}`
+                        : `×${part.total}`}
+                    </Text>
+                    {part.boostType ? (
+                      <Text style={[styles.bodyBoostTag, {color: palette.warning}]}>
+                        {part.boostType}
+                      </Text>
+                    ) : null}
+                  </View>
+                );
+              })}
             </View>
           </View>
         ) : null}
@@ -706,7 +895,7 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 12,
     gap: 8,
-    maxHeight: 350,
+    maxHeight: 456,
   },
   switcherRow: {
     flexDirection: 'row',
@@ -766,7 +955,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   detailScroll: {
-    maxHeight: 264,
+    maxHeight: 372,
   },
   detailScrollContent: {
     gap: 8,
@@ -862,6 +1051,23 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
+  bodyHeaderBadges: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+  },
+  bodyStatusPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
+  },
+  bodyStatusText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   boostHeaderBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -870,6 +1076,94 @@ const styles = StyleSheet.create({
   boostHeaderText: {
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  bodyMatrixWrap: {
+    gap: 4,
+  },
+  bodyMatrixRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  bodySlot: {
+    flex: 1,
+    height: 18,
+    borderRadius: 4,
+    overflow: 'hidden',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  bodySlotSpacer: {
+    flex: 1,
+    height: 18,
+  },
+  bodySlotFull: {
+    width: '100%',
+    height: '100%',
+  },
+  bodySlotFill: {
+    width: '100%',
+  },
+  bodySlotDestroyedTopLine: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 2.5,
+    opacity: 0.48,
+  },
+  bodySlotDestroyedMark: {
+    fontSize: 10,
+    fontWeight: '700',
+    lineHeight: 14,
+    opacity: 0.65,
+  },
+  bodySlotBoostDot: {
+    position: 'absolute',
+    top: 1.5,
+    right: 1.5,
+    width: 4.5,
+    height: 4.5,
+    borderRadius: 2.25,
+    backgroundColor: '#F59E0B',
+    borderWidth: 0.8,
+    borderColor: '#111827',
+  },
+  damagedStrip: {
+    borderRadius: RADIUS.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+  },
+  damagedListRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+  },
+  damagedTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.sm,
+  },
+  damagedTagDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  damagedTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  damagedMoreText: {
+    fontSize: 10.5,
+    fontWeight: '600',
   },
   chipWrap: {
     flexDirection: 'row',

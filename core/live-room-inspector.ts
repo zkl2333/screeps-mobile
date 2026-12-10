@@ -88,16 +88,37 @@ export interface CreepBodyPartSummary {
   color: string;
   total: number;
   active: number;
+  hits: number;
+  maxHits: number;
   boosted: number;
   boostType: string | null;
+}
+
+export type CreepBodyPartSlotStatus = 'intact' | 'damaged' | 'destroyed';
+
+export interface CreepBodyPartSlot {
+  index: number;
+  type: string;
+  label: string;
+  color: string;
+  hits: number;
+  maxHits: number;
+  healthPercent: number;
+  boost: string | null;
+  status: CreepBodyPartSlotStatus;
 }
 
 export interface CreepBodySummary {
   totalParts: number;
   activeParts: number;
   damagedParts: number;
+  woundedParts: number;
+  destroyedParts: number;
   boostedParts: number;
+  totalHits: number;
+  maxHits: number;
   parts: CreepBodyPartSummary[];
+  orderedParts: CreepBodyPartSlot[];
 }
 
 export type InspectTone = 'default' | 'accent' | 'success' | 'warning' | 'danger';
@@ -307,32 +328,66 @@ export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
 
   const grouped = new Map<
     string,
-    {total: number; active: number; boosted: number; boostTypes: Map<string, number>}
+    {
+      total: number;
+      active: number;
+      hits: number;
+      maxHits: number;
+      boosted: number;
+      boostTypes: Map<string, number>;
+    }
   >();
 
+  const orderedParts: CreepBodyPartSlot[] = [];
   let totalParts = 0;
   let activeParts = 0;
   let damagedParts = 0;
+  let woundedParts = 0;
+  let destroyedParts = 0;
   let boostedParts = 0;
+  let totalHits = 0;
+  let maxHits = 0;
 
   for (const part of body) {
     if (!isPlainObject(part) || typeof part.type !== 'string' || !part.type) continue;
     const partType = part.type;
-    const partHits = finiteNumber(part.hits) ?? 100;
+    const rawHits = finiteNumber(part.hits);
+    const partHits = Math.max(0, Math.min(100, rawHits !== null ? Math.round(rawHits) : 100));
+    const partMaxHits = 100;
     const isActive = partHits > 0;
     const boost = typeof part.boost === 'string' && part.boost.trim() ? part.boost.trim() : null;
+    const status: CreepBodyPartSlotStatus =
+      partHits <= 0 ? 'destroyed' : partHits < partMaxHits ? 'damaged' : 'intact';
+
+    orderedParts.push({
+      index: totalParts,
+      type: partType,
+      label: CREEP_BODY_PART_LABELS[partType] ?? partType.toUpperCase(),
+      color: CREEP_BODY_PART_COLORS[partType] ?? '#94A3B8',
+      hits: partHits,
+      maxHits: partMaxHits,
+      healthPercent: Math.max(0, Math.min(100, (partHits / partMaxHits) * 100)),
+      boost,
+      status,
+    });
 
     totalParts += 1;
+    totalHits += partHits;
+    maxHits += partMaxHits;
     if (isActive) activeParts += 1;
-    if (partHits < 100) damagedParts += 1;
+    if (partHits < partMaxHits) damagedParts += 1;
+    if (status === 'damaged') woundedParts += 1;
+    if (status === 'destroyed') destroyedParts += 1;
     if (boost) boostedParts += 1;
 
     let entry = grouped.get(partType);
     if (!entry) {
-      entry = {total: 0, active: 0, boosted: 0, boostTypes: new Map()};
+      entry = {total: 0, active: 0, hits: 0, maxHits: 0, boosted: 0, boostTypes: new Map()};
       grouped.set(partType, entry);
     }
     entry.total += 1;
+    entry.hits += partHits;
+    entry.maxHits += partMaxHits;
     if (isActive) entry.active += 1;
     if (boost) {
       entry.boosted += 1;
@@ -358,6 +413,8 @@ export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
         color: CREEP_BODY_PART_COLORS[type] ?? '#94A3B8',
         total: info.total,
         active: info.active,
+        hits: info.hits,
+        maxHits: info.maxHits,
         boosted: info.boosted,
         boostType: dominantBoost,
       };
@@ -375,8 +432,13 @@ export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
     totalParts,
     activeParts,
     damagedParts,
+    woundedParts,
+    destroyedParts,
     boostedParts,
+    totalHits,
+    maxHits,
     parts,
+    orderedParts,
   };
 }
 

@@ -6,27 +6,14 @@ export interface CameraState {
 
 export interface OverlayLayerOptions {
   visuals: boolean;
-  effects: boolean;
-  labels: boolean;
   grid: boolean;
+  effects?: boolean;
+  labels?: boolean;
 }
 
 export interface OverlayTileCoord {
   x: number;
   y: number;
-}
-
-export interface OverlayEntity {
-  _id?: string;
-  type?: string;
-  x?: number;
-  y?: number;
-  name?: string;
-  user?: string;
-  color?: number;
-  spawning?: unknown;
-  say?: {message?: string; isPublic?: boolean} | null;
-  actionLog?: {say?: {message?: string; isPublic?: boolean} | null} | null;
 }
 
 export interface OverlayUser {
@@ -41,12 +28,14 @@ export interface DrawOverlayParams {
   camera: CameraState;
   layers: OverlayLayerOptions;
   visualStr: string;
-  objects: OverlayEntity[];
-  users: Record<string, OverlayUser>;
-  currentUserId: string | null;
   selectedTile: OverlayTileCoord | null;
-  livePositions?: Map<string, OverlayTileCoord>;
   clipRect?: {x: number; y: number; width: number; height: number} | null;
+  /** @deprecated Native `@screeps/renderer` renders entity labels and speech bubbles directly. */
+  objects?: unknown[];
+  /** @deprecated Native `@screeps/renderer` renders entity labels directly. */
+  users?: Record<string, OverlayUser>;
+  /** @deprecated Native `@screeps/renderer` renders entity labels directly. */
+  currentUserId?: string | null;
 }
 
 const DEFAULT_FONT_SIZE = 0.7;
@@ -59,19 +48,6 @@ const FONT_PREFIX_KEYWORD_RE = /^(italic|oblique|small-caps|bold|bolder|lighter|
 const FONT_NUMERIC_WEIGHT_RE = /^([1-9]00)\s+(?=\d)/;
 const FONT_SIZE_AND_FAMILY_RE =
   /^(\d+(?:\.\d+)?)(px)?(?:\s*\/\s*\d+(?:\.\d+)?(?:px|%)?)?(?:\s+(.*))?$/i;
-
-const FLAG_COLORS: Record<number, string> = {
-  1: '#F44336',
-  2: '#9C27B0',
-  3: '#2196F3',
-  4: '#00BCD4',
-  5: '#4CAF50',
-  6: '#FFEB3B',
-  7: '#FF9800',
-  8: '#795548',
-  9: '#9E9E9E',
-  10: '#FFFFFF',
-};
 
 function clampAlpha(value: unknown, fallback: number): number {
   const num = Number(value);
@@ -447,132 +423,6 @@ function drawRoomVisuals(
   ctx.restore();
 }
 
-function resolveLabelColor(
-  userId: string | undefined,
-  users: Record<string, OverlayUser>,
-  currentUserId: string | null,
-): string {
-  if (!userId) return '#E2E8F0';
-  if (userId === '2') return '#FF6B6B';
-  if (userId === '3') return '#FDBA74';
-  if (currentUserId && userId === currentUserId) return '#A7F3D0';
-  const userColor = users[userId]?.color;
-  if (typeof userColor === 'string' && userColor.startsWith('#')) return userColor;
-  return '#FCA5A5';
-}
-
-function drawEntityLabels(
-  ctx: CanvasRenderingContext2D,
-  objects: OverlayEntity[],
-  users: Record<string, OverlayUser>,
-  currentUserId: string | null,
-  camera: CameraState,
-  width: number,
-  height: number,
-  livePositions?: Map<string, OverlayTileCoord>,
-): void {
-  const {offsetX, offsetY, tilePx} = camera;
-  if (tilePx < 6) return;
-
-  const nameFontPx = Math.max(8, Math.min(13, tilePx * 0.44));
-  const sayFontPx = Math.max(9.5, Math.min(13.5, tilePx * 0.46));
-
-  ctx.save();
-  ctx.textAlign = 'center';
-
-  const pendingBubbles: Array<{cx: number; cy: number; text: string}> = [];
-
-  // Pass 1: Flag & creep names
-  for (let i = 0; i < objects.length; i++) {
-    const obj = objects[i];
-    if (!obj) continue;
-    const isCreep = obj.type === 'creep' || obj.type === 'powerCreep';
-    const isFlag = obj.type === 'flag';
-    if (!isCreep && !isFlag) continue;
-    if (isCreep && obj.spawning === true) continue;
-
-    const liveCoord = isCreep && obj._id && livePositions ? livePositions.get(obj._id) : undefined;
-    const tileX = liveCoord ? liveCoord.x : obj.x;
-    const tileY = liveCoord ? liveCoord.y : obj.y;
-    if (typeof tileX !== 'number' || typeof tileY !== 'number') continue;
-
-    const cx = offsetX + (tileX + 0.5) * tilePx;
-    const cy = offsetY + (tileY + 0.5) * tilePx;
-    if (cx < -100 || cx > width + 100 || cy < -60 || cy > height + 60) continue;
-
-    if (isFlag && typeof obj.name === 'string' && obj.name.trim()) {
-      const flagLabel = obj.name.trim().slice(0, 18);
-      const flagColor = FLAG_COLORS[Number(obj.color) || 10] ?? '#FFFFFF';
-      ctx.font = `600 ${nameFontPx.toFixed(1)}px ${DEFAULT_FONT_FAMILY}`;
-      ctx.textBaseline = 'top';
-      ctx.lineWidth = 2.8;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(13, 16, 23, 0.9)';
-      ctx.strokeText(flagLabel, cx, cy + tilePx * 0.52);
-      ctx.fillStyle = flagColor;
-      ctx.fillText(flagLabel, cx, cy + tilePx * 0.52);
-      continue;
-    }
-
-    if (isCreep) {
-      if (tilePx >= 9 && typeof obj.name === 'string' && obj.name.trim()) {
-        const label = obj.name.trim().slice(0, 16);
-        const color = resolveLabelColor(obj.user, users, currentUserId);
-        ctx.font = `600 ${nameFontPx.toFixed(1)}px ${DEFAULT_FONT_FAMILY}`;
-        ctx.textBaseline = 'top';
-        ctx.lineWidth = 3;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(13, 16, 23, 0.92)';
-        ctx.strokeText(label, cx, cy + tilePx * 0.56);
-        ctx.fillStyle = color;
-        ctx.fillText(label, cx, cy + tilePx * 0.56);
-      }
-
-      const sayPayload = obj.actionLog?.say ?? obj.say;
-      const sayMsg =
-        sayPayload && typeof sayPayload.message === 'string' ? sayPayload.message.trim() : '';
-      if (sayMsg) {
-        pendingBubbles.push({cx, cy, text: sayMsg.slice(0, 16)});
-      }
-    }
-  }
-
-  // Pass 2: Speech bubbles always render cleanly above creep names
-  for (let i = 0; i < pendingBubbles.length; i++) {
-    const {cx, cy, text} = pendingBubbles[i];
-    ctx.font = `600 ${sayFontPx.toFixed(1)}px ${DEFAULT_FONT_FAMILY}`;
-    const textW = ctx.measureText(text).width;
-    const padX = Math.max(5, sayFontPx * 0.45);
-    const padY = Math.max(2.5, sayFontPx * 0.25);
-    const boxW = textW + padX * 2;
-    const boxH = sayFontPx + padY * 2;
-    const bx = cx - boxW / 2;
-    const by = cy - tilePx * 0.62 - boxH - 4;
-
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.95)';
-    drawRoundedRectPath(ctx, bx, by, boxW, boxH, Math.min(6, boxH / 2));
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Small speech tail
-    ctx.beginPath();
-    ctx.moveTo(cx - 3.5, by + boxH - 0.5);
-    ctx.lineTo(cx, by + boxH + 4);
-    ctx.lineTo(cx + 3.5, by + boxH - 0.5);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.95)';
-    ctx.fill();
-
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#0F172A';
-    ctx.fillText(text, cx, by + boxH / 2 + 0.5);
-  }
-
-  ctx.restore();
-}
-
 function drawSelectedTile(
   ctx: CanvasRenderingContext2D,
   selectedTile: OverlayTileCoord,
@@ -629,19 +479,7 @@ export function drawOverlayCanvas(
   ctx: CanvasRenderingContext2D,
   params: DrawOverlayParams,
 ): void {
-  const {
-    width,
-    height,
-    camera,
-    layers,
-    visualStr,
-    objects,
-    users,
-    currentUserId,
-    selectedTile,
-    livePositions,
-    clipRect,
-  } = params;
+  const {width, height, camera, layers, visualStr, selectedTile, clipRect} = params;
   ctx.clearRect(0, 0, width, height);
   if (!Number.isFinite(camera.tilePx) || camera.tilePx <= 0) return;
 
@@ -657,9 +495,6 @@ export function drawOverlayCanvas(
   }
   if (layers.visuals) {
     drawRoomVisuals(ctx, visualStr, camera);
-  }
-  if (layers.labels) {
-    drawEntityLabels(ctx, objects, users, currentUserId, camera, width, height, livePositions);
   }
   if (selectedTile) {
     drawSelectedTile(ctx, selectedTile, camera);

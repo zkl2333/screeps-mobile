@@ -426,11 +426,56 @@ export function formatRoomChannel(shard: string | null | undefined, room: string
   return cleanShard ? `room:${cleanShard}/${cleanRoom}` : `room:${cleanRoom}`;
 }
 
+const ARRAY_INDEX_KEY_RE = /^\d+$/;
+
+function isArrayIndexPatch(patch: Record<string, unknown>): boolean {
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return false;
+  for (let i = 0; i < keys.length; i++) {
+    if (!ARRAY_INDEX_KEY_RE.test(keys[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function mergeObjectPatch(prev: unknown, patch: unknown): any {
   if (patch === null) return null;
   if (!isPlainObject(patch)) {
     return Array.isArray(patch) ? cloneValue(patch) : patch;
   }
+
+  // Screeps room delta protocol sends indexed object patches for array fields such as `creep.body`:
+  // e.g. `{ "0": { "hits": 0 }, "1": { "hits": 42 } }` — merge into cloned array without dropping untouched parts.
+  if (Array.isArray(prev) && isArrayIndexPatch(patch)) {
+    const nextArr = cloneValue(prev) as unknown[];
+    for (const [idxStr, subPatch] of Object.entries(patch)) {
+      if (subPatch === undefined) continue;
+      const idx = Number(idxStr);
+      if (subPatch === null) {
+        if (idx < nextArr.length) {
+          nextArr[idx] = undefined;
+        }
+        continue;
+      }
+      if (isPlainObject(subPatch)) {
+        const existing = nextArr[idx];
+        nextArr[idx] =
+          isPlainObject(existing) || Array.isArray(existing)
+            ? mergeObjectPatch(existing, subPatch)
+            : ((sanitizeNewValue(subPatch) as Record<string, unknown>) || {});
+      } else if (Array.isArray(subPatch)) {
+        nextArr[idx] = cloneValue(subPatch);
+      } else {
+        nextArr[idx] = subPatch;
+      }
+    }
+    while (nextArr.length > 0 && nextArr[nextArr.length - 1] === undefined) {
+      nextArr.pop();
+    }
+    return nextArr;
+  }
+
   if (!isPlainObject(prev)) {
     return (sanitizeNewValue(patch) as Record<string, unknown>) || {};
   }
@@ -443,9 +488,10 @@ export function mergeObjectPatch(prev: unknown, patch: unknown): any {
     }
     if (value === undefined) continue;
     if (isPlainObject(value)) {
-      next[key] = isPlainObject(next[key])
-        ? mergeObjectPatch(next[key], value)
-        : ((sanitizeNewValue(value) as Record<string, unknown>) || {});
+      next[key] =
+        isPlainObject(next[key]) || Array.isArray(next[key])
+          ? mergeObjectPatch(next[key], value)
+          : ((sanitizeNewValue(value) as Record<string, unknown>) || {});
     } else if (Array.isArray(value)) {
       next[key] = cloneValue(value);
     } else {

@@ -26,7 +26,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from 'react-native';
@@ -52,13 +51,13 @@ import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {OfficialRoomWebView} from '@/components/OfficialRoomWebView';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
+import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
 import {SegmentedControl} from '@/components/SegmentedControl';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
   useLiveRoomStore,
-  type LiveRoomLayerOptions,
   type LiveRoomTileCoord,
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
@@ -124,17 +123,6 @@ function FloatingGlass({children, style}: FloatingGlassProps) {
     </View>
   );
 }
-
-const LAYER_CONFIG: Array<{
-  key: keyof LiveRoomLayerOptions;
-  label: string;
-  desc: string;
-}> = [
-  {key: 'visuals', label: 'RoomVisual 标注', desc: '显示脚本绘制的图形、圈选与文本注释'},
-  {key: 'effects', label: '射线与动作特效', desc: '显示攻击激光、治疗、建造、维修与升级光束'},
-  {key: 'labels', label: 'creep 名称与气泡', desc: '在画布上展示 creep 名称与 say 发言气泡'},
-  {key: 'grid', label: '50×50 坐标网格', desc: '叠加细网格线辅助查看精确格子坐标'},
-];
 
 export default function LiveRoomScreen() {
   const {palette, isDark} = useTheme();
@@ -231,6 +219,9 @@ export default function LiveRoomScreen() {
   const selectTile = useLiveRoomStore(s => s.selectTile);
   const selectObjectId = useLiveRoomStore(s => s.selectObjectId);
   const toggleLayer = useLiveRoomStore(s => s.toggleLayer);
+  const setLighting = useLiveRoomStore(s => s.setLighting);
+  const setSwampTexture = useLiveRoomStore(s => s.setSwampTexture);
+  const resetLayers = useLiveRoomStore(s => s.resetLayers);
   const reconnect = useLiveRoomStore(s => s.reconnect);
 
   const historyActive = useRoomHistoryStore(s => s.active);
@@ -755,7 +746,7 @@ export default function LiveRoomScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="图层开关"
+                accessibilityLabel="显示设置"
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setLayerModalOpen(true);
@@ -1174,38 +1165,28 @@ export default function LiveRoomScreen() {
         />
       ) : null}
 
-      {/* Layer Toggles Modal */}
-      <Modal
+      {/* Official Room Display Options Sheet */}
+      <RoomDisplayOptionsSheet
         visible={layerModalOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setLayerModalOpen(false)}>
-        <SafeAreaView style={[styles.modalRoot, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
-          <View style={styles.grabberRow}>
-            <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
-          </View>
-          <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>图层显示设置</Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setLayerModalOpen(false)}
+        layers={layers}
+        onToggleLayer={toggleLayer}
+        onSetLighting={setLighting}
+        onSetSwampTexture={setSwampTexture}
+        onResetDefaults={resetLayers}
+        onClose={() => setLayerModalOpen(false)}
+        extraBottomContent={
+          <View style={styles.engineSection}>
+            <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
+              渲染引擎
+            </Text>
+            <View
               style={[
-                styles.modalCloseBtn,
-                {backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted},
+                styles.modalCard,
+                styles.engineCard,
+                {backgroundColor: cardBg, borderWidth: StyleSheet.hairlineWidth, borderColor: palette.separator},
               ]}>
-              <AppIcon
-                sf="xmark"
-                size={14}
-                weight="semibold"
-                color={palette.textSecondary}
-                fallback={<X size={16} color={palette.textSecondary} />}
-              />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={styles.modalBody}>
-            <View style={[styles.modalCard, styles.engineCard, {backgroundColor: cardBg}]}>
-              <Text style={[styles.engineTitle, {color: palette.textPrimary}]}>渲染引擎</Text>
               <SegmentedControl
+                size="compact"
                 options={RENDER_ENGINE_OPTIONS}
                 value={renderEngine}
                 onChange={next => {
@@ -1219,36 +1200,9 @@ export default function LiveRoomScreen() {
                   : '轻量化原生矢量 SVG 渲染，低功耗省电且支持无 WebGL 设备'}
               </Text>
             </View>
-
-            <View style={[styles.modalCard, {backgroundColor: cardBg}]}>
-              {LAYER_CONFIG.map((item, idx) => (
-                <View
-                  key={item.key}
-                  style={[
-                    styles.layerRow,
-                    idx > 0 && {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: palette.separator,
-                    },
-                  ]}>
-                  <View style={styles.layerTextCol}>
-                    <Text style={[styles.layerTitle, {color: palette.textPrimary}]}>{item.label}</Text>
-                    <Text style={[styles.layerDesc, {color: palette.textSecondary}]}>{item.desc}</Text>
-                  </View>
-                  <Switch
-                    value={layers[item.key]}
-                    onValueChange={() => {
-                      void Haptics.selectionAsync();
-                      toggleLayer(item.key);
-                    }}
-                    trackColor={{false: palette.bgMuted, true: palette.accent}}
-                  />
-                </View>
-              ))}
-            </View>
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+          </View>
+        }
+      />
 
       {/* Neighbor & My Rooms Quick Switcher Modal */}
       <Modal
@@ -1728,6 +1682,9 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
     overflow: 'hidden',
+  },
+  engineSection: {
+    gap: 8,
   },
   layerRow: {
     flexDirection: 'row',

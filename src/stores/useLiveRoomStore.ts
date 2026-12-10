@@ -14,16 +14,24 @@ import {
   type LiveRoomConnectionStatus,
   type LiveRoomState,
 } from '@core/live-room-state';
+import {
+  DEFAULT_OFFICIAL_RENDERER_LAYERS,
+  normalizeOfficialRendererLayerOptions,
+  type OfficialRendererLayerOptions,
+  type RoomLightingMode,
+  type RoomSwampTextureMode,
+} from '@core/official-renderer-bridge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
+import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getCachedTerrain,
   registerCacheClearHook,
   setCachedTerrain,
 } from '@/utils/cache-manager';
 
-export type {LiveRoomConnectionStatus};
+export type {LiveRoomConnectionStatus, RoomLightingMode, RoomSwampTextureMode};
 
 export interface LiveRoomConnectionParams {
   serverUrl: string;
@@ -32,12 +40,17 @@ export interface LiveRoomConnectionParams {
   userId?: string | null;
 }
 
-export interface LiveRoomLayerOptions {
-  visuals: boolean;
-  effects: boolean;
-  grid: boolean;
-  labels: boolean;
-}
+export type LiveRoomLayerOptions = OfficialRendererLayerOptions;
+
+export type LiveRoomBooleanLayerKey =
+  | 'showMyNames'
+  | 'showHostileNames'
+  | 'showFlags'
+  | 'showFlagNames'
+  | 'showCreepSpeech'
+  | 'visuals'
+  | 'effects'
+  | 'grid';
 
 export interface LiveRoomTileCoord {
   x: number;
@@ -45,16 +58,24 @@ export interface LiveRoomTileCoord {
 }
 
 const DEMO_TICK_INTERVAL_MS = 1500;
+const REST_FALLBACK_DELAY_MS = 900;
 const MAX_TERRAIN_CACHE = 64;
+
+const displayOptionsStorage = createPlatformJsonStorage({
+  fileName: 'room-display-options-v1.json',
+  webKey: 'room_display_options_v1',
+});
 
 let sessionSeq = 0;
 let activeWsClient: ScreepsWsClient | null = null;
 let activeUnsubscribe: (() => void) | null = null;
 let demoTimer: ReturnType<typeof setInterval> | null = null;
+let restFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let latestLiveState: LiveRoomState = createEmptyLiveRoomState();
 let hasReceivedWsFrame = false;
 let activeChannelError: string | null = null;
 let activeRoomParams: LiveRoomConnectionParams | null = null;
+let hasUserMutatedLayers = false;
 
 function roomCacheKey(shard: string, roomName: string): string {
   return `${shard}:${roomName}`;
@@ -77,8 +98,20 @@ function stopDemoTimer(): void {
   }
 }
 
+function stopRestFallbackTimer(): void {
+  if (restFallbackTimer) {
+    clearTimeout(restFallbackTimer);
+    restFallbackTimer = null;
+  }
+}
+
+function persistLayerOptions(layers: LiveRoomLayerOptions): void {
+  void displayOptionsStorage.write(JSON.stringify(layers));
+}
+
 function teardownActiveConnections(): void {
   stopDemoTimer();
+  stopRestFallbackTimer();
   if (activeUnsubscribe) {
     try {
       activeUnsubscribe();
@@ -126,16 +159,16 @@ interface LiveRoomStoreState {
   setPaused: (paused: boolean) => void;
   selectTile: (tile: LiveRoomTileCoord | null, preferredObjectId?: string | null) => void;
   selectObjectId: (objectId: string | null) => void;
-  toggleLayer: (layer: keyof LiveRoomLayerOptions) => void;
+  toggleLayer: (layer: LiveRoomBooleanLayerKey) => void;
+  setLighting: (mode: RoomLightingMode) => void;
+  setSwampTexture: (mode: RoomSwampTextureMode) => void;
+  resetLayers: () => void;
   reconnect: () => void;
   reset: () => void;
 }
 
-const DEFAULT_LAYERS: LiveRoomLayerOptions = {
-  visuals: true,
-  effects: true,
-  grid: false,
-  labels: true,
+export const DEFAULT_LIVE_ROOM_LAYERS: LiveRoomLayerOptions = {
+  ...DEFAULT_OFFICIAL_RENDERER_LAYERS,
 };
 
 export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
@@ -168,7 +201,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
     roomState: createEmptyLiveRoomState(),
     selectedTile: null,
     selectedObjectId: null,
-    layers: {...DEFAULT_LAYERS},
+    layers: {...DEFAULT_LIVE_ROOM_LAYERS},
     lastFrameAt: null,
 
     openRoom: (params, rawRoomName, rawShard, seedTerrain = null) => {
@@ -294,23 +327,70 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       let restSnapshotSettled = false;
       let restSnapshotError: string | null = null;
       let wsAuthenticated = false;
+      let restFallbackAllowed = false;
+      let pendingRestSnapshot: LiveRoomState | null = null;
 
-      // 2. Cold-start REST snapshot so canvas renders immediately before first WS frame
+      const applyRestFallbackSnapshot = (bootstrapped: LiveRoomState) => {
+        if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
+        latestLiveState = bootstrapped;
+        if (!get().paused) {
+          set({
+            roomState: bootstrapped,
+            loading: false,
+          });
+        } else {
+          set({loading: false});
+        }
+      };
+
+      const settleRestStatusIfNeeded = () => {
+        if (currentSeq !== sessionSeq || !restSnapshotSettled) return;
+        set(state => {
+          const next = resolveRestSnapshotFinally(
+            {status: state.status, loading: state.loading, error: state.error},
+            {
+              channelError: activeChannelError,
+              hasReceivedWsFrame,
+              wsAuthenticated,
+              restSnapshotError,
+            },
+          );
+          if (
+            next.status === state.status &&
+            next.loading === state.loading &&
+            next.error === state.error
+          ) {
+            return state;
+          }
+          return next;
+        });
+      };
+
+      // 2. Prefer first WebSocket frame to avoid stale REST -> WS teleport;
+      //    only apply REST snapshot if WS hasn't delivered a frame within 900ms.
+      stopRestFallbackTimer();
+      restFallbackTimer = setTimeout(() => {
+        restFallbackTimer = null;
+        if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
+        restFallbackAllowed = true;
+        if (pendingRestSnapshot) {
+          const snapshot = pendingRestSnapshot;
+          pendingRestSnapshot = null;
+          applyRestFallbackSnapshot(snapshot);
+        }
+        settleRestStatusIfNeeded();
+      }, REST_FALLBACK_DELAY_MS);
+
       void api
         .getRoomObjects(cleanRoom, cleanShard || undefined)
         .then(res => {
-          if (currentSeq !== sessionSeq) return;
+          if (currentSeq !== sessionSeq || hasReceivedWsFrame) return;
           restSnapshotError = null;
-          if (hasReceivedWsFrame) return;
           const bootstrapped = bootstrapRoomStateFromObjects(res.objects, res.users, null);
-          latestLiveState = bootstrapped;
-          if (!get().paused) {
-            set({
-              roomState: bootstrapped,
-              loading: false,
-            });
+          if (restFallbackAllowed) {
+            applyRestFallbackSnapshot(bootstrapped);
           } else {
-            set({loading: false});
+            pendingRestSnapshot = bootstrapped;
           }
         })
         .catch(err => {
@@ -321,25 +401,9 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         .finally(() => {
           if (currentSeq !== sessionSeq) return;
           restSnapshotSettled = true;
-          set(state => {
-            const next = resolveRestSnapshotFinally(
-              {status: state.status, loading: state.loading, error: state.error},
-              {
-                channelError: activeChannelError,
-                hasReceivedWsFrame,
-                wsAuthenticated,
-                restSnapshotError,
-              },
-            );
-            if (
-              next.status === state.status &&
-              next.loading === state.loading &&
-              next.error === state.error
-            ) {
-              return state;
-            }
-            return next;
-          });
+          if (restFallbackAllowed || restSnapshotError !== null || hasReceivedWsFrame) {
+            settleRestStatusIfNeeded();
+          }
         });
 
       // 3. Dedicated on-demand Room WebSocket (subscribeUserStreams: false)
@@ -415,6 +479,8 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
             return;
           }
 
+          stopRestFallbackTimer();
+          pendingRestSnapshot = null;
           const baseState = hasReceivedWsFrame ? latestLiveState : createEmptyLiveRoomState();
           const nextState = applyRoomDelta(baseState, frame.payload);
           hasReceivedWsFrame = true;
@@ -501,12 +567,48 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
     },
 
     toggleLayer: layer => {
-      set(state => ({
-        layers: {
+      hasUserMutatedLayers = true;
+      set(state => {
+        const nextLayers: LiveRoomLayerOptions = {
           ...state.layers,
           [layer]: !state.layers[layer],
-        },
-      }));
+        };
+        persistLayerOptions(nextLayers);
+        return {layers: nextLayers};
+      });
+    },
+
+    setLighting: mode => {
+      hasUserMutatedLayers = true;
+      set(state => {
+        if (state.layers.lighting === mode) return state;
+        const nextLayers: LiveRoomLayerOptions = {
+          ...state.layers,
+          lighting: mode,
+        };
+        persistLayerOptions(nextLayers);
+        return {layers: nextLayers};
+      });
+    },
+
+    setSwampTexture: mode => {
+      hasUserMutatedLayers = true;
+      set(state => {
+        if (state.layers.swampTexture === mode) return state;
+        const nextLayers: LiveRoomLayerOptions = {
+          ...state.layers,
+          swampTexture: mode,
+        };
+        persistLayerOptions(nextLayers);
+        return {layers: nextLayers};
+      });
+    },
+
+    resetLayers: () => {
+      hasUserMutatedLayers = true;
+      const nextLayers: LiveRoomLayerOptions = {...DEFAULT_LIVE_ROOM_LAYERS};
+      persistLayerOptions(nextLayers);
+      set({layers: nextLayers});
     },
 
     reconnect: () => {
@@ -538,11 +640,22 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         roomState: createEmptyLiveRoomState(),
         selectedTile: null,
         selectedObjectId: null,
-        layers: {...DEFAULT_LAYERS},
         lastFrameAt: null,
       });
     },
   };
+});
+
+// Hydrate persisted room display preferences on startup (non-blocking)
+void displayOptionsStorage.read().then(raw => {
+  if (!raw || hasUserMutatedLayers) return;
+  try {
+    const parsed = JSON.parse(raw);
+    const hydrated = normalizeOfficialRendererLayerOptions(parsed, DEFAULT_LIVE_ROOM_LAYERS);
+    useLiveRoomStore.setState({layers: hydrated});
+  } catch {
+    // Ignore corrupted persisted preference file
+  }
 });
 
 registerCacheClearHook('terrain', () => {
