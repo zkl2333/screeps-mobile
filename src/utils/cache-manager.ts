@@ -3,6 +3,12 @@ import {Image as ExpoImage} from 'expo-image';
 import {Platform} from 'react-native';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {
+  buildPlayerProfileCacheKey,
+  normalizeCacheServerUrl,
+  normalizePlayerProfileCacheKey,
+  normalizePlayerProfileCacheSeason,
+} from '@core/cache-keys';
 import type {PlayerProfileSummary} from '@core/leaderboard';
 import type {OverviewSnapshot} from '@core/overview';
 import {
@@ -30,6 +36,11 @@ import {
 } from '@/utils/official-badge-cache';
 
 export type {StorageCategoryId, StorageCategorySummary, StorageSegment};
+export {
+  buildPlayerProfileCacheKey,
+  normalizeCacheServerUrl,
+  normalizePlayerProfileCacheSeason,
+};
 
 export interface CachedUserDirectoryEntry {
   _id: string;
@@ -121,11 +132,6 @@ export function getStorageCategoryMeta(id: StorageCategoryId) {
   return CATEGORY_META[id];
 }
 
-export function normalizeCacheServerUrl(serverUrl: string | null | undefined): string {
-  if (typeof serverUrl !== 'string') return '';
-  return serverUrl.trim().replace(/\/+$/, '');
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -215,6 +221,7 @@ export const playerProfileCache = new PersistentJsonCache<PlayerProfileSummary>(
   maxEntries: PLAYER_PROFILE_MAX_ENTRIES,
   ttlMs: PLAYER_PROFILE_TTL_MS,
   staleWhileRevalidate: true,
+  normalizeKey: normalizePlayerProfileCacheKey,
   validateValue: validatePlayerProfileSummary,
 });
 
@@ -380,19 +387,10 @@ export function setCachedUserDirectoryEntries(
   }
 }
 
-export function buildPlayerProfileCacheKey(
-  serverUrl: string | null | undefined,
-  username: string | null | undefined,
-): string | null {
-  const cleanServer = normalizeCacheServerUrl(serverUrl);
-  const cleanName = typeof username === 'string' ? username.trim().toLowerCase() : '';
-  if (!cleanServer || !cleanName) return null;
-  return `${cleanServer}|${cleanName}`;
-}
-
 export function getCachedPlayerProfile(
   serverUrl: string | null | undefined,
   query: {username?: string | null; userId?: string | null},
+  season?: string | null,
 ): PersistentCacheReadResult<PlayerProfileSummary> | null {
   const cleanServer = normalizeCacheServerUrl(serverUrl);
   if (!cleanServer) return null;
@@ -406,7 +404,7 @@ export function getCachedPlayerProfile(
   }
   if (!lookupUsername) return null;
 
-  const key = buildPlayerProfileCacheKey(cleanServer, lookupUsername);
+  const key = buildPlayerProfileCacheKey(cleanServer, lookupUsername, season);
   if (!key) return null;
   return playerProfileCache.getEntry(key);
 }
@@ -414,9 +412,10 @@ export function getCachedPlayerProfile(
 export function setCachedPlayerProfile(
   serverUrl: string | null | undefined,
   profile: PlayerProfileSummary | null | undefined,
+  season?: string | null,
 ): void {
   if (!profile) return;
-  const key = buildPlayerProfileCacheKey(serverUrl, profile.username);
+  const key = buildPlayerProfileCacheKey(serverUrl, profile.username, season);
   if (!key) return;
   playerProfileCache.set(key, profile);
   if (profile.userId && profile.username) {

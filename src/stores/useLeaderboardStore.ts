@@ -530,10 +530,14 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     }
 
     const cachedEntry = !force
-      ? getCachedPlayerProfile(params.serverUrl, {
-          username: cleanUsername,
-          userId: cleanUserId,
-        })
+      ? getCachedPlayerProfile(
+          params.serverUrl,
+          {
+            username: cleanUsername,
+            userId: cleanUserId,
+          },
+          season,
+        )
       : null;
 
     if (cachedEntry && !cachedEntry.isStale) {
@@ -603,7 +607,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
         defaultShard: params.defaultShard ?? 'shard0',
       });
 
-      setCachedPlayerProfile(params.serverUrl, profile);
+      setCachedPlayerProfile(params.serverUrl, profile, season);
 
       set({
         playerProfile: profile,
