@@ -1,8 +1,4 @@
-import type {
-  OfficialRendererInboundMessage,
-  OfficialRendererLayerOptions,
-  OfficialRendererTileCoord,
-} from '../core/official-renderer-bridge.ts';
+import type {OfficialRendererInboundMessage} from '../core/official-renderer-bridge.ts';
 import {
   clampSeamlessCamera,
   computeClipPathInsets,
@@ -36,12 +32,18 @@ import {
   type OverlayEntity,
   type OverlayLayerOptions,
   type OverlayTileCoord,
-  type OverlayUser,
 } from './overlay-renderer.ts';
 import {
   attachSeamlessGestures,
   type SeamlessGestureController,
 } from './seamless-gesture-controller.ts';
+import {
+  mergePendingSeamlessFrame,
+  type PendingSeamlessFrame,
+  type RendererUserRecord,
+  type RoomFramePayload,
+  type TerrainTileObject,
+} from './seamless-pending-frame.ts';
 import {TerrainArtifactTracker} from './terrain-cleanup.ts';
 import {WorldMapRenderer} from './world-map-renderer.ts';
 
@@ -58,37 +60,6 @@ declare global {
       postMessage: (data: string) => void;
     };
   }
-}
-
-interface TerrainTileObject {
-  type: 'wall' | 'swamp';
-  x: number;
-  y: number;
-  room: string;
-}
-
-interface RendererUserRecord extends OverlayUser {
-  _id: string;
-  username: string;
-  color: string;
-  badgeDataUri?: string;
-}
-
-interface RoomFramePayload {
-  roomName?: string;
-  shard?: string;
-  terrainEncoded?: string | null;
-  terrainObjects?: TerrainTileObject[];
-  objects?: Array<Record<string, any>>;
-  users?: Record<string, RendererUserRecord>;
-  flags?: Array<Record<string, any>>;
-  visual?: string;
-  gameTime?: number | null;
-  tickDuration?: number;
-  currentUserId?: string | null;
-  layerOptions?: Partial<OfficialRendererLayerOptions>;
-  selectedTile?: OfficialRendererTileCoord | null;
-  isReset?: boolean;
 }
 
 type HostMode = 'singleRoom' | 'seamlessWorld';
@@ -248,7 +219,7 @@ class OfficialRoomHost {
   private focusedRoom: string | null = null;
   private liveStageReadyForFocusedRoom = false;
   private liveStageVisible = false;
-  private pendingSeamlessFrame: {payload: RoomFramePayload; forceRoomReset: boolean} | null = null;
+  private pendingSeamlessFrame: PendingSeamlessFrame | null = null;
   private worldRedrawRafId: number | null = null;
   private lastVisibleWindowSig = '';
   private lastSeamlessCameraNotifyAt = 0;
@@ -1401,7 +1372,15 @@ class OfficialRoomHost {
     }
 
     if (!this.webglReady) {
-      this.pendingSeamlessFrame = {payload, forceRoomReset};
+      this.pendingSeamlessFrame = mergePendingSeamlessFrame(
+        this.pendingSeamlessFrame,
+        payload,
+        forceRoomReset,
+        {
+          defaultShard: this.worldRenderer.shard,
+          defaultRoomName: this.focusedRoom,
+        },
+      );
       void this.ensureWebGLBooted();
       return;
     }
