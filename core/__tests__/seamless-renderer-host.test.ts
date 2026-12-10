@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type {RoomMap2Data} from '../room-map2.ts';
 import {getWorldBoundsFromSize} from '../world-coords.ts';
 import {
   mergePendingSeamlessFrame,
@@ -9,11 +10,15 @@ import {
 } from '../../renderer-web/seamless-pending-frame.ts';
 import {
   computeDynamicCacheLimit,
+  isRoomMap2CacheEntryValid,
   pruneLruCache,
+  resolveWorldMapDpr,
   resolveWorldMapLod,
   WORLD_CACHE_VISIBLE_HEADROOM,
+  WORLD_MAP_MAX_DPR,
   WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
   WORLD_PNG_TILE_MAX_VISIBLE_ROOMS,
+  WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX,
   WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX,
   WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS,
   WORLD_TILE_CACHE_BASE_MAX,
@@ -502,4 +507,218 @@ test('mergePendingSeamlessFrame does not leak reset flags or terrain across diff
   assert.equal(updatedTerrain.forceRoomReset, true);
   assert.equal(updatedTerrain.payload.isReset, true);
   assert.equal(updatedTerrain.payload.terrainEncoded, terrainB);
+});
+
+test('resolveWorldMapDpr and WorldMapRenderer.render cap 2D world canvas DPR at 2', t => {
+  installFakeDom(t);
+
+  assert.equal(WORLD_MAP_MAX_DPR, 2);
+  assert.equal(resolveWorldMapDpr(0), 1);
+  assert.equal(resolveWorldMapDpr(-2), 1);
+  assert.equal(resolveWorldMapDpr(Number.NaN), 1);
+  assert.equal(resolveWorldMapDpr(1), 1);
+  assert.equal(resolveWorldMapDpr(1.5), 1.5);
+  assert.equal(resolveWorldMapDpr(2), 2);
+  assert.equal(resolveWorldMapDpr(3), 2);
+  assert.equal(resolveWorldMapDpr(4), 2);
+
+  let lastTransform: number[] | null = null;
+  const mainCanvas = createFakeCanvas();
+  const mainCtx = mainCanvas.getContext('2d')!;
+  mainCtx.setTransform = ((...args: number[]) => {
+    lastTransform = args;
+  }) as unknown as CanvasRenderingContext2D['setTransform'];
+
+  const renderer = new WorldMapRenderer({
+    canvas: mainCanvas,
+    onAssetLoaded: () => {},
+  });
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: null,
+    displayMode: 'owner0',
+  });
+
+  // Requesting dpr=3 (e.g. iPhone 3x ProMotion) must clamp backing store to 2x
+  renderer.render({
+    viewport: {width: 390, height: 844},
+    dpr: 3,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 88},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  assert.equal(mainCanvas.width, 390 * 2);
+  assert.equal(mainCanvas.height, 844 * 2);
+  assert.equal(mainCanvas.style.width, '390px');
+  assert.equal(mainCanvas.style.height, '844px');
+  assert.deepEqual(lastTransform, [2, 0, 0, 2, 0, 0]);
+});
+
+test('WorldMapRenderer caches 50x50 roomMap2 offscreen canvases, invalidates on data/user change, and applies dynamic LRU', t => {
+  const {getCreatedTerrainCanvases: getCreatedOffscreenCanvases} = installFakeDom(t);
+
+  const drawImageCalls: Array<{
+    image: unknown;
+    dx: number;
+    dy: number;
+    dw: number;
+    dh: number;
+    smoothing: boolean;
+  }> = [];
+  const mainCanvas = createFakeCanvas();
+  const mainCtx = mainCanvas.getContext('2d')!;
+  mainCtx.drawImage = ((image: unknown, dx: number, dy: number, dw: number, dh: number) => {
+    drawImageCalls.push({image, dx, dy, dw, dh, smoothing: mainCtx.imageSmoothingEnabled});
+  }) as unknown as CanvasRenderingContext2D['drawImage'];
+
+  const renderer = new WorldMapRenderer({
+    canvas: mainCanvas,
+    onAssetLoaded: () => {},
+    roomMap2CanvasCacheBaseMax: 10,
+  });
+  const bounds = getWorldBoundsFromSize(122);
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds,
+    currentUserId: 'u1',
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+  });
+
+  const makeMap2 = (x: number): RoomMap2Data => ({
+    r: [[x, 10], [x + 1, 10]],
+    w: [[20, 20]],
+    s: [[12, 14]],
+    m: [],
+    k: [],
+    p: [],
+    pb: [],
+    c: [[25, 25]],
+    users: {u1: [[30, 30]], u2: [[31, 31]]},
+  });
+
+  // Pure cache entry validity checks
+  const sampleDataA = makeMap2(5);
+  const sampleDataB = makeMap2(6);
+  assert.equal(
+    isRoomMap2CacheEntryValid({data: sampleDataA, currentUserId: 'u1'}, sampleDataA, 'u1'),
+    true,
+  );
+  assert.equal(
+    isRoomMap2CacheEntryValid({data: sampleDataA, currentUserId: 'u1'}, sampleDataB, 'u1'),
+    false,
+  );
+  assert.equal(
+    isRoomMap2CacheEntryValid({data: sampleDataA, currentUserId: 'u1'}, sampleDataA, 'u2'),
+    false,
+  );
+  assert.equal(isRoomMap2CacheEntryValid(undefined, sampleDataA, 'u1'), false);
+
+  const viewport = {width: 400, height: 300};
+  const cameraA = {offsetX: 0, offsetY: 0, cellPx: 100};
+  const winA = renderer.render({
+    viewport,
+    dpr: 1,
+    camera: cameraA,
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  const roomMap2Batch: Record<string, RoomMap2Data> = {};
+  for (const roomName of winA.rooms) {
+    roomMap2Batch[roomName] = makeMap2(5);
+  }
+  renderer.applyWorldData({roomMap2: roomMap2Batch});
+
+  // Frame 1: builds offscreen 50x50 canvases for visible rooms and draws via drawImage with smoothing=false
+  const beforeBuild = getCreatedOffscreenCanvases();
+  drawImageCalls.length = 0;
+  renderer.render({
+    viewport,
+    dpr: 1,
+    camera: cameraA,
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  const builtCount = getCreatedOffscreenCanvases() - beforeBuild;
+  assert.ok(builtCount > 0, 'expected roomMap2 offscreen canvases to be built');
+  assert.equal(renderer.getCacheSizes().roomMap2, builtCount);
+  assert.equal(drawImageCalls.length, builtCount);
+  for (const call of drawImageCalls) {
+    assert.equal(call.smoothing, false, 'roomMap2 drawImage must disable smoothing for crisp pixels');
+    assert.equal((call.image as HTMLCanvasElement).width, 50);
+    assert.equal((call.image as HTMLCanvasElement).height, 50);
+  }
+
+  // Frame 2 with identical data and user: 100% cache hit, zero new offscreen canvases
+  const afterFirstFrame = getCreatedOffscreenCanvases();
+  renderer.render({
+    viewport,
+    dpr: 1,
+    camera: cameraA,
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(getCreatedOffscreenCanvases(), afterFirstFrame);
+
+  // Updating 1 visible room with a new RoomMap2Data object rebuilds ONLY that 1 room
+  const targetRoom = winA.rooms.find(r => r === 'E0S0') ?? winA.rooms[0];
+  renderer.applyWorldData({roomMap2: {[targetRoom]: makeMap2(8)}});
+  renderer.render({
+    viewport,
+    dpr: 1,
+    camera: cameraA,
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(getCreatedOffscreenCanvases(), afterFirstFrame + 1);
+
+  // Changing currentUserId invalidates cached roomMap2 canvases so own/other colors update
+  const beforeUserChange = getCreatedOffscreenCanvases();
+  renderer.applyWorldData({currentUserId: 'u2'});
+  renderer.render({
+    viewport,
+    dpr: 1,
+    camera: cameraA,
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(getCreatedOffscreenCanvases() - beforeUserChange, builtCount);
+
+  // Dynamic LRU eviction when panning across many rooms (protects visible rooms, bounds off-screen)
+  const manyViewport = {width: 400, height: 300};
+  for (let shift = 1; shift <= 15; shift++) {
+    const cam = {offsetX: -shift * 500, offsetY: 0, cellPx: 100};
+    const w = renderer.render({
+      viewport: manyViewport,
+      dpr: 1,
+      camera: cam,
+      focusedRoom: null,
+      liveStageVisible: false,
+    });
+    const batch: Record<string, RoomMap2Data> = {};
+    for (const roomName of w.rooms) {
+      batch[roomName] = makeMap2(shift % 20);
+    }
+    renderer.applyWorldData({roomMap2: batch});
+    renderer.render({
+      viewport: manyViewport,
+      dpr: 1,
+      camera: cam,
+      focusedRoom: null,
+      liveStageVisible: false,
+    });
+  }
+  const expectedCap = computeDynamicCacheLimit(10, builtCount);
+  assert.ok(
+    renderer.getCacheSizes().roomMap2 <= expectedCap,
+    `roomMap2 cache should prune to <= ${expectedCap}, got ${renderer.getCacheSizes().roomMap2}`,
+  );
+  assert.ok(WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX >= 240);
+
+  // resetShardData / shard switch clears roomMap2CanvasCache completely
+  renderer.applyWorldData({resetShardData: true});
+  assert.equal(renderer.getCacheSizes().roomMap2, 0);
 });
