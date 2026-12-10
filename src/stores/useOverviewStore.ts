@@ -19,6 +19,12 @@ import type {
   OverviewInterval,
 } from '@core/stats-chart';
 import {normalizeOverviewSeries} from '@core/stats-chart';
+import {
+  getCachedOverviewSnapshot,
+  overviewSnapshotCache,
+  registerCacheClearHook,
+  setCachedOverviewSnapshot,
+} from '@/utils/cache-manager';
 
 export type RoomViewMode = 'grid' | 'list';
 
@@ -51,8 +57,14 @@ interface OverviewState {
   closeRoomDetail: () => void;
   loadDemoOverview: () => void;
   refreshOverview: (
-    params: {serverUrl: string; token: string; defaultShard: string; mode: 'live' | 'demo'},
-    options?: {isPullToRefresh?: boolean},
+    params: {
+      serverUrl: string;
+      token: string;
+      defaultShard: string;
+      profileId?: string | null;
+      mode: 'live' | 'demo';
+    },
+    options?: {isPullToRefresh?: boolean; force?: boolean},
   ) => Promise<void>;
   refreshRoomDetail: (
     params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
@@ -75,6 +87,8 @@ interface OverviewState {
 }
 
 let statsRequestSeq = 0;
+let overviewRequestSeq = 0;
+let lastLiveOverviewContext: {serverUrl: string; profileId: string} | null = null;
 
 export const useOverviewStore = create<OverviewState>((set, get) => ({
   overview: null,
@@ -150,18 +164,54 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   },
 
   refreshOverview: async (params, options = {}) => {
-    const {isPullToRefresh = false} = options;
+    const {isPullToRefresh = false, force = false} = options;
+    const reqSeq = ++overviewRequestSeq;
     if (params.mode === 'demo') {
       if (isPullToRefresh) set({refreshing: true});
       get().loadDemoOverview();
       return;
     }
 
-    set({
-      loading: !get().overview && !isPullToRefresh,
-      refreshing: isPullToRefresh,
-      error: null,
-    });
+    const profileKey =
+      params.profileId?.trim() || get().overview?.account.id || params.defaultShard || 'default';
+    lastLiveOverviewContext = {serverUrl: params.serverUrl, profileId: profileKey};
+
+    let seededFromCache = false;
+    if (!isPullToRefresh && !force) {
+      if (!overviewSnapshotCache.isHydrated()) {
+        await overviewSnapshotCache.hydrate();
+        if (reqSeq !== overviewRequestSeq) return;
+      }
+      const cached = getCachedOverviewSnapshot(params.serverUrl, profileKey);
+      if (cached) {
+        seededFromCache = true;
+        set({
+          overview: cached.value,
+          loading: false,
+          refreshing: false,
+          error: null,
+        });
+        if (!cached.isStale) {
+          if (!get().statsSeries) {
+            void get().fetchStatsSeries(
+              {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
+              get().statsStatName,
+              get().statsInterval,
+              false,
+            );
+          }
+          return;
+        }
+      }
+    }
+
+    if (!seededFromCache) {
+      set({
+        loading: !get().overview && !isPullToRefresh,
+        refreshing: isPullToRefresh,
+        error: null,
+      });
+    }
 
     try {
       const api = new ScreepsApiClient({
@@ -169,6 +219,12 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         token: params.token,
       });
       const snapshot = await collectOfficialOverview(api, params.defaultShard);
+      if (reqSeq !== overviewRequestSeq) return;
+
+      const resolvedProfileKey = params.profileId?.trim() || snapshot.account.id || profileKey;
+      lastLiveOverviewContext = {serverUrl: params.serverUrl, profileId: resolvedProfileKey};
+      setCachedOverviewSnapshot(params.serverUrl, resolvedProfileKey, snapshot);
+
       set({
         overview: snapshot,
         loading: false,
@@ -183,6 +239,11 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         true,
       );
     } catch (err: any) {
+      if (reqSeq !== overviewRequestSeq) return;
+      if (seededFromCache) {
+        // Keep stale snapshot visible on background revalidation error
+        return;
+      }
       set({
         loading: false,
         refreshing: false,
@@ -218,8 +279,16 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         const nextRooms = existsInOwned
           ? state.overview.rooms.map(r => (r.name === name && r.shard === shard ? updatedRoom : r))
           : state.overview.rooms;
+        const nextOverview = {...state.overview, rooms: nextRooms};
+        if (existsInOwned && lastLiveOverviewContext) {
+          setCachedOverviewSnapshot(
+            lastLiveOverviewContext.serverUrl,
+            lastLiveOverviewContext.profileId,
+            nextOverview,
+          );
+        }
         return {
-          overview: {...state.overview, rooms: nextRooms},
+          overview: nextOverview,
           lookupRoom: existsInOwned ? state.lookupRoom : updatedRoom,
           roomDetailLoading: false,
           roomDetailError: null,
@@ -377,20 +446,31 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   applyLocalCpuShards: (cpuShard, updatedTime = Date.now()) => {
     set(state => {
       if (!state.overview) return state;
-      return {
-        overview: {
-          ...state.overview,
-          account: {
-            ...state.overview.account,
-            cpuShard: {...cpuShard},
-            cpuShardUpdatedTime: updatedTime,
-          },
+      const nextOverview: OverviewSnapshot = {
+        ...state.overview,
+        account: {
+          ...state.overview.account,
+          cpuShard: {...cpuShard},
+          cpuShardUpdatedTime: updatedTime,
         },
+      };
+      if (lastLiveOverviewContext) {
+        setCachedOverviewSnapshot(
+          lastLiveOverviewContext.serverUrl,
+          lastLiveOverviewContext.profileId,
+          nextOverview,
+        );
+      }
+      return {
+        overview: nextOverview,
       };
     });
   },
 
   reset: () => {
+    overviewRequestSeq += 1;
+    statsRequestSeq += 1;
+    lastLiveOverviewContext = null;
     set({
       overview: null,
       loading: false,
@@ -409,3 +489,8 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     });
   },
 }));
+
+registerCacheClearHook('snapshots', () => {
+  // Persisted overview cache is cleared by CacheManager; keep current screen rendered smoothly
+  lastLiveOverviewContext = null;
+});

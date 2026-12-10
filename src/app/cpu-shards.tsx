@@ -59,6 +59,7 @@ export default function CpuShardsScreen() {
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const activeProfileId = useAuthStore(s => s.activeProfileId);
 
   const overview = useOverviewStore(s => s.overview);
   const refreshOverview = useOverviewStore(s => s.refreshOverview);
@@ -273,12 +274,16 @@ export default function CpuShardsScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await Promise.all([
         loadAllocation({isPullToRefresh: false}),
-        refreshOverview({
-          serverUrl,
-          token: token ?? '',
-          defaultShard,
-          mode: 'live',
-        }),
+        refreshOverview(
+          {
+            serverUrl,
+            token: token ?? '',
+            defaultShard,
+            profileId: activeProfileId,
+            mode: 'live',
+          },
+          {force: true},
+        ),
       ]);
     } catch (err: any) {
       const msg = err?.message ? String(err.message) : '保存 CPU 分配失败';

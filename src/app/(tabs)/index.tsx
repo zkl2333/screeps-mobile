@@ -50,6 +50,7 @@ export default function OverviewScreen() {
   const serverPreset = useAuthStore(s => s.serverPreset);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const activeProfileId = useAuthStore(s => s.activeProfileId);
   const token = useAuthStore(s => s.token);
   const username = useAuthStore(s => s.username);
   const badge = useAuthStore(s => s.badge);
@@ -258,9 +259,10 @@ export default function OverviewScreen() {
         serverUrl,
         token: token ?? '',
         defaultShard,
+        profileId: activeProfileId,
         mode,
       },
-      {isPullToRefresh},
+      {isPullToRefresh, force: true},
     );
     const snap = useOverviewStore.getState().overview;
     if (snap?.shardTimes) {

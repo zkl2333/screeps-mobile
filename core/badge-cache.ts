@@ -4,6 +4,7 @@ import {
   shouldFetchOfficialBadge,
 } from './badge.ts';
 import {utf8ToBase64} from './official-renderer-bridge.ts';
+import {estimateUtf8ByteLength} from './persistent-cache.ts';
 
 export const BADGE_CACHE_SCHEMA_VERSION = 1;
 export const BADGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (stale-while-revalidate)
@@ -48,6 +49,12 @@ export interface OfficialBadgeEntrySnapshot {
 export interface BadgeCacheStorage {
   read: () => Promise<string | null>;
   write: (serialized: string) => Promise<void>;
+  remove?: () => Promise<void>;
+}
+
+export interface OfficialBadgeCacheStats {
+  entryCount: number;
+  bytes: number;
 }
 
 export type OfficialBadgeFetcher = (params: {
@@ -351,6 +358,8 @@ export class OfficialBadgeCacheStore {
   private hydrationPromise: Promise<void> | null = null;
 
   private revision = 0;
+  private clearEpoch = 0;
+  private cachedSerializedBytes: number | null = 0;
   private readonly listeners = new Set<() => void>();
 
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -415,11 +424,15 @@ export class OfficialBadgeCacheStore {
       return Promise.resolve();
     }
 
+    const startClearEpoch = this.clearEpoch;
     this.hydrationState = 'hydrating';
     const task = (async () => {
       let changed = false;
       try {
         const raw = await this.storage!.read();
+        if (this.clearEpoch !== startClearEpoch) {
+          return;
+        }
         if (raw !== null && raw.trim() !== '') {
           const {entries, corrupted} = deserializeBadgeCachePayload(raw, {
             maxEntries: this.maxEntries,
@@ -439,7 +452,12 @@ export class OfficialBadgeCacheStore {
           this.evictLruIfNeeded();
 
           if (corrupted) {
+            this.cachedSerializedBytes = null;
             this.schedulePersist();
+          } else if (changed) {
+            this.cachedSerializedBytes = null;
+          } else if (this.entries.size === entries.length) {
+            this.cachedSerializedBytes = estimateUtf8ByteLength(raw);
           }
         }
       } catch {
@@ -480,6 +498,57 @@ export class OfficialBadgeCacheStore {
 
   public getEntryCount(): number {
     return this.entries.size;
+  }
+
+  public getStats(): OfficialBadgeCacheStats {
+    if (this.entries.size === 0) {
+      this.cachedSerializedBytes = 0;
+      return {entryCount: 0, bytes: 0};
+    }
+    if (this.cachedSerializedBytes === null) {
+      const serialized = serializeBadgeCacheEntries(this.entries, this.maxEntries);
+      this.cachedSerializedBytes = estimateUtf8ByteLength(serialized);
+    }
+    return {
+      entryCount: this.entries.size,
+      bytes: this.cachedSerializedBytes,
+    };
+  }
+
+  public async clear(): Promise<void> {
+    const epochAtClear = ++this.clearEpoch;
+
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistDirty = false;
+    this.entries.clear();
+    this.failureUntil.clear();
+    this.staleRefreshCooldownUntil.clear();
+    this.cachedSerializedBytes = 0;
+
+    if (this.persistInFlight) {
+      try {
+        await this.persistInFlight;
+      } catch {
+        // Ignore previous persist failure before clearing storage
+      }
+    }
+
+    if (this.storage && this.clearEpoch === epochAtClear && this.entries.size === 0) {
+      try {
+        if (this.storage.remove) {
+          await this.storage.remove();
+        } else {
+          await this.storage.write(serializeBadgeCacheEntries(new Map(), this.maxEntries));
+        }
+      } catch {
+        // Non-fatal storage clear failure
+      }
+    }
+
+    this.emitChange();
   }
 
   public getSnapshot(
@@ -827,6 +896,7 @@ export class OfficialBadgeCacheStore {
   }
 
   private async executeTask(task: QueuedFetchTask): Promise<void> {
+    const startClearEpoch = this.clearEpoch;
     let resolvedXml: string | null = null;
     try {
       const rawXml = await this.fetcher({
@@ -834,6 +904,12 @@ export class OfficialBadgeCacheStore {
         token: task.token,
         username: task.username,
       });
+
+      if (this.clearEpoch !== startClearEpoch) {
+        this.inFlight.delete(task.key);
+        task.resolve(null);
+        return;
+      }
 
       const cleaned =
         typeof rawXml === 'string' && rawXml.length <= BADGE_CACHE_MAX_XML_LENGTH
@@ -856,6 +932,7 @@ export class OfficialBadgeCacheStore {
         this.evictLruIfNeeded();
         this.failureUntil.delete(task.key);
         this.staleRefreshCooldownUntil.delete(task.key);
+        this.cachedSerializedBytes = null;
         this.schedulePersist();
 
         resolvedXml = cleaned;
@@ -871,6 +948,11 @@ export class OfficialBadgeCacheStore {
       this.handleTaskFailure(task);
       task.resolve(null);
     } catch {
+      if (this.clearEpoch !== startClearEpoch) {
+        this.inFlight.delete(task.key);
+        task.resolve(null);
+        return;
+      }
       this.handleTaskFailure(task);
       task.resolve(null);
     }
@@ -926,7 +1008,18 @@ export class OfficialBadgeCacheStore {
     const writeLoop = async () => {
       while (this.persistDirty) {
         this.persistDirty = false;
+        if (this.entries.size === 0 && this.storage?.remove) {
+          this.cachedSerializedBytes = 0;
+          try {
+            await this.storage.remove();
+          } catch {
+            // Non-fatal remove failure
+          }
+          continue;
+        }
         const serialized = serializeBadgeCacheEntries(this.entries, this.maxEntries);
+        this.cachedSerializedBytes =
+          this.entries.size === 0 ? 0 : estimateUtf8ByteLength(serialized);
         try {
           await this.storage!.write(serialized);
         } catch {

@@ -37,6 +37,11 @@ import {inferServerPreset} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
 import type {MapRoomStat} from '@core/world-map';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
+import {
+  getCachedPlayerProfile,
+  registerCacheClearHook,
+  setCachedPlayerProfile,
+} from '@/utils/cache-manager';
 
 export interface LeaderboardClientParams {
   serverUrl: string;
@@ -187,6 +192,7 @@ interface LeaderboardState {
   openPlayerProfile: (
     params: LeaderboardClientParams,
     query: {username?: string; userId?: string},
+    options?: {force?: boolean},
   ) => Promise<void>;
   closePlayerProfile: () => void;
   syncPlayerProfileRoomMap2: (params: ProfileRoomMap2SyncParams) => void;
@@ -487,24 +493,24 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     }
   },
 
-  openPlayerProfile: async (params, query) => {
+  openPlayerProfile: async (params, query, options = {}) => {
     const cleanUsername = query.username?.trim();
     const cleanUserId = query.userId?.trim();
     if (!cleanUsername && !cleanUserId) return;
 
+    const force = Boolean(options.force);
     const reqSeq = ++profileReqSeq;
     const isStale = () => reqSeq !== profileReqSeq || !get().playerProfileOpen;
-
-    set({
-      playerProfileOpen: true,
-      playerProfile: null,
-      playerProfileLoading: true,
-      playerProfileError: null,
-    });
 
     const season = get().selectedSeason ?? undefined;
 
     if (params.mode === 'demo') {
+      set({
+        playerProfileOpen: true,
+        playerProfile: null,
+        playerProfileLoading: true,
+        playerProfileError: null,
+      });
       const profile = createDemoPlayerProfile(cleanUsername || cleanUserId || '', season);
       if (isStale()) return;
       if (!profile) {
@@ -523,6 +529,42 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       return;
     }
 
+    const cachedEntry = !force
+      ? getCachedPlayerProfile(params.serverUrl, {
+          username: cleanUsername,
+          userId: cleanUserId,
+        })
+      : null;
+
+    if (cachedEntry && !cachedEntry.isStale) {
+      set({
+        playerProfileOpen: true,
+        playerProfile: cachedEntry.value,
+        playerProfileLoading: false,
+        playerProfileError: null,
+      });
+      return;
+    }
+
+    const hasSeededProfile = Boolean(cachedEntry?.value);
+    if (hasSeededProfile) {
+      // Stale-while-revalidate: render cached snapshot immediately and refresh silently in background
+      set({
+        playerProfileOpen: true,
+        playerProfile: cachedEntry!.value,
+        playerProfileLoading: false,
+        playerProfileError: null,
+      });
+    } else {
+      const keepExistingOnForce = force ? get().playerProfile : null;
+      set({
+        playerProfileOpen: true,
+        playerProfile: keepExistingOnForce,
+        playerProfileLoading: true,
+        playerProfileError: null,
+      });
+    }
+
     try {
       const api = new ScreepsApiClient({
         serverUrl: params.serverUrl,
@@ -536,6 +578,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
 
       const user = userPayload?.user;
       if (!user?._id) {
+        if (hasSeededProfile) return;
         set({
           playerProfile: null,
           playerProfileLoading: false,
@@ -560,6 +603,8 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
         defaultShard: params.defaultShard ?? 'shard0',
       });
 
+      setCachedPlayerProfile(params.serverUrl, profile);
+
       set({
         playerProfile: profile,
         playerProfileLoading: false,
@@ -567,8 +612,9 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       });
     } catch (err: any) {
       if (isStale()) return;
+      if (hasSeededProfile) return;
       set({
-        playerProfile: null,
+        playerProfile: force ? get().playerProfile : null,
         playerProfileLoading: false,
         playerProfileError: err?.message ? String(err.message) : '查询玩家档案失败',
       });
@@ -846,4 +892,10 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     });
   },
   };
+});
+
+registerCacheClearHook('profiles', () => {
+  if (!useLeaderboardStore.getState().playerProfileOpen) {
+    useLeaderboardStore.setState({playerProfile: null});
+  }
 });

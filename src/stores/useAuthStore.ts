@@ -133,6 +133,7 @@ function activateLiveConnections(params: {
       serverUrl: params.serverUrl,
       token: params.token,
       defaultShard: params.defaultShard,
+      profileId: params.activeProfileId,
       mode: 'live',
     })
     .then(() => {

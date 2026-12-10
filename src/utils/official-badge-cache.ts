@@ -1,6 +1,3 @@
-import {File as ExpoFile, Paths} from 'expo-file-system';
-import {Platform} from 'react-native';
-
 import {
   buildFallbackBadgeSvg,
   buildInvaderFallbackBadgeSvg,
@@ -11,86 +8,38 @@ import {
   BADGE_NEGATIVE_CACHE_TTL_MS,
   encodeOfficialBadgeSvgDataUri,
   OfficialBadgeCacheStore,
-  type BadgeCacheStorage,
   type EnsureOfficialBadgeParams,
+  type OfficialBadgeCacheStats,
   type OfficialBadgeEntrySnapshot,
   type PrefetchOfficialBadgesStoreParams,
 } from '@core/badge-cache';
 import {ScreepsApiClient} from '@core/screeps-api';
+import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 
 export {BADGE_NEGATIVE_CACHE_TTL_MS, encodeOfficialBadgeSvgDataUri};
 export type {
   EnsureOfficialBadgeParams,
+  OfficialBadgeCacheStats,
   OfficialBadgeEntrySnapshot,
   PrefetchOfficialBadgesStoreParams as PrefetchOfficialBadgesParams,
 };
 
-const CACHE_FILE_NAME = 'screeps-official-badge-cache-v1.json';
-const WEB_STORAGE_KEY = 'screeps_official_badge_cache_v1';
+const BADGE_CACHE_FILE_NAME = 'badges-v1.json';
+const BADGE_WEB_KEY = 'badges_v1';
+const LEGACY_BADGE_CACHE_FILE_NAME = 'screeps-official-badge-cache-v1.json';
+const LEGACY_BADGE_WEB_KEY = 'screeps_official_badge_cache_v1';
 
 const fallbackBadgeDataUriCache = new Map<string, string>();
 
-function getWebLocalStorage(): Storage | null {
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    // Restricted browser context (e.g. private browsing / sandboxed iframe)
-  }
-  return null;
-}
-
-function createPlatformBadgeStorage(): BadgeCacheStorage {
-  if (Platform.OS === 'web') {
-    return {
-      async read(): Promise<string | null> {
-        const storage = getWebLocalStorage();
-        if (!storage) return null;
-        try {
-          return storage.getItem(WEB_STORAGE_KEY);
-        } catch {
-          return null;
-        }
-      },
-      async write(serialized: string): Promise<void> {
-        const storage = getWebLocalStorage();
-        if (!storage) return;
-        try {
-          storage.setItem(WEB_STORAGE_KEY, serialized);
-        } catch {
-          // Quota exceeded or disabled storage -> degrade gracefully to memory cache
-        }
-      },
-    };
-  }
-
-  return {
-    async read(): Promise<string | null> {
-      try {
-        const file = new ExpoFile(Paths.cache, CACHE_FILE_NAME);
-        if (!file.exists) return null;
-        return await file.text();
-      } catch {
-        return null;
-      }
-    },
-    async write(serialized: string): Promise<void> {
-      try {
-        const file = new ExpoFile(Paths.cache, CACHE_FILE_NAME);
-        if (!file.exists) {
-          file.create({intermediates: true, overwrite: true});
-        }
-        await file.write(serialized, {encoding: 'utf8'});
-      } catch {
-        // Non-fatal disk error -> keep in-memory cache working
-      }
-    },
-  };
-}
+const badgeFileStorage = createPlatformJsonStorage({
+  fileName: BADGE_CACHE_FILE_NAME,
+  webKey: BADGE_WEB_KEY,
+  legacyFileName: LEGACY_BADGE_CACHE_FILE_NAME,
+  legacyWebKey: LEGACY_BADGE_WEB_KEY,
+});
 
 const sharedBadgeStore = new OfficialBadgeCacheStore({
-  storage: createPlatformBadgeStorage(),
+  storage: badgeFileStorage,
   fetcher: async ({serverUrl, token, username}) => {
     const api = new ScreepsApiClient({
       serverUrl,
@@ -101,8 +50,8 @@ const sharedBadgeStore = new OfficialBadgeCacheStore({
 });
 
 /**
- * Idempotently hydrates the shared official badge cache from local disk (or localStorage on web).
- * Safe to invoke concurrently at app boot and from lazy consumers.
+ * Idempotently hydrates the shared official badge cache from local disk (or localStorage on web),
+ * automatically migrating the legacy `#324` cache file into `screeps-cache-v1/badges-v1.json`.
  */
 export function hydrateOfficialBadgeCache(): Promise<void> {
   return sharedBadgeStore.hydrate();
@@ -153,6 +102,22 @@ export function getCachedOfficialBadgeMap(
   usernames: Iterable<string>,
 ): Record<string, string> {
   return sharedBadgeStore.getCachedDataUriMap(serverUrl, usernames);
+}
+
+export function getOfficialBadgeCacheStats(): OfficialBadgeCacheStats {
+  return sharedBadgeStore.getStats();
+}
+
+export function getOfficialBadgeDiskBytes(): number | null {
+  return badgeFileStorage.getDiskBytes();
+}
+
+export function flushOfficialBadgeCachePersistence(): Promise<void> {
+  return sharedBadgeStore.flushPersistence();
+}
+
+export async function clearOfficialBadgeCache(): Promise<void> {
+  await sharedBadgeStore.clear();
 }
 
 /**

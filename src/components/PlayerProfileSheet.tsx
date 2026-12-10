@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
-import {MessageSquare, X} from 'lucide-react-native';
+import {MessageSquare, RefreshCw, X} from 'lucide-react-native';
 import React, {useEffect, useMemo, useRef} from 'react';
 import {
   ActivityIndicator,
@@ -26,6 +26,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
@@ -70,8 +71,11 @@ export function PlayerProfileSheet({
   const ownerId = ownerIdRef.current;
 
   const overview = useOverviewStore(s => s.overview);
+  const defaultShard = useAuthStore(s => s.defaultShard);
+  const authUsername = useAuthStore(s => s.username);
   const worldMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
   const profileMap2ByKey = useLeaderboardStore(s => s.playerRoomMap2ByKey);
+  const openPlayerProfile = useLeaderboardStore(s => s.openPlayerProfile);
   const syncPlayerProfileRoomMap2 = useLeaderboardStore(s => s.syncPlayerProfileRoomMap2);
   const stopPlayerProfileRoomMap2 = useLeaderboardStore(s => s.stopPlayerProfileRoomMap2);
 
@@ -99,6 +103,23 @@ export function PlayerProfileSheet({
     }
     return map;
   }, [overview?.rooms]);
+
+  const handleRefreshProfile = () => {
+    if (!profile || mode !== 'live' || loading) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void openPlayerProfile(
+      {
+        serverUrl,
+        token,
+        username: authUsername,
+        userId: currentUserId,
+        defaultShard,
+        mode,
+      },
+      {username: profile.username, userId: profile.userId},
+      {force: true},
+    );
+  };
 
   const handleCloseSheet = () => {
     stopPlayerProfileRoomMap2(ownerId);
@@ -179,6 +200,30 @@ export function PlayerProfileSheet({
               </Pressable>
             ) : null}
 
+            {mode === 'live' && profile ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="刷新玩家主页"
+                disabled={loading}
+                onPress={handleRefreshProfile}
+                style={({pressed}) => [
+                  styles.iconBtn,
+                  {backgroundColor: actionBtnBg, opacity: pressed || loading ? 0.65 : 1},
+                ]}>
+                {loading ? (
+                  <ActivityIndicator size="small" color={palette.accent} />
+                ) : (
+                  <AppIcon
+                    sf="arrow.clockwise"
+                    size={14}
+                    weight="semibold"
+                    color={palette.textSecondary}
+                    fallback={<RefreshCw size={15} color={palette.textSecondary} />}
+                  />
+                )}
+              </Pressable>
+            ) : null}
+
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="关闭玩家主页"
@@ -199,12 +244,12 @@ export function PlayerProfileSheet({
         </View>
 
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {loading ? (
+          {loading && !profile ? (
             <View style={[styles.centerCard, {backgroundColor: cardBg}]}>
               <ActivityIndicator size="small" color={palette.accent} />
               <Text style={[styles.centerTitle, {color: palette.textPrimary}]}>正在检索玩家档案…</Text>
             </View>
-          ) : error ? (
+          ) : error && !profile ? (
             <View style={[styles.centerCard, {backgroundColor: palette.dangerSoft}]}>
               <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
             </View>

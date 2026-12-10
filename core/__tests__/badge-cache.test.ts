@@ -476,3 +476,53 @@ test('resolveWebViewBadgeUri suppresses fake fallback during live loading and al
   );
   assert.equal(fallbackCalls, 2);
 });
+
+test('OfficialBadgeCacheStore getStats and clear empty memory/storage, cancel pending persist, and notify subscribers', async () => {
+  let removeCalls = 0;
+  const baseStorage = createMemoryStorage();
+  const storage: BadgeCacheStorage & typeof baseStorage = {
+    ...baseStorage,
+    async remove() {
+      removeCalls += 1;
+      this.value = null;
+    },
+  };
+
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    persistDebounceMs: 40,
+    fetcher: async ({username}) => (username === 'Alice' ? SAMPLE_SVG_A : SAMPLE_SVG_B),
+  });
+
+  assert.deepEqual(store.getStats(), {entryCount: 0, bytes: 0});
+
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Bob'});
+
+  const statsBeforeFlush = store.getStats();
+  assert.equal(statsBeforeFlush.entryCount, 2);
+  assert.ok(statsBeforeFlush.bytes > 0);
+
+  await store.flushPersistence();
+  assert.ok(storage.value);
+  assert.equal(store.getStats().bytes, Buffer.byteLength(storage.value, 'utf8'));
+
+  // Trigger another pending debounced write and clear before timer fires
+  const revBeforeClear = store.getRevision();
+  let notified = 0;
+  const unsub = store.subscribe(() => {
+    notified += 1;
+  });
+
+  await store.clear();
+  await new Promise(resolve => setTimeout(resolve, 60));
+
+  assert.deepEqual(store.getStats(), {entryCount: 0, bytes: 0});
+  assert.equal(store.getCachedXml('https://screeps.com', 'Alice'), null);
+  assert.equal(removeCalls, 1);
+  assert.equal(storage.value, null);
+  assert.ok(store.getRevision() > revBeforeClear);
+  assert.equal(notified, 1);
+
+  unsub();
+});

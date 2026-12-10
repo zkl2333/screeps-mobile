@@ -22,6 +22,14 @@ import {
 } from '@core/room-history';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
+import {
+  getCachedHistoryChunk,
+  getCachedUserDirectoryEntry,
+  getCachedUsersForServer,
+  registerCacheClearHook,
+  setCachedHistoryChunk,
+  setCachedUserDirectoryEntry,
+} from '@/utils/cache-manager';
 
 export type HistoryPlaybackSpeed = 1 | 2 | 5 | 10;
 
@@ -63,13 +71,30 @@ function chunkCacheKey(shard: string, roomName: string, baseTick: number): strin
   return `${shard}:${roomName}:${baseTick}`;
 }
 
-function getCachedChunk(key: string): HistoryChunkFrameCache | null {
+function getCachedChunk(
+  key: string,
+  liveLookup?: {serverUrl: string; shard: string; roomName: string; baseTick: number} | null,
+): HistoryChunkFrameCache | null {
   const existing = chunkLruCache.get(key);
-  if (!existing) return null;
-  // Refresh LRU recency
-  chunkLruCache.delete(key);
-  chunkLruCache.set(key, existing);
-  return existing;
+  if (existing) {
+    // Refresh LRU recency
+    chunkLruCache.delete(key);
+    chunkLruCache.set(key, existing);
+    return existing;
+  }
+  if (liveLookup) {
+    const persisted = getCachedHistoryChunk(
+      liveLookup.serverUrl,
+      liveLookup.shard,
+      liveLookup.roomName,
+      liveLookup.baseTick,
+    );
+    if (persisted) {
+      setCachedChunk(key, persisted);
+      return persisted;
+    }
+  }
+  return null;
 }
 
 function setCachedChunk(key: string, cache: HistoryChunkFrameCache): void {
@@ -136,12 +161,46 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     if (params.mode !== 'live' || userIds.length === 0) return;
 
     const currentCache = get().usersCache;
-    const missing = userIds.filter(uid => {
-      if (!uid || uid in SPECIAL_HISTORY_USERS) return false;
-      if (currentCache[uid]) return false;
-      if (inFlightUserLookups.has(uid)) return false;
-      return true;
-    });
+    const hydratedFromShared: Record<string, LiveRoomUser> = {};
+    const missing: string[] = [];
+
+    for (const uid of userIds) {
+      if (!uid || uid in SPECIAL_HISTORY_USERS) continue;
+      if (currentCache[uid]) continue;
+
+      const sharedEntry = getCachedUserDirectoryEntry(params.serverUrl, uid);
+      if (sharedEntry) {
+        hydratedFromShared[uid] = {
+          _id: sharedEntry._id,
+          username: sharedEntry.username,
+          badge: sharedEntry.badge ?? null,
+        };
+        continue;
+      }
+
+      if (inFlightUserLookups.has(uid)) continue;
+      missing.push(uid);
+    }
+
+    if (Object.keys(hydratedFromShared).length > 0) {
+      set(state => {
+        const nextUsersCache: Record<string, LiveRoomUser> = {
+          ...state.usersCache,
+          ...hydratedFromShared,
+        };
+        const nextRoomState = state.roomState
+          ? historyFrameToLiveRoomState(
+              state.roomState.objects,
+              nextUsersCache,
+              state.roomState.gameTime,
+            )
+          : state.roomState;
+        return {
+          usersCache: nextUsersCache,
+          roomState: nextRoomState,
+        };
+      });
+    }
 
     if (missing.length === 0) return;
 
@@ -155,9 +214,14 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       void api
         .findUserById(uid)
         .then(res => {
-          if (expectedEpoch !== sessionEpoch) return;
           const user = res?.user;
           if (!user?.username) return;
+          setCachedUserDirectoryEntry(params.serverUrl, {
+            _id: uid,
+            username: user.username,
+            badge: user.badge ?? null,
+          });
+          if (expectedEpoch !== sessionEpoch) return;
           set(state => {
             const nextUsersCache: Record<string, LiveRoomUser> = {
               ...state.usersCache,
@@ -196,7 +260,12 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     baseTick: number,
   ): Promise<HistoryChunkFrameCache> => {
     const key = chunkCacheKey(shard, roomName, baseTick);
-    const cached = getCachedChunk(key);
+    const cached = getCachedChunk(
+      key,
+      params.mode === 'live'
+        ? {serverUrl: params.serverUrl, shard, roomName, baseTick}
+        : null,
+    );
     if (cached) return cached;
 
     if (params.mode === 'demo') {
@@ -217,6 +286,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const rawChunk = await api.getRoomHistoryChunk(roomName, baseTick, shard || undefined);
     const frameCache = buildChunkFrameCache(rawChunk);
     setCachedChunk(key, frameCache);
+    setCachedHistoryChunk(params.serverUrl, shard, roomName, baseTick, frameCache);
     return frameCache;
   };
 
@@ -238,7 +308,13 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     if (latestTick !== null && nextBase > latestTick) return;
 
     const key = chunkCacheKey(shard, roomName, nextBase);
-    if (chunkLruCache.has(key) || inFlightPrefetchKeys.has(key)) return;
+    if (
+      chunkLruCache.has(key) ||
+      (params.mode === 'live' && getCachedHistoryChunk(params.serverUrl, shard, roomName, nextBase)) ||
+      inFlightPrefetchKeys.has(key)
+    ) {
+      return;
+    }
 
     inFlightPrefetchKeys.add(key);
     void fetchAndCacheChunk(params, roomName, shard, nextBase)
@@ -351,8 +427,13 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       }
     };
 
-    // O(1) synchronous path when chunk is already in LRU cache
-    const cached = getCachedChunk(key);
+    // O(1) synchronous path when chunk is already in LRU cache or shared persistent cache
+    const cached = getCachedChunk(
+      key,
+      activeParams.mode === 'live'
+        ? {serverUrl: activeParams.serverUrl, shard, roomName, baseTick: targetBase}
+        : null,
+    );
     if (cached) {
       loadReqSeq += 1;
       const outcome = applyFrameFromCache(cached, targetTick, myEpoch, direction);
@@ -563,8 +644,11 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         return;
       }
 
-      // Seed self user & special NPCs in usersCache
+      // Seed shared user directory (live only), self user & special NPCs in usersCache
+      const sharedUsers =
+        params.mode === 'live' ? getCachedUsersForServer(params.serverUrl) : {};
       const seededUsers: Record<string, LiveRoomUser> = {
+        ...sharedUsers,
         ...get().usersCache,
         '2': {_id: '2', username: 'Invader'},
         '3': {_id: '3', username: 'Source Keeper'},
@@ -878,4 +962,17 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       });
     },
   };
+});
+
+registerCacheClearHook('snapshots', () => {
+  chunkLruCache.clear();
+});
+
+registerCacheClearHook('profiles', () => {
+  useRoomHistoryStore.setState({
+    usersCache: {
+      '2': {_id: '2', username: 'Invader'},
+      '3': {_id: '3', username: 'Source Keeper'},
+    },
+  });
 });

@@ -17,6 +17,11 @@ import {
 import {ScreepsApiClient} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
+import {
+  getCachedTerrain,
+  registerCacheClearHook,
+  setCachedTerrain,
+} from '@/utils/cache-manager';
 
 export type {LiveRoomConnectionStatus};
 
@@ -236,11 +241,17 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         return;
       }
 
-      // Live mode: strict shard:room isolation
+      // Live mode: strict shard:room isolation, preferring shared persistent terrain cache
       const cacheKey = roomCacheKey(cleanShard, cleanRoom);
+      const sharedTerrain = getCachedTerrain(params.serverUrl, cleanShard, cleanRoom);
+      const validSeedTerrain =
+        typeof seedTerrain === 'string' && seedTerrain.length === 2500 ? seedTerrain : null;
       const cachedTerrain =
-        get().terrainCacheByKey[cacheKey] ??
-        (typeof seedTerrain === 'string' && seedTerrain.length === 2500 ? seedTerrain : null);
+        get().terrainCacheByKey[cacheKey] ?? sharedTerrain ?? validSeedTerrain;
+
+      if (cachedTerrain && !sharedTerrain) {
+        setCachedTerrain(params.serverUrl, cleanShard, cleanRoom, cachedTerrain);
+      }
 
       set(state => ({
         roomName: cleanRoom,
@@ -264,10 +275,12 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         token: params.token ?? undefined,
       });
 
-      // 1. Parallel terrain fetch (strictly gated by sessionSeq)
+      // 1. Parallel terrain fetch (strictly gated by sessionSeq for active view; always persists valid terrain)
       if (!cachedTerrain) {
         void api.getRoomTerrainEncoded(cleanRoom, cleanShard || undefined).then(encoded => {
-          if (currentSeq !== sessionSeq || !encoded) return;
+          if (!encoded) return;
+          setCachedTerrain(params.serverUrl, cleanShard, cleanRoom, encoded);
+          if (currentSeq !== sessionSeq) return;
           set(state => ({
             terrainEncoded: encoded,
             terrainCacheByKey: trimTerrainCache({
@@ -530,4 +543,9 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       });
     },
   };
+});
+
+registerCacheClearHook('terrain', () => {
+  // Keep current active room's terrainEncoded rendered so clearing cache never blackens the screen
+  useLiveRoomStore.setState({terrainCacheByKey: {}});
 });

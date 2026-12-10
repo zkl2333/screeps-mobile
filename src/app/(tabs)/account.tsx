@@ -1,7 +1,8 @@
+import {useFocusEffect} from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
 import {Check, MoreHorizontal, Plus} from 'lucide-react-native';
-import React, {useMemo, useState} from 'react';
+import React, {useCallback, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -27,6 +28,7 @@ import {
   resolveWsUrl,
   type ServerPresetId,
 } from '@core/screeps-routing';
+import {formatByteSize} from '@core/storage-stats';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
@@ -42,6 +44,7 @@ import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+import {measureStorageOverview} from '@/utils/cache-manager';
 
 const THEME_OPTIONS: Array<{value: ThemePreference; label: string}> = [
   {value: 'system', label: '跟随系统'},
@@ -55,7 +58,7 @@ function getPresetTagLabel(preset: ServerPresetId): string {
 }
 
 export default function AccountScreen() {
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   const router = useRouter();
 
   const mode = useAuthStore(s => s.mode);
@@ -87,6 +90,25 @@ export default function AccountScreen() {
   const powerCreepsLoaded = usePowerCreepsStore(s => s.loaded);
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [storageTotalBytes, setStorageTotalBytes] = useState<number | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void measureStorageOverview(isDark)
+        .then(report => {
+          if (active) {
+            setStorageTotalBytes(report.totalBytes);
+          }
+        })
+        .catch(() => {
+          // Ignore transient storage probe failure on account tab
+        });
+      return () => {
+        active = false;
+      };
+    }, [isDark]),
+  );
 
   const apiRoot = useMemo(() => resolveApiRoot(defaultShard, serverUrl), [defaultShard, serverUrl]);
   const wsUrl = useMemo(() => resolveWsUrl(serverUrl), [serverUrl]);
@@ -421,6 +443,19 @@ export default function AccountScreen() {
               }}
             />
           </View>
+        </GroupedSection>
+
+        <GroupedSection title="数据与存储">
+          <GroupedRow
+            label="存储空间"
+            value={storageTotalBytes === null ? '计算中…' : formatByteSize(storageTotalBytes)}
+            showChevron
+            isLast
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/storage');
+            }}
+          />
         </GroupedSection>
 
         <GroupedSection

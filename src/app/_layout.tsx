@@ -9,7 +9,7 @@ import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useTheme} from '@/theme/useTheme';
-import {hydrateOfficialBadgeCache} from '@/utils/official-badge-cache';
+import {hydrateAllCaches} from '@/utils/cache-manager';
 
 function RootNavigator() {
   const {palette, isDark} = useTheme();
@@ -25,7 +25,7 @@ function RootNavigator() {
   useEffect(() => {
     void loadSettings();
     void hydrateSession();
-    void hydrateOfficialBadgeCache();
+    void hydrateAllCaches();
   }, [hydrateSession, loadSettings]);
 
   useEffect(() => {
@@ -80,6 +80,7 @@ function RootNavigator() {
         <Stack.Screen name="power-creeps" />
         <Stack.Screen name="cpu-shards" />
         <Stack.Screen name="branches" />
+        <Stack.Screen name="storage" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />
       </Stack>
       {!hydrated ? (

@@ -32,6 +32,13 @@ import {
   type PendingSeamlessNavigation,
   type SeamlessRoomNavigationInput,
 } from '@core/world-navigation';
+import {
+  getCachedTerrain,
+  getCachedUsersForServer,
+  registerCacheClearHook,
+  setCachedTerrain,
+  setCachedUserDirectoryEntries,
+} from '@/utils/cache-manager';
 
 export type {PendingSeamlessNavigation};
 
@@ -451,6 +458,26 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
         if (isStale()) return;
 
+        const dirEntries = Object.values(mergedUsers)
+          .filter(u => u.id && u.id !== '2' && u.id !== '3' && u.username)
+          .map(u => ({
+            _id: u.id,
+            username: u.username,
+            badge: u.badge ?? null,
+          }));
+        if (dirEntries.length > 0) {
+          setCachedUserDirectoryEntries(params.serverUrl, dirEntries);
+        }
+        const sharedDirUsers = getCachedUsersForServer(params.serverUrl);
+        const sharedUsers: Record<string, MapRoomUser> = {};
+        for (const [uid, entry] of Object.entries(sharedDirUsers)) {
+          sharedUsers[uid] = {
+            id: entry._id,
+            username: entry.username,
+            badge: entry.badge ?? null,
+          };
+        }
+
         set(state => {
           const nextRooms = {...state.roomsByKey};
           for (const [roomName, stat] of Object.entries(mergedRooms)) {
@@ -460,7 +487,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           const prevMax = state.statsMaxByMode[targetMode] ?? 0;
           return {
             roomsByKey: nextRooms,
-            usersById: {...state.usersById, ...mergedUsers},
+            usersById: {...sharedUsers, ...state.usersById, ...mergedUsers},
             statsMaxByMode:
               chunkStatsMax > 0
                 ? {
@@ -494,12 +521,30 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       }
 
       const currentTerrains = get().terrainsByKey;
-      const missing = rooms
-        .filter(roomName => {
-          const key = mapRoomKey(shard, roomName);
-          return !currentTerrains[key] && !activeTerrainReqs.has(key);
-        })
-        .slice(0, 24);
+      const hydratedFromShared: Record<string, string> = {};
+      const missing: string[] = [];
+
+      for (const roomName of rooms) {
+        const key = mapRoomKey(shard, roomName);
+        if (currentTerrains[key]) continue;
+        const sharedTerrain = getCachedTerrain(params.serverUrl, shard, roomName);
+        if (sharedTerrain) {
+          hydratedFromShared[key] = sharedTerrain;
+          continue;
+        }
+        if (!activeTerrainReqs.has(key) && missing.length < 24) {
+          missing.push(roomName);
+        }
+      }
+
+      if (Object.keys(hydratedFromShared).length > 0) {
+        set(state => ({
+          terrainsByKey: trimRecordCache(
+            {...state.terrainsByKey, ...hydratedFromShared},
+            MAX_CACHED_TERRAINS,
+          ),
+        }));
+      }
 
       if (missing.length === 0) return;
 
@@ -517,13 +562,16 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         const key = mapRoomKey(shard, roomName);
         try {
           const encoded = await api.getRoomTerrainEncoded(roomName, shard);
-          if (encoded && epoch === sessionEpoch) {
-            set(state => ({
-              terrainsByKey: trimRecordCache(
-                {...state.terrainsByKey, [key]: encoded},
-                MAX_CACHED_TERRAINS,
-              ),
-            }));
+          if (encoded) {
+            setCachedTerrain(params.serverUrl, shard, roomName, encoded);
+            if (epoch === sessionEpoch) {
+              set(state => ({
+                terrainsByKey: trimRecordCache(
+                  {...state.terrainsByKey, [key]: encoded},
+                  MAX_CACHED_TERRAINS,
+                ),
+              }));
+            }
           }
         } finally {
           if (epoch === sessionEpoch) {
@@ -739,3 +787,11 @@ function trimRecordCache<T>(
   }
   return trimmed;
 }
+
+registerCacheClearHook('terrain', () => {
+  useWorldMapStore.setState({terrainsByKey: {}});
+});
+
+registerCacheClearHook('profiles', () => {
+  useWorldMapStore.setState({usersById: {}});
+});
