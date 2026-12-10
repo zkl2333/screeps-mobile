@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Screeps Mobile",
+    "name": "Terminal",
     "slug": "screeps-mobile",
     "version": "0.1.0",
     "orientation": "portrait",
@@ -9,10 +9,17 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.screepsmobile.app"
+      "bundleIdentifier": "com.zkl2333.screepsclient",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
-      "package": "com.screepsmobile.app",
+      "package": "com.zkl2333.screepsclient",
       "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#0B0E14",
