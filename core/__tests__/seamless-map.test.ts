@@ -8,6 +8,7 @@ import {
   type OfficialRendererInboundMessage,
 } from '../official-renderer-bridge.ts';
 import {
+  buildVisibleWindowSignature,
   clampSeamlessCamera,
   computeClipPathInsets,
   computeFitRoomCamera,
@@ -15,6 +16,7 @@ import {
   computeRoomScreenRect,
   computeSeamlessVisibleWindow,
   computeViewportCenterWorld,
+  isRoomRectCoveringViewport,
   resolveSeamlessZoomFocus,
   screenPointToRoomTile,
   screenPointToWorldRoom,
@@ -407,6 +409,115 @@ test('computeSeamlessVisibleWindow works across full seamless zoom range', () =>
   assert.equal(deepWin.lod, 'detail');
   assert.equal(deepWin.cellPx, SEAMLESS_MAX_CELL_PX);
   assert.deepEqual(deepWin.rooms, ['E0S0']);
+});
+
+test('buildVisibleWindowSignature ignores cellPx changes within the same room window and LOD, and changes on grid or LOD transitions', () => {
+  const winAt90 = computeSeamlessVisibleWindow(
+    MOBILE_VIEWPORT,
+    {offsetX: 0, offsetY: 0, cellPx: 90},
+    DEFAULT_BOUNDS,
+    1,
+  );
+  const winAt91 = computeSeamlessVisibleWindow(
+    MOBILE_VIEWPORT,
+    {offsetX: 0, offsetY: 0, cellPx: 91},
+    DEFAULT_BOUNDS,
+    1,
+  );
+  assert.equal(winAt90.startWx, winAt91.startWx);
+  assert.equal(winAt90.endWx, winAt91.endWx);
+  assert.equal(winAt90.startWy, winAt91.startWy);
+  assert.equal(winAt90.endWy, winAt91.endWy);
+  assert.equal(winAt90.lod, winAt91.lod);
+  assert.notEqual(winAt90.cellPx, winAt91.cellPx);
+  assert.equal(buildVisibleWindowSignature(winAt90), buildVisibleWindowSignature(winAt91));
+  assert.equal(
+    buildVisibleWindowSignature(winAt90),
+    `${winAt90.startWx}:${winAt90.endWx}:${winAt90.startWy}:${winAt90.endWy}:${winAt90.lod}`,
+  );
+
+  // Same grid bounds but different LOD must produce a distinct signature
+  const overviewSig = buildVisibleWindowSignature({
+    startWx: -2,
+    endWx: 2,
+    startWy: -3,
+    endWy: 3,
+    lod: 'overview',
+  });
+  const detailSig = buildVisibleWindowSignature({
+    startWx: -2,
+    endWx: 2,
+    startWy: -3,
+    endWy: 3,
+    lod: 'detail',
+  });
+  assert.notEqual(overviewSig, detailSig);
+
+  // Shifting any grid edge changes the signature
+  assert.notEqual(
+    detailSig,
+    buildVisibleWindowSignature({startWx: -1, endWx: 2, startWy: -3, endWy: 3, lod: 'detail'}),
+  );
+  assert.notEqual(
+    detailSig,
+    buildVisibleWindowSignature({startWx: -2, endWx: 3, startWy: -3, endWy: 3, lod: 'detail'}),
+  );
+  assert.notEqual(
+    detailSig,
+    buildVisibleWindowSignature({startWx: -2, endWx: 2, startWy: -2, endWy: 3, lod: 'detail'}),
+  );
+  assert.notEqual(
+    detailSig,
+    buildVisibleWindowSignature({startWx: -2, endWx: 2, startWy: -3, endWy: 4, lod: 'detail'}),
+  );
+});
+
+test('isRoomRectCoveringViewport checks all four edges with safety margin and rejects invalid inputs', () => {
+  const vp = {width: 390, height: 844};
+
+  // Exact match covers with margin=0, but NOT with default 1px safety margin
+  const exactRect = {x: 0, y: 0, width: 390, height: 844};
+  assert.equal(isRoomRectCoveringViewport(exactRect, vp, 0), true);
+  assert.equal(isRoomRectCoveringViewport(exactRect, vp), false);
+  assert.equal(isRoomRectCoveringViewport(exactRect, vp, 1), false);
+
+  // Covering with >= 1px margin on all four edges
+  const coveredRect = {x: -1, y: -1, width: 392, height: 846};
+  assert.equal(isRoomRectCoveringViewport(coveredRect, vp), true);
+  assert.equal(isRoomRectCoveringViewport(coveredRect, vp, 1), true);
+  assert.equal(isRoomRectCoveringViewport(coveredRect, vp, 1.5), false);
+
+  // Short by 0.5px on each edge individually must return false
+  assert.equal(isRoomRectCoveringViewport({x: -0.5, y: -2, width: 400, height: 860}, vp, 1), false);
+  assert.equal(isRoomRectCoveringViewport({x: -2, y: -0.5, width: 400, height: 860}, vp, 1), false);
+  assert.equal(isRoomRectCoveringViewport({x: -2, y: -2, width: 392.5, height: 860}, vp, 1), false);
+  assert.equal(isRoomRectCoveringViewport({x: -2, y: -2, width: 400, height: 846.5}, vp, 1), false);
+
+  // Partially visible / smaller room (e.g. fit-to-width square room on tall portrait screen)
+  const fitPortrait = computeFitRoomCamera('W0N0', vp)!;
+  const fitRect = computeRoomScreenRect('W0N0', fitPortrait)!;
+  assert.equal(isRoomRectCoveringViewport(fitRect, vp), false);
+
+  // Deeply zoomed in room centered on viewport covers viewport
+  const deepZoom = computeFitRoomCamera('W0N0', vp, {minCellPx: 1200, maxCellPx: 1200})!;
+  const deepRect = computeRoomScreenRect('W0N0', deepZoom)!;
+  assert.equal(isRoomRectCoveringViewport(deepRect, vp), true);
+
+  // Dragging deep room until left edge exposes 1px of neighbor room immediately stops covering
+  const pannedRect = {...deepRect, x: 0};
+  assert.equal(isRoomRectCoveringViewport(pannedRect, vp, 1), false);
+
+  // Negative margin clamps to 0 (never weakens below viewport bounds)
+  assert.equal(isRoomRectCoveringViewport({x: 1, y: 0, width: 400, height: 900}, vp, -5), false);
+  assert.equal(isRoomRectCoveringViewport(exactRect, vp, -5), true);
+
+  // Null / zero / non-finite edge cases
+  assert.equal(isRoomRectCoveringViewport(null, vp), false);
+  assert.equal(isRoomRectCoveringViewport(undefined, vp), false);
+  assert.equal(isRoomRectCoveringViewport(coveredRect, null), false);
+  assert.equal(isRoomRectCoveringViewport(coveredRect, {width: 0, height: 844}), false);
+  assert.equal(isRoomRectCoveringViewport({x: -2, y: -2, width: 0, height: 900}, vp), false);
+  assert.equal(isRoomRectCoveringViewport({x: Number.NaN, y: -2, width: 500, height: 900}, vp), false);
 });
 
 test('seamless bridge protocol messages validate and round-trip cleanly alongside singleRoom protocol', () => {

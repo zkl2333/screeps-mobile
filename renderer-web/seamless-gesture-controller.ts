@@ -13,12 +13,20 @@ import {
 } from '../core/seamless-map.ts';
 import type {WorldBounds} from '../core/world-coords.ts';
 
+export interface SeamlessCameraUpdateOptions {
+  immediate?: boolean;
+}
+
 export interface SeamlessGestureCallbacks {
   getCamera: () => SeamlessCamera;
   getViewportSize: () => SeamlessViewport;
   getBounds: () => WorldBounds;
   getFocusedRoom: () => string | null;
-  setCamera: (next: SeamlessCamera, reason: SeamlessFocusChangeReason) => void;
+  setCamera: (
+    next: SeamlessCamera,
+    reason: SeamlessFocusChangeReason,
+    options?: SeamlessCameraUpdateOptions,
+  ) => void;
   onWorldRoomTap: (roomName: string, wx: number, wy: number) => void;
   onWorldRoomDoubleTap: (roomName: string, wx: number, wy: number) => void;
   onRoomTileTap: (roomName: string, x: number, y: number) => void;
@@ -110,7 +118,7 @@ export function attachSeamlessGestures(
     const clampedTarget = clampSeamlessCamera(target, viewport, bounds);
 
     if (durationMs <= 0) {
-      callbacks.setCamera(clampedTarget, reason);
+      callbacks.setCamera(clampedTarget, reason, {immediate: true});
       return;
     }
 
@@ -125,7 +133,11 @@ export function attachSeamlessGestures(
         offsetY: start.offsetY + (clampedTarget.offsetY - start.offsetY) * ease,
         cellPx: start.cellPx + (clampedTarget.cellPx - start.cellPx) * ease,
       };
-      callbacks.setCamera(clampSeamlessCamera(interp, callbacks.getViewportSize(), callbacks.getBounds()), reason);
+      callbacks.setCamera(
+        clampSeamlessCamera(interp, callbacks.getViewportSize(), callbacks.getBounds()),
+        reason,
+        {immediate: true},
+      );
       if (t < 1) {
         animRafId = requestAnimationFrame(step);
       } else {
@@ -169,7 +181,7 @@ export function attachSeamlessGestures(
       if (Math.abs(next.offsetX - cur.offsetX) < 0.01) vx = 0;
       if (Math.abs(next.offsetY - cur.offsetY) < 0.01) vy = 0;
 
-      callbacks.setCamera(next, 'pan');
+      callbacks.setCamera(next, 'pan', {immediate: true});
 
       if (Math.hypot(vx, vy) < INERTIA_MIN_SPEED) {
         inertiaRafId = null;

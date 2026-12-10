@@ -614,6 +614,51 @@ export function computeClipPathInsets(
 }
 
 /**
+ * Returns true when a room's projected screen rectangle completely covers the
+ * entire viewport with an optional safety margin (in CSS px) on every edge so
+ * sub-pixel rounding never exposes an unpainted seam when culling the world layer.
+ */
+export function isRoomRectCoveringViewport(
+  rect: Pick<SeamlessRoomScreenRect, 'x' | 'y' | 'width' | 'height'> | null | undefined,
+  viewport: SeamlessViewport | null | undefined,
+  marginPx = 1,
+): boolean {
+  if (!rect || !viewport) return false;
+  if (
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    !Number.isFinite(viewport.width) ||
+    !Number.isFinite(viewport.height)
+  ) {
+    return false;
+  }
+  if (rect.width <= 0 || rect.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
+    return false;
+  }
+
+  const safeMargin = Number.isFinite(marginPx) ? Math.max(0, marginPx) : 1;
+  return (
+    rect.x <= -safeMargin &&
+    rect.y <= -safeMargin &&
+    rect.x + rect.width >= viewport.width + safeMargin &&
+    rect.y + rect.height >= viewport.height + safeMargin
+  );
+}
+
+/**
+ * Builds a deduplication signature for visibleWindowChanged notifications based
+ * solely on room grid bounds and LOD level (omitting continuous cellPx so
+ * pinch-zooming inside the same visible room window and LOD does not flood RN).
+ */
+export function buildVisibleWindowSignature(
+  window: Pick<SeamlessVisibleWindow, 'startWx' | 'endWx' | 'startWy' | 'endWy' | 'lod'>,
+): string {
+  return `${window.startWx}:${window.endWx}:${window.startWy}:${window.endWy}:${window.lod}`;
+}
+
+/**
  * Computes the visible room window across the full seamless zoom range [16..2500].
  */
 export function computeSeamlessVisibleWindow(

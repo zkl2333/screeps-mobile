@@ -1,11 +1,14 @@
 import type {OfficialRendererInboundMessage} from '../core/official-renderer-bridge.ts';
 import {
+  buildVisibleWindowSignature,
   clampSeamlessCamera,
   computeClipPathInsets,
   computeFitRoomCamera,
   computePinchCamera,
   computeRoomScreenRect,
+  computeSeamlessVisibleWindow,
   computeViewportCenterWorld,
+  isRoomRectCoveringViewport,
   resolveSeamlessZoomFocus,
   SEAMLESS_DEFAULT_CELL_PX,
   SEAMLESS_LIVE_EXIT_CELL_PX,
@@ -35,6 +38,7 @@ import {
 } from './overlay-renderer.ts';
 import {
   attachSeamlessGestures,
+  type SeamlessCameraUpdateOptions,
   type SeamlessGestureController,
 } from './seamless-gesture-controller.ts';
 import {
@@ -45,7 +49,7 @@ import {
   type TerrainTileObject,
 } from './seamless-pending-frame.ts';
 import {TerrainArtifactTracker} from './terrain-cleanup.ts';
-import {WorldMapRenderer} from './world-map-renderer.ts';
+import {resolveWorldMapDpr, WorldMapRenderer} from './world-map-renderer.ts';
 
 declare global {
   interface Window {
@@ -67,6 +71,7 @@ type HostMode = 'singleRoom' | 'seamlessWorld';
 const SCREEPS_CELL_SIZE = 100;
 const SCREEPS_VIEW_BOX = 5000;
 const MAX_DPR = 3;
+const WEBGL_PREWARM_DELAY_MS = 350;
 
 const ACTION_EFFECT_KEYS = [
   'attack',
@@ -201,9 +206,15 @@ class OfficialRoomHost {
 
   private webglReady = false;
   private webglBootPromise: Promise<void> | null = null;
+  private webglBootRequestedByLiveFocus = false;
+  private webglPrewarmRafId: number | null = null;
+  private webglPrewarmTimerId: ReturnType<typeof setTimeout> | null = null;
+  private lastWebGLPrewarmError: string | null = null;
   private webglPaused = false;
   private failed = false;
+  private destroyed = false;
   private pixiExtensionsRegistered = false;
+  private resizeObserver: ResizeObserver | null = null;
 
   private viewportW = 375;
   private viewportH = 667;
@@ -218,11 +229,17 @@ class OfficialRoomHost {
   };
   private focusedRoom: string | null = null;
   private liveStageReadyForFocusedRoom = false;
+  private liveStageRenderedFrames = 0;
   private liveStageVisible = false;
+  private inSyncSeamlessLiveTransform = false;
   private pendingSeamlessFrame: PendingSeamlessFrame | null = null;
-  private worldRedrawRafId: number | null = null;
+  private seamlessRenderRafId: number | null = null;
+  private seamlessRenderDirty = false;
   private lastVisibleWindowSig = '';
   private lastSeamlessCameraNotifyAt = 0;
+  private worldRenderCount = 0;
+  private worldRenderSkippedCount = 0;
+  private manualWebGLRenderCount = 0;
 
   // Shared live room state
   private activeRoomKey: string | null = null;
@@ -251,6 +268,7 @@ class OfficialRoomHost {
   private pendingFinalTweenSync = false;
   private lastSyncedLabelPositions = new Map<string, OverlayTileCoord>();
   private tickerHookRegistered = false;
+  private postRenderHookRegistered = false;
 
   constructor() {
     const vp = document.getElementById('viewport');
@@ -272,7 +290,7 @@ class OfficialRoomHost {
 
     this.worldRenderer = new WorldMapRenderer({
       canvas: this.worldCanvasEl,
-      onAssetLoaded: () => this.scheduleWorldRedraw(),
+      onAssetLoaded: () => this.scheduleSeamlessRender(),
     });
 
     this.measureViewport();
@@ -296,10 +314,51 @@ class OfficialRoomHost {
     }
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('pagehide', this.handleUnload);
+    window.addEventListener('beforeunload', this.handleUnload);
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(this.handleResize);
-      ro.observe(this.viewportEl);
+      this.resizeObserver = new ResizeObserver(this.handleResize);
+      this.resizeObserver.observe(this.viewportEl);
     }
+  }
+
+  private handleUnload = (): void => {
+    this.destroy();
+  };
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+
+    this.cancelPendingSeamlessRender();
+    this.cancelWebGLPrewarm();
+
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('pagehide', this.handleUnload);
+    window.removeEventListener('beforeunload', this.handleUnload);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+
+    if (this.gestures) {
+      this.gestures.destroy();
+      this.gestures = null;
+    }
+    if (this.seamlessGestures) {
+      this.seamlessGestures.destroy();
+      this.seamlessGestures = null;
+    }
+
+    if (this.renderer?.app?.ticker && this.tickerHookRegistered) {
+      this.renderer.app.ticker.remove?.(this.handleRendererTick);
+      this.tickerHookRegistered = false;
+    }
+    if (this.renderer?.app?.renderer && this.postRenderHookRegistered) {
+      this.renderer.app.renderer.off?.('postrender', this.handleWebGLPostRender);
+      this.postRenderHookRegistered = false;
+    }
+    this.pauseLiveWebGL();
   }
 
   public getDebugState(): Record<string, unknown> {
@@ -340,9 +399,24 @@ class OfficialRoomHost {
       viewport: {width: this.viewportW, height: this.viewportH},
       webglReady: this.webglReady,
       webglPaused: this.webglPaused,
+      webglBootInFlight: Boolean(this.webglBootPromise && !this.webglReady),
+      webglPrewarmScheduled: Boolean(
+        this.webglPrewarmRafId !== null || this.webglPrewarmTimerId !== null,
+      ),
+      webglPrewarmError: this.lastWebGLPrewarmError,
       tickerStarted: Boolean(this.renderer?.app?.ticker?.started),
       liveStageReadyForFocusedRoom: this.liveStageReadyForFocusedRoom,
+      liveStageRenderedFrames: this.liveStageRenderedFrames,
       liveStageVisible: this.liveStageVisible,
+      seamlessRenderPending: this.seamlessRenderRafId !== null,
+      worldRenderCount: this.worldRenderCount,
+      worldRenderSkippedCount: this.worldRenderSkippedCount,
+      manualWebGLRenderCount: this.manualWebGLRenderCount,
+      worldCanvasBackingSize: {
+        width: this.worldCanvasEl.width,
+        height: this.worldCanvasEl.height,
+      },
+      worldCacheSizes: this.worldRenderer.getCacheSizes(),
       stageClipVisibility: this.stageClipEl.style.visibility,
       stageClipPath: this.stageClipEl.style.clipPath,
       worldCanvasDisplay: this.worldCanvasEl.style.display,
@@ -382,8 +456,8 @@ class OfficialRoomHost {
       getViewportSize: () => ({width: this.viewportW, height: this.viewportH}),
       getBounds: () => this.worldRenderer.bounds,
       getFocusedRoom: () => this.focusedRoom,
-      setCamera: (next, reason) => {
-        this.applySeamlessCamera(next, reason);
+      setCamera: (next, reason, options) => {
+        this.applySeamlessCamera(next, reason, options);
       },
       onWorldRoomTap: (roomName, wx, wy) => {
         postToRN({type: 'worldRoomTap', roomName, wx, wy});
@@ -411,6 +485,7 @@ class OfficialRoomHost {
     this.stageClipEl.style.visibility = 'hidden';
     this.liveStageVisible = false;
     this.liveStageReadyForFocusedRoom = false;
+    this.liveStageRenderedFrames = 0;
     this.clearOverlayCanvas();
   }
 
@@ -434,8 +509,7 @@ class OfficialRoomHost {
         {width: this.viewportW, height: this.viewportH},
         this.worldRenderer.bounds,
       );
-      this.renderSeamlessFrame();
-      this.syncSeamlessLiveTransform();
+      this.flushSeamlessRender();
       return;
     }
 
@@ -571,8 +645,28 @@ class OfficialRoomHost {
     return {map, changed};
   }
 
+  private handleWebGLPostRender = (): void => {
+    if (this.destroyed || !this.webglReady) return;
+    if (
+      this.mode === 'seamlessWorld' &&
+      this.focusedRoom &&
+      this.liveStageReadyForFocusedRoom &&
+      !this.webglPaused
+    ) {
+      const wasFirstFrame = this.liveStageRenderedFrames === 0;
+      this.liveStageRenderedFrames += 1;
+      if (wasFirstFrame && !this.inSyncSeamlessLiveTransform) {
+        this.syncSeamlessLiveTransform();
+      }
+    }
+  };
+
   private handleRendererTick = (): void => {
-    if (!this.webglReady || !this.layers.labels) return;
+    if (!this.webglReady) return;
+    if (!this.postRenderHookRegistered) {
+      this.handleWebGLPostRender();
+    }
+    if (!this.layers.labels) return;
     if (this.mode === 'seamlessWorld' && (!this.liveStageVisible || !this.focusedRoom)) {
       return;
     }
@@ -765,11 +859,66 @@ class OfficialRoomHost {
     }
   }
 
-  private ensureWebGLBooted(): Promise<void> {
+  private cancelWebGLPrewarm(): void {
+    if (this.webglPrewarmRafId !== null) {
+      cancelAnimationFrame(this.webglPrewarmRafId);
+      this.webglPrewarmRafId = null;
+    }
+    if (this.webglPrewarmTimerId !== null) {
+      clearTimeout(this.webglPrewarmTimerId);
+      this.webglPrewarmTimerId = null;
+    }
+  }
+
+  private scheduleWebGLPrewarm(): void {
+    if (
+      this.destroyed ||
+      this.mode !== 'seamlessWorld' ||
+      !this.worldInitialized ||
+      this.webglReady ||
+      this.webglBootPromise
+    ) {
+      return;
+    }
+    this.cancelWebGLPrewarm();
+    this.webglPrewarmRafId = requestAnimationFrame(() => {
+      this.webglPrewarmRafId = null;
+      if (
+        this.destroyed ||
+        this.mode !== 'seamlessWorld' ||
+        !this.worldInitialized ||
+        this.webglReady ||
+        this.webglBootPromise
+      ) {
+        return;
+      }
+      this.webglPrewarmTimerId = setTimeout(() => {
+        this.webglPrewarmTimerId = null;
+        if (
+          this.destroyed ||
+          this.mode !== 'seamlessWorld' ||
+          !this.worldInitialized ||
+          this.webglReady ||
+          this.webglBootPromise
+        ) {
+          return;
+        }
+        void this.ensureWebGLBooted({isPrewarm: true});
+      }, WEBGL_PREWARM_DELAY_MS);
+    });
+  }
+
+  private ensureWebGLBooted(options?: {isPrewarm?: boolean}): Promise<void> {
+    const isPrewarm = Boolean(options?.isPrewarm);
+    if (!isPrewarm) {
+      this.webglBootRequestedByLiveFocus = true;
+    }
     if (this.webglReady) return Promise.resolve();
     if (this.webglBootPromise) return this.webglBootPromise;
 
-    this.webglBootPromise = (async () => {
+    let settled = false;
+    let bootPromise: Promise<void> | null = null;
+    bootPromise = (async () => {
       try {
         // Load @screeps/renderer first so window.PIXI is set BEFORE @screeps/renderer-metadata executes
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -842,6 +991,12 @@ class OfficialRoomHost {
         this.renderer = renderer;
         await renderer.init(this.stageHostEl);
 
+        if (this.destroyed) {
+          this.pauseLiveWebGL();
+          this.webglBootPromise = null;
+          return;
+        }
+
         this.syncRendererSurface();
         const canvas = renderer.app?.view as HTMLCanvasElement | undefined;
         if (canvas) {
@@ -849,6 +1004,7 @@ class OfficialRoomHost {
           canvas.addEventListener('webglcontextlost', evt => {
             evt.preventDefault();
             this.webglReady = false;
+            this.liveStageRenderedFrames = 0;
             postToRN({type: 'rendererError', message: 'WebGL context lost'});
           });
           canvas.addEventListener('webglcontextrestored', () => {
@@ -858,10 +1014,24 @@ class OfficialRoomHost {
 
         this.webglReady = true;
         this.webglPaused = false;
+        this.lastWebGLPrewarmError = null;
+        if (this.webglBootPromise === bootPromise) {
+          this.webglBootPromise = null;
+        }
+
         const ticker = renderer.app?.ticker;
         if (ticker && typeof ticker.add === 'function' && !this.tickerHookRegistered) {
           this.tickerHookRegistered = true;
           ticker.add(this.handleRendererTick);
+        }
+        const pixiRenderer = renderer.app?.renderer;
+        if (
+          pixiRenderer &&
+          typeof pixiRenderer.on === 'function' &&
+          !this.postRenderHookRegistered
+        ) {
+          this.postRenderHookRegistered = true;
+          pixiRenderer.on('postrender', this.handleWebGLPostRender);
         }
 
         if (this.mode === 'singleRoom') {
@@ -886,23 +1056,61 @@ class OfficialRoomHost {
           // In seamlessWorld mode, stay paused/hidden unless a room is actively focused
           if (!this.focusedRoom) {
             this.pauseLiveWebGL();
+            this.liveStageVisible = false;
+            this.stageClipEl.style.visibility = 'hidden';
+            this.stageClipEl.style.clipPath = 'inset(50%)';
           } else if (this.pendingSeamlessFrame) {
             const pending = this.pendingSeamlessFrame;
             this.pendingSeamlessFrame = null;
             this.applySeamlessRoomFrame(pending.payload, pending.forceRoomReset);
           } else {
-            this.syncSeamlessLiveTransform();
+            this.resumeLiveWebGL();
+            this.flushSeamlessRender();
           }
         }
       } catch (err: any) {
-        this.failed = true;
-        this.webglBootPromise = null;
+        if (this.renderer) {
+          try {
+            if (this.renderer.animateCheckerTimer) {
+              clearTimeout(this.renderer.animateCheckerTimer);
+              this.renderer.animateCheckerTimer = null;
+            }
+            this.renderer.app?.ticker?.stop?.();
+          } catch {
+            // ignore cleanup errors after partial init failure
+          }
+          this.renderer = null;
+        }
+        this.stageHostEl.innerHTML = '';
+        this.tickerHookRegistered = false;
+        this.postRenderHookRegistered = false;
+        this.webglReady = false;
+
         const message = err instanceof Error ? err.message : String(err || 'Renderer init failed');
-        postToRN({type: 'rendererError', message});
+        this.lastWebGLPrewarmError = message;
+
+        const shouldReportError =
+          this.mode === 'singleRoom' ||
+          this.webglBootRequestedByLiveFocus ||
+          Boolean(this.focusedRoom);
+        if (shouldReportError) {
+          if (this.mode === 'singleRoom') {
+            this.failed = true;
+          }
+          postToRN({type: 'rendererError', message});
+        }
+      } finally {
+        settled = true;
+        if (this.webglBootPromise === bootPromise) {
+          this.webglBootPromise = null;
+        }
       }
     })();
 
-    return this.webglBootPromise;
+    if (!settled) {
+      this.webglBootPromise = bootPromise;
+    }
+    return bootPromise;
   }
 
   private pauseLiveWebGL(): void {
@@ -940,6 +1148,7 @@ class OfficialRoomHost {
     this.latestVisualStr = '';
     this.selectedTile = null;
     this.liveStageReadyForFocusedRoom = false;
+    this.liveStageRenderedFrames = 0;
     this.liveStageVisible = false;
     this.pendingSeamlessFrame = null;
 
@@ -965,7 +1174,7 @@ class OfficialRoomHost {
   }
 
   public handleMessage(msg: OfficialRendererInboundMessage): void {
-    if (this.failed || !msg || typeof msg !== 'object') return;
+    if (this.destroyed || this.failed || !msg || typeof msg !== 'object') return;
 
     // Seamless world messages are ALWAYS handled immediately without waiting for WebGL boot
     if (
@@ -1090,13 +1299,22 @@ class OfficialRoomHost {
     }
   }
 
-  private scheduleWorldRedraw(): void {
-    if (this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
-    if (this.worldRedrawRafId !== null) return;
-    this.worldRedrawRafId = requestAnimationFrame(() => {
-      this.worldRedrawRafId = null;
-      if (this.mode === 'seamlessWorld' && this.worldInitialized) {
-        this.renderSeamlessFrame();
+  private cancelPendingSeamlessRender(): void {
+    if (this.seamlessRenderRafId !== null) {
+      cancelAnimationFrame(this.seamlessRenderRafId);
+      this.seamlessRenderRafId = null;
+    }
+    this.seamlessRenderDirty = false;
+  }
+
+  private scheduleSeamlessRender(): void {
+    if (this.destroyed || this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
+    this.seamlessRenderDirty = true;
+    if (this.seamlessRenderRafId !== null) return;
+    this.seamlessRenderRafId = requestAnimationFrame(() => {
+      this.seamlessRenderRafId = null;
+      if (!this.destroyed && this.seamlessRenderDirty) {
+        this.flushSeamlessRender();
       }
     });
   }
@@ -1106,6 +1324,8 @@ class OfficialRoomHost {
     this.switchToSeamlessMode();
     this.measureViewport();
     this.seamlessGestures?.cancelMotion();
+    this.cancelPendingSeamlessRender();
+    this.cancelWebGLPrewarm();
 
     // Clear and pause any active live WebGL room
     this.clearLiveWebGLRoom();
@@ -1149,8 +1369,6 @@ class OfficialRoomHost {
 
     postToRN({type: 'worldReady'});
 
-    this.renderSeamlessFrame();
-
     const initialFocus = resolveSeamlessZoomFocus({
       currentFocusRoom: null,
       camera: this.seamlessCamera,
@@ -1159,8 +1377,13 @@ class OfficialRoomHost {
     });
     if (initialFocus) {
       this.setSeamlessFocus(initialFocus, 'command');
-    } else {
-      this.syncSeamlessLiveTransform();
+    }
+
+    this.flushSeamlessRender();
+
+    // Idle prewarm WebGL live renderer after first world map frame paints
+    if (!this.focusedRoom) {
+      this.scheduleWebGLPrewarm();
     }
   }
 
@@ -1190,8 +1413,12 @@ class OfficialRoomHost {
       {width: this.viewportW, height: this.viewportH},
       this.worldRenderer.bounds,
     );
-    this.renderSeamlessFrame();
-    this.syncSeamlessLiveTransform();
+    if (shardChanged || payload.resetShardData) {
+      this.lastVisibleWindowSig = '';
+      this.flushSeamlessRender();
+    } else {
+      this.scheduleSeamlessRender();
+    }
   }
 
   private handleWorldCameraCommand(cmd: SeamlessWorldCameraCommand): void {
@@ -1301,13 +1528,14 @@ class OfficialRoomHost {
     this.stageClipEl.style.clipPath = 'inset(50%)';
     this.clearOverlayCanvas();
     if (this.worldInitialized) {
-      this.renderSeamlessFrame();
+      this.flushSeamlessRender();
     }
   }
 
   private applySeamlessCamera(
     next: SeamlessCamera,
     reason: SeamlessFocusChangeReason,
+    options?: SeamlessCameraUpdateOptions,
   ): void {
     const viewport = {width: this.viewportW, height: this.viewportH};
     const bounds = this.worldRenderer.bounds;
@@ -1323,8 +1551,11 @@ class OfficialRoomHost {
       this.setSeamlessFocus(nextFocus, reason);
     }
 
-    this.renderSeamlessFrame();
-    this.syncSeamlessLiveTransform();
+    if (options?.immediate) {
+      this.flushSeamlessRender();
+    } else {
+      this.scheduleSeamlessRender();
+    }
   }
 
   private setSeamlessFocus(
@@ -1345,8 +1576,9 @@ class OfficialRoomHost {
     if (!normalized) {
       this.pauseLiveWebGL();
     } else {
+      this.cancelWebGLPrewarm();
       if (!this.webglReady) {
-        void this.ensureWebGLBooted();
+        void this.ensureWebGLBooted({isPrewarm: false});
       } else {
         this.resumeLiveWebGL();
       }
@@ -1381,29 +1613,19 @@ class OfficialRoomHost {
           defaultRoomName: this.focusedRoom,
         },
       );
-      void this.ensureWebGLBooted();
+      this.cancelWebGLPrewarm();
+      void this.ensureWebGLBooted({isPrewarm: false});
       return;
     }
 
     this.resumeLiveWebGL();
     this.applyRoomPayload(payload, forceRoomReset, false);
     this.liveStageReadyForFocusedRoom = true;
-    this.syncSeamlessLiveTransform();
-    this.renderSeamlessFrame();
+    this.flushSeamlessRender();
   }
 
-  private renderSeamlessFrame(): void {
-    if (!this.worldInitialized) return;
-    const viewport = {width: this.viewportW, height: this.viewportH};
-    const visibleWindow: SeamlessVisibleWindow = this.worldRenderer.render({
-      viewport,
-      dpr: resolveDpr(),
-      camera: this.seamlessCamera,
-      focusedRoom: this.focusedRoom,
-      liveStageVisible: this.liveStageVisible,
-    });
-
-    const sig = `${visibleWindow.startWx}:${visibleWindow.endWx}:${visibleWindow.startWy}:${visibleWindow.endWy}:${visibleWindow.lod}:${Math.round(visibleWindow.cellPx)}`;
+  private emitVisibleWindowIfChanged(visibleWindow: SeamlessVisibleWindow): void {
+    const sig = buildVisibleWindowSignature(visibleWindow);
     if (sig !== this.lastVisibleWindowSig) {
       this.lastVisibleWindowSig = sig;
       postToRN({
@@ -1421,55 +1643,112 @@ class OfficialRoomHost {
     }
   }
 
-  private syncSeamlessLiveTransform(): void {
-    if (this.mode !== 'seamlessWorld') return;
+  private flushSeamlessRender(options?: {forceStaticWebGLRender?: boolean}): void {
+    this.cancelPendingSeamlessRender();
+    if (this.destroyed || this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
 
     const viewport = {width: this.viewportW, height: this.viewportH};
-    if (!this.focusedRoom) {
-      this.liveStageVisible = false;
-      this.stageClipEl.style.visibility = 'hidden';
-      this.stageClipEl.style.clipPath = 'inset(50%)';
-      this.clearOverlayCanvas();
-      this.maybeNotifySeamlessCamera(null);
-      return;
-    }
+    const liveSync = this.syncSeamlessLiveTransform(options);
 
-    const roomRect = computeRoomScreenRect(this.focusedRoom, this.seamlessCamera);
-    const clip = computeClipPathInsets(roomRect, viewport);
-    this.stageClipEl.style.clipPath = clip.css;
-
-    const shouldShowWebGL = Boolean(
-      roomRect &&
-        clip.isVisible &&
+    const canSkipWorldRender = Boolean(
+      liveSync.liveStageVisible &&
         this.liveStageReadyForFocusedRoom &&
-        this.webglReady &&
-        !this.webglPaused,
+        this.liveStageRenderedFrames > 0 &&
+        isRoomRectCoveringViewport(liveSync.roomRect, viewport, 1),
     );
 
-    if (roomRect && this.webglReady && this.renderer?.app?.stage) {
-      this.renderer.zoomLevel = roomRect.width / 50 / SCREEPS_CELL_SIZE;
-      this.renderer.app.stage.position.x = roomRect.x;
-      this.renderer.app.stage.position.y = roomRect.y;
-      if (shouldShowWebGL && typeof this.renderer.app.render === 'function') {
-        this.renderer.app.render();
-      }
-    }
-
-    this.liveStageVisible = shouldShowWebGL;
-    this.stageClipEl.style.visibility = shouldShowWebGL ? 'visible' : 'hidden';
-
-    if (shouldShowWebGL && roomRect) {
-      this.camera = {
-        tilePx: roomRect.tilePx,
-        offsetX: roomRect.x,
-        offsetY: roomRect.y,
-      };
-      this.drawOverlay(roomRect);
+    let visibleWindow: SeamlessVisibleWindow;
+    if (canSkipWorldRender) {
+      this.worldRenderSkippedCount += 1;
+      visibleWindow = computeSeamlessVisibleWindow(
+        viewport,
+        this.seamlessCamera,
+        this.worldRenderer.bounds,
+        1,
+      );
     } else {
-      this.clearOverlayCanvas();
+      this.worldRenderCount += 1;
+      visibleWindow = this.worldRenderer.render({
+        viewport,
+        dpr: resolveWorldMapDpr(),
+        camera: this.seamlessCamera,
+        focusedRoom: this.focusedRoom,
+        liveStageVisible: this.liveStageVisible,
+      });
     }
 
-    this.maybeNotifySeamlessCamera(roomRect);
+    this.emitVisibleWindowIfChanged(visibleWindow);
+  }
+
+  private syncSeamlessLiveTransform(options?: {
+    forceStaticWebGLRender?: boolean;
+  }): {roomRect: SeamlessRoomScreenRect | null; liveStageVisible: boolean} {
+    if (this.mode !== 'seamlessWorld') {
+      return {roomRect: null, liveStageVisible: false};
+    }
+
+    this.inSyncSeamlessLiveTransform = true;
+    try {
+      const viewport = {width: this.viewportW, height: this.viewportH};
+      if (!this.focusedRoom) {
+        this.liveStageVisible = false;
+        this.stageClipEl.style.visibility = 'hidden';
+        this.stageClipEl.style.clipPath = 'inset(50%)';
+        this.clearOverlayCanvas();
+        this.maybeNotifySeamlessCamera(null);
+        return {roomRect: null, liveStageVisible: false};
+      }
+
+      const roomRect = computeRoomScreenRect(this.focusedRoom, this.seamlessCamera);
+      const clip = computeClipPathInsets(roomRect, viewport);
+      this.stageClipEl.style.clipPath = clip.css;
+
+      const canRenderWebGL = Boolean(
+        roomRect &&
+          clip.isVisible &&
+          this.liveStageReadyForFocusedRoom &&
+          this.webglReady &&
+          !this.webglPaused,
+      );
+
+      if (roomRect && this.webglReady && this.renderer?.app?.stage) {
+        this.renderer.zoomLevel = roomRect.width / 50 / SCREEPS_CELL_SIZE;
+        this.renderer.app.stage.position.x = roomRect.x;
+        this.renderer.app.stage.position.y = roomRect.y;
+
+        const tickerRunning = Boolean(
+          this.renderer.app.ticker?.started && !this.webglPaused,
+        );
+        if (
+          canRenderWebGL &&
+          typeof this.renderer.app.render === 'function' &&
+          (!tickerRunning || Boolean(options?.forceStaticWebGLRender))
+        ) {
+          this.manualWebGLRenderCount += 1;
+          this.renderer.app.render();
+        }
+      }
+
+      const shouldShowWebGL = Boolean(canRenderWebGL && this.liveStageRenderedFrames > 0);
+      this.liveStageVisible = shouldShowWebGL;
+      this.stageClipEl.style.visibility = shouldShowWebGL ? 'visible' : 'hidden';
+
+      if (shouldShowWebGL && roomRect) {
+        this.camera = {
+          tilePx: roomRect.tilePx,
+          offsetX: roomRect.x,
+          offsetY: roomRect.y,
+        };
+        this.drawOverlay(roomRect);
+      } else {
+        this.clearOverlayCanvas();
+      }
+
+      this.maybeNotifySeamlessCamera(roomRect);
+      return {roomRect, liveStageVisible: shouldShowWebGL};
+    } finally {
+      this.inSyncSeamlessLiveTransform = false;
+    }
   }
 
   private handleCameraCommand(
@@ -1573,6 +1852,7 @@ class OfficialRoomHost {
       this.activeRoomKey = roomKey;
       this.appliedTerrainSig = null;
       this.lastGameTime = null;
+      this.liveStageRenderedFrames = 0;
       this.tweenWindowUntilMs = 0;
       this.pendingFinalTweenSync = false;
       this.lastSyncedLabelPositions.clear();

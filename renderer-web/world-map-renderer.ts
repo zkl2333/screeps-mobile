@@ -26,11 +26,13 @@ import {
 
 export const WORLD_TILE_CACHE_BASE_MAX = 180;
 export const WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX = 240;
+export const WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX = 240;
 export const WORLD_BADGE_CACHE_BASE_MAX = 240;
 export const WORLD_CACHE_VISIBLE_HEADROOM = 64;
 export const WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX = 44;
 export const WORLD_PNG_TILE_MAX_VISIBLE_ROOMS = 160;
 export const WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS = 360;
+export const WORLD_MAP_MAX_DPR = 2;
 const ROOM_MAP2_MIN_CELL_PX = 28;
 const FONT_SANS =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Roboto, Arial, sans-serif';
@@ -49,6 +51,31 @@ interface CachedBadgeEntry {
   status: 'loading' | 'ready' | 'error';
   uri: string;
   img: HTMLImageElement | null;
+}
+
+export interface CachedRoomMap2CanvasEntry {
+  data: RoomMap2Data;
+  currentUserId: string | null;
+  canvas: HTMLCanvasElement;
+}
+
+export function resolveWorldMapDpr(rawDpr?: number): number {
+  const candidate =
+    rawDpr !== undefined
+      ? rawDpr
+      : typeof window !== 'undefined'
+        ? Number(window.devicePixelRatio || 1)
+        : 1;
+  if (!Number.isFinite(candidate) || candidate <= 1) return 1;
+  return Math.min(candidate, WORLD_MAP_MAX_DPR);
+}
+
+export function isRoomMap2CacheEntryValid(
+  entry: Pick<CachedRoomMap2CanvasEntry, 'data' | 'currentUserId'> | undefined,
+  data: RoomMap2Data,
+  currentUserId: string | null,
+): boolean {
+  return Boolean(entry && entry.data === data && entry.currentUserId === currentUserId);
 }
 
 interface StatModeVisualConfig {
@@ -226,11 +253,82 @@ function buildTerrainCanvas(encoded: string): HTMLCanvasElement | null {
   return canvas;
 }
 
+function hasRoomMap2Content(map2: RoomMap2Data): boolean {
+  if (
+    (map2.r && map2.r.length > 0) ||
+    (map2.w && map2.w.length > 0) ||
+    (map2.s && map2.s.length > 0) ||
+    (map2.m && map2.m.length > 0) ||
+    (map2.k && map2.k.length > 0) ||
+    (map2.p && map2.p.length > 0) ||
+    (map2.pb && map2.pb.length > 0) ||
+    (map2.c && map2.c.length > 0)
+  ) {
+    return true;
+  }
+  if (map2.users && typeof map2.users === 'object') {
+    for (const points of Object.values(map2.users)) {
+      if (points && points.length > 0) return true;
+    }
+  }
+  return false;
+}
+
+function buildRoomMap2Canvas(
+  map2: RoomMap2Data,
+  currentUserId: string | null,
+): HTMLCanvasElement | null {
+  if (!hasRoomMap2Content(map2)) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 50;
+  canvas.height = 50;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const drawPixels = (
+    points: ReadonlyArray<readonly [number, number]> | undefined,
+    color: string,
+  ) => {
+    if (!points || points.length === 0) return;
+    ctx.fillStyle = color;
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i];
+      ctx.fillRect(pt[0], pt[1], 1, 1);
+    }
+  };
+
+  drawPixels(map2.r, ROOM_MAP2_COLORS.road);
+  drawPixels(map2.w, ROOM_MAP2_COLORS.wall);
+  drawPixels(map2.s, ROOM_MAP2_COLORS.source);
+  drawPixels(map2.m, ROOM_MAP2_COLORS.mineral);
+  drawPixels(map2.k, ROOM_MAP2_COLORS.keeperLair);
+  drawPixels(map2.p, ROOM_MAP2_COLORS.portal);
+  drawPixels(map2.pb, ROOM_MAP2_COLORS.powerBank);
+  drawPixels(map2.c, ROOM_MAP2_COLORS.controller);
+
+  if (map2.users && typeof map2.users === 'object') {
+    for (const [uid, points] of Object.entries(map2.users)) {
+      if (!points || points.length === 0) continue;
+      const isSelf = Boolean(currentUserId && uid === currentUserId);
+      const isNpc = uid === '2' || uid === '3';
+      const color = isSelf
+        ? ROOM_MAP2_COLORS.own
+        : isNpc
+          ? ROOM_MAP2_COLORS.npc
+          : ROOM_MAP2_COLORS.other;
+      drawPixels(points, color);
+    }
+  }
+
+  return canvas;
+}
+
 export interface WorldMapRendererOptions {
   canvas: HTMLCanvasElement;
   onAssetLoaded: () => void;
   tileCacheBaseMax?: number;
   terrainCanvasCacheBaseMax?: number;
+  roomMap2CanvasCacheBaseMax?: number;
   badgeCacheBaseMax?: number;
   pngTileMaxVisibleRooms?: number;
   terrainCanvasMaxVisibleRooms?: number;
@@ -269,16 +367,19 @@ export class WorldMapRenderer {
 
   private tileImageCache = new Map<string, CachedTileEntry>();
   private terrainCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
+  private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
   private badgeImageCache = new Map<string, CachedBadgeEntry>();
 
   private tileCacheBaseMax: number;
   private terrainCanvasCacheBaseMax: number;
+  private roomMap2CanvasCacheBaseMax: number;
   private badgeCacheBaseMax: number;
   private pngTileMaxVisibleRooms: number;
   private terrainCanvasMaxVisibleRooms: number;
 
   private activeTileKeys: Set<string> | null = null;
   private activeTerrainKeys: Set<string> | null = null;
+  private activeRoomMap2Keys: Set<string> | null = null;
   private activeBadgeKeys: Set<string> | null = null;
 
   constructor(options: WorldMapRendererOptions) {
@@ -288,6 +389,8 @@ export class WorldMapRenderer {
     this.tileCacheBaseMax = options.tileCacheBaseMax ?? WORLD_TILE_CACHE_BASE_MAX;
     this.terrainCanvasCacheBaseMax =
       options.terrainCanvasCacheBaseMax ?? WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX;
+    this.roomMap2CanvasCacheBaseMax =
+      options.roomMap2CanvasCacheBaseMax ?? WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX;
     this.badgeCacheBaseMax = options.badgeCacheBaseMax ?? WORLD_BADGE_CACHE_BASE_MAX;
     this.pngTileMaxVisibleRooms =
       options.pngTileMaxVisibleRooms ?? WORLD_PNG_TILE_MAX_VISIBLE_ROOMS;
@@ -295,10 +398,11 @@ export class WorldMapRenderer {
       options.terrainCanvasMaxVisibleRooms ?? WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS;
   }
 
-  public getCacheSizes(): {tiles: number; terrains: number; badges: number} {
+  public getCacheSizes(): {tiles: number; terrains: number; roomMap2: number; badges: number} {
     return {
       tiles: this.tileImageCache.size,
       terrains: this.terrainCanvasCache.size,
+      roomMap2: this.roomMap2CanvasCache.size,
       badges: this.badgeImageCache.size,
     };
   }
@@ -335,6 +439,7 @@ export class WorldMapRenderer {
     this.statsMaxByMode.clear();
     this.fallbackStatsMax = 0;
     this.terrainCanvasCache.clear();
+    this.roomMap2CanvasCache.clear();
     this.tileImageCache.clear();
   }
 
@@ -541,6 +646,26 @@ export class WorldMapRenderer {
     return built;
   }
 
+  private getOrBuildRoomMap2Canvas(roomName: string, map2: RoomMap2Data): HTMLCanvasElement | null {
+    const cached = lruTouch(this.roomMap2CanvasCache, roomName);
+    if (isRoomMap2CacheEntryValid(cached, map2, this.currentUserId)) {
+      this.activeRoomMap2Keys?.add(roomName);
+      return cached!.canvas;
+    }
+    const built = buildRoomMap2Canvas(map2, this.currentUserId);
+    if (!built) {
+      this.roomMap2CanvasCache.delete(roomName);
+      return null;
+    }
+    lruPutNoEvict(this.roomMap2CanvasCache, roomName, {
+      data: map2,
+      currentUserId: this.currentUserId,
+      canvas: built,
+    });
+    this.activeRoomMap2Keys?.add(roomName);
+    return built;
+  }
+
   private getOrLoadBadgeImage(key: string): HTMLImageElement | null {
     const cleanKey = key.trim();
     if (!cleanKey) return null;
@@ -600,12 +725,13 @@ export class WorldMapRenderer {
   }
 
   public render(params: WorldMapRenderParams): SeamlessVisibleWindow {
-    const {viewport, dpr, camera, focusedRoom} = params;
+    const {viewport, camera, focusedRoom} = params;
+    const effectiveDpr = resolveWorldMapDpr(params.dpr);
     const width = Math.max(1, Math.round(viewport.width));
     const height = Math.max(1, Math.round(viewport.height));
 
-    const targetW = Math.round(width * dpr);
-    const targetH = Math.round(height * dpr);
+    const targetW = Math.round(width * effectiveDpr);
+    const targetH = Math.round(height * effectiveDpr);
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
@@ -618,7 +744,7 @@ export class WorldMapRenderer {
     if (!ctx) return visibleWindow;
 
     ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0);
 
     // 1. Background fill & world boundary backdrop
     ctx.fillStyle = this.isDark ? '#0B0E14' : '#161A22';
@@ -667,9 +793,11 @@ export class WorldMapRenderer {
 
     const activeTileKeys = new Set<string>();
     const activeTerrainKeys = new Set<string>();
+    const activeRoomMap2Keys = new Set<string>();
     const activeBadgeKeys = new Set<string>();
     this.activeTileKeys = activeTileKeys;
     this.activeTerrainKeys = activeTerrainKeys;
+    this.activeRoomMap2Keys = activeRoomMap2Keys;
     this.activeBadgeKeys = activeBadgeKeys;
 
     try {
@@ -692,7 +820,11 @@ export class WorldMapRenderer {
         if (showRoomMap2) {
           const map2 = this.roomMap2.get(cell.roomName);
           if (map2) {
-            this.drawRoomMap2(ctx, map2, rx, ry, cellPx);
+            const map2Canvas = this.getOrBuildRoomMap2Canvas(cell.roomName, map2);
+            if (map2Canvas) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(map2Canvas, rx, ry, cellPx, cellPx);
+            }
           }
         }
 
@@ -724,6 +856,7 @@ export class WorldMapRenderer {
     } finally {
       this.activeTileKeys = null;
       this.activeTerrainKeys = null;
+      this.activeRoomMap2Keys = null;
       this.activeBadgeKeys = null;
       pruneLruCache(
         this.tileImageCache,
@@ -734,6 +867,11 @@ export class WorldMapRenderer {
         this.terrainCanvasCache,
         computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
         activeTerrainKeys,
+      );
+      pruneLruCache(
+        this.roomMap2CanvasCache,
+        computeDynamicCacheLimit(this.roomMap2CanvasCacheBaseMax, visibleCount),
+        activeRoomMap2Keys,
       );
       pruneLruCache(
         this.badgeImageCache,
@@ -830,66 +968,6 @@ export class WorldMapRenderer {
       if (terrainCanvas) {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(terrainCanvas, rx, ry, cellPx, cellPx);
-      }
-    }
-  }
-
-  private drawRoomMap2(
-    ctx: CanvasRenderingContext2D,
-    map2: RoomMap2Data,
-    rx: number,
-    ry: number,
-    cellPx: number,
-  ): void {
-    const scale = cellPx / 50;
-
-    const drawPixels = (
-      points: ReadonlyArray<readonly [number, number]> | undefined,
-      color: string,
-      minSize = 1,
-      factor = 1,
-    ) => {
-      if (!points || points.length === 0) return;
-      ctx.fillStyle = color;
-      const pw = Math.max(minSize, scale * factor);
-      const ph = Math.max(minSize, scale * factor);
-      const off = (scale - pw) / 2;
-      for (let i = 0; i < points.length; i++) {
-        const pt = points[i];
-        ctx.fillRect(rx + pt[0] * scale + off, ry + pt[1] * scale + off, pw, ph);
-      }
-    };
-
-    drawPixels(map2.r, ROOM_MAP2_COLORS.road, 1, 0.92);
-    drawPixels(map2.w, ROOM_MAP2_COLORS.wall, 1, 1);
-    drawPixels(map2.s, ROOM_MAP2_COLORS.source, 1.4, 1.2);
-    drawPixels(map2.m, ROOM_MAP2_COLORS.mineral, 1.25, 1.1);
-    drawPixels(map2.k, ROOM_MAP2_COLORS.keeperLair, 1.25, 1.15);
-    drawPixels(map2.p, ROOM_MAP2_COLORS.portal, 1.4, 1.2);
-    drawPixels(map2.pb, ROOM_MAP2_COLORS.powerBank, 1.35, 1.15);
-
-    if (map2.c && map2.c.length > 0) {
-      const cw = Math.max(1.6, scale * 1.25);
-      const off = (scale - cw) / 2;
-      ctx.strokeStyle = ROOM_MAP2_COLORS.controller;
-      ctx.lineWidth = Math.max(1, Math.min(2, scale * 0.45));
-      for (let i = 0; i < map2.c.length; i++) {
-        const pt = map2.c[i];
-        ctx.strokeRect(rx + pt[0] * scale + off, ry + pt[1] * scale + off, cw, cw);
-      }
-    }
-
-    if (map2.users && typeof map2.users === 'object') {
-      for (const [uid, points] of Object.entries(map2.users)) {
-        if (!points || points.length === 0) continue;
-        const isSelf = Boolean(this.currentUserId && uid === this.currentUserId);
-        const isNpc = uid === '2' || uid === '3';
-        const color = isSelf
-          ? ROOM_MAP2_COLORS.own
-          : isNpc
-            ? ROOM_MAP2_COLORS.npc
-            : ROOM_MAP2_COLORS.other;
-        drawPixels(points, color, 1.25, 1.05);
       }
     }
   }
