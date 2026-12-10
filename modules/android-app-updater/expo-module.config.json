@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["com.zkl2333.screepsclient.updater.AndroidAppUpdaterModule"]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "android-app-updater",
+  "version": "1.0.0",
+  "main": "src/index.ts"
+}

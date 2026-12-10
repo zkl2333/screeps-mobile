@@ -1,10 +1,12 @@
 import {DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
-import React, {useEffect} from 'react';
-import {ActivityIndicator, Appearance, StyleSheet, View} from 'react-native';
+import React, {useEffect, useRef} from 'react';
+import {ActivityIndicator, AppState, Appearance, Platform, StyleSheet, View} from 'react-native';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 
+import {AppUpdateModal} from '@/components/AppUpdateModal';
+import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useTheme} from '@/theme/useTheme';
@@ -18,6 +20,9 @@ function RootNavigator() {
   const hydrateSession = useAuthStore(s => s.hydrateSession);
   const loadSettings = useSettingsStore(s => s.loadSettings);
   const themePreference = useSettingsStore(s => s.themePreference);
+  const checkForUpdate = useAppUpdateStore(s => s.checkForUpdate);
+  const handleAppForeground = useAppUpdateStore(s => s.handleAppForeground);
+  const silentUpdateCheckedRef = useRef(false);
   const segments = useSegments();
   const router = useRouter();
 
@@ -40,6 +45,33 @@ function RootNavigator() {
       router.replace('/(tabs)');
     }
   }, [addingProfile, hydrated, mode, router, segments]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !hydrated || silentUpdateCheckedRef.current) {
+      return;
+    }
+    silentUpdateCheckedRef.current = true;
+    const timer = setTimeout(() => {
+      void checkForUpdate({manual: false});
+    }, 1500);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [checkForUpdate, hydrated]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        handleAppForeground();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [handleAppForeground]);
 
   const navTheme = isDark
     ? {
@@ -87,6 +119,7 @@ function RootNavigator() {
           <ActivityIndicator size="large" color={palette.accent} />
         </View>
       ) : null}
+      {Platform.OS === 'android' ? <AppUpdateModal /> : null}
     </ThemeProvider>
   );
 }

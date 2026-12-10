@@ -1,0 +1,254 @@
+import {formatByteSize} from './storage-stats.ts';
+
+export const GITHUB_RELEASE_MANIFEST_URL =
+  'https://github.com/zkl2333/screeps-mobile/releases/latest/download/android-latest.json';
+
+export const GITHUB_RELEASES_LATEST_PAGE_URL =
+  'https://github.com/zkl2333/screeps-mobile/releases/latest';
+
+export interface AndroidUpdateManifest {
+  versionName: string;
+  versionCode: number;
+  tagName: string;
+  abi: string;
+  apkFileName: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  pageUrl: string;
+  publishedAt: string;
+  notes: string[];
+}
+
+export interface EvaluateAndroidUpdateParams {
+  manifest: AndroidUpdateManifest;
+  installedVersionCode: number;
+  ignoredVersionCode?: number | null;
+  manual?: boolean;
+  supportedAbis?: readonly string[];
+}
+
+export interface AndroidUpdateEvaluation {
+  hasUpdate: boolean;
+  shouldPrompt: boolean;
+  suppressedByIgnore: boolean;
+  abiCompatible: boolean;
+}
+
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function parseHttpsUrl(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function extractFileNameFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments[segments.length - 1];
+    return last ? decodeURIComponent(last) : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Strictly parse and validate a remote `android-latest.json` update manifest.
+ * Returns `null` when required security or version fields are missing or malformed.
+ */
+export function parseAndroidUpdateManifest(input: unknown): AndroidUpdateManifest | null {
+  if (!isPlainRecord(input)) {
+    return null;
+  }
+
+  const versionName = typeof input.versionName === 'string' ? input.versionName.trim() : '';
+  if (!versionName) {
+    return null;
+  }
+
+  const versionCode = input.versionCode;
+  if (typeof versionCode !== 'number' || !Number.isSafeInteger(versionCode) || versionCode < 1) {
+    return null;
+  }
+
+  const downloadUrl = parseHttpsUrl(input.downloadUrl);
+  if (!downloadUrl) {
+    return null;
+  }
+
+  const rawSha256 = typeof input.sha256 === 'string' ? input.sha256.trim() : '';
+  if (!SHA256_HEX_RE.test(rawSha256)) {
+    return null;
+  }
+  const sha256 = rawSha256.toLowerCase();
+
+  const sizeBytes = input.sizeBytes;
+  if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+    return null;
+  }
+
+  const rawTagName = typeof input.tagName === 'string' ? input.tagName.trim() : '';
+  const tagName = rawTagName || `android-v${versionName}-b${versionCode}`;
+
+  const rawAbi = typeof input.abi === 'string' ? input.abi.trim() : '';
+  const abi = rawAbi || 'universal';
+
+  const rawApkFileName = typeof input.apkFileName === 'string' ? input.apkFileName.trim() : '';
+  const apkFileName =
+    rawApkFileName ||
+    extractFileNameFromUrl(downloadUrl) ||
+    `screeps-mobile-android-v${versionName}-b${versionCode}.apk`;
+
+  const pageUrl = parseHttpsUrl(input.pageUrl) ?? GITHUB_RELEASES_LATEST_PAGE_URL;
+  const publishedAt = typeof input.publishedAt === 'string' ? input.publishedAt.trim() : '';
+
+  const notes: string[] = [];
+  if (Array.isArray(input.notes)) {
+    for (const item of input.notes) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (trimmed) {
+        notes.push(trimmed);
+      }
+    }
+  }
+  if (notes.length === 0) {
+    notes.push(`Android v${versionName} (b${versionCode}) 常规更新与体验优化`);
+  }
+
+  return {
+    versionName,
+    versionCode,
+    tagName,
+    abi,
+    apkFileName,
+    sizeBytes,
+    sha256,
+    downloadUrl,
+    pageUrl,
+    publishedAt,
+    notes,
+  };
+}
+
+/**
+ * Determine whether the manifest's target ABI is compatible with the current Android device.
+ */
+export function isAbiCompatible(
+  manifestAbi: string,
+  supportedAbis: readonly string[],
+): boolean {
+  const normalizedManifest = typeof manifestAbi === 'string' ? manifestAbi.trim().toLowerCase() : '';
+  if (!normalizedManifest || normalizedManifest === 'universal' || normalizedManifest === 'all') {
+    return true;
+  }
+
+  const normalizedDeviceAbis = new Set(
+    (supportedAbis ?? [])
+      .filter((abi): abi is string => typeof abi === 'string')
+      .map(abi => abi.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  if (normalizedDeviceAbis.size === 0) {
+    return true;
+  }
+
+  const manifestTargets = normalizedManifest
+    .split(',')
+    .map(part => part.trim())
+    .filter(Boolean);
+
+  if (manifestTargets.some(target => target === 'universal' || target === 'all')) {
+    return true;
+  }
+
+  return manifestTargets.some(target => normalizedDeviceAbis.has(target));
+}
+
+/**
+ * Evaluate whether an Android update is available, whether it should prompt the user,
+ * and whether the APK ABI matches the device.
+ */
+export function evaluateAndroidUpdate(
+  params: EvaluateAndroidUpdateParams,
+): AndroidUpdateEvaluation {
+  const {
+    manifest,
+    installedVersionCode,
+    ignoredVersionCode = null,
+    manual = false,
+    supportedAbis = [],
+  } = params;
+
+  const currentCode =
+    Number.isSafeInteger(installedVersionCode) && installedVersionCode > 0
+      ? installedVersionCode
+      : 0;
+
+  const hasUpdate = manifest.versionCode > currentCode;
+  const normalizedIgnored =
+    typeof ignoredVersionCode === 'number' &&
+    Number.isSafeInteger(ignoredVersionCode) &&
+    ignoredVersionCode > 0
+      ? ignoredVersionCode
+      : null;
+
+  const suppressedByIgnore =
+    hasUpdate && !manual && normalizedIgnored !== null && manifest.versionCode <= normalizedIgnored;
+
+  const abiCompatible = isAbiCompatible(manifest.abi, supportedAbis);
+  const shouldPrompt = hasUpdate && !suppressedByIgnore;
+
+  return {
+    hasUpdate,
+    shouldPrompt,
+    suppressedByIgnore,
+    abiCompatible,
+  };
+}
+
+/**
+ * Format app versionName + versionCode consistently, e.g. `v0.1.0 (b2)`.
+ */
+export function formatAppVersion(versionName: string, versionCode: number): string {
+  const cleanName = (versionName ?? '').trim().replace(/^v/i, '') || '0.0.0';
+  const safeCode =
+    Number.isFinite(versionCode) && versionCode > 0 ? Math.floor(versionCode) : 0;
+  return `v${cleanName} (b${safeCode})`;
+}
+
+/**
+ * Format downloaded/total bytes for progress captions, e.g. `12.4 MB / 27.0 MB`.
+ */
+export function formatDownloadProgress(downloadedBytes: number, totalBytes: number): string {
+  const safeDownloaded =
+    Number.isFinite(downloadedBytes) && downloadedBytes > 0 ? downloadedBytes : 0;
+  const safeTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+
+  if (safeTotal > 0) {
+    const clampedDownloaded = Math.min(safeDownloaded, safeTotal);
+    return `${formatByteSize(clampedDownloaded)} / ${formatByteSize(safeTotal)}`;
+  }
+
+  return `已下载 ${formatByteSize(safeDownloaded)}`;
+}

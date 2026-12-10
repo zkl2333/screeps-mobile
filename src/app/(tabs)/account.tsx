@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
+import {formatAppVersion} from '@core/app-update';
 import {
   computeGclProgress,
   computeGplProgress,
@@ -35,6 +36,7 @@ import {PlayerBadge} from '@/components/PlayerBadge';
 import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import type {AccountProfile} from '@/storage/secure-storage';
+import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
@@ -87,6 +89,16 @@ export default function AccountScreen() {
   const unreadCount = useMessagesStore(s => s.unreadCount);
   const powerCreepsCount = usePowerCreepsStore(s => s.creeps.length);
   const powerCreepsLoaded = usePowerCreepsStore(s => s.loaded);
+
+  const installedVersionName = useAppUpdateStore(s => s.installedVersionName);
+  const installedVersionCode = useAppUpdateStore(s => s.installedVersionCode);
+  const updateCheckPhase = useAppUpdateStore(s => s.checkPhase);
+  const updateManifest = useAppUpdateStore(s => s.manifest);
+  const checkForUpdate = useAppUpdateStore(s => s.checkForUpdate);
+  const openUpdateModal = useAppUpdateStore(s => s.openUpdateModal);
+  const hasAvailableAndroidUpdate =
+    Platform.OS === 'android' &&
+    Boolean(updateManifest && updateManifest.versionCode > installedVersionCode);
 
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [storageTotalBytes, setStorageTotalBytes] = useState<number | null>(null);
@@ -470,6 +482,51 @@ export default function AccountScreen() {
           />
         </GroupedSection>
 
+        {Platform.OS === 'android' ? (
+          <GroupedSection title="应用版本与更新">
+            <GroupedRow
+              label="当前版本"
+              value={formatAppVersion(installedVersionName, installedVersionCode)}
+              right={
+                hasAvailableAndroidUpdate && updateManifest ? (
+                  <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
+                    <Text style={[styles.updateBadgeText, {color: palette.success}]}>
+                      可更新 v{updateManifest.versionName}
+                    </Text>
+                  </View>
+                ) : undefined
+              }
+              showChevron={hasAvailableAndroidUpdate}
+              onPress={
+                hasAvailableAndroidUpdate
+                  ? () => {
+                      void Haptics.selectionAsync();
+                      openUpdateModal();
+                    }
+                  : undefined
+              }
+            />
+            <GroupedRow
+              label="检查更新"
+              subtitle="更新源：GitHub Releases（SHA-256 校验）"
+              right={
+                updateCheckPhase === 'checking' ? (
+                  <ActivityIndicator size="small" color={palette.accent} />
+                ) : undefined
+              }
+              showChevron={updateCheckPhase !== 'checking'}
+              isLast
+              onPress={() => {
+                if (updateCheckPhase === 'checking') {
+                  return;
+                }
+                void Haptics.selectionAsync();
+                void checkForUpdate({manual: true});
+              }}
+            />
+          </GroupedSection>
+        ) : null}
+
         <GroupedSection
           title="连接诊断"
           footer="纯官方通用客户端：直连 official/season/PTR 或自定义服务器，绝不调用 /api/user/memory，零消耗 Memory 额度。">
@@ -650,6 +707,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  updateBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+  },
+  updateBadgeText: {
+    fontSize: 12,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
 });

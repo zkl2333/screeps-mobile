@@ -1,6 +1,22 @@
 name: Android Release
 
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/ios-testflight.yml'
+      - 'scripts/ios-*'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/ios-testflight.yml'
+      - 'scripts/ios-*'
   workflow_dispatch:
     inputs:
       version_name:
@@ -9,7 +25,7 @@ on:
         default: ''
         type: string
       release_notes:
-        description: 'Release notes written into the GitHub Release body'
+        description: 'Release notes written into android-latest.json and the GitHub Release body'
         required: false
         default: ''
         type: string
@@ -22,7 +38,7 @@ on:
           - arm64-v8a
           - all
       dry_run:
-        description: 'Dry run: build, test, and verify signing without committing, tagging, or publishing a GitHub Release'
+        description: 'Dry run: build, test, and verify APK without tagging or publishing a GitHub Release'
         required: false
         default: false
         type: boolean
@@ -31,21 +47,46 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-release
-  cancel-in-progress: false
+  group: android-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-android-release:
-    name: Build & Sign Android Release APK
+    name: Build & Publish Android Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
     steps:
       - name: Validate release branch guard
-        if: ${{ inputs.dry_run != true && github.ref != 'refs/heads/main' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && github.ref != 'refs/heads/main' }}
         run: |
           echo "::error::Production Android releases (dry_run=false) are only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to verify builds on non-main branches." >&2
           exit 1
+
+      - name: Determine release mode & build options
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ARCHS: ${{ inputs.archs }}
+        run: |
+          set -euo pipefail
+          PUBLISH_RELEASE="false"
+          if [ "${EVENT_NAME}" = "push" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
+            PUBLISH_RELEASE="true"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" != "true" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
+            PUBLISH_RELEASE="true"
+          fi
+
+          ARCHS="arm64-v8a"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_ARCHS// /}" ]; then
+            ARCHS="${INPUT_ARCHS}"
+          fi
+
+          echo "publish_release=${PUBLISH_RELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "archs=${ARCHS}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved mode: event=${EVENT_NAME}, ref=${REF_NAME}, publish_release=${PUBLISH_RELEASE}, archs=${ARCHS}"
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,6 +108,46 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache ccache compilation objects
+        id: ccache_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: android-ccache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            android-ccache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}-
+            android-ccache-${{ runner.os }}-
+
+      - name: Setup ccache & configure CMake compiler launcher
+        run: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null 2>&1; then
+            echo "ccache not preinstalled; installing via apt-get..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ccache
+          fi
+
+          CCACHE_DIR_PATH="${HOME}/.cache/ccache"
+          mkdir -p "${CCACHE_DIR_PATH}"
+
+          {
+            echo "CCACHE_DIR=${CCACHE_DIR_PATH}"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_COMPRESS=true"
+            echo "CCACHE_NOHASHDIR=true"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "NDK_CCACHE=ccache"
+          } >> "${GITHUB_ENV}"
+
+          export CCACHE_DIR="${CCACHE_DIR_PATH}"
+          export CCACHE_MAXSIZE=2G
+          export CCACHE_COMPRESS=true
+          export CCACHE_NOHASHDIR=true
+
+          ccache --version
+          ccache -z
+
       - name: Install dependencies
         run: npm ci
 
@@ -76,18 +157,19 @@ jobs:
           npm test
           npm run build:renderer
 
-      - name: Bump Android release metadata
+      - name: Compute monotonic Android release metadata
         id: meta
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
-          ARGS=(bump)
+          ARGS=(bump --discover-remote-tags)
           if [ -n "${INPUT_VERSION_NAME// /}" ]; then
             ARGS+=(--version-name "${INPUT_VERSION_NAME}")
           fi
 
-          # Always update runner workspace app.json so dry-run APKs also embed the bumped versionName/versionCode.
+          # Only mutate CI runner workspace app.json so expo prebuild embeds the bumped version into APK.
+          # Never commit or push app.json back to main.
           META_JSON="$(node scripts/android-release-meta.mjs "${ARGS[@]}")"
           echo "Release metadata: ${META_JSON}"
 
@@ -95,38 +177,61 @@ jobs:
           CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.versionCode));' "${META_JSON}")"
           PREV_VER="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.previousVersionName));' "${META_JSON}")"
           PREV_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.previousVersionCode));' "${META_JSON}")"
+          MAX_REMOTE_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.maxRemoteVersionCode ?? 0));' "${META_JSON}")"
 
           {
             echo "version_name=${VER}"
             echo "version_code=${CODE}"
             echo "previous_version_name=${PREV_VER}"
             echo "previous_version_code=${PREV_CODE}"
+            echo "max_remote_version_code=${MAX_REMOTE_CODE}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Prepare Android release signing materials
+        id: signing
         env:
+          PUBLISH_RELEASE: ${{ steps.mode.outputs.publish_release }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
           node <<'NODE'
           const fs = require('node:fs');
           const path = require('node:path');
 
-          const requiredSecrets = [
+          const publishRelease = process.env.PUBLISH_RELEASE === 'true';
+          const keystoreSecrets = [
             'ANDROID_KEYSTORE_B64',
             'ANDROID_KEYSTORE_PASSWORD',
             'ANDROID_KEY_ALIAS',
             'ANDROID_KEY_PASSWORD',
           ];
-          const missing = requiredSecrets.filter(
+          const allRequiredSecrets = [
+            ...keystoreSecrets,
+            'ANDROID_EXPECTED_CERT_SHA256',
+          ];
+
+          const missingAll = allRequiredSecrets.filter(
             name => !process.env[name] || !process.env[name].trim(),
           );
-          if (missing.length > 0) {
-            console.error(`Missing required GitHub Secrets: ${missing.join(', ')}`);
+          const missingKeystore = keystoreSecrets.filter(
+            name => !process.env[name] || !process.env[name].trim(),
+          );
+
+          if (publishRelease && missingAll.length > 0) {
+            console.error(`::error::Missing required GitHub Secrets for production Android release: ${missingAll.join(', ')}`);
             process.exit(1);
+          }
+
+          if (!publishRelease && missingKeystore.length > 0) {
+            console.log(
+              `::notice::Android release signing secrets unavailable in non-release mode (missing: ${missingAll.join(', ')}). Falling back to debug signing to validate native prebuild and assembleRelease.`,
+            );
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signing_configured=false\n');
+            process.exit(0);
           }
 
           const runnerTemp = process.env.RUNNER_TEMP;
@@ -178,12 +283,13 @@ jobs:
             process.env.GITHUB_ENV,
             `SCREEPS_MOBILE_SIGNING_PROPERTIES=${propsPath}\nANDROID_REQUIRE_RELEASE_SIGNING=true\n`,
           );
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'signing_configured=true\n');
           console.log('Release signing materials restored into RUNNER_TEMP (mode 0700/0600).');
           NODE
 
       - name: Prebuild Android native project
         env:
-          ANDROID_ARCHS: ${{ inputs.archs }}
+          ANDROID_ARCHS: ${{ steps.mode.outputs.archs }}
           ANDROID_COMPRESS_NATIVE_LIBS: 'true'
           ANDROID_MINIFY_RELEASE: 'true'
         run: |
@@ -193,7 +299,72 @@ jobs:
           grep -E '^(reactNativeArchitectures|android\.enableMinifyInReleaseBuilds|android\.enableShrinkResourcesInReleaseBuilds|expo\.useLegacyPackaging)=' android/gradle.properties
           grep -Fq '@screeps-mobile-release-signing:start' android/app/build.gradle
 
+      - name: Ensure required Android SDK, Build-Tools, NDK & CMake packages
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "${SDKMANAGER}" ] || [ ! -x "${SDKMANAGER}" ]; then
+            echo "::error::Could not locate executable sdkmanager under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+
+          # Extract required SDK versions from Expo-generated android/build.gradle (with Expo 58 defaults).
+          COMPILE_SDK="$(node -e '
+            const fs = require("node:fs");
+            const txt = fs.readFileSync("android/build.gradle", "utf8");
+            const m = txt.match(/compileSdkVersion\s*=\s*Integer\.parseInt\([^,]+,\s*['\''"]?(\d+)['\''"]?\)/) || txt.match(/compileSdkVersion\s*=\s*(\d+)/);
+            process.stdout.write(m ? m[1] : "37");
+          ')"
+          BUILD_TOOLS="$(node -e '
+            const fs = require("node:fs");
+            const txt = fs.readFileSync("android/build.gradle", "utf8");
+            const m = txt.match(/buildToolsVersion\s*=\s*findProperty\([^)]+\)\s*\?:\s*['\''"]([^'\''"]+)['\''"]/) || txt.match(/buildToolsVersion\s*=\s*['\''"]([^'\''"]+)['\''"]/);
+            process.stdout.write(m ? m[1] : "37.0.0");
+          ')"
+          NDK_VERSION="$(node -e '
+            const fs = require("node:fs");
+            const txt = fs.readFileSync("android/build.gradle", "utf8");
+            const m = txt.match(/ndkVersion\s*=\s*['\''"]([^'\''"]+)['\''"]/);
+            process.stdout.write(m ? m[1] : "27.1.12297006");
+          ')"
+          CMAKE_VERSION="3.22.1"
+
+          echo "Required Android SDK components: compileSdk=${COMPILE_SDK}, buildTools=${BUILD_TOOLS}, ndk=${NDK_VERSION}, cmake=${CMAKE_VERSION}"
+
+          MISSING_PKGS=()
+          if [ ! -d "${SDK_ROOT}/platforms/android-${COMPILE_SDK}" ] && [ ! -d "${SDK_ROOT}/platforms/android-${COMPILE_SDK}.0" ]; then
+            PLATFORM_PKG="platforms;android-${COMPILE_SDK}"
+            if ! "${SDKMANAGER}" --list 2>/dev/null | grep -Fq "${PLATFORM_PKG}"; then
+              if "${SDKMANAGER}" --list 2>/dev/null | grep -Fq "platforms;android-${COMPILE_SDK}.0"; then
+                PLATFORM_PKG="platforms;android-${COMPILE_SDK}.0"
+              fi
+            fi
+            MISSING_PKGS+=("${PLATFORM_PKG}")
+          fi
+          if [ ! -d "${SDK_ROOT}/build-tools/${BUILD_TOOLS}" ]; then
+            MISSING_PKGS+=("build-tools;${BUILD_TOOLS}")
+          fi
+          if [ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" ]; then
+            MISSING_PKGS+=("ndk;${NDK_VERSION}")
+          fi
+          if [ ! -d "${SDK_ROOT}/cmake/${CMAKE_VERSION}" ]; then
+            MISSING_PKGS+=("cmake;${CMAKE_VERSION}")
+          fi
+
+          if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${MISSING_PKGS[*]}"
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            "${SDKMANAGER}" "${MISSING_PKGS[@]}"
+          else
+            echo "All required Android SDK/NDK/CMake packages are already installed."
+          fi
+
       - name: Build Android Release APK
+        id: build
         working-directory: android
         run: |
           set -euo pipefail
@@ -203,33 +374,44 @@ jobs:
             -Pkotlin.daemon.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m" \
             assembleRelease
 
-      - name: Verify APK signature, fingerprint, and checksum
+          echo "=== ccache statistics (post-assembleRelease) ==="
+          CCACHE_STATS_RAW="$(ccache -s 2>&1 || true)"
+          printf '%s\n' "${CCACHE_STATS_RAW}"
+          CCACHE_SUMMARY="$(printf '%s' "${CCACHE_STATS_RAW}" | node ../scripts/ios-ccache-helper.mjs summarize-stats)"
+          echo "ccache summary: ${CCACHE_SUMMARY}"
+          echo "ccache_summary=${CCACHE_SUMMARY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify APK signature, checksum & build android-latest.json manifest
         id: verify
         env:
+          PUBLISH_RELEASE: ${{ steps.mode.outputs.publish_release }}
+          SIGNING_CONFIGURED: ${{ steps.signing.outputs.signing_configured }}
           ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
           VER: ${{ steps.meta.outputs.version_name }}
           CODE: ${{ steps.meta.outputs.version_code }}
-          INPUT_ARCHS: ${{ inputs.archs }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          ARCHS: ${{ steps.mode.outputs.archs }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          CCACHE_SUMMARY: ${{ steps.build.outputs.ccache_summary }}
+          CCACHE_CACHE_HIT: ${{ steps.ccache_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
 
           RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "${RAW_APK}" ]; then
-            echo "Expected release APK not found at ${RAW_APK}" >&2
+            echo "::error::Expected release APK not found at ${RAW_APK}" >&2
             exit 1
           fi
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools"
           if [ ! -d "${BUILD_TOOLS_DIR}" ]; then
-            echo "Android build-tools directory not found at ${BUILD_TOOLS_DIR}" >&2
+            echo "::error::Android build-tools directory not found at ${BUILD_TOOLS_DIR}" >&2
             exit 1
           fi
 
           APKSIGNER="$(find "${BUILD_TOOLS_DIR}" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1 || true)"
           if [ -z "${APKSIGNER}" ] || [ ! -x "${APKSIGNER}" ]; then
-            echo "Could not locate executable apksigner under ${BUILD_TOOLS_DIR}" >&2
+            echo "::error::Could not locate executable apksigner under ${BUILD_TOOLS_DIR}" >&2
             exit 1
           fi
           echo "Using apksigner: ${APKSIGNER}"
@@ -237,43 +419,75 @@ jobs:
           VERIFY_OUTPUT="$("${APKSIGNER}" verify --print-certs "${RAW_APK}")"
           echo "${VERIFY_OUTPUT}"
 
-          ACTUAL_CERT_SHA256="$(printf '%s\n' "${VERIFY_OUTPUT}" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+          # Support both legacy ("Signer #1 certificate SHA-256 digest:") and Build-Tools 37+ ("V2 Signer: certificate SHA-256 digest:") formats.
+          ACTUAL_CERT_SHA256="$(printf '%s\n' "${VERIFY_OUTPUT}" | sed -nE 's/^.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
           EXPECTED_CERT_SHA256="$(printf '%s' "${ANDROID_EXPECTED_CERT_SHA256}" | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
 
-          if [ -z "${EXPECTED_CERT_SHA256}" ]; then
-            echo "Missing required GitHub Secret: ANDROID_EXPECTED_CERT_SHA256" >&2
-            exit 1
-          fi
           if [ -z "${ACTUAL_CERT_SHA256}" ]; then
-            echo "Failed to extract Signer #1 SHA-256 digest from apksigner output." >&2
+            echo "::error::Failed to extract Signer #1 SHA-256 digest from apksigner output." >&2
             exit 1
           fi
-          if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
-            echo "APK signing certificate SHA-256 mismatch!" >&2
-            echo "Expected: ${EXPECTED_CERT_SHA256}" >&2
-            echo "Actual:   ${ACTUAL_CERT_SHA256}" >&2
-            exit 1
-          fi
-          echo "Verified Signer #1 SHA-256 fingerprint matches ANDROID_EXPECTED_CERT_SHA256."
 
-          if [ "${INPUT_ARCHS}" = "all" ]; then
+          SIGNING_MODE_LABEL="Release Keystore (verified)"
+          if [ "${PUBLISH_RELEASE}" = "true" ]; then
+            if [ -z "${EXPECTED_CERT_SHA256}" ]; then
+              echo "::error::Missing required GitHub Secret: ANDROID_EXPECTED_CERT_SHA256" >&2
+              exit 1
+            fi
+            if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
+              echo "::error::APK signing certificate SHA-256 mismatch! Expected=${EXPECTED_CERT_SHA256} Actual=${ACTUAL_CERT_SHA256}" >&2
+              exit 1
+            fi
+            echo "Verified Signer #1 SHA-256 fingerprint matches ANDROID_EXPECTED_CERT_SHA256."
+          elif [ "${SIGNING_CONFIGURED}" = "true" ]; then
+            if [ -n "${EXPECTED_CERT_SHA256}" ]; then
+              if [ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
+                echo "::error::APK signing certificate SHA-256 mismatch in non-release mode! Expected=${EXPECTED_CERT_SHA256} Actual=${ACTUAL_CERT_SHA256}" >&2
+                exit 1
+              fi
+              echo "Verified Signer #1 SHA-256 fingerprint matches ANDROID_EXPECTED_CERT_SHA256."
+            else
+              SIGNING_MODE_LABEL="Release Keystore (no expected fingerprint configured)"
+            fi
+          else
+            SIGNING_MODE_LABEL="Debug fallback (signing secrets not injected)"
+            echo "::notice::Non-release build verified with debug fallback signing certificate (${ACTUAL_CERT_SHA256})."
+          fi
+
+          if [ "${ARCHS}" = "all" ]; then
             ARCH_TAG="universal"
           else
-            ARCH_TAG="${INPUT_ARCHS}"
+            ARCH_TAG="${ARCHS}"
           fi
 
+          TAG="android-v${VER}-b${CODE}"
           OUT_DIR="${RUNNER_TEMP}/release-output"
           mkdir -p "${OUT_DIR}"
           APK_FILENAME="screeps-mobile-android-v${VER}-b${CODE}-${ARCH_TAG}.apk"
           APK_PATH="${OUT_DIR}/${APK_FILENAME}"
+          MANIFEST_PATH="${OUT_DIR}/android-latest.json"
           cp "${RAW_APK}" "${APK_PATH}"
 
           APK_BYTES="$(stat -c%s "${APK_PATH}")"
           APK_MB="$(node -e 'const b = Number(process.argv[1]); process.stdout.write((b / (1024 * 1024)).toFixed(2));' "${APK_BYTES}")"
           APK_SHA256="$(sha256sum "${APK_PATH}" | awk '{print $1}')"
 
+          node scripts/android-release-meta.mjs manifest \
+            --repo "${GITHUB_REPOSITORY}" \
+            --version-name "${VER}" \
+            --version-code "${CODE}" \
+            --tag "${TAG}" \
+            --abi "${ARCH_TAG}" \
+            --apk-filename "${APK_FILENAME}" \
+            --size-bytes "${APK_BYTES}" \
+            --sha256 "${APK_SHA256}" \
+            --notes "${INPUT_RELEASE_NOTES}" \
+            --output "${MANIFEST_PATH}"
+
           {
+            echo "tag=${TAG}"
             echo "apk_path=${APK_PATH}"
+            echo "manifest_path=${MANIFEST_PATH}"
             echo "apk_filename=${APK_FILENAME}"
             echo "apk_bytes=${APK_BYTES}"
             echo "apk_mb=${APK_MB}"
@@ -282,38 +496,47 @@ jobs:
             echo "arch_tag=${ARCH_TAG}"
           } >> "${GITHUB_OUTPUT}"
 
+          CCACHE_CACHE_STATUS="miss / fallback"
+          [ "${CCACHE_CACHE_HIT:-}" = "true" ] && CCACHE_CACHE_STATUS="exact hit"
+
           {
             echo "## Android Release Build Summary"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Mode | $([ "${INPUT_DRY_RUN}" = "true" ] && echo "Dry Run" || echo "Release") |"
-            echo "| Version | \`v${VER}\` (versionCode \`${CODE}\`) |"
-            echo "| Architectures | \`${INPUT_ARCHS}\` (\`${ARCH_TAG}\`) |"
+            echo "| Mode | $([ "${PUBLISH_RELEASE}" = "true" ] && echo "Release (GitHub Release + Latest Manifest)" || echo "Validation / Dry Run") |"
+            echo "| Signing | ${SIGNING_MODE_LABEL} |"
+            echo "| Version | \`v${VER}\` (versionCode \`${CODE}\`, tag \`${TAG}\`) |"
+            echo "| Architectures | \`${ARCHS}\` (\`${ARCH_TAG}\`) |"
             echo "| APK File | \`${APK_FILENAME}\` |"
             echo "| APK Size | ${APK_MB} MB (${APK_BYTES} B) |"
             echo "| APK SHA-256 | \`${APK_SHA256}\` |"
             echo "| Cert SHA-256 | \`${ACTUAL_CERT_SHA256}\` |"
+            echo "| Native Build Cache (ccache) | ${CCACHE_SUMMARY:-unavailable} (restore: \`${CCACHE_CACHE_STATUS}\`) |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Upload dry-run APK artifact
-        if: ${{ inputs.dry_run == true }}
+      - name: Upload dry-run APK & manifest artifacts
+        if: ${{ steps.mode.outputs.publish_release != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.verify.outputs.apk_filename }}
-          path: ${{ steps.verify.outputs.apk_path }}
+          path: |
+            ${{ steps.verify.outputs.apk_path }}
+            ${{ steps.verify.outputs.manifest_path }}
           retention-days: 3
           if-no-files-found: error
 
-      - name: Commit bumped app.json, tag, and publish GitHub Release
-        if: ${{ inputs.dry_run != true && github.ref == 'refs/heads/main' }}
+      - name: Publish GitHub Release (APK + android-latest.json)
+        if: ${{ steps.mode.outputs.publish_release == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.verify.outputs.tag }}
           VER: ${{ steps.meta.outputs.version_name }}
           CODE: ${{ steps.meta.outputs.version_code }}
-          INPUT_ARCHS: ${{ inputs.archs }}
+          ARCHS: ${{ steps.mode.outputs.archs }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
           APK_PATH: ${{ steps.verify.outputs.apk_path }}
+          MANIFEST_PATH: ${{ steps.verify.outputs.manifest_path }}
           APK_FILENAME: ${{ steps.verify.outputs.apk_filename }}
           APK_BYTES: ${{ steps.verify.outputs.apk_bytes }}
           APK_MB: ${{ steps.verify.outputs.apk_mb }}
@@ -321,42 +544,6 @@ jobs:
           CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add app.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(android): release v${VER} (vc${CODE}) [skip ci]"
-          fi
-
-          git fetch origin main --tags
-          git rebase origin/main
-
-          TAG="android-v${VER}-b${CODE}"
-          HEAD_SHA="$(git rev-parse HEAD)"
-          LOCAL_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
-          REMOTE_DEREF_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}^{}" | awk '{print $1}' | head -n 1)"
-          REMOTE_DIRECT_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}" | awk '{print $1}' | head -n 1)"
-          REMOTE_TAG_COMMIT="${REMOTE_DEREF_SHA:-${REMOTE_DIRECT_SHA}}"
-
-          if [ -n "${REMOTE_TAG_COMMIT}" ] && [ "${REMOTE_TAG_COMMIT}" != "${HEAD_SHA}" ]; then
-            echo "::error::Remote tag ${TAG} already exists and points to ${REMOTE_TAG_COMMIT} (expected ${HEAD_SHA}). Refusing to overwrite existing release." >&2
-            exit 1
-          fi
-          if [ -n "${LOCAL_TAG_COMMIT}" ] && [ "${LOCAL_TAG_COMMIT}" != "${HEAD_SHA}" ]; then
-            echo "::error::Local tag ${TAG} already exists and points to ${LOCAL_TAG_COMMIT} (expected ${HEAD_SHA}). Refusing to overwrite existing release." >&2
-            exit 1
-          fi
-
-          git push origin HEAD:main
-
-          if [ -z "${LOCAL_TAG_COMMIT}" ]; then
-            git tag -a "${TAG}" -m "Android Release v${VER} (versionCode ${CODE})"
-          fi
-          if [ -z "${REMOTE_TAG_COMMIT}" ]; then
-            git push origin "refs/tags/${TAG}"
-          fi
 
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           {
@@ -367,7 +554,9 @@ jobs:
             echo ""
             echo "- **Version**: \`v${VER}\`"
             echo "- **versionCode**: \`${CODE}\`"
-            echo "- **Architectures**: \`${INPUT_ARCHS}\`"
+            echo "- **Tag**: \`${TAG}\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Architectures**: \`${ARCHS}\`"
             echo "- **APK File**: \`${APK_FILENAME}\`"
             echo "- **APK Size**: ${APK_MB} MB (${APK_BYTES} B)"
             echo "- **APK SHA-256**: \`${APK_SHA256}\`"
@@ -378,12 +567,57 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" \
               --title "${RELEASE_TITLE}" \
-              --notes-file "${NOTES_FILE}"
-            gh release upload "${TAG}" "${APK_PATH}" --clobber
+              --notes-file "${NOTES_FILE}" \
+              --latest
+            gh release upload "${TAG}" "${APK_PATH}" "${MANIFEST_PATH}" --clobber
           else
-            gh release create "${TAG}" "${APK_PATH}" \
+            gh release create "${TAG}" "${APK_PATH}" "${MANIFEST_PATH}" \
+              --target "${GITHUB_SHA}" \
               --title "${RELEASE_TITLE}" \
-              --notes-file "${NOTES_FILE}"
+              --notes-file "${NOTES_FILE}" \
+              --latest
+          fi
+
+      - name: Verify live GitHub Release latest manifest endpoint
+        if: ${{ steps.mode.outputs.publish_release == 'true' }}
+        env:
+          EXPECTED_CODE: ${{ steps.meta.outputs.version_code }}
+          EXPECTED_SHA256: ${{ steps.verify.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/android-latest.json"
+          echo "Verifying live manifest endpoint: ${MANIFEST_URL}"
+
+          VERIFIED="false"
+          for ATTEMPT in 1 2 3 4 5; do
+            BODY="$(curl -fsSL -H 'Accept: application/json' -H 'Cache-Control: no-cache' "${MANIFEST_URL}?t=$(date +%s)" 2>/dev/null || true)"
+            if [ -n "${BODY}" ]; then
+              if node -e '
+                const data = JSON.parse(process.argv[1]);
+                const expectedCode = Number(process.argv[2]);
+                const expectedSha = String(process.argv[3]).toLowerCase();
+                const actualCode = Number(data.versionCode);
+                const actualSha = String(data.sha256 || "").toLowerCase();
+                if (actualCode === expectedCode && actualSha === expectedSha) {
+                  console.log(`Live manifest verified: version=${data.versionName} (b${actualCode}), sha256=${actualSha}`);
+                  process.exit(0);
+                }
+                console.error(`Mismatch: expected code=${expectedCode} sha=${expectedSha}, got code=${actualCode} sha=${actualSha}`);
+                process.exit(1);
+              ' "${BODY}" "${EXPECTED_CODE}" "${EXPECTED_SHA256}"; then
+                VERIFIED="true"
+                break
+              fi
+            fi
+            if [ "${ATTEMPT}" -lt 5 ]; then
+              echo "Attempt ${ATTEMPT}/5 not yet propagated on GitHub Release CDN; retrying in 3s..."
+              sleep 3
+            fi
+          done
+
+          if [ "${VERIFIED}" != "true" ]; then
+            echo "::error::Failed to verify live manifest at ${MANIFEST_URL} after 5 attempts." >&2
+            exit 1
           fi
 
       - name: Clean up temporary signing materials
