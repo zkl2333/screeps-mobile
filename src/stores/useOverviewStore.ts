@@ -19,28 +19,11 @@ import type {
   OverviewInterval,
 } from '@core/stats-chart';
 import {normalizeOverviewSeries} from '@core/stats-chart';
-import {generateMockTerrainEncoded} from '@core/terrain';
 
 export type RoomViewMode = 'grid' | 'list';
 
-function roomKey(shard: string, name: string): string {
-  return `${shard}:${name}`;
-}
-
 function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): string {
   return `${statName}:${interval}`;
-}
-
-async function mapLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
-  let cursor = 0;
-  async function run() {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      await worker(items[idx]);
-    }
-  }
-  const workers = Array.from({length: Math.min(limit, Math.max(1, items.length))}, () => run());
-  await Promise.all(workers);
 }
 
 interface OverviewState {
@@ -54,7 +37,6 @@ interface OverviewState {
   lookupRoom: RoomSummary | null;
   roomDetailLoading: boolean;
   roomDetailError: string | null;
-  terrainByRoom: Record<string, string>;
   statsStatName: OfficialStatKey;
   statsInterval: OverviewInterval;
   statsSeries: NormalizedStatSeries | null;
@@ -82,10 +64,6 @@ interface OverviewState {
     rawRoomName: string,
     shard: string,
   ) => Promise<boolean>;
-  ensureTerrainsForRooms: (
-    params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
-    rooms: Array<{name: string; shard: string}>,
-  ) => Promise<void>;
   fetchStatsSeries: (
     params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
     statName?: OfficialStatKey,
@@ -96,7 +74,6 @@ interface OverviewState {
   reset: () => void;
 }
 
-const activeTerrainRequests = new Set<string>();
 let statsRequestSeq = 0;
 
 export const useOverviewStore = create<OverviewState>((set, get) => ({
@@ -110,7 +87,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   lookupRoom: null,
   roomDetailLoading: false,
   roomDetailError: null,
-  terrainByRoom: {},
   statsStatName: 'energyHarvested',
   statsInterval: 8,
   statsSeries: null,
@@ -155,10 +131,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
 
   loadDemoOverview: () => {
     const snap = createDemoOverviewSnapshot();
-    const terrains: Record<string, string> = {};
-    for (const room of snap.rooms) {
-      terrains[roomKey(room.shard, room.name)] = generateMockTerrainEncoded(room.name);
-    }
     const statName = get().statsStatName;
     const interval = get().statsInterval;
     const initialSeries = createDemoOverviewStatsSeries(statName, interval);
@@ -169,7 +141,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       refreshing: false,
       error: null,
       selectedShard: 'all',
-      terrainByRoom: terrains,
       statsSeries: initialSeries,
       statsCache: {[statsCacheKey(statName, interval)]: initialSeries},
       statsRawCache: {},
@@ -205,10 +176,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         error: null,
       });
 
-      void get().ensureTerrainsForRooms(
-        {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
-        snapshot.rooms.map(r => ({name: r.name, shard: r.shard})),
-      );
       void get().fetchStatsSeries(
         {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
         get().statsStatName,
@@ -258,8 +225,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
           roomDetailError: null,
         };
       });
-
-      void get().ensureTerrainsForRooms(params, [{name, shard}]);
     } catch (err: any) {
       set({
         roomDetailLoading: false,
@@ -284,7 +249,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         selectedRoom: {name: roomName, shard},
         roomDetailError: null,
       });
-      void get().ensureTerrainsForRooms(params, [{name: roomName, shard}]);
       return true;
     }
 
@@ -296,16 +260,12 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         sources: 2,
         rcl: 0,
       };
-      set(state => ({
+      set({
         lookupRoom: mockRoom,
         selectedRoom: {name: roomName, shard},
         roomDetailLoading: false,
         roomDetailError: null,
-        terrainByRoom: {
-          ...state.terrainByRoom,
-          [roomKey(shard, roomName)]: generateMockTerrainEncoded(roomName),
-        },
-      }));
+      });
       return true;
     }
 
@@ -332,7 +292,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
         roomDetailLoading: false,
         roomDetailError: null,
       });
-      void get().ensureTerrainsForRooms(params, [{name: roomName, shard}]);
       return true;
     } catch (err: any) {
       set({
@@ -341,53 +300,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       });
       return false;
     }
-  },
-
-  ensureTerrainsForRooms: async (params, rooms) => {
-    if (!rooms.length) return;
-
-    if (params.mode === 'demo') {
-      const nextMap: Record<string, string> = {};
-      for (const r of rooms) {
-        const key = roomKey(r.shard, r.name);
-        if (!get().terrainByRoom[key]) {
-          nextMap[key] = generateMockTerrainEncoded(r.name);
-        }
-      }
-      if (Object.keys(nextMap).length > 0) {
-        set(state => ({terrainByRoom: {...state.terrainByRoom, ...nextMap}}));
-      }
-      return;
-    }
-
-    const missing = rooms.filter(r => {
-      const key = roomKey(r.shard, r.name);
-      return !get().terrainByRoom[key] && !activeTerrainRequests.has(key);
-    });
-    if (!missing.length) return;
-
-    const api = new ScreepsApiClient({
-      serverUrl: params.serverUrl,
-      token: params.token,
-    });
-
-    for (const r of missing) {
-      activeTerrainRequests.add(roomKey(r.shard, r.name));
-    }
-
-    await mapLimited(missing, 3, async r => {
-      const key = roomKey(r.shard, r.name);
-      try {
-        const encoded = await api.getRoomTerrainEncoded(r.name, r.shard);
-        if (encoded) {
-          set(state => ({
-            terrainByRoom: {...state.terrainByRoom, [key]: encoded},
-          }));
-        }
-      } finally {
-        activeTerrainRequests.delete(key);
-      }
-    });
   },
 
   fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
@@ -479,7 +391,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   },
 
   reset: () => {
-    activeTerrainRequests.clear();
     set({
       overview: null,
       loading: false,
@@ -490,7 +401,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       lookupRoom: null,
       roomDetailLoading: false,
       roomDetailError: null,
-      terrainByRoom: {},
       statsSeries: null,
       statsCache: {},
       statsRawCache: {},

@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
 import {MessageSquare, X} from 'lucide-react-native';
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -16,12 +16,17 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatNumber, formatPercent} from '@core/format';
 import type {PlayerProfileSummary} from '@core/leaderboard';
-import type {RoomSummary} from '@core/overview';
+import {
+  collectProfileRooms,
+  resolveProfileRoomPreviewOverlay,
+  type OverviewRoomMiniMapSource,
+  type ProfileRoomRef,
+} from '@core/profile-room-preview';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
-import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -32,7 +37,6 @@ interface PlayerProfileSheetProps {
   profile: PlayerProfileSummary | null;
   loading: boolean;
   error: string | null;
-  terrains: Record<string, string>;
   serverUrl: string;
   token: string | null;
   currentUserId: string | null;
@@ -48,7 +52,6 @@ export function PlayerProfileSheet({
   profile,
   loading,
   error,
-  terrains,
   serverUrl,
   token,
   currentUserId,
@@ -58,65 +61,71 @@ export function PlayerProfileSheet({
 }: PlayerProfileSheetProps) {
   const {palette, isDark} = useTheme();
   const router = useRouter();
-  const [selectedRoomRef, setSelectedRoomRef] = useState<{name: string; shard: string} | null>(null);
 
   const overview = useOverviewStore(s => s.overview);
-  const lookupRoom = useOverviewStore(s => s.lookupRoom);
-  const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
-  const roomDetailError = useOverviewStore(s => s.roomDetailError);
-  const lookupAndOpenRoom = useOverviewStore(s => s.lookupAndOpenRoom);
-  const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
-  const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
+  const worldMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
+  const profileMap2ByKey = useLeaderboardStore(s => s.playerRoomMap2ByKey);
+  const syncPlayerProfileRoomMap2 = useLeaderboardStore(s => s.syncPlayerProfileRoomMap2);
+  const stopPlayerProfileRoomMap2 = useLeaderboardStore(s => s.stopPlayerProfileRoomMap2);
 
-  const activeRoomDetail = useMemo<RoomSummary | null>(() => {
-    if (!selectedRoomRef) return null;
-    const owned = overview?.rooms.find(
-      r => r.name === selectedRoomRef.name && r.shard === selectedRoomRef.shard,
-    );
-    if (owned) return owned;
-    if (
-      lookupRoom &&
-      lookupRoom.name === selectedRoomRef.name &&
-      lookupRoom.shard === selectedRoomRef.shard
-    ) {
-      return lookupRoom;
+  useEffect(() => {
+    syncPlayerProfileRoomMap2({
+      visible,
+      profile,
+      serverUrl,
+      token,
+      mode,
+    });
+  }, [mode, profile, serverUrl, syncPlayerProfileRoomMap2, token, visible]);
+
+  useEffect(() => {
+    return () => {
+      stopPlayerProfileRoomMap2();
+    };
+  }, [stopPlayerProfileRoomMap2]);
+
+  const overviewRoomsByKey = useMemo(() => {
+    const map: Record<string, OverviewRoomMiniMapSource> = {};
+    for (const room of overview?.rooms ?? []) {
+      map[`${room.shard}:${room.name.trim().toUpperCase()}`] = room;
     }
-    return null;
-  }, [lookupRoom, overview?.rooms, selectedRoomRef]);
-
-  const handleOpenRoom = async (roomName: string, shard: string) => {
-    if (mode === 'unauthenticated') return;
-    void Haptics.selectionAsync();
-    setSelectedRoomRef({name: roomName, shard});
-    await lookupAndOpenRoom(
-      {serverUrl, token: token ?? '', userId: currentUserId, mode},
-      roomName,
-      shard,
-    );
-  };
-
-  const handleCloseRoom = () => {
-    setSelectedRoomRef(null);
-    closeRoomDetail();
-  };
+    return map;
+  }, [overview?.rooms]);
 
   const handleCloseSheet = () => {
-    setSelectedRoomRef(null);
-    closeRoomDetail();
+    stopPlayerProfileRoomMap2();
     onClose();
+  };
+
+  const handleEnterLiveRoom = (roomName: string, shard: string) => {
+    void Haptics.selectionAsync();
+    stopPlayerProfileRoomMap2();
+    onClose();
+    useWorldMapStore.getState().requestSeamlessRoomNavigation({
+      shard,
+      roomName,
+      enterLive: true,
+    });
+    router.navigate('/(tabs)/world');
   };
 
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const actionBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
 
-  const shardEntries = useMemo(
-    () =>
-      profile
-        ? Object.entries(profile.roomsByShard).sort((a, b) => a[0].localeCompare(b[0]))
-        : [],
-    [profile],
-  );
+  const shardEntries = useMemo<Array<[string, ProfileRoomRef[]]>>(() => {
+    const rooms = collectProfileRooms(profile?.roomsByShard);
+    const grouped = new Map<string, ProfileRoomRef[]>();
+    for (const room of rooms) {
+      const list = grouped.get(room.shard);
+      if (list) {
+        list.push(room);
+      } else {
+        grouped.set(room.shard, [room]);
+      }
+    }
+    return Array.from(grouped.entries());
+  }, [profile]);
 
   const canMessage = Boolean(
     profile &&
@@ -293,7 +302,7 @@ export function PlayerProfileSheet({
                     领地与控制房间
                   </Text>
                   <Text style={[styles.sectionHint, {color: palette.textMuted}]}>
-                    点击地形缩略图查看房间详情
+                    点击房间直达实时视角
                   </Text>
                 </View>
 
@@ -314,15 +323,19 @@ export function PlayerProfileSheet({
                       </View>
 
                       <View style={styles.thumbGrid}>
-                        {rooms.map(roomName => {
-                          const key = `${shard}:${roomName}`;
-                          const encoded = terrains[key] ?? null;
+                        {rooms.map(room => {
+                          const overlay = resolveProfileRoomPreviewOverlay({
+                            key: room.key,
+                            profileMap2ByKey,
+                            worldMap2ByKey,
+                            overviewRoomsByKey,
+                          });
                           return (
                             <Pressable
-                              key={key}
+                              key={room.key}
                               accessibilityRole="button"
-                              accessibilityLabel={`查看房间 ${roomName}`}
-                              onPress={() => void handleOpenRoom(roomName, shard)}
+                              accessibilityLabel={`进入房间 ${room.roomName}`}
+                              onPress={() => handleEnterLiveRoom(room.roomName, room.shard)}
                               style={({pressed}) => [
                                 styles.thumbCard,
                                 {
@@ -331,16 +344,18 @@ export function PlayerProfileSheet({
                                 },
                               ]}>
                               <RoomTerrainThumb
-                                encodedTerrain={encoded}
-                                roomName={roomName}
-                                shard={shard}
+                                roomMap2={overlay.roomMap2}
+                                miniMap={overlay.miniMap}
+                                currentUserId={currentUserId}
+                                roomName={room.roomName}
+                                shard={room.shard}
                                 serverUrl={serverUrl}
                                 mode={mode}
                                 showRclBadge={false}
                                 borderRadius={10}
                               />
                               <Text style={[styles.thumbRoomName, {color: palette.textPrimary}]}>
-                                {roomName}
+                                {room.roomName}
                               </Text>
                             </Pressable>
                           );
@@ -353,37 +368,6 @@ export function PlayerProfileSheet({
             </>
           )}
         </ScrollView>
-
-        <RoomDetailModal
-          visible={visible && Boolean(selectedRoomRef && activeRoomDetail)}
-          room={activeRoomDetail}
-          encodedTerrain={
-            selectedRoomRef
-              ? terrains[`${selectedRoomRef.shard}:${selectedRoomRef.name}`] ?? null
-              : null
-          }
-          loading={roomDetailLoading}
-          error={roomDetailError}
-          onClose={handleCloseRoom}
-          onEnterLiveRoom={(roomName, shard) => {
-            handleCloseSheet();
-            useWorldMapStore.getState().requestSeamlessRoomNavigation({
-              shard,
-              roomName,
-              enterLive: true,
-            });
-            router.navigate('/(tabs)/world');
-          }}
-          onRefresh={() => {
-            if (selectedRoomRef && mode !== 'unauthenticated') {
-              void refreshRoomDetail(
-                {serverUrl, token: token ?? '', mode},
-                selectedRoomRef.name,
-                selectedRoomRef.shard,
-              );
-            }
-          }}
-        />
       </SafeAreaView>
     </Modal>
   );

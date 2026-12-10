@@ -64,7 +64,6 @@ export default function LeaderboardScreen() {
   const playerProfile = useLeaderboardStore(s => s.playerProfile);
   const playerProfileLoading = useLeaderboardStore(s => s.playerProfileLoading);
   const playerProfileError = useLeaderboardStore(s => s.playerProfileError);
-  const playerTerrains = useLeaderboardStore(s => s.playerTerrains);
 
   const setTabMode = useLeaderboardStore(s => s.setTabMode);
   const setSelectedSeason = useLeaderboardStore(s => s.setSelectedSeason);
@@ -460,7 +459,6 @@ export default function LeaderboardScreen() {
         profile={playerProfile}
         loading={playerProfileLoading}
         error={playerProfileError}
-        terrains={playerTerrains}
         serverUrl={serverUrl}
         token={token}
         currentUserId={userId}

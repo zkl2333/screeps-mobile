@@ -29,7 +29,6 @@ import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {useAuthStore} from '@/stores/useAuthStore';
-import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -37,7 +36,6 @@ import {useTheme} from '@/theme/useTheme';
 interface RoomDetailModalProps {
   visible: boolean;
   room: RoomSummary | null;
-  encodedTerrain?: string | null;
   loading: boolean;
   error: string | null;
   onClose: () => void;
@@ -50,7 +48,6 @@ interface RoomDetailModalProps {
 export function RoomDetailModal({
   visible,
   room,
-  encodedTerrain,
   loading,
   error,
   onClose,
@@ -63,10 +60,6 @@ export function RoomDetailModal({
   const router = useRouter();
   const serverUrl = useAuthStore(s => s.serverUrl);
   const mode = useAuthStore(s => s.mode);
-  const storeTerrain = useOverviewStore(s =>
-    room ? s.terrainByRoom[`${room.shard}:${room.name}`] : undefined,
-  );
-  const resolvedTerrain = encodedTerrain ?? storeTerrain ?? null;
 
   if (!room) return null;
 
@@ -230,7 +223,6 @@ export function RoomDetailModal({
           <View style={styles.terrainShowcaseWrap}>
             <View style={styles.terrainThumbBox}>
               <RoomTerrainThumb
-                encodedTerrain={resolvedTerrain}
                 miniMap={room.miniMap}
                 roomName={room.name}
                 shard={room.shard}

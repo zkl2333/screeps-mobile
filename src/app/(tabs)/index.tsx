@@ -64,7 +64,6 @@ export default function OverviewScreen() {
   const selectedRoom = useOverviewStore(s => s.selectedRoom);
   const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
   const roomDetailError = useOverviewStore(s => s.roomDetailError);
-  const terrainByRoom = useOverviewStore(s => s.terrainByRoom);
   const statsSeries = useOverviewStore(s => s.statsSeries);
   const statsStatName = useOverviewStore(s => s.statsStatName);
   const statsInterval = useOverviewStore(s => s.statsInterval);
@@ -278,7 +277,6 @@ export default function OverviewScreen() {
   const cpuRatio = cpuSummary.totalLimit > 0 ? cpuSummary.totalCpu / cpuSummary.totalLimit : 0;
   const cpuAccentColor =
     cpuRatio > 0.85 ? palette.danger : cpuRatio > 0.65 ? palette.warning : palette.accent;
-  const terrainCount = Object.keys(terrainByRoom).length;
 
   const renderHeader = () => (
     <View style={styles.headerSections}>
@@ -668,7 +666,6 @@ export default function OverviewScreen() {
     const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
     const hasWarning = !hasCritical && item.towerCount > 0 && (item.towerMinEnergy ?? 999) < 300;
     const hasAlert = hasCritical || hasWarning;
-    const encodedTerrain = terrainByRoom[`${item.shard}:${item.name}`] ?? null;
     const colIndex = index % gridColumns;
 
     return (
@@ -690,7 +687,6 @@ export default function OverviewScreen() {
             },
           ]}>
           <RoomTerrainThumb
-            encodedTerrain={encodedTerrain}
             miniMap={item.miniMap}
             roomName={item.name}
             shard={item.shard}
@@ -723,7 +719,6 @@ export default function OverviewScreen() {
     const isLast = index === filteredRooms.length - 1;
     const hasAlert = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
     const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
-    const encodedTerrain = terrainByRoom[`${item.shard}:${item.name}`] ?? null;
 
     return (
       <Pressable
@@ -745,7 +740,6 @@ export default function OverviewScreen() {
         <View style={styles.roomListBody}>
           <View style={styles.listThumbBox}>
             <RoomTerrainThumb
-              encodedTerrain={encodedTerrain}
               miniMap={item.miniMap}
               roomName={item.name}
               shard={item.shard}
@@ -827,7 +821,7 @@ export default function OverviewScreen() {
         key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${terrainCount}:${mode}:${serverUrl}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}

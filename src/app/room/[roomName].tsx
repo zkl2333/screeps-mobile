@@ -268,7 +268,6 @@ export default function LiveRoomScreen() {
   const playerProfile = useLeaderboardStore(s => s.playerProfile);
   const playerProfileLoading = useLeaderboardStore(s => s.playerProfileLoading);
   const playerProfileError = useLeaderboardStore(s => s.playerProfileError);
-  const playerTerrains = useLeaderboardStore(s => s.playerTerrains);
   const openPlayerProfile = useLeaderboardStore(s => s.openPlayerProfile);
   const closePlayerProfile = useLeaderboardStore(s => s.closePlayerProfile);
 
@@ -288,9 +287,7 @@ export default function LiveRoomScreen() {
     const key = mapRoomKey(activeShard, activeRoomName);
     const seedTerrain =
       mode === 'live'
-        ? useOverviewStore.getState().terrainByRoom[key] ??
-          useWorldMapStore.getState().terrainsByKey[key] ??
-          null
+        ? useWorldMapStore.getState().terrainsByKey[key] ?? null
         : null;
 
     openRoom(
@@ -1368,11 +1365,6 @@ export default function LiveRoomScreen() {
       <RoomDetailModal
         visible={isRouteActive && Boolean(activeDetailRoom)}
         room={activeDetailRoom}
-        encodedTerrain={
-          activeDetailRoom?.name === activeRoomName && activeDetailRoom?.shard === activeShard
-            ? terrainEncoded
-            : null
-        }
         loading={roomDetailLoading}
         error={roomDetailError}
         onClose={closeRoomDetail}
@@ -1396,7 +1388,6 @@ export default function LiveRoomScreen() {
         profile={playerProfile}
         loading={playerProfileLoading}
         error={playerProfileError}
-        terrains={playerTerrains}
         serverUrl={serverUrl}
         token={token}
         currentUserId={userId}

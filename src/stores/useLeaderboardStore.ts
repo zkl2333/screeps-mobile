@@ -17,8 +17,25 @@ import {
   createDemoLeaderboardSeasons,
   createDemoPlayerProfile,
 } from '@core/mock-data';
+import {
+  PROFILE_ROOM_MAP2_DELAY_MS,
+  PROFILE_ROOM_MAP2_FLUSH_INTERVAL_MS,
+  PROFILE_ROOM_MAP2_MAX_CONCURRENT,
+  collectProfileRooms,
+  planProfileRoomMap2Batch,
+  type ProfileRoomRef,
+} from '@core/profile-room-preview';
+import {
+  createDemoRoomMap2,
+  formatRoomMap2Channel,
+  normalizeRoomMap2Payload,
+  type RoomMap2Data,
+} from '@core/room-map2';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
-import {generateMockTerrainEncoded} from '@core/terrain';
+import {inferServerPreset} from '@core/screeps-routing';
+import {ScreepsWsClient} from '@core/screeps-ws';
+import type {MapRoomStat} from '@core/world-map';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 
 export interface LeaderboardClientParams {
   serverUrl: string;
@@ -29,23 +46,105 @@ export interface LeaderboardClientParams {
   mode: 'live' | 'demo' | 'unauthenticated';
 }
 
+export interface ProfileRoomMap2SyncParams {
+  visible: boolean;
+  profile: PlayerProfileSummary | null;
+  serverUrl: string;
+  token: string | null;
+  mode: 'live' | 'demo' | 'unauthenticated';
+}
+
 const PAGE_SIZE = 20;
-const activePlayerTerrainReqs = new Set<string>();
+const MAX_CACHED_PROFILE_ROOM_MAP2 = 240;
 let initReqSeq = 0;
 let listReqSeq = 0;
 let myRankReqSeq = 0;
 let profileReqSeq = 0;
 
-async function mapLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
-  let cursor = 0;
-  async function run() {
-    while (cursor < items.length) {
-      const idx = cursor++;
-      await worker(items[idx]);
+// Dedicated multi-shard roomMap2 WebSocket state for PlayerProfileSheet (isolated from WorldMapStore)
+let profileMap2Epoch = 0;
+let profileMap2DelayTimer: ReturnType<typeof setTimeout> | null = null;
+let profileMap2FlushTimer: ReturnType<typeof setTimeout> | null = null;
+let profileMap2WsClient: ScreepsWsClient | null = null;
+let profileMap2UseShardlessChannel = false;
+let activeProfileMap2SessionKey = '';
+const profileMap2UnsubsByKey = new Map<string, () => void>();
+const profileMap2RoomByKey = new Map<string, ProfileRoomRef>();
+const profileMap2LoadedKeys = new Set<string>();
+const pendingProfileMap2Updates = new Map<string, RoomMap2Data>();
+
+function clearProfileMap2DelayTimer(): void {
+  if (profileMap2DelayTimer) {
+    clearTimeout(profileMap2DelayTimer);
+    profileMap2DelayTimer = null;
+  }
+}
+
+function clearProfileMap2FlushTimer(): void {
+  if (profileMap2FlushTimer) {
+    clearTimeout(profileMap2FlushTimer);
+    profileMap2FlushTimer = null;
+  }
+}
+
+function teardownProfileRoomMap2(): void {
+  profileMap2Epoch += 1;
+  clearProfileMap2DelayTimer();
+  clearProfileMap2FlushTimer();
+  pendingProfileMap2Updates.clear();
+  for (const unsub of profileMap2UnsubsByKey.values()) {
+    try {
+      unsub();
+    } catch {
+      // ignore unsubscribe errors
     }
   }
-  const workers = Array.from({length: Math.min(limit, Math.max(1, items.length))}, () => run());
-  await Promise.all(workers);
+  profileMap2UnsubsByKey.clear();
+  profileMap2RoomByKey.clear();
+  profileMap2LoadedKeys.clear();
+  if (profileMap2WsClient) {
+    try {
+      profileMap2WsClient.stop();
+    } catch {
+      // ignore close errors
+    }
+    profileMap2WsClient = null;
+  }
+  profileMap2UseShardlessChannel = false;
+  activeProfileMap2SessionKey = '';
+}
+
+function trimProfileRoomMap2Cache(
+  record: Record<string, RoomMap2Data>,
+  maxSize: number,
+): Record<string, RoomMap2Data> {
+  const keys = Object.keys(record);
+  if (keys.length <= maxSize) return record;
+  const trimmed: Record<string, RoomMap2Data> = {};
+  const keepKeys = keys.slice(keys.length - maxSize);
+  for (const key of keepKeys) {
+    trimmed[key] = record[key];
+  }
+  return trimmed;
+}
+
+function buildDemoProfileRoomStat(room: ProfileRoomRef, userId: string): MapRoomStat {
+  return {
+    roomName: room.roomName,
+    shard: room.shard,
+    status: 'normal',
+    noviceUntil: null,
+    respawnUntil: null,
+    openTime: null,
+    ownerUserId: userId,
+    ownerLevel: 7,
+    isClaimed: true,
+    isReserved: false,
+    sign: null,
+    mineral: null,
+    metrics: {},
+    loadedModes: {},
+  };
 }
 
 interface LeaderboardState {
@@ -69,7 +168,7 @@ interface LeaderboardState {
   playerProfile: PlayerProfileSummary | null;
   playerProfileLoading: boolean;
   playerProfileError: string | null;
-  playerTerrains: Record<string, string>;
+  playerRoomMap2ByKey: Record<string, RoomMap2Data>;
 
   setTabMode: (mode: LeaderboardTabMode) => void;
   setSelectedSeason: (season: string) => void;
@@ -86,35 +185,66 @@ interface LeaderboardState {
     query: {username?: string; userId?: string},
   ) => Promise<void>;
   closePlayerProfile: () => void;
-  ensurePlayerTerrains: (
-    params: LeaderboardClientParams,
-    rooms: Array<{name: string; shard: string}>,
-  ) => Promise<void>;
+  syncPlayerProfileRoomMap2: (params: ProfileRoomMap2SyncParams) => void;
+  stopPlayerProfileRoomMap2: () => void;
   reset: () => void;
 }
 
-export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
-  tabMode: 'world',
-  seasons: [],
-  selectedSeason: null,
-  seasonsLoading: false,
+export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
+  const flushPendingProfileMap2 = (expectedEpoch: number) => {
+    clearProfileMap2FlushTimer();
+    if (expectedEpoch !== profileMap2Epoch || pendingProfileMap2Updates.size === 0) {
+      return;
+    }
+    const batch = Array.from(pendingProfileMap2Updates.entries());
+    pendingProfileMap2Updates.clear();
+    set(state => {
+      const next = {...state.playerRoomMap2ByKey};
+      for (const [key, data] of batch) {
+        next[key] = data;
+      }
+      return {
+        playerRoomMap2ByKey: trimProfileRoomMap2Cache(next, MAX_CACHED_PROFILE_ROOM_MAP2),
+      };
+    });
+  };
 
-  entries: [],
-  totalCount: 0,
-  hasMore: false,
-  listLoading: false,
-  loadingMore: false,
-  listError: null,
-  scoreboardUnsupported: false,
+  const enqueueProfileMap2Update = (
+    key: string,
+    data: RoomMap2Data,
+    expectedEpoch: number,
+  ) => {
+    if (expectedEpoch !== profileMap2Epoch) return;
+    pendingProfileMap2Updates.set(key, data);
+    if (!profileMap2FlushTimer) {
+      profileMap2FlushTimer = setTimeout(() => {
+        flushPendingProfileMap2(expectedEpoch);
+      }, PROFILE_ROOM_MAP2_FLUSH_INTERVAL_MS);
+    }
+  };
 
-  myRank: null,
-  myRankLoading: false,
+  return {
+    tabMode: 'world',
+    seasons: [],
+    selectedSeason: null,
+    seasonsLoading: false,
 
-  playerProfileOpen: false,
-  playerProfile: null,
-  playerProfileLoading: false,
-  playerProfileError: null,
-  playerTerrains: {},
+    entries: [],
+    totalCount: 0,
+    hasMore: false,
+    listLoading: false,
+    loadingMore: false,
+    listError: null,
+    scoreboardUnsupported: false,
+
+    myRank: null,
+    myRankLoading: false,
+
+    playerProfileOpen: false,
+    playerProfile: null,
+    playerProfileLoading: false,
+    playerProfileError: null,
+    playerRoomMap2ByKey: {},
 
   setTabMode: tabMode => {
     listReqSeq += 1;
@@ -381,16 +511,11 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         });
         return;
       }
-      const rooms: Array<{name: string; shard: string}> = [];
-      for (const [shard, list] of Object.entries(profile.roomsByShard)) {
-        for (const name of list) rooms.push({name, shard});
-      }
       set({
         playerProfile: profile,
         playerProfileLoading: false,
         playerProfileError: null,
       });
-      void get().ensurePlayerTerrains(params, rooms);
       return;
     }
 
@@ -436,14 +561,6 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
         playerProfileLoading: false,
         playerProfileError: null,
       });
-
-      if (profile) {
-        const rooms: Array<{name: string; shard: string}> = [];
-        for (const [shard, list] of Object.entries(profile.roomsByShard)) {
-          for (const name of list) rooms.push({name, shard});
-        }
-        void get().ensurePlayerTerrains(params, rooms.slice(0, 18));
-      }
     } catch (err: any) {
       if (isStale()) return;
       set({
@@ -456,6 +573,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
 
   closePlayerProfile: () => {
     profileReqSeq += 1;
+    teardownProfileRoomMap2();
     set({
       playerProfileOpen: false,
       playerProfileLoading: false,
@@ -463,51 +581,207 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
     });
   },
 
-  ensurePlayerTerrains: async (params, rooms) => {
-    if (!rooms.length) return;
+  stopPlayerProfileRoomMap2: () => {
+    teardownProfileRoomMap2();
+  },
 
-    if (params.mode === 'demo') {
-      const nextMap: Record<string, string> = {};
-      for (const r of rooms) {
-        const key = `${r.shard}:${r.name}`;
-        if (!get().playerTerrains[key]) {
-          nextMap[key] = generateMockTerrainEncoded(r.name);
-        }
+  syncPlayerProfileRoomMap2: params => {
+    const {visible, profile, serverUrl, token, mode} = params;
+    if (!visible || !profile || mode === 'unauthenticated') {
+      teardownProfileRoomMap2();
+      return;
+    }
+
+    const rooms = collectProfileRooms(profile.roomsByShard);
+    if (rooms.length === 0) {
+      teardownProfileRoomMap2();
+      return;
+    }
+
+    if (mode === 'demo') {
+      teardownProfileRoomMap2();
+      const existing = get().playerRoomMap2ByKey;
+      const worldState = useWorldMapStore.getState();
+      const generated: Array<[string, RoomMap2Data]> = [];
+
+      for (const room of rooms) {
+        if (existing[room.key]) continue;
+        const stat =
+          worldState.roomsByKey[room.key] ??
+          buildDemoProfileRoomStat(room, profile.userId);
+        const encodedTerrain = worldState.terrainsByKey[room.key] ?? null;
+        generated.push([room.key, createDemoRoomMap2(room.roomName, stat, encodedTerrain)]);
       }
-      if (Object.keys(nextMap).length > 0) {
-        set(state => ({playerTerrains: {...state.playerTerrains, ...nextMap}}));
+
+      if (generated.length > 0) {
+        set(state => {
+          const next = {...state.playerRoomMap2ByKey};
+          for (const [key, data] of generated) {
+            next[key] = data;
+          }
+          return {
+            playerRoomMap2ByKey: trimProfileRoomMap2Cache(next, MAX_CACHED_PROFILE_ROOM_MAP2),
+          };
+        });
       }
       return;
     }
 
-    const missing = rooms.filter(r => {
-      const key = `${r.shard}:${r.name}`;
-      return !get().playerTerrains[key] && !activePlayerTerrainReqs.has(key);
-    });
-    if (!missing.length) return;
-
-    const api = new ScreepsApiClient({
-      serverUrl: params.serverUrl,
-      token: params.token ?? undefined,
-    });
-
-    for (const r of missing) {
-      activePlayerTerrainReqs.add(`${r.shard}:${r.name}`);
+    if (!serverUrl || !token) {
+      teardownProfileRoomMap2();
+      return;
     }
 
-    await mapLimited(missing, 3, async r => {
-      const key = `${r.shard}:${r.name}`;
-      try {
-        const encoded = await api.getRoomTerrainEncoded(r.name, r.shard);
-        if (encoded) {
-          set(state => ({
-            playerTerrains: {...state.playerTerrains, [key]: encoded},
-          }));
-        }
-      } finally {
-        activePlayerTerrainReqs.delete(key);
+    const roomsSignature = rooms.map(r => r.key).join(',');
+    const sessionKey = `${serverUrl}|${token}|${profile.userId}|${roomsSignature}`;
+    if (
+      sessionKey === activeProfileMap2SessionKey &&
+      (profileMap2DelayTimer !== null || profileMap2WsClient !== null)
+    ) {
+      return;
+    }
+
+    teardownProfileRoomMap2();
+    activeProfileMap2SessionKey = sessionKey;
+    const epoch = profileMap2Epoch;
+
+    const worldMap2ByKey = useWorldMapStore.getState().roomMap2ByKey;
+    for (const room of rooms) {
+      if (worldMap2ByKey[room.key]) {
+        profileMap2LoadedKeys.add(room.key);
       }
-    });
+    }
+
+    const isLargeTerritory = rooms.length > PROFILE_ROOM_MAP2_MAX_CONCURRENT;
+    const isCustomServer = inferServerPreset(serverUrl) === 'custom';
+
+    profileMap2DelayTimer = setTimeout(() => {
+      profileMap2DelayTimer = null;
+      if (epoch !== profileMap2Epoch) return;
+
+      const initialPlan = planProfileRoomMap2Batch({
+        rooms,
+        loadedKeys: profileMap2LoadedKeys,
+        activeKeys: Array.from(profileMap2UnsubsByKey.keys()),
+        maxConcurrent: PROFILE_ROOM_MAP2_MAX_CONCURRENT,
+      });
+
+      if (initialPlan.toSubscribe.length === 0) {
+        return;
+      }
+
+      const wsClient = new ScreepsWsClient({
+        serverUrl,
+        token,
+        defaultShard: rooms[0]?.shard || 'shard0',
+        subscribeUserStreams: false,
+      });
+      profileMap2WsClient = wsClient;
+
+      const applyBatchPlan = () => {
+        if (epoch !== profileMap2Epoch || profileMap2WsClient !== wsClient) return;
+
+        const plan = planProfileRoomMap2Batch({
+          rooms,
+          loadedKeys: profileMap2LoadedKeys,
+          activeKeys: Array.from(profileMap2UnsubsByKey.keys()),
+          maxConcurrent: PROFILE_ROOM_MAP2_MAX_CONCURRENT,
+        });
+
+        for (const unsubKey of plan.toUnsubscribeKeys) {
+          const unsub = profileMap2UnsubsByKey.get(unsubKey);
+          if (unsub) {
+            try {
+              unsub();
+            } catch {
+              // ignore unsubscribe errors
+            }
+            profileMap2UnsubsByKey.delete(unsubKey);
+          }
+          profileMap2RoomByKey.delete(unsubKey);
+        }
+
+        for (const room of plan.toSubscribe) {
+          if (!profileMap2UnsubsByKey.has(room.key)) {
+            subscribeRoom(room, true);
+          }
+        }
+
+        if (isLargeTerritory && plan.isComplete && profileMap2UnsubsByKey.size === 0) {
+          flushPendingProfileMap2(epoch);
+          if (profileMap2WsClient === wsClient) {
+            try {
+              wsClient.stop();
+            } catch {
+              // ignore close errors
+            }
+            profileMap2WsClient = null;
+          }
+        }
+      };
+
+      const subscribeRoom = (room: ProfileRoomRef, allowShardlessFallback: boolean) => {
+        if (epoch !== profileMap2Epoch || profileMap2WsClient !== wsClient) return;
+
+        const channelShard =
+          isCustomServer && profileMap2UseShardlessChannel ? undefined : room.shard || undefined;
+        const channel = formatRoomMap2Channel(room.roomName, channelShard);
+
+        const prevUnsub = profileMap2UnsubsByKey.get(room.key);
+        if (prevUnsub) {
+          try {
+            prevUnsub();
+          } catch {
+            // ignore unsubscribe errors
+          }
+          profileMap2UnsubsByKey.delete(room.key);
+        }
+
+        const unsub = wsClient.subscribeChannel(channel, frame => {
+          if (epoch !== profileMap2Epoch || profileMap2WsClient !== wsClient) return;
+
+          if (frame?.type === 'channel_error') {
+            if (
+              allowShardlessFallback &&
+              isCustomServer &&
+              !profileMap2UseShardlessChannel &&
+              room.shard
+            ) {
+              profileMap2UseShardlessChannel = true;
+              const activeRooms = Array.from(profileMap2RoomByKey.values());
+              for (const activeRoom of activeRooms) {
+                subscribeRoom(activeRoom, false);
+              }
+              return;
+            }
+
+            if (isLargeTerritory && !profileMap2LoadedKeys.has(room.key)) {
+              profileMap2LoadedKeys.add(room.key);
+              applyBatchPlan();
+            }
+            return;
+          }
+
+          if (frame?.type === 'roomMap2' && frame.payload) {
+            const normalized = normalizeRoomMap2Payload(frame.payload);
+            enqueueProfileMap2Update(room.key, normalized, epoch);
+
+            if (!profileMap2LoadedKeys.has(room.key)) {
+              profileMap2LoadedKeys.add(room.key);
+              if (isLargeTerritory) {
+                applyBatchPlan();
+              }
+            }
+          }
+        });
+
+        profileMap2UnsubsByKey.set(room.key, unsub);
+        profileMap2RoomByKey.set(room.key, room);
+      };
+
+      applyBatchPlan();
+      void wsClient.start();
+    }, PROFILE_ROOM_MAP2_DELAY_MS);
   },
 
   reset: () => {
@@ -515,7 +789,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
     listReqSeq += 1;
     myRankReqSeq += 1;
     profileReqSeq += 1;
-    activePlayerTerrainReqs.clear();
+    teardownProfileRoomMap2();
     set({
       tabMode: 'world',
       seasons: [],
@@ -534,7 +808,8 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => ({
       playerProfile: null,
       playerProfileLoading: false,
       playerProfileError: null,
-      playerTerrains: {},
+      playerRoomMap2ByKey: {},
     });
   },
-}));
+  };
+});

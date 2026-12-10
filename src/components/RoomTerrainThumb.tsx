@@ -4,6 +4,11 @@ import {StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-nati
 import Svg, {Path, Rect} from 'react-native-svg';
 
 import {
+  ROOM_MAP2_COLORS,
+  buildRoomMap2SvgPaths,
+  type RoomMap2Data,
+} from '@core/room-map2';
+import {
   ROOM_THUMB_OVERLAY_COLORS,
   ROOM_THUMB_TERRAIN_COLORS,
   resolveRoomThumbTileUrl,
@@ -11,13 +16,13 @@ import {
 } from '@core/room-thumb';
 import {
   buildMiniMapPointPath,
-  decodeTerrainRuns,
   type RoomMiniMapOverlay,
 } from '@core/terrain';
 import {useTheme} from '@/theme/useTheme';
 
 interface RoomTerrainThumbProps {
-  encodedTerrain?: string | null;
+  roomMap2?: RoomMap2Data | null;
+  currentUserId?: string | null;
   miniMap?: RoomMiniMapOverlay | null;
   roomName?: string | null;
   shard?: string | null;
@@ -32,7 +37,8 @@ interface RoomTerrainThumbProps {
 }
 
 export function RoomTerrainThumb({
-  encodedTerrain,
+  roomMap2,
+  currentUserId,
   miniMap,
   roomName,
   shard,
@@ -57,13 +63,15 @@ export function RoomTerrainThumb({
   const [failedTileUrl, setFailedTileUrl] = useState<string | null>(null);
   const showOfficialTile = Boolean(tileUrl && failedTileUrl !== tileUrl);
 
-  const decoded = useMemo(
-    () => (encodedTerrain ? decodeTerrainRuns(encodedTerrain) : null),
-    [encodedTerrain],
+  const map2Paths = useMemo(
+    () => (roomMap2 ? buildRoomMap2SvgPaths(roomMap2, currentUserId ?? null) : null),
+    [currentUserId, roomMap2],
   );
 
+  const hasMap2Overlay = Boolean(map2Paths?.hasAny);
+
   const miniPaths = useMemo(() => {
-    if (!miniMap) return null;
+    if (hasMap2Overlay || !miniMap) return null;
     const roads = buildMiniMapPointPath(miniMap.roads);
     const walls = buildMiniMapPointPath(miniMap.walls);
     const structures = buildMiniMapPointPath(miniMap.structures);
@@ -98,11 +106,42 @@ export function RoomTerrainThumb({
       hostiles,
       hasAny,
     };
-  }, [miniMap]);
+  }, [hasMap2Overlay, miniMap]);
 
-  const hasMiniOverlay = Boolean(miniPaths?.hasAny);
-  const embedOverlayInTerrainSvg = Boolean(hasMiniOverlay && !showOfficialTile && decoded?.valid);
-  const showStandaloneOverlay = Boolean(hasMiniOverlay && !embedOverlayInTerrainSvg);
+  const hasMiniOverlay = Boolean(!hasMap2Overlay && miniPaths?.hasAny);
+
+  const renderRoomMap2Layers = () => {
+    if (!map2Paths || !map2Paths.hasAny) return null;
+    return (
+      <>
+        {map2Paths.roadPath ? <Path d={map2Paths.roadPath} fill={ROOM_MAP2_COLORS.road} /> : null}
+        {map2Paths.wallPath ? <Path d={map2Paths.wallPath} fill={ROOM_MAP2_COLORS.wall} /> : null}
+        {map2Paths.sourcePath ? (
+          <Path d={map2Paths.sourcePath} fill={ROOM_MAP2_COLORS.source} />
+        ) : null}
+        {map2Paths.mineralPath ? (
+          <Path d={map2Paths.mineralPath} fill={ROOM_MAP2_COLORS.mineral} />
+        ) : null}
+        {map2Paths.controllerPath ? (
+          <Path d={map2Paths.controllerPath} fill={ROOM_MAP2_COLORS.controller} />
+        ) : null}
+        {map2Paths.portalPath ? (
+          <Path d={map2Paths.portalPath} fill={ROOM_MAP2_COLORS.portal} />
+        ) : null}
+        {map2Paths.keeperLairPath ? (
+          <Path d={map2Paths.keeperLairPath} fill={ROOM_MAP2_COLORS.keeperLair} />
+        ) : null}
+        {map2Paths.powerBankPath ? (
+          <Path d={map2Paths.powerBankPath} fill={ROOM_MAP2_COLORS.powerBank} />
+        ) : null}
+        {map2Paths.npcPath ? <Path d={map2Paths.npcPath} fill={ROOM_MAP2_COLORS.npc} /> : null}
+        {map2Paths.otherPath ? (
+          <Path d={map2Paths.otherPath} fill={ROOM_MAP2_COLORS.other} />
+        ) : null}
+        {map2Paths.ownPath ? <Path d={map2Paths.ownPath} fill={ROOM_MAP2_COLORS.own} /> : null}
+      </>
+    );
+  };
 
   const renderMiniMapLayers = () => {
     if (!miniPaths) return null;
@@ -165,26 +204,9 @@ export function RoomTerrainThumb({
         },
         style,
       ]}>
-      {decoded?.valid ? (
-        <Svg
-          viewBox="0 0 50 50"
-          width="100%"
-          height="100%"
-          style={showOfficialTile ? StyleSheet.absoluteFill : undefined}>
-          <Rect x={0} y={0} width={50} height={50} fill={ROOM_THUMB_TERRAIN_COLORS.plain} />
-          {decoded.swampPath ? (
-            <Path d={decoded.swampPath} fill={ROOM_THUMB_TERRAIN_COLORS.swamp} />
-          ) : null}
-          {decoded.wallPath ? (
-            <Path d={decoded.wallPath} fill={ROOM_THUMB_TERRAIN_COLORS.wall} />
-          ) : null}
-          {embedOverlayInTerrainSvg ? renderMiniMapLayers() : null}
-        </Svg>
-      ) : (
-        <View style={styles.placeholder}>
-          <View style={styles.placeholderGrid} />
-        </View>
-      )}
+      <View style={styles.placeholder}>
+        <View style={styles.placeholderGrid} />
+      </View>
 
       {showOfficialTile && tileUrl ? (
         <Image
@@ -200,14 +222,14 @@ export function RoomTerrainThumb({
         />
       ) : null}
 
-      {showStandaloneOverlay ? (
+      {hasMap2Overlay || hasMiniOverlay ? (
         <Svg
           viewBox="0 0 50 50"
           width="100%"
           height="100%"
           style={StyleSheet.absoluteFill}
           pointerEvents="none">
-          {renderMiniMapLayers()}
+          {hasMap2Overlay ? renderRoomMap2Layers() : renderMiniMapLayers()}
         </Svg>
       ) : null}
 

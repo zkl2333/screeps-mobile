@@ -161,13 +161,11 @@ export default function WorldScreen() {
   const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
   const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
   const lookupAndOpenRoom = useOverviewStore(s => s.lookupAndOpenRoom);
-  const overviewTerrains = useOverviewStore(s => s.terrainByRoom);
 
   const playerProfileOpen = useLeaderboardStore(s => s.playerProfileOpen);
   const playerProfile = useLeaderboardStore(s => s.playerProfile);
   const playerProfileLoading = useLeaderboardStore(s => s.playerProfileLoading);
   const playerProfileError = useLeaderboardStore(s => s.playerProfileError);
-  const playerTerrains = useLeaderboardStore(s => s.playerTerrains);
   const openPlayerProfile = useLeaderboardStore(s => s.openPlayerProfile);
   const closePlayerProfile = useLeaderboardStore(s => s.closePlayerProfile);
 
@@ -413,9 +411,7 @@ export default function WorldScreen() {
       const key = mapRoomKey(decision.shard, decision.roomName);
       const seedTerrain =
         mode === 'live'
-          ? useWorldMapStore.getState().terrainsByKey[key] ??
-            useOverviewStore.getState().terrainByRoom[key] ??
-            null
+          ? useWorldMapStore.getState().terrainsByKey[key] ?? null
           : null;
 
       worldOpenedLiveRoomKeyRef.current = key;
@@ -866,12 +862,6 @@ export default function WorldScreen() {
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isLiveFocusMode = Boolean(focusedLiveRoom);
-
-  const activeDetailTerrain = useMemo(() => {
-    if (!activeDetailRoom) return null;
-    const key = mapRoomKey(activeDetailRoom.shard, activeDetailRoom.name);
-    return overviewTerrains[key] ?? terrainsByKey[key] ?? null;
-  }, [activeDetailRoom, overviewTerrains, terrainsByKey]);
 
   return (
     <View style={styles.root}>
@@ -1621,7 +1611,6 @@ export default function WorldScreen() {
       <RoomDetailModal
         visible={isFocused && Boolean(activeDetailRoom)}
         room={activeDetailRoom}
-        encodedTerrain={activeDetailTerrain}
         loading={roomDetailLoading}
         error={roomDetailError}
         onClose={closeRoomDetail}
@@ -1642,7 +1631,6 @@ export default function WorldScreen() {
         profile={playerProfile}
         loading={playerProfileLoading}
         error={playerProfileError}
-        terrains={playerTerrains}
         serverUrl={serverUrl}
         token={token}
         currentUserId={effectiveUserId}
