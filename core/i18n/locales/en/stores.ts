@@ -20,6 +20,10 @@ export const stores = {
     cannotOpenBrowserTitle: 'Unable to Open Browser',
     cannotOpenBrowserMessage: 'Please visit manually:\n{{url}}',
   },
+  otaUpdate: {
+    checkFailed: 'Failed to check for OTA updates',
+    reloadFailed: 'Failed to restart app to apply update',
+  },
   auth: {
     emptyToken: 'Please enter a Screeps Auth Token',
     invalidServerUrl: 'Invalid server URL format',

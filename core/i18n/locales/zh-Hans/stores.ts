@@ -23,6 +23,10 @@ export const stores: DeepStringRecord<typeof enStores> = {
     cannotOpenBrowserTitle: '无法打开浏览器',
     cannotOpenBrowserMessage: '请手动访问：\n{{url}}',
   },
+  otaUpdate: {
+    checkFailed: '检查热更新失败',
+    reloadFailed: '重启应用以生效更新失败',
+  },
   auth: {
     emptyToken: '请输入 Screeps Auth Token',
     invalidServerUrl: '服务器地址格式无效',

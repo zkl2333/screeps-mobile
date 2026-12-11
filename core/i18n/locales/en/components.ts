@@ -17,6 +17,14 @@ export const components = {
     remindLater: 'Remind Me Later',
     openInBrowser: 'Download from GitHub Release in Browser',
   },
+  otaBanner: {
+    title: 'New Update Ready',
+    subtitle: 'Tap Restart to apply now, or it will take effect on next launch.',
+    actionLater: 'Later',
+    actionRestart: 'Restart Now',
+    dismissA11y: 'Dismiss update banner',
+    restartA11y: 'Restart app to apply downloaded update',
+  },
   inspectorSheet: {
     terrainWall: 'Natural Wall',
     terrainSwamp: 'Swamp (5× fatigue)',

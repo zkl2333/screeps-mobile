@@ -9,8 +9,10 @@ import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {i18n} from '@core/i18n';
 import {registerApiRateLimitObserver} from '@core/screeps-api';
 import {AppUpdateModal} from '@/components/AppUpdateModal';
+import {OtaUpdateBanner} from '@/components/OtaUpdateBanner';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
+import {useOtaUpdateStore} from '@/stores/useOtaUpdateStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useTheme} from '@/theme/useTheme';
@@ -28,8 +30,8 @@ function RootNavigator() {
   const hydrateSession = useAuthStore(s => s.hydrateSession);
   const loadSettings = useSettingsStore(s => s.loadSettings);
   const themePreference = useSettingsStore(s => s.themePreference);
-  const checkForUpdate = useAppUpdateStore(s => s.checkForUpdate);
   const handleAppForeground = useAppUpdateStore(s => s.handleAppForeground);
+  const checkAllUpdates = useOtaUpdateStore(s => s.checkAllUpdates);
   const recordApiRateLimitEvent = useRateLimitStore(s => s.recordApiRateLimitEvent);
   const syncRateLimitAccount = useRateLimitStore(s => s.syncAccountContext);
   const syncRateLimitTokenStatus = useRateLimitStore(s => s.syncTokenStatus);
@@ -59,17 +61,21 @@ function RootNavigator() {
   }, [addingProfile, hydrated, mode, router, segments]);
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || !hydrated || silentUpdateCheckedRef.current) {
+    if (
+      (Platform.OS !== 'android' && Platform.OS !== 'ios') ||
+      !hydrated ||
+      silentUpdateCheckedRef.current
+    ) {
       return;
     }
     silentUpdateCheckedRef.current = true;
     const timer = setTimeout(() => {
-      void checkForUpdate({manual: false});
+      void checkAllUpdates({manual: false});
     }, 1500);
     return () => {
       clearTimeout(timer);
     };
-  }, [checkForUpdate, hydrated]);
+  }, [checkAllUpdates, hydrated]);
 
   useEffect(() => {
     return registerApiRateLimitObserver(event => {
@@ -178,6 +184,7 @@ function RootNavigator() {
         </View>
       ) : null}
       {Platform.OS === 'android' ? <AppUpdateModal /> : null}
+      <OtaUpdateBanner />
     </ThemeProvider>
   );
 }

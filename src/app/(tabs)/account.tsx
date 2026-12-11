@@ -15,6 +15,7 @@ import {
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatAppVersion} from '@core/app-update';
+import {formatOtaRuntimeInfo} from '@core/ota-update';
 import {
   computeGclProgress,
   computeGplProgress,
@@ -48,6 +49,7 @@ import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
+import {useOtaUpdateStore} from '@/stores/useOtaUpdateStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
@@ -122,11 +124,116 @@ export default function AccountScreen() {
   const installedVersionCode = useAppUpdateStore(s => s.installedVersionCode);
   const updateCheckPhase = useAppUpdateStore(s => s.checkPhase);
   const updateManifest = useAppUpdateStore(s => s.manifest);
-  const checkForUpdate = useAppUpdateStore(s => s.checkForUpdate);
   const openUpdateModal = useAppUpdateStore(s => s.openUpdateModal);
   const hasAvailableAndroidUpdate =
     Platform.OS === 'android' &&
     Boolean(updateManifest && updateManifest.versionCode > installedVersionCode);
+
+  const otaIsEnabled = useOtaUpdateStore(s => s.isEnabled);
+  const otaIsEmbeddedLaunch = useOtaUpdateStore(s => s.isEmbeddedLaunch);
+  const otaUpdateId = useOtaUpdateStore(s => s.updateId);
+  const otaCreatedAt = useOtaUpdateStore(s => s.createdAt);
+  const otaRuntimeVersion = useOtaUpdateStore(s => s.runtimeVersion);
+  const otaChannel = useOtaUpdateStore(s => s.channel);
+  const otaPhase = useOtaUpdateStore(s => s.phase);
+  const otaPendingUpdateId = useOtaUpdateStore(s => s.pendingUpdateId);
+  const otaReloading = useOtaUpdateStore(s => s.reloading);
+  const checkAllUpdates = useOtaUpdateStore(s => s.checkAllUpdates);
+  const reloadToApplyUpdate = useOtaUpdateStore(s => s.reloadToApplyUpdate);
+
+  const otaRuntimeMeta = useMemo(
+    () =>
+      formatOtaRuntimeInfo(
+        {
+          isEnabled: otaIsEnabled,
+          isEmbeddedLaunch: otaIsEmbeddedLaunch,
+          updateId: otaUpdateId,
+          createdAt: otaCreatedAt,
+          runtimeVersion: otaRuntimeVersion,
+          channel: otaChannel,
+        },
+        locale,
+      ),
+    [
+      locale,
+      otaChannel,
+      otaCreatedAt,
+      otaIsEmbeddedLaunch,
+      otaIsEnabled,
+      otaRuntimeVersion,
+      otaUpdateId,
+    ],
+  );
+
+  const isUpdateBusy =
+    updateCheckPhase === 'checking' ||
+    otaPhase === 'checking' ||
+    otaPhase === 'downloading' ||
+    otaReloading;
+
+  const updateActionRowMeta = useMemo(() => {
+    if (otaPhase === 'ready') {
+      return {
+        label: t('account.screen.checkUpdateOtaReadyLabel'),
+        subtitle: otaPendingUpdateId
+          ? t('account.screen.checkUpdateOtaReadySubWithId', {id: otaPendingUpdateId})
+          : t('account.screen.checkUpdateOtaReadySub'),
+        accent: true,
+      };
+    }
+    if (otaPhase === 'downloading') {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateDownloadingOta'),
+        accent: false,
+      };
+    }
+    if (updateCheckPhase === 'checking' || otaPhase === 'checking') {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateChecking'),
+        accent: false,
+      };
+    }
+    if (hasAvailableAndroidUpdate && updateManifest) {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateNativeAvailableSub', {
+          version: updateManifest.versionName,
+        }),
+        accent: false,
+      };
+    }
+    if (otaPhase === 'up-to-date') {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateUpToDate'),
+        accent: false,
+      };
+    }
+    if (otaPhase === 'unavailable') {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateUnavailable'),
+        accent: false,
+      };
+    }
+    if (otaPhase === 'error' || updateCheckPhase === 'error') {
+      return {
+        label: t('account.screen.checkUpdateLabel'),
+        subtitle: t('account.screen.checkUpdateFailed'),
+        accent: false,
+      };
+    }
+    return {
+      label: t('account.screen.checkUpdateLabel'),
+      subtitle:
+        Platform.OS === 'android'
+          ? t('account.screen.checkUpdateSubAndroid')
+          : t('account.screen.checkUpdateSubIos'),
+      accent: false,
+    };
+  }, [hasAvailableAndroidUpdate, otaPendingUpdateId, otaPhase, t, updateCheckPhase, updateManifest]);
 
   const rateLimitNoLimitUntilMs = useRateLimitStore(s => s.noRatelimitUntilMs);
   const rateLimitLastBlocked = useRateLimitStore(s => s.lastBlocked);
@@ -667,52 +774,74 @@ export default function AccountScreen() {
           />
         </GroupedSection>
 
-        {Platform.OS === 'android' ? (
-          <GroupedSection title={t('account.screen.versionSectionTitle')}>
-            <GroupedRow
-              label={t('account.screen.currentVersionLabel')}
-              value={formatAppVersion(installedVersionName, installedVersionCode)}
-              right={
-                hasAvailableAndroidUpdate && updateManifest ? (
-                  <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
-                    <Text style={[styles.updateBadgeText, {color: palette.success}]}>
-                      {t('account.screen.updateAvailableBadge', {
-                        version: updateManifest.versionName,
-                      })}
-                    </Text>
-                  </View>
-                ) : undefined
+        <GroupedSection title={t('account.screen.versionSectionTitle')}>
+          <GroupedRow
+            label={t('account.screen.currentVersionLabel')}
+            value={formatAppVersion(installedVersionName, installedVersionCode)}
+            right={
+              hasAvailableAndroidUpdate && updateManifest ? (
+                <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
+                  <Text style={[styles.updateBadgeText, {color: palette.success}]}>
+                    {t('account.screen.updateAvailableBadge', {
+                      version: updateManifest.versionName,
+                    })}
+                  </Text>
+                </View>
+              ) : undefined
+            }
+            showChevron={hasAvailableAndroidUpdate}
+            onPress={
+              hasAvailableAndroidUpdate
+                ? () => {
+                    void Haptics.selectionAsync();
+                    openUpdateModal();
+                  }
+                : undefined
+            }
+          />
+          <GroupedRow
+            label={t('account.screen.nativeRuntimeLabel')}
+            value={otaRuntimeMeta.runtimeDisplayLabel}
+            monoValue
+          />
+          <GroupedRow
+            label={t('account.screen.activeBundleLabel')}
+            value={otaRuntimeMeta.bundleSummaryLabel}
+          />
+          <GroupedRow
+            label={updateActionRowMeta.label}
+            subtitle={updateActionRowMeta.subtitle}
+            accent={updateActionRowMeta.accent}
+            right={
+              isUpdateBusy ? (
+                <ActivityIndicator size="small" color={palette.accent} />
+              ) : otaPhase === 'ready' ? (
+                <View style={[styles.updateBadge, {backgroundColor: palette.accentSoft}]}>
+                  <Text style={[styles.updateBadgeText, {color: palette.accent}]}>
+                    {t('account.screen.otaReadyBadge')}
+                  </Text>
+                </View>
+              ) : undefined
+            }
+            showChevron={!isUpdateBusy}
+            isLast
+            onPress={() => {
+              if (isUpdateBusy) {
+                return;
               }
-              showChevron={hasAvailableAndroidUpdate}
-              onPress={
-                hasAvailableAndroidUpdate
-                  ? () => {
-                      void Haptics.selectionAsync();
-                      openUpdateModal();
-                    }
-                  : undefined
+              void Haptics.selectionAsync();
+              if (otaPhase === 'ready') {
+                void reloadToApplyUpdate();
+                return;
               }
-            />
-            <GroupedRow
-              label={t('account.screen.checkUpdateLabel')}
-              subtitle={t('account.screen.checkUpdateSub')}
-              right={
-                updateCheckPhase === 'checking' ? (
-                  <ActivityIndicator size="small" color={palette.accent} />
-                ) : undefined
+              if (hasAvailableAndroidUpdate) {
+                openUpdateModal();
+                return;
               }
-              showChevron={updateCheckPhase !== 'checking'}
-              isLast
-              onPress={() => {
-                if (updateCheckPhase === 'checking') {
-                  return;
-                }
-                void Haptics.selectionAsync();
-                void checkForUpdate({manual: true});
-              }}
-            />
-          </GroupedSection>
-        ) : null}
+              void checkAllUpdates({manual: true});
+            }}
+          />
+        </GroupedSection>
 
         <GroupedSection
           title={t('account.screen.diagnosticsSectionTitle')}

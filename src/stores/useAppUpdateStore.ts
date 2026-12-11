@@ -11,6 +11,7 @@ import {
   parseAndroidUpdateManifest,
   type AndroidUpdateManifest,
 } from '@core/app-update';
+import type {NativeUpdateCheckOutcome} from '@core/ota-update';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getAndroidAppUpdaterModule,
@@ -47,13 +48,30 @@ interface InstalledMeta {
 
 function readFallbackInstalledMeta(): InstalledMeta {
   const expoConfig = Constants.expoConfig;
+  const nativeAppVersion =
+    typeof Constants.nativeAppVersion === 'string' && Constants.nativeAppVersion.trim()
+      ? Constants.nativeAppVersion.trim()
+      : null;
   const versionName =
-    typeof expoConfig?.version === 'string' && expoConfig.version.trim()
+    nativeAppVersion ??
+    (typeof expoConfig?.version === 'string' && expoConfig.version.trim()
       ? expoConfig.version.trim()
-      : '0.1.0';
-  const rawCode = expoConfig?.android?.versionCode;
+      : '0.1.0');
+
+  const nativeBuildParsed =
+    typeof Constants.nativeBuildVersion === 'string'
+      ? Number.parseInt(Constants.nativeBuildVersion.trim(), 10)
+      : Number.NaN;
+  const rawPlatformCode =
+    Platform.OS === 'ios'
+      ? Number.parseInt(String(expoConfig?.ios?.buildNumber ?? ''), 10)
+      : expoConfig?.android?.versionCode;
   const versionCode =
-    typeof rawCode === 'number' && Number.isInteger(rawCode) && rawCode > 0 ? rawCode : 1;
+    Number.isInteger(nativeBuildParsed) && nativeBuildParsed > 0
+      ? nativeBuildParsed
+      : typeof rawPlatformCode === 'number' && Number.isInteger(rawPlatformCode) && rawPlatformCode > 0
+        ? rawPlatformCode
+        : 1;
   return {
     versionName,
     versionCode,
@@ -153,7 +171,10 @@ export interface AppUpdateState {
   lastCheckedAt: number | null;
 
   hydrate: () => Promise<void>;
-  checkForUpdate: (options?: {manual?: boolean}) => Promise<void>;
+  checkForUpdate: (options?: {
+    manual?: boolean;
+    suppressAlerts?: boolean;
+  }) => Promise<NativeUpdateCheckOutcome>;
   openUpdateModal: () => void;
   dismissModal: () => void;
   remindLater: () => Promise<void>;
@@ -202,18 +223,19 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
     });
   },
 
-  checkForUpdate: async (options = {}) => {
+  checkForUpdate: async (options = {}): Promise<NativeUpdateCheckOutcome> => {
     if (Platform.OS !== 'android') {
-      return;
+      return 'skipped';
     }
     const manual = Boolean(options.manual);
-    const {checkPhase, downloadPhase} = get();
+    const suppressAlerts = Boolean(options.suppressAlerts);
+    const {checkPhase, downloadPhase, manifest: existingManifest} = get();
     if (
       checkPhase === 'checking' ||
       downloadPhase === 'downloading' ||
       downloadPhase === 'verifying'
     ) {
-      return;
+      return existingManifest ? 'available' : 'skipped';
     }
 
     if (!get().hydrated) {
@@ -239,7 +261,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
 
       if (response.status === 404) {
         set({checkPhase: 'idle', lastCheckedAt: Date.now()});
-        if (manual) {
+        if (manual && !suppressAlerts) {
           Alert.alert(
             t('stores.appUpdate.noReleaseTitle'),
             t('stores.appUpdate.noReleaseMessage'),
@@ -254,7 +276,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
             ],
           );
         }
-        return;
+        return 'no-release';
       }
 
       if (!response.ok) {
@@ -303,6 +325,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
               }
             : {}),
         }));
+        return 'available';
       } else {
         set({
           checkPhase: 'up-to-date',
@@ -311,7 +334,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
           lastCheckedAt: Date.now(),
           errorMessage: null,
         });
-        if (manual) {
+        if (manual && !suppressAlerts) {
           Alert.alert(
             t('stores.appUpdate.upToDateTitle'),
             t('stores.appUpdate.upToDateMessage', {
@@ -319,10 +342,11 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
             }),
           );
         }
+        return 'up-to-date';
       }
     } catch {
       set({checkPhase: 'error', lastCheckedAt: Date.now()});
-      if (manual) {
+      if (manual && !suppressAlerts) {
         Alert.alert(
           t('stores.appUpdate.checkFailedTitle'),
           t('stores.appUpdate.checkFailedMessage'),
@@ -337,6 +361,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
           ],
         );
       }
+      return 'error';
     } finally {
       clearTimeout(timer);
     }

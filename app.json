@@ -54,6 +54,22 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "runtimeVersion": "native-1",
+    "updates": {
+      "url": "https://u.expo.dev/0f7fea1b-d5c7-4ac6-ad62-cc01709d663d",
+      "enabled": true,
+      "checkAutomatically": "NEVER",
+      "fallbackToCacheTimeout": 0,
+      "requestHeaders": {
+        "expo-channel-name": "production"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "0f7fea1b-d5c7-4ac6-ad62-cc01709d663d"
+      }
+    },
+    "owner": "zkl2333"
   }
 }
