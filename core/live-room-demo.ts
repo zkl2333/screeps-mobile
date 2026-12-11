@@ -1,6 +1,7 @@
 import {t, type TranslationKey} from './i18n/index.ts';
 import {
   applyRoomDelta,
+  isSpawnSpawningState,
   type LiveRoomCreepBodyPart,
   type LiveRoomObject,
   type LiveRoomState,
@@ -40,12 +41,70 @@ function resolveSayToken(token: TranslationKey | string): string {
   return token;
 }
 
-const SPAWN_QUEUE_NAMES = [
-  'HM_upgrader_09',
-  'HM_hauler_06',
-  'HM_harvester_03',
-  'HM_defender_02',
-  'HM_healer_02',
+interface DemoSpawnQueueTemplate {
+  name: string;
+  needTime: number;
+  directions: number[];
+  bodySpec: Array<[string, number, string?]>;
+  storeCapacity: number;
+}
+
+const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
+  {
+    name: 'HM_upgrader_09',
+    needTime: 48,
+    directions: [6, 5, 4],
+    bodySpec: [
+      ['work', 10, 'XGH2O'],
+      ['carry', 4],
+      ['move', 7],
+    ],
+    storeCapacity: 200,
+  },
+  {
+    name: 'HM_hauler_06',
+    needTime: 36,
+    directions: [3, 4, 5],
+    bodySpec: [
+      ['carry', 12],
+      ['move', 6],
+    ],
+    storeCapacity: 600,
+  },
+  {
+    name: 'HM_harvester_03',
+    needTime: 33,
+    directions: [7, 8, 1],
+    bodySpec: [
+      ['work', 6],
+      ['carry', 2],
+      ['move', 3],
+    ],
+    storeCapacity: 100,
+  },
+  {
+    name: 'HM_defender_02',
+    needTime: 45,
+    directions: [2, 3, 4],
+    bodySpec: [
+      ['tough', 4, 'XGHO2'],
+      ['attack', 6, 'XUH2O'],
+      ['ranged_attack', 4],
+      ['move', 7],
+    ],
+    storeCapacity: 0,
+  },
+  {
+    name: 'HM_healer_02',
+    needTime: 42,
+    directions: [5, 6, 7],
+    bodySpec: [
+      ['tough', 2],
+      ['heal', 8, 'XLHO2'],
+      ['move', 5],
+    ],
+    storeCapacity: 0,
+  },
 ];
 
 const CREEP_ROUTES: CreepRouteSpec[] = [
@@ -481,7 +540,9 @@ export function createDemoLiveRoomSession(
     decayTime: baseTick + 4_100,
   });
 
-  // 3. 3 Spawns
+  // 3. 3 Spawns (with matching same-tile spawning creeps for Spawn1 & Spawn2)
+  const spawn1Tpl = SPAWN_QUEUE_TEMPLATES[0];
+  const spawn1Body = makeBody(spawn1Tpl.bodySpec);
   put({
     _id: 'demo_spawn_1',
     type: 'spawn',
@@ -494,11 +555,29 @@ export function createDemoLiveRoomSession(
     store: {energy: 300},
     storeCapacityResource: {energy: 300},
     spawning: {
-      name: 'HM_upgrader_09',
-      needTime: 48,
+      name: spawn1Tpl.name,
+      needTime: spawn1Tpl.needTime,
       spawnTime: baseTick + 16,
+      directions: [...spawn1Tpl.directions],
     },
   });
+  put({
+    _id: 'demo_spawning_creep_1',
+    type: 'creep',
+    name: spawn1Tpl.name,
+    x: 23,
+    y: 21,
+    user: DEMO_USER_ID,
+    spawning: true,
+    hits: spawn1Body.length * 100,
+    hitsMax: spawn1Body.length * 100,
+    body: spawn1Body,
+    store: {},
+    storeCapacity: spawn1Tpl.storeCapacity,
+  });
+
+  const spawn2Tpl = SPAWN_QUEUE_TEMPLATES[1];
+  const spawn2Body = makeBody(spawn2Tpl.bodySpec);
   put({
     _id: 'demo_spawn_2',
     type: 'spawn',
@@ -511,11 +590,27 @@ export function createDemoLiveRoomSession(
     store: {energy: 300},
     storeCapacityResource: {energy: 300},
     spawning: {
-      name: 'HM_hauler_06',
-      needTime: 36,
+      name: spawn2Tpl.name,
+      needTime: spawn2Tpl.needTime,
       spawnTime: baseTick + 9,
+      directions: [...spawn2Tpl.directions],
     },
   });
+  put({
+    _id: 'demo_spawning_creep_2',
+    type: 'creep',
+    name: spawn2Tpl.name,
+    x: 25,
+    y: 21,
+    user: DEMO_USER_ID,
+    spawning: true,
+    hits: spawn2Body.length * 100,
+    hitsMax: spawn2Body.length * 100,
+    body: spawn2Body,
+    store: {},
+    storeCapacity: spawn2Tpl.storeCapacity,
+  });
+
   put({
     _id: 'demo_spawn_3',
     type: 'spawn',
@@ -1227,32 +1322,66 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
     actionLog: step % 2 === 1 ? {repair: {x: 31, y: 21 + (step % 3)}} : null,
   };
 
-  // 4. Spawn1 & Spawn2 hatching countdown progression (looping smoothly)
+  // 4. Spawn1 & Spawn2 hatching countdown progression (looping smoothly with synced spawning creeps)
   const prevSpawn1 = prevState.objects.demo_spawn_1;
-  const s1SpawnTime = prevSpawn1?.spawning?.spawnTime ?? nextTick + 16;
+  const s1SpawnTime =
+    isSpawnSpawningState(prevSpawn1?.spawning) && typeof prevSpawn1.spawning.spawnTime === 'number'
+      ? prevSpawn1.spawning.spawnTime
+      : nextTick + 16;
   let s1Remaining = s1SpawnTime - nextTick;
   if (s1Remaining <= 0) {
-    const nextName = SPAWN_QUEUE_NAMES[step % SPAWN_QUEUE_NAMES.length];
-    s1Remaining = 32;
+    const nextTpl = SPAWN_QUEUE_TEMPLATES[step % SPAWN_QUEUE_TEMPLATES.length];
+    const nextBody = makeBody(nextTpl.bodySpec);
+    s1Remaining = nextTpl.needTime;
     objectPatches.demo_spawn_1 = {
       spawning: {
-        name: nextName,
-        needTime: 32,
-        spawnTime: nextTick + 32,
+        name: nextTpl.name,
+        needTime: nextTpl.needTime,
+        spawnTime: nextTick + nextTpl.needTime,
+        directions: [...nextTpl.directions],
       },
+    };
+    objectPatches.demo_spawning_creep_1 = {
+      type: 'creep',
+      name: nextTpl.name,
+      x: 23,
+      y: 21,
+      user: DEMO_USER_ID,
+      spawning: true,
+      hits: nextBody.length * 100,
+      hitsMax: nextBody.length * 100,
+      body: nextBody,
+      storeCapacity: nextTpl.storeCapacity,
     };
   }
 
   const prevSpawn2 = prevState.objects.demo_spawn_2;
-  const s2SpawnTime = prevSpawn2?.spawning?.spawnTime ?? nextTick + 9;
+  const s2SpawnTime =
+    isSpawnSpawningState(prevSpawn2?.spawning) && typeof prevSpawn2.spawning.spawnTime === 'number'
+      ? prevSpawn2.spawning.spawnTime
+      : nextTick + 9;
   if (s2SpawnTime - nextTick <= 0) {
-    const nextName = SPAWN_QUEUE_NAMES[(step + 2) % SPAWN_QUEUE_NAMES.length];
+    const nextTpl = SPAWN_QUEUE_TEMPLATES[(step + 2) % SPAWN_QUEUE_TEMPLATES.length];
+    const nextBody = makeBody(nextTpl.bodySpec);
     objectPatches.demo_spawn_2 = {
       spawning: {
-        name: nextName,
-        needTime: 28,
-        spawnTime: nextTick + 28,
+        name: nextTpl.name,
+        needTime: nextTpl.needTime,
+        spawnTime: nextTick + nextTpl.needTime,
+        directions: [...nextTpl.directions],
       },
+    };
+    objectPatches.demo_spawning_creep_2 = {
+      type: 'creep',
+      name: nextTpl.name,
+      x: 25,
+      y: 21,
+      user: DEMO_USER_ID,
+      spawning: true,
+      hits: nextBody.length * 100,
+      hitsMax: nextBody.length * 100,
+      body: nextBody,
+      storeCapacity: nextTpl.storeCapacity,
     };
   }
 

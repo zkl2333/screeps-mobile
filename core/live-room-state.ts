@@ -12,6 +12,14 @@ export interface LiveRoomCreepBodyPart {
   boost?: string;
 }
 
+export interface LiveRoomSpawnSpawning {
+  name?: string;
+  needTime?: number;
+  spawnTime?: number;
+  remainingTime?: number;
+  directions?: number[];
+}
+
 export interface LiveRoomObject {
   _id: string;
   type: string;
@@ -37,12 +45,7 @@ export interface LiveRoomObject {
   power?: number;
   powerCapacity?: number;
   body?: LiveRoomCreepBodyPart[];
-  spawning?: {
-    name?: string;
-    needTime?: number;
-    spawnTime?: number;
-    remainingTime?: number;
-  } | null;
+  spawning?: LiveRoomSpawnSpawning | boolean | null;
   actionLog?: Record<string, LiveRoomActionTarget | null | undefined>;
   say?: {
     message?: string;
@@ -921,6 +924,80 @@ export function parseRoomVisuals(rawVisual: unknown, maxItems = 2000): LiveRoomV
   return items;
 }
 
+export function isSpawnSpawningState(value: unknown): value is LiveRoomSpawnSpawning {
+  return isPlainObject(value);
+}
+
+export function isSpawningCreep(obj: LiveRoomObject | null | undefined): boolean {
+  return Boolean(obj && obj.type === 'creep' && obj.spawning === true);
+}
+
+export function isActiveSpawningSpawn(obj: LiveRoomObject | null | undefined): boolean {
+  return Boolean(obj && obj.type === 'spawn' && isPlainObject(obj.spawning));
+}
+
+export function findSpawningCreepForSpawn(
+  spawnObj: LiveRoomObject | null | undefined,
+  tileObjects: readonly LiveRoomObject[] | null | undefined,
+): LiveRoomObject | null {
+  if (!spawnObj || !isActiveSpawningSpawn(spawnObj) || !Array.isArray(tileObjects) || tileObjects.length === 0) {
+    return null;
+  }
+
+  const sameTileSpawningCreeps = tileObjects.filter(
+    obj =>
+      obj._id !== spawnObj._id &&
+      obj.x === spawnObj.x &&
+      obj.y === spawnObj.y &&
+      isSpawningCreep(obj),
+  );
+  if (sameTileSpawningCreeps.length === 0) {
+    return null;
+  }
+
+  const targetName =
+    isPlainObject(spawnObj.spawning) && typeof spawnObj.spawning.name === 'string'
+      ? spawnObj.spawning.name.trim()
+      : '';
+  if (targetName) {
+    const exactMatch = sameTileSpawningCreeps.find(
+      creep => typeof creep.name === 'string' && creep.name.trim() === targetName,
+    );
+    if (exactMatch) {
+      return exactMatch;
+    }
+  }
+
+  return sameTileSpawningCreeps.length === 1 ? sameTileSpawningCreeps[0] : null;
+}
+
+export function mergeSpawningCreepsIntoSpawnsForInspect(
+  tileObjects: readonly LiveRoomObject[] | null | undefined,
+): LiveRoomObject[] {
+  if (!Array.isArray(tileObjects) || tileObjects.length === 0) {
+    return [];
+  }
+
+  const spawningSpawns = tileObjects.filter(isActiveSpawningSpawn);
+  if (spawningSpawns.length === 0) {
+    return [...tileObjects];
+  }
+
+  const mergedCreepIds = new Set<string>();
+  for (const spawnObj of spawningSpawns) {
+    const matchedCreep = findSpawningCreepForSpawn(spawnObj, tileObjects);
+    if (matchedCreep) {
+      mergedCreepIds.add(matchedCreep._id);
+    }
+  }
+
+  if (mergedCreepIds.size === 0) {
+    return [...tileObjects];
+  }
+
+  return tileObjects.filter(obj => !mergedCreepIds.has(obj._id));
+}
+
 export function getObjectSelectPriority(obj: LiveRoomObject | null | undefined): number {
   if (!obj || typeof obj !== 'object') return 999;
   const p = TILE_SELECT_PRIORITY[obj.type];
@@ -1062,7 +1139,7 @@ export function normalizeRoomObjects(
       const e = getEnergyValue(obj);
       summary.energyAvailable += e.current;
       summary.energyCapacity += e.capacity || 300;
-      if (obj.spawning) summary.spawningCount += 1;
+      if (isPlainObject(obj.spawning)) summary.spawningCount += 1;
     } else if (obj.type === 'extension') {
       const e = getEnergyValue(obj);
       summary.energyAvailable += e.current;

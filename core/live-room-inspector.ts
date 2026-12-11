@@ -7,7 +7,11 @@ import {
   tDynamic,
   type SupportedLocale,
 } from './i18n/index.ts';
-import type {LiveRoomObject, LiveRoomUser} from './live-room-state.ts';
+import {
+  findSpawningCreepForSpawn,
+  type LiveRoomObject,
+  type LiveRoomUser,
+} from './live-room-state.ts';
 import {getOperatorPowerById} from './power-creeps.ts';
 
 export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> = {
@@ -30,6 +34,36 @@ function getMineralDensityDisplay(density: number, locale?: SupportedLocale): st
     return tDynamic(`inspector.mineralDensity.d${density}`, opts);
   }
   return t('inspector.mineralDensity.fallback', {density, ...opts});
+}
+
+export const SCREEPS_DIRECTION_ARROWS: Readonly<Record<number, string>> = {
+  1: '↑',
+  2: '↗',
+  3: '→',
+  4: '↘',
+  5: '↓',
+  6: '↙',
+  7: '←',
+  8: '↖',
+};
+
+export function normalizeSpawnDirections(rawDirections: unknown): number[] {
+  if (!Array.isArray(rawDirections)) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const item of rawDirections) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 1 || item > 8) {
+      continue;
+    }
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+export function formatSpawnDirectionArrows(rawDirections: unknown): string[] {
+  return normalizeSpawnDirections(rawDirections).map(dir => SCREEPS_DIRECTION_ARROWS[dir]);
 }
 
 export const CREEP_BODY_PART_COLORS: Record<string, string> = {
@@ -181,6 +215,13 @@ export interface ObjectInspectSpawning {
   remainingTicks: number | null;
   needTime: number | null;
   progressPercent: number | null;
+  directions: number[];
+  directionArrows: string[];
+  body: CreepBodySummary | null;
+}
+
+export interface BuildObjectInspectContext {
+  tileObjects?: readonly LiveRoomObject[];
 }
 
 export interface ObjectInspectProgress {
@@ -656,6 +697,7 @@ export function buildObjectInspectSections(
   currentUserId: string | null = null,
   nowMs: number = Date.now(),
   locale?: SupportedLocale,
+  context?: BuildObjectInspectContext,
 ): ObjectInspectReport {
   const activeLocale = locale ?? getActiveLocale();
   const opts = {lng: activeLocale};
@@ -719,11 +761,19 @@ export function buildObjectInspectSections(
       needTime !== null && needTime > 0 && remainingTicks !== null
         ? Math.max(0, Math.min(100, ((needTime - remainingTicks) / needTime) * 100))
         : null;
+    const directions = normalizeSpawnDirections(obj.spawning.directions);
+    const directionArrows = formatSpawnDirectionArrows(directions);
+    const spawningCreep =
+      obj.type === 'spawn' ? findSpawningCreepForSpawn(obj, context?.tileObjects) : null;
+    const spawningBody = spawningCreep ? summarizeCreepBody(spawningCreep.body) : null;
     spawning = {
       name: typeof obj.spawning.name === 'string' && obj.spawning.name ? obj.spawning.name : 'creep',
       remainingTicks,
       needTime,
       progressPercent,
+      directions,
+      directionArrows,
+      body: spawningBody,
     };
   }
 
@@ -813,38 +863,19 @@ export function buildObjectInspectSections(
   }
 
   // 2. Spawning queue section (Spawn)
-  if (obj.type === 'spawn') {
-    const spawnRows: InspectMetricRow[] = spawning
-      ? [
-          {label: t('inspector.fields.spawningNow', opts), value: spawning.name, tone: 'accent'},
-          {
-            label: t('inspector.fields.timeRemaining', opts),
-            value:
-              spawning.remainingTicks !== null
-                ? formatTicks(spawning.remainingTicks, activeLocale)
-                : t('inspector.fields.inProgress', opts),
-          },
-          ...(spawning.needTime !== null
-            ? [
-                {
-                  label: t('inspector.fields.totalSpawnTime', opts),
-                  value: `${formatTicks(spawning.needTime, activeLocale)}${
-                    spawning.progressPercent !== null
-                      ? ` · ${formatPercent(spawning.progressPercent)}`
-                      : ''
-                  }`,
-                },
-              ]
-            : []),
-        ]
-      : [
-          {
-            label: t('inspector.fields.spawnQueue', opts),
-            value: t('inspector.fields.spawnIdle', opts),
-            tone: 'success',
-          },
-        ];
-    sections.push({id: 'spawning', title: t('inspector.sections.spawning', opts), rows: spawnRows});
+  // Active spawning is rendered via the dedicated embedded `report.spawning` panel to avoid duplicate cards.
+  if (obj.type === 'spawn' && !spawning) {
+    sections.push({
+      id: 'spawning',
+      title: t('inspector.sections.spawning', opts),
+      rows: [
+        {
+          label: t('inspector.fields.spawnQueue', opts),
+          value: t('inspector.fields.spawnIdle', opts),
+          tone: 'success',
+        },
+      ],
+    });
   }
 
   // 3. Controller section

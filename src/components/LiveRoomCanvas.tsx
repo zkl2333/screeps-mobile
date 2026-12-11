@@ -37,6 +37,8 @@ import {
 } from '@core/live-room-inspector';
 import {
   getFlagColorHex,
+  isSpawningCreep,
+  isSpawnSpawningState,
   type LiveRoomActionBeam,
   type LiveRoomObject,
   type LiveRoomVisualItem,
@@ -526,7 +528,11 @@ function renderStructureOrBase(
     case 'spawn': {
       const energyRatio = getEnergyRatio(obj, 300);
       let spawnArcPath: string | null = null;
-      if (obj.spawning && typeof obj.spawning.needTime === 'number' && obj.spawning.needTime > 0) {
+      if (
+        isSpawnSpawningState(obj.spawning) &&
+        typeof obj.spawning.needTime === 'number' &&
+        obj.spawning.needTime > 0
+      ) {
         const rem =
           typeof obj.spawning.spawnTime === 'number' && gameTime !== null
             ? Math.max(0, obj.spawning.spawnTime - gameTime)
@@ -815,7 +821,10 @@ function renderDynamicEntity(
     );
   }
 
-  // Creep or Power Creep
+  // Creep or Power Creep (hide in-progress spawning creeps on the spawn tile)
+  if (isSpawningCreep(obj)) {
+    return null;
+  }
   const tone = getOwnershipTone(obj.user, currentUserId);
   const ownerStroke = getOwnershipStroke(tone);
   const bodySummary = summarizeCreepBody(obj.body);

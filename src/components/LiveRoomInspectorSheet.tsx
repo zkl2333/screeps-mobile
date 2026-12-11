@@ -1,6 +1,6 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
-import {ChevronRight, Sparkles, X} from 'lucide-react-native';
+import {ChevronRight, X} from 'lucide-react-native';
 import React, {useMemo} from 'react';
 import {
   Platform,
@@ -15,16 +15,17 @@ import {formatHits, formatNumber, formatPercent, formatTicks} from '@core/format
 import {
   buildObjectInspectSections,
   getObjectTypeLabel,
-  type CreepBodyPartSlot,
   type InspectTone,
   type ObjectInspectOwner,
 } from '@core/live-room-inspector';
-import type {
-  LiveRoomObject,
-  LiveRoomSummaryStats,
-  LiveRoomUser,
+import {
+  mergeSpawningCreepsIntoSpawnsForInspect,
+  type LiveRoomObject,
+  type LiveRoomSummaryStats,
+  type LiveRoomUser,
 } from '@core/live-room-state';
 import {AppIcon} from '@/components/AppIcon';
+import {CreepBodyPanel} from '@/components/CreepBodyPanel';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
@@ -34,19 +35,11 @@ import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
-const BODY_MATRIX_COLS = 10;
-
-function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPartSlot[][] {
-  const rows: CreepBodyPartSlot[][] = [];
-  for (let i = 0; i < slots.length; i += cols) {
-    rows.push(slots.slice(i, i + cols));
-  }
-  return rows;
-}
 
 interface LiveRoomInspectorSheetProps {
   selectedTile: LiveRoomTileCoord | null;
   tileObjects: LiveRoomObject[];
+  rawTileObjects?: LiveRoomObject[];
   activeObject: LiveRoomObject | null;
   terrainChar: string | null;
   users: Record<string, LiveRoomUser>;
@@ -71,6 +64,7 @@ function getTerrainSwatch(ch: string | null): string {
 export function LiveRoomInspectorSheet({
   selectedTile,
   tileObjects,
+  rawTileObjects,
   activeObject,
   terrainChar,
   users,
@@ -90,8 +84,11 @@ export function LiveRoomInspectorSheet({
   const fallbackBg = isDark ? 'rgba(20, 22, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)';
   const subtleBg = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.06)';
   const cardSurfaceBg = isDark ? 'rgba(10, 14, 22, 0.68)' : 'rgba(255, 255, 255, 0.84)';
+  const embeddedSurfaceBg = isDark ? 'rgba(5, 8, 15, 0.90)' : 'rgba(15, 23, 42, 0.055)';
   const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.09)';
   const cardBorderCol = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)';
+  const embeddedBorderCol = isDark ? 'rgba(96, 165, 250, 0.24)' : 'rgba(15, 23, 42, 0.12)';
+  const embeddedDividerCol = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)';
 
   const terrainLabel =
     terrainChar === '1' || terrainChar === '3'
@@ -99,6 +96,12 @@ export function LiveRoomInspectorSheet({
       : terrainChar === '2'
         ? t('components.inspectorSheet.terrainSwamp')
         : t('components.inspectorSheet.terrainPlain');
+
+  const switcherObjects = useMemo(
+    () => mergeSpawningCreepsIntoSpawnsForInspect(tileObjects),
+    [tileObjects],
+  );
+  const contextTileObjects = rawTileObjects ?? tileObjects;
 
   const report = useMemo(() => {
     if (!activeObject) return null;
@@ -109,8 +112,9 @@ export function LiveRoomInspectorSheet({
       currentUserId,
       Date.now(),
       locale,
+      {tileObjects: contextTileObjects},
     );
-  }, [activeObject, currentUserId, gameTime, locale, users]);
+  }, [activeObject, contextTileObjects, currentUserId, gameTime, locale, users]);
 
   const bottomOffset = Math.max(0, bottomInset);
 
@@ -196,16 +200,65 @@ export function LiveRoomInspectorSheet({
     report.store.capacity !== null && report.store.capacity > 0
       ? Math.max(0, Math.min(100, (report.store.used / report.store.capacity) * 100))
       : null;
+  const hasStoreCard = report.store.resources.length > 0 || report.store.capacity !== null;
+  const showStoreBeforeSpawning = report.type === 'spawn' && hasStoreCard;
+
+  const storeCardNode = hasStoreCard ? (
+    <View
+      style={[
+        styles.blockCard,
+        {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+      ]}>
+      <View style={styles.rowBetween}>
+        <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
+          {t('components.inspectorSheet.inventoryTitle')}
+        </Text>
+        <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
+          {report.store.capacity === 0 && report.store.used > 0
+            ? t('components.inspectorSheet.inventoryWithdrawOnly', {
+                used: formatNumber(report.store.used, 'full', locale),
+              })
+            : `${formatNumber(report.store.used, 'full', locale)}${
+                report.store.capacity !== null
+                  ? ` / ${formatNumber(report.store.capacity, 'full', locale)}`
+                  : ''
+              }`}
+        </Text>
+      </View>
+      {storeCapacityPercent !== null && (report.store.capacity ?? 0) > 0 ? (
+        <ProgressBar percent={storeCapacityPercent} color={palette.accent} height={4} />
+      ) : null}
+      {report.store.resources.length === 0 ? (
+        <Text style={[styles.emptyResText, {color: palette.textMuted}]}>
+          {t('components.inspectorSheet.inventoryEmpty')}
+        </Text>
+      ) : (
+        <ResourceInventoryGrid
+          resources={report.store.resources}
+          amountMode="full"
+          variant="glass"
+        />
+      )}
+    </View>
+  ) : null;
+
+  const spawningTimeDisplay = report.spawning
+    ? report.spawning.remainingTicks !== null && report.spawning.needTime !== null
+      ? `${formatNumber(report.spawning.remainingTicks, 'full', locale)} / ${formatNumber(report.spawning.needTime, 'full', locale)}`
+      : report.spawning.remainingTicks !== null
+        ? formatTicks(report.spawning.remainingTicks, locale)
+        : t('components.inspectorSheet.spawningActive')
+    : null;
 
   const sheetBody = (
     <View style={styles.sheetInner}>
-      {/* Multi-object switcher strip when > 1 object is on the same tile */}
-      {tileObjects.length > 1 ? (
+      {/* Multi-object switcher strip when > 1 inspectable object is on the same tile */}
+      {switcherObjects.length > 1 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.switcherRow}>
-          {tileObjects.map(item => {
+          {switcherObjects.map(item => {
             const active = item._id === activeObject._id;
             const shortLabel = item.name
               ? `${getObjectTypeLabel(item.type, locale)} · ${item.name}`
@@ -365,35 +418,8 @@ export function LiveRoomInspectorSheet({
           </View>
         ) : null}
 
-        {/* Spawning Progress */}
-        {report.spawning ? (
-          <View
-            style={[
-              styles.blockCard,
-              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
-            ]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.blockLabel, {color: palette.accent}]}>
-                {t('components.inspectorSheet.spawningNow', {name: report.spawning.name})}
-              </Text>
-              <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
-                {report.spawning.remainingTicks !== null
-                  ? formatTicks(report.spawning.remainingTicks, locale)
-                  : t('components.inspectorSheet.spawningActive')}
-                {report.spawning.progressPercent !== null
-                  ? ` · ${formatPercent(report.spawning.progressPercent)}`
-                  : ''}
-              </Text>
-            </View>
-            {report.spawning.progressPercent !== null ? (
-              <ProgressBar
-                percent={report.spawning.progressPercent}
-                color={palette.accent}
-                height={5}
-              />
-            ) : null}
-          </View>
-        ) : null}
+        {/* Spawn energy store shown alongside base vitals before embedded spawning panel */}
+        {showStoreBeforeSpawning ? storeCardNode : null}
 
         {/* Controller / ConstructionSite Progress */}
         {report.progress ? (
@@ -496,294 +522,129 @@ export function LiveRoomInspectorSheet({
           </Pressable>
         ) : null}
 
-        {/* Creep Body Parts: Per-part HP matrix (1..N damage order) + category summary */}
-        {report.body ? (
+        {/* Official-style Embedded Spawning Panel (Spawn / InvaderCore) */}
+        {report.spawning ? (
           <View
             style={[
-              styles.blockCard,
-              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+              styles.spawningEmbeddedCard,
+              {
+                backgroundColor: embeddedSurfaceBg,
+                borderColor: embeddedBorderCol,
+              },
             ]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
-                {t('components.inspectorSheet.bodyPartsHeader', {
-                  active: report.body.activeParts,
-                  total: report.body.totalParts,
-                })}
+              <Text style={[styles.spawningHeaderTitle, {color: palette.accent}]}>
+                {t('components.inspectorSheet.spawningTitle')}
               </Text>
-              <View style={styles.bodyHeaderBadges}>
-                {report.body.woundedParts > 0 ? (
-                  <View style={[styles.bodyStatusPill, {backgroundColor: palette.warningSoft}]}>
-                    <Text style={[styles.bodyStatusText, {color: palette.warning}]}>
-                      {t('components.inspectorSheet.bodyWounded', {
-                        count: report.body.woundedParts,
-                      })}
-                    </Text>
-                  </View>
-                ) : null}
-                {report.body.destroyedParts > 0 ? (
-                  <View style={[styles.bodyStatusPill, {backgroundColor: palette.dangerSoft}]}>
-                    <Text style={[styles.bodyStatusText, {color: palette.danger}]}>
-                      {t('components.inspectorSheet.bodyDestroyed', {
-                        count: report.body.destroyedParts,
-                      })}
-                    </Text>
-                  </View>
-                ) : null}
-                {report.body.boostedParts > 0 ? (
-                  <View style={styles.boostHeaderBadge}>
-                    <Sparkles size={11} color={palette.warning} />
-                    <Text style={[styles.boostHeaderText, {color: palette.warning}]}>
-                      {t('components.inspectorSheet.bodyBoosted', {
-                        count: report.body.boostedParts,
-                      })}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              {report.spawning.progressPercent !== null ? (
+                <Text style={[styles.spawningPercentText, {color: palette.textSecondary}]}>
+                  {formatPercent(report.spawning.progressPercent)}
+                </Text>
+              ) : null}
             </View>
 
-            {/* Ordered per-part HP matrix (10 columns per row, front-to-back damage order) */}
-            <View style={styles.bodyMatrixWrap}>
-              {chunkBodySlots(report.body.orderedParts, BODY_MATRIX_COLS).map((row, rowIdx) => (
-                <View key={`body_row_${rowIdx}`} style={styles.bodyMatrixRow}>
-                  {row.map(slot => {
-                    const isDestroyed = slot.status === 'destroyed';
-                    const isDamaged = slot.status === 'damaged';
-                    const isBoosted = Boolean(slot.boost);
-                    const slotBorderColor = isDamaged
-                      ? palette.warning
-                      : isDestroyed
-                        ? isDark
-                          ? 'rgba(148,163,184,0.28)'
-                          : 'rgba(15,23,42,0.2)'
-                        : isBoosted
-                          ? '#F59E0B'
-                          : isDark
-                            ? 'rgba(0,0,0,0.38)'
-                            : 'rgba(0,0,0,0.14)';
-
-                    return (
-                      <View
-                        key={`part_${slot.index}`}
-                        accessibilityLabel={t('components.inspectorSheet.bodySlotA11y', {
-                          index: slot.index + 1,
-                          label: slot.label,
-                          hits: slot.hits,
-                          maxHits: slot.maxHits,
-                          boost: slot.boost
-                            ? t('components.inspectorSheet.bodySlotBoostSuffix', {
-                                boost: slot.boost,
-                              })
-                            : '',
-                        })}
-                        style={[
-                          styles.bodySlot,
-                          {
-                            backgroundColor: isDark
-                              ? 'rgba(255,255,255,0.07)'
-                              : 'rgba(15,23,42,0.08)',
-                            borderColor: slotBorderColor,
-                            borderWidth: isDamaged || isBoosted ? 1.5 : StyleSheet.hairlineWidth,
-                            borderStyle: isDestroyed ? 'dashed' : 'solid',
-                          },
-                        ]}>
-                        {isDestroyed ? (
-                          <>
-                            <View
-                              style={[
-                                styles.bodySlotDestroyedTopLine,
-                                {backgroundColor: slot.color},
-                              ]}
-                            />
-                            <Text
-                              style={[
-                                styles.bodySlotDestroyedMark,
-                                {color: palette.textMuted},
-                              ]}>
-                              ×
-                            </Text>
-                          </>
-                        ) : isDamaged ? (
-                          <View
-                            style={[
-                              styles.bodySlotFill,
-                              {
-                                height: `${Math.max(14, Math.round(slot.healthPercent))}%`,
-                                backgroundColor: slot.color,
-                              },
-                            ]}
-                          />
-                        ) : (
-                          <View
-                            style={[
-                              styles.bodySlotFull,
-                              {backgroundColor: slot.color},
-                            ]}
-                          />
-                        )}
-
-                        {isBoosted && !isDestroyed ? (
-                          <View style={styles.bodySlotBoostDot} />
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                  {row.length < BODY_MATRIX_COLS
-                    ? Array.from({length: BODY_MATRIX_COLS - row.length}).map((_, padIdx) => (
-                        <View
-                          key={`body_pad_${rowIdx}_${padIdx}`}
-                          style={styles.bodySlotSpacer}
-                        />
-                      ))
-                    : null}
-                </View>
-              ))}
-            </View>
-
-            {/* Damaged / destroyed part callout strip */}
-            {report.body.woundedParts > 0 || report.body.destroyedParts > 0 ? (
-              <View
-                style={[
-                  styles.damagedStrip,
-                  {
-                    backgroundColor: isDark
-                      ? 'rgba(245, 158, 11, 0.10)'
-                      : 'rgba(245, 158, 11, 0.08)',
-                    borderColor: isDark
-                      ? 'rgba(245, 158, 11, 0.25)'
-                      : 'rgba(245, 158, 11, 0.22)',
-                  },
-                ]}>
-                {(() => {
-                  const nonIntact = report.body.orderedParts.filter(s => s.status !== 'intact');
-                  const wounded = nonIntact.filter(s => s.status === 'damaged');
-                  const destroyed = nonIntact.filter(s => s.status === 'destroyed');
-                  const highlights = [...wounded, ...destroyed].slice(0, 4);
-                  const hiddenCount = nonIntact.length - highlights.length;
-                  return (
-                    <View style={styles.damagedListRow}>
-                      {highlights.map(slot => (
-                        <View
-                          key={`dmg_${slot.index}`}
-                          style={[
-                            styles.damagedTag,
-                            {
-                              backgroundColor:
-                                slot.status === 'destroyed'
-                                  ? palette.dangerSoft
-                                  : palette.warningSoft,
-                            },
-                          ]}>
-                          <View style={[styles.damagedTagDot, {backgroundColor: slot.color}]} />
-                          <Text
-                            style={[
-                              styles.damagedTagText,
-                              {
-                                color:
-                                  slot.status === 'destroyed'
-                                    ? palette.danger
-                                    : palette.warning,
-                              },
-                            ]}>
-                            #{slot.index + 1} {slot.label} {slot.hits}/{slot.maxHits}
-                          </Text>
-                        </View>
-                      ))}
-                      {hiddenCount > 0 ? (
-                        <Text style={[styles.damagedMoreText, {color: palette.textSecondary}]}>
-                          {t('components.inspectorSheet.bodyDamagedMore', {count: hiddenCount})}
-                        </Text>
-                      ) : null}
-                    </View>
-                  );
-                })()}
-              </View>
+            {report.spawning.progressPercent !== null ? (
+              <ProgressBar
+                percent={report.spawning.progressPercent}
+                color={palette.accent}
+                height={4}
+              />
             ) : null}
 
-            {/* Category summary chips */}
-            <View style={styles.chipWrap}>
-              {report.body.parts.map(part => {
-                const isCategoryDamaged = part.hits < part.maxHits;
-                return (
-                  <View
-                    key={part.type}
-                    style={[
-                      styles.bodyChip,
-                      {
-                        backgroundColor: isDark
-                          ? 'rgba(255,255,255,0.06)'
-                          : 'rgba(0,0,0,0.04)',
-                        borderColor: isCategoryDamaged
-                          ? palette.warning
-                          : part.boostType
-                            ? palette.warning
-                            : cardBorderCol,
-                      },
-                    ]}>
-                    <View style={[styles.partDot, {backgroundColor: part.color}]} />
-                    <Text style={[styles.bodyChipLabel, {color: palette.textPrimary}]}>
-                      {part.label}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.bodyChipCount,
-                        {color: isCategoryDamaged ? palette.warning : palette.textSecondary},
-                      ]}>
-                      {isCategoryDamaged
-                        ? `${part.active}/${part.total} · ${formatNumber(part.hits, 'full')}/${formatNumber(part.maxHits, 'full')}`
-                        : `×${part.total}`}
-                    </Text>
-                    {part.boostType ? (
-                      <Text style={[styles.bodyBoostTag, {color: palette.warning}]}>
-                        {part.boostType}
+            <View style={styles.spawningMetaList}>
+              <View style={styles.spawningMetaRow}>
+                <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                  {t('components.inspectorSheet.spawningTimeRemaining')}
+                </Text>
+                <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
+                  {spawningTimeDisplay}
+                </Text>
+              </View>
+
+              {report.spawning.directionArrows.length > 0 ? (
+                <View
+                  style={[
+                    styles.spawningMetaRow,
+                    {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: embeddedDividerCol,
+                    },
+                  ]}>
+                  <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                    {t('components.inspectorSheet.spawningDirections')}
+                  </Text>
+                  <View style={styles.spawningDirectionsRow}>
+                    {report.spawning.directionArrows.map((arrow, idx) => (
+                      <Text
+                        key={`dir_${report.spawning!.directions[idx]}_${idx}`}
+                        style={[styles.spawningDirectionArrow, {color: palette.textPrimary}]}>
+                        {arrow}
                       </Text>
-                    ) : null}
+                    ))}
                   </View>
-                );
-              })}
+                </View>
+              ) : null}
+
+              <View
+                style={[
+                  styles.spawningMetaRow,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: embeddedDividerCol,
+                  },
+                ]}>
+                <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                  {t('components.inspectorSheet.spawningCreepName')}
+                </Text>
+                <Text
+                  style={[styles.spawningCreepNameVal, {color: palette.textPrimary}]}
+                  numberOfLines={1}>
+                  {report.spawning.name}
+                </Text>
+              </View>
             </View>
+
+            {report.spawning.body ? (
+              <View
+                style={[
+                  styles.spawningBodySection,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: embeddedDividerCol,
+                  },
+                ]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                    {t('components.inspectorSheet.spawningBody')}
+                  </Text>
+                  <Text style={[styles.spawningBodyCount, {color: palette.textMuted}]}>
+                    {t('components.inspectorSheet.spawningBodyCount', {
+                      total: report.spawning.body.totalParts,
+                    })}
+                  </Text>
+                </View>
+                <CreepBodyPanel
+                  body={report.spawning.body}
+                  variant="embedded"
+                  cardBorderCol={embeddedDividerCol}
+                />
+              </View>
+            ) : null}
           </View>
+        ) : null}
+
+        {/* Creep Body Parts: Official 10-column circular dot matrix + compact summary chips */}
+        {report.body ? (
+          <CreepBodyPanel
+            body={report.body}
+            variant="card"
+            cardSurfaceBg={cardSurfaceBg}
+            cardBorderCol={cardBorderCol}
+          />
         ) : null}
 
         {/* Store / Resources with high-contrast column-aligned table */}
-        {report.store.resources.length > 0 || report.store.capacity !== null ? (
-          <View
-            style={[
-              styles.blockCard,
-              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
-            ]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
-                {t('components.inspectorSheet.inventoryTitle')}
-              </Text>
-              <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
-                {report.store.capacity === 0 && report.store.used > 0
-                  ? t('components.inspectorSheet.inventoryWithdrawOnly', {
-                      used: formatNumber(report.store.used, 'full', locale),
-                    })
-                  : `${formatNumber(report.store.used, 'full', locale)}${
-                      report.store.capacity !== null
-                        ? ` / ${formatNumber(report.store.capacity, 'full', locale)}`
-                        : ''
-                    }`}
-              </Text>
-            </View>
-            {storeCapacityPercent !== null && (report.store.capacity ?? 0) > 0 ? (
-              <ProgressBar percent={storeCapacityPercent} color={palette.accent} height={4} />
-            ) : null}
-            {report.store.resources.length === 0 ? (
-              <Text style={[styles.emptyResText, {color: palette.textMuted}]}>
-                {t('components.inspectorSheet.inventoryEmpty')}
-              </Text>
-            ) : (
-              <ResourceInventoryGrid
-                resources={report.store.resources}
-                amountMode="full"
-                variant="glass"
-              />
-            )}
-          </View>
-        ) : null}
+        {!showStoreBeforeSpawning ? storeCardNode : null}
 
         {/* Structured sections (empty base section omitted by core inspector) */}
         {report.sections.map(section => (
@@ -1033,152 +894,61 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
-  bodyHeaderBadges: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
-    justifyContent: 'flex-end',
+  spawningEmbeddedCard: {
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    padding: 10,
+    gap: 7,
   },
-  bodyStatusPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: RADIUS.pill,
+  spawningHeaderTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
-  bodyStatusText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  boostHeaderBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  boostHeaderText: {
+  spawningPercentText: {
     fontSize: 11.5,
     fontWeight: '700',
-  },
-  bodyMatrixWrap: {
-    gap: 4,
-  },
-  bodyMatrixRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  bodySlot: {
-    flex: 1,
-    height: 18,
-    borderRadius: 4,
-    overflow: 'hidden',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    position: 'relative',
-  },
-  bodySlotSpacer: {
-    flex: 1,
-    height: 18,
-  },
-  bodySlotFull: {
-    width: '100%',
-    height: '100%',
-  },
-  bodySlotFill: {
-    width: '100%',
-  },
-  bodySlotDestroyedTopLine: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 2.5,
-    opacity: 0.48,
-  },
-  bodySlotDestroyedMark: {
-    fontSize: 10,
-    fontWeight: '700',
-    lineHeight: 14,
-    opacity: 0.65,
-  },
-  bodySlotBoostDot: {
-    position: 'absolute',
-    top: 1.5,
-    right: 1.5,
-    width: 4.5,
-    height: 4.5,
-    borderRadius: 2.25,
-    backgroundColor: '#F59E0B',
-    borderWidth: 0.8,
-    borderColor: '#111827',
-  },
-  damagedStrip: {
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 7,
-    paddingVertical: 5,
-  },
-  damagedListRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 5,
-  },
-  damagedTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: RADIUS.sm,
-  },
-  damagedTagDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  damagedTagText: {
-    fontSize: 10.5,
-    fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
-  damagedMoreText: {
-    fontSize: 10.5,
-    fontWeight: '600',
+  spawningMetaList: {
+    gap: 0,
   },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  bodyChip: {
+  spawningMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 5,
   },
-  partDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  spawningDirectionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
   },
-  bodyChipLabel: {
-    fontSize: 11,
+  spawningDirectionArrow: {
+    fontSize: 14.5,
     fontWeight: '700',
+    lineHeight: 18,
   },
-  bodyChipCount: {
+  spawningCreepNameVal: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  spawningBodySection: {
+    paddingTop: 7,
+    gap: 6,
+  },
+  spawningBodyCount: {
     fontSize: 11,
     fontWeight: '600',
     fontFamily: MONO_FONT,
-  },
-  bodyBoostTag: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
   },
   emptyResText: {
     fontSize: 12,

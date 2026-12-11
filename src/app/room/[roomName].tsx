@@ -39,6 +39,7 @@ import {
   computeNeighborRooms,
   createEmptyLiveRoomState,
   getObjectsAtTile,
+  mergeSpawningCreepsIntoSpawnsForInspect,
   normalizeRoomObjects,
   selectActiveRoomFrameData,
 } from '@core/live-room-state';
@@ -380,7 +381,7 @@ export default function LiveRoomScreen() {
     return selectedTile;
   }, [selectedTile, trackedObject]);
 
-  const tileObjects = useMemo(() => {
+  const rawTileObjects = useMemo(() => {
     if (!effectiveSelectedTile) return [];
     const fromMap = normalized.byTile.get(`${effectiveSelectedTile.x},${effectiveSelectedTile.y}`);
     if (fromMap) return fromMap;
@@ -391,6 +392,11 @@ export default function LiveRoomScreen() {
       normalized.flags,
     );
   }, [effectiveSelectedTile, normalized.byTile, normalized.flags, roomState.objects]);
+
+  const tileObjects = useMemo(
+    () => mergeSpawningCreepsIntoSpawnsForInspect(rawTileObjects),
+    [rawTileObjects],
+  );
 
   const activeObject = useMemo(() => {
     if (tileObjects.length === 0) return null;
@@ -411,9 +417,10 @@ export default function LiveRoomScreen() {
 
   const handleSelectTile = useCallback(
     (tile: LiveRoomTileCoord) => {
-      const objectsAt =
+      const rawAt =
         normalized.byTile.get(`${tile.x},${tile.y}`) ??
         getObjectsAtTile(roomState.objects, tile.x, tile.y, normalized.flags);
+      const objectsAt = mergeSpawningCreepsIntoSpawnsForInspect(rawAt);
       const topId = objectsAt[0]?._id ?? null;
       selectTile(tile, topId);
     },
@@ -1127,6 +1134,7 @@ export default function LiveRoomScreen() {
         <LiveRoomInspectorSheet
           selectedTile={effectiveSelectedTile}
           tileObjects={tileObjects}
+          rawTileObjects={rawTileObjects}
           activeObject={activeObject}
           terrainChar={selectedTerrainChar}
           users={roomState.users}

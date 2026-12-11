@@ -12,8 +12,11 @@ import {
   buildObjectInspectSections,
   CONTROLLER_LEVEL_PROGRESS_TOTAL,
   CREEP_BODY_PART_COLORS,
+  formatSpawnDirectionArrows,
   getObjectDisplayTitle,
   getObjectTypeLabel,
+  normalizeSpawnDirections,
+  SCREEPS_DIRECTION_ARROWS,
   summarizeCreepBody,
   summarizeObjectStore,
 } from '../live-room-inspector.ts';
@@ -22,15 +25,18 @@ import {
   bootstrapRoomStateFromObjects,
   computeNeighborRooms,
   createEmptyLiveRoomState,
+  findSpawningCreepForSpawn,
   formatRoomChannel,
   getObjectsAtTile,
+  isRoomStoreMatchingActive,
+  isSpawningCreep,
   mergeObjectPatch,
+  mergeSpawningCreepsIntoSpawnsForInspect,
   normalizeRoomObjects,
   parseRoomFlags,
   parseRoomVisuals,
   resolveLiveRoomWsStateChange,
   resolveRestSnapshotFinally,
-  isRoomStoreMatchingActive,
   selectActiveRoomFrameData,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
@@ -506,7 +512,9 @@ test('createDemoLiveRoomSession and stepDemoLiveRoomState run smoothly without w
     const next = stepDemoLiveRoomState(current);
     assert.equal(next.gameTime, current.gameTime! + 1);
     const normalized = normalizeRoomObjects(next, DEMO_USER_ID, 'W14N23');
-    assert.equal(normalized.summary.myCreeps, 12);
+    // 12 active friendly creeps + 2 same-tile spawning creeps on Spawn1 & Spawn2
+    assert.equal(normalized.summary.myCreeps, 14);
+    assert.equal(normalized.summary.spawningCount, 2);
     assert.equal(normalized.summary.hostileCreeps, 1);
     assert.ok(normalized.actionBeams.length >= 6);
     assert.ok(normalized.visuals.length >= 4);
@@ -1264,4 +1272,274 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('normalizeSpawnDirections & formatSpawnDirectionArrows map 1..8 and filter/dedupe invalid entries', () => {
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6, 7, 8].map(d => SCREEPS_DIRECTION_ARROWS[d]),
+    ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'],
+  );
+  assert.deepEqual(
+    normalizeSpawnDirections([6, 5, 4, 5, 0, 9, -1, 2.5, Number.NaN, '3', null, undefined, 1, 6]),
+    [6, 5, 4, 1],
+  );
+  assert.deepEqual(
+    formatSpawnDirectionArrows([6, 5, 4, 5, 0, 9, '3', 8]),
+    ['↙', '↓', '↘', '↖'],
+  );
+  assert.deepEqual(formatSpawnDirectionArrows(null), []);
+  assert.deepEqual(formatSpawnDirectionArrows(undefined), []);
+});
+
+test('applyRoomDelta transitions spawning cleanly across object, boolean, and null states', () => {
+  let state = bootstrapRoomStateFromObjects(
+    [
+      {
+        _id: 'sp1',
+        type: 'spawn',
+        name: 'Spawn1',
+        x: 20,
+        y: 20,
+        spawning: {name: 'Assault_ao', needTime: 150, spawnTime: 10_150, directions: [6, 5, 4]},
+      },
+      {
+        _id: 'cr1',
+        type: 'creep',
+        name: 'Assault_ao',
+        x: 20,
+        y: 20,
+        spawning: true,
+        body: [{type: 'work', hits: 100}],
+      },
+    ],
+    {},
+    10_000,
+  );
+
+  assert.equal(isSpawningCreep(state.objects.cr1), true);
+  assert.deepEqual(
+    (state.objects.sp1.spawning as {directions?: number[]})?.directions,
+    [6, 5, 4],
+  );
+
+  // Delta updates directions and transitions creep spawning: true -> false
+  state = applyRoomDelta(state, {
+    gameTime: 10_010,
+    objects: {
+      sp1: {spawning: {directions: [1, 2]}},
+      cr1: {spawning: false},
+    },
+  });
+  assert.deepEqual(
+    (state.objects.sp1.spawning as {directions?: number[]})?.directions,
+    [1, 2],
+  );
+  assert.equal(state.objects.cr1.spawning, false);
+  assert.equal(isSpawningCreep(state.objects.cr1), false);
+
+  // Delta clears spawn.spawning -> null and creep.spawning -> null
+  state = applyRoomDelta(state, {
+    gameTime: 10_150,
+    objects: {
+      sp1: {spawning: null},
+      cr1: {spawning: null},
+    },
+  });
+  assert.equal(state.objects.sp1.spawning, undefined);
+  assert.equal(state.objects.cr1.spawning, undefined);
+  assert.equal(isSpawningCreep(state.objects.cr1), false);
+});
+
+test('spawning creep merges into same-tile spawn without hiding live creeps or orphan spawning creeps', () => {
+  const prevLocale = getActiveLocale();
+  setActiveLocale('zh-Hans');
+  try {
+    const state = bootstrapRoomStateFromObjects(
+      [
+        {_id: 'rd1', type: 'road', x: 20, y: 20},
+        {_id: 'rm1', type: 'rampart', x: 20, y: 20, user: 'u1', hits: 1_000_000, hitsMax: 300_000_000},
+        {
+          _id: 'sp1',
+          type: 'spawn',
+          name: 'Spawn1',
+          x: 20,
+          y: 20,
+          user: 'u1',
+          hits: 5_000,
+          hitsMax: 5_000,
+          store: {energy: 300},
+          storeCapacityResource: {energy: 300},
+          spawning: {
+            name: 'Assault_ao',
+            needTime: 150,
+            spawnTime: 10_010,
+            directions: [6, 5, 4],
+          },
+        },
+        {
+          _id: 'cr_spawning',
+          type: 'creep',
+          name: 'Assault_ao',
+          x: 20,
+          y: 20,
+          user: 'u1',
+          spawning: true,
+          body: [
+            {type: 'work', hits: 100, boost: 'XGH2O'},
+            {type: 'work', hits: 100, boost: 'XGH2O'},
+            {type: 'carry', hits: 100},
+            {type: 'move', hits: 100},
+          ],
+        },
+        // Orphan spawning creep on another tile without any spawn
+        {
+          _id: 'cr_orphan',
+          type: 'creep',
+          name: 'Orphan_1',
+          x: 30,
+          y: 30,
+          user: 'u1',
+          spawning: true,
+          body: [{type: 'move', hits: 100}],
+        },
+        // Idle spawn on another tile
+        {
+          _id: 'sp_idle',
+          type: 'spawn',
+          name: 'SpawnIdle',
+          x: 25,
+          y: 25,
+          user: 'u1',
+          hits: 5_000,
+          hitsMax: 5_000,
+          spawning: null,
+        },
+      ],
+      {u1: {username: 'StarForge'}},
+      10_000,
+    );
+
+    // 1. normalizeRoomObjects only counts actively spawning spawns (not creep.spawning === true)
+    const normalized = normalizeRoomObjects(state, 'u1', 'W1N1');
+    assert.equal(normalized.summary.spawningCount, 1);
+
+    // 2. Same-tile raw objects include spawning creep; inspect-merged list hides it & puts spawn first
+    const rawTile = getObjectsAtTile(state.objects, 20, 20);
+    assert.deepEqual(
+      rawTile.map(o => o._id),
+      ['cr_spawning', 'sp1', 'rm1', 'rd1'],
+    );
+    const mergedTile = mergeSpawningCreepsIntoSpawnsForInspect(rawTile);
+    assert.deepEqual(
+      mergedTile.map(o => o._id),
+      ['sp1', 'rm1', 'rd1'],
+    );
+    assert.equal(findSpawningCreepForSpawn(state.objects.sp1, rawTile)?._id, 'cr_spawning');
+
+    // 3. Active spawn inspect report embeds directions + spawning creep body and omits duplicate 'spawning' section
+    const activeSpawnReport = buildObjectInspectSections(
+      state.objects.sp1,
+      state.users,
+      10_000,
+      'u1',
+      Date.now(),
+      'zh-Hans',
+      {tileObjects: rawTile},
+    );
+    assert.ok(activeSpawnReport.spawning);
+    assert.equal(activeSpawnReport.spawning.name, 'Assault_ao');
+    assert.equal(activeSpawnReport.spawning.remainingTicks, 10);
+    assert.equal(activeSpawnReport.spawning.needTime, 150);
+    assert.deepEqual(activeSpawnReport.spawning.directions, [6, 5, 4]);
+    assert.deepEqual(activeSpawnReport.spawning.directionArrows, ['↙', '↓', '↘']);
+    assert.equal(activeSpawnReport.spawning.body?.totalParts, 4);
+    assert.equal(activeSpawnReport.spawning.body?.boostedParts, 2);
+    assert.equal(
+      activeSpawnReport.sections.some(s => s.id === 'spawning'),
+      false,
+    );
+
+    // 4. Idle spawn keeps concise idle spawning section
+    const idleSpawnReport = buildObjectInspectSections(
+      state.objects.sp_idle,
+      state.users,
+      10_000,
+      'u1',
+      Date.now(),
+      'zh-Hans',
+      {tileObjects: getObjectsAtTile(state.objects, 25, 25)},
+    );
+    assert.equal(idleSpawnReport.spawning, null);
+    const idleSec = idleSpawnReport.sections.find(s => s.id === 'spawning');
+    assert.ok(idleSec);
+    assert.equal(idleSec.rows.length, 1);
+    assert.equal(idleSec.rows[0].value, '空闲待命');
+
+    // 5. A live creep standing on the spawning spawn tile is NEVER hidden
+    const withLiveCreep = [
+      {
+        _id: 'cr_live',
+        type: 'creep',
+        name: 'Renew_Me',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        spawning: false,
+      },
+      ...rawTile,
+    ];
+    const mergedWithLive = mergeSpawningCreepsIntoSpawnsForInspect(withLiveCreep);
+    assert.equal(mergedWithLive.some(o => o._id === 'cr_live'), true);
+    assert.equal(mergedWithLive.some(o => o._id === 'sp1'), true);
+    assert.equal(mergedWithLive.some(o => o._id === 'cr_spawning'), false);
+
+    // 6. Orphan spawning creep without a same-tile spawn is preserved
+    const orphanTile = getObjectsAtTile(state.objects, 30, 30);
+    const mergedOrphan = mergeSpawningCreepsIntoSpawnsForInspect(orphanTile);
+    assert.deepEqual(
+      mergedOrphan.map(o => o._id),
+      ['cr_orphan'],
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+});
+
+test('demo room spawning spawns merge same-tile spawning creeps and provide body + directions across ticks', () => {
+  const session = createDemoLiveRoomSession('W14N23', 'shard0');
+  const checkSpawnTile = (state: typeof session.state, spawnId: string, x: number, y: number) => {
+    const rawTile = getObjectsAtTile(state.objects, x, y);
+    const mergedTile = mergeSpawningCreepsIntoSpawnsForInspect(rawTile);
+    assert.equal(mergedTile[0]?._id, spawnId);
+    assert.equal(mergedTile.some(isSpawningCreep), false);
+
+    const spawnObj = state.objects[spawnId];
+    const report = buildObjectInspectSections(
+      spawnObj,
+      state.users,
+      state.gameTime,
+      DEMO_USER_ID,
+      Date.now(),
+      'en',
+      {tileObjects: rawTile},
+    );
+    assert.ok(report.spawning, `${spawnId} should report active spawning`);
+    assert.ok(report.spawning.directionArrows.length > 0, `${spawnId} should have direction arrows`);
+    assert.ok(
+      report.spawning.body && report.spawning.body.totalParts >= 10,
+      `${spawnId} should embed spawning creep body`,
+    );
+    assert.equal(report.sections.some(s => s.id === 'spawning'), false);
+  };
+
+  checkSpawnTile(session.state, 'demo_spawn_1', 23, 21);
+  checkSpawnTile(session.state, 'demo_spawn_2', 25, 21);
+
+  // Advance 20 ticks (crossing both Spawn1 and Spawn2 queue rotations) and verify sync stays intact
+  let stepped = session.state;
+  for (let i = 0; i < 20; i++) {
+    stepped = stepDemoLiveRoomState(stepped);
+  }
+  checkSpawnTile(stepped, 'demo_spawn_1', 23, 21);
+  checkSpawnTile(stepped, 'demo_spawn_2', 25, 21);
 });
