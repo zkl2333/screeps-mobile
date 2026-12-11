@@ -8,6 +8,7 @@ import {t} from '@core/i18n';
 import {
   decideUpdateOrchestration,
   formatOtaShortId,
+  resolveConfiguredRuntimeVersion,
   shouldCheckNativePackageFirst,
   type NativeUpdateCheckOutcome,
 } from '@core/ota-update';
@@ -33,8 +34,7 @@ interface OtaInitialRuntime {
 }
 
 function readConfiguredRuntimeVersion(): string | null {
-  const raw = Constants.expoConfig?.runtimeVersion;
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  return resolveConfiguredRuntimeVersion(Constants.expoConfig);
 }
 
 function readConfiguredChannel(): string | null {

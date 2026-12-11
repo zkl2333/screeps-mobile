@@ -7,6 +7,7 @@ import {
   formatOtaShortId,
   formatOtaTimestamp,
   formatRuntimeBaseLabel,
+  resolveConfiguredRuntimeVersion,
   shouldCheckNativePackageFirst,
 } from '../ota-update.ts';
 
@@ -29,9 +30,51 @@ test('formatOtaTimestamp formats valid dates cleanly and returns null on invalid
   assert.equal(formatOtaTimestamp(''), null);
 });
 
+test('resolveConfiguredRuntimeVersion supports literal strings, appVersion policy, and invalid inputs', () => {
+  assert.equal(resolveConfiguredRuntimeVersion({runtimeVersion: '0.2.0', version: '0.1.0'}), '0.2.0');
+  assert.equal(resolveConfiguredRuntimeVersion({runtimeVersion: '  0.2.0  '}), '0.2.0');
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'appVersion'}, version: '0.2.0'}),
+    '0.2.0',
+  );
+  assert.equal(
+    resolveConfiguredRuntimeVersion({
+      runtimeVersion: {policy: ' appVersion '},
+      version: ' 0.2.0 ',
+    }),
+    '0.2.0',
+  );
+
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'appVersion'}, version: ''}),
+    null,
+  );
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'appVersion'}, version: '   '}),
+    null,
+  );
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'appVersion'}}),
+    null,
+  );
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'fingerprint'}, version: '0.2.0'}),
+    null,
+  );
+  assert.equal(
+    resolveConfiguredRuntimeVersion({runtimeVersion: {policy: 'sdkVersion'}, version: '0.2.0'}),
+    null,
+  );
+  assert.equal(resolveConfiguredRuntimeVersion({runtimeVersion: '   ', version: '0.2.0'}), null);
+  assert.equal(resolveConfiguredRuntimeVersion({runtimeVersion: ['0.2.0'], version: '0.2.0'}), null);
+  assert.equal(resolveConfiguredRuntimeVersion({runtimeVersion: null, version: '0.2.0'}), null);
+  assert.equal(resolveConfiguredRuntimeVersion(null), null);
+  assert.equal(resolveConfiguredRuntimeVersion(undefined), null);
+});
+
 test('formatRuntimeBaseLabel combines runtime version and channel across locales', () => {
-  assert.equal(formatRuntimeBaseLabel('native-1', 'production', 'en'), 'native-1 · production');
-  assert.equal(formatRuntimeBaseLabel('native-1', null, 'zh-Hans'), 'native-1');
+  assert.equal(formatRuntimeBaseLabel('0.2.0', 'production', 'en'), '0.2.0 · production');
+  assert.equal(formatRuntimeBaseLabel('0.2.0', null, 'zh-Hans'), '0.2.0');
   assert.equal(formatRuntimeBaseLabel('', 'production', 'en'), 'Unknown · production');
   assert.equal(formatRuntimeBaseLabel(null, null, 'zh-Hans'), '未知');
 });
@@ -43,14 +86,14 @@ test('formatOtaRuntimeInfo distinguishes disabled, embedded, and active OTA bund
       isEmbeddedLaunch: true,
       updateId: null,
       createdAt: null,
-      runtimeVersion: 'native-1',
+      runtimeVersion: '0.2.0',
       channel: 'production',
     },
     'en',
   );
   assert.equal(disabledInfo.mode, 'disabled');
   assert.equal(disabledInfo.shortUpdateId, null);
-  assert.equal(disabledInfo.runtimeDisplayLabel, 'native-1 · production');
+  assert.equal(disabledInfo.runtimeDisplayLabel, '0.2.0 · production');
   assert.equal(disabledInfo.bundleSummaryLabel, 'Dev / Disabled');
 
   const embeddedInfo = formatOtaRuntimeInfo(
@@ -59,7 +102,7 @@ test('formatOtaRuntimeInfo distinguishes disabled, embedded, and active OTA bund
       isEmbeddedLaunch: true,
       updateId: '0f7fea1b-d5c7-4ac6-ad62-cc01709d663d',
       createdAt: null,
-      runtimeVersion: 'native-1',
+      runtimeVersion: '0.2.0',
       channel: 'production',
     },
     'zh-Hans',
@@ -74,7 +117,7 @@ test('formatOtaRuntimeInfo distinguishes disabled, embedded, and active OTA bund
       isEmbeddedLaunch: false,
       updateId: 'a1b2c3d4-e5f6-4789-9012-abcdefabcdef',
       createdAt,
-      runtimeVersion: 'native-1',
+      runtimeVersion: '0.2.0',
       channel: 'production',
     },
     'en',
@@ -90,7 +133,7 @@ test('formatOtaRuntimeInfo distinguishes disabled, embedded, and active OTA bund
       isEmbeddedLaunch: false,
       updateId: 'a1b2c3d4-e5f6-4789-9012-abcdefabcdef',
       createdAt,
-      runtimeVersion: 'native-1',
+      runtimeVersion: '0.2.0',
       channel: 'production',
     },
     'zh-Hans',

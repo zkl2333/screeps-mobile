@@ -97,8 +97,43 @@ export function formatOtaTimestamp(
   return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
 
+export interface ExpoConfigRuntimeLike {
+  version?: unknown;
+  runtimeVersion?: unknown;
+}
+
 /**
- * Format the native runtime base string with optional channel tag, e.g. `native-1 · production`.
+ * Resolve the effective runtime version from Expo config (`Constants.expoConfig`),
+ * supporting literal strings as well as `{ policy: 'appVersion' }`.
+ */
+export function resolveConfiguredRuntimeVersion(
+  expoConfig: ExpoConfigRuntimeLike | null | undefined,
+): string | null {
+  if (!expoConfig || typeof expoConfig !== 'object') {
+    return null;
+  }
+
+  const rawRuntime = expoConfig.runtimeVersion;
+  if (typeof rawRuntime === 'string') {
+    const trimmed = rawRuntime.trim();
+    return trimmed || null;
+  }
+
+  if (rawRuntime && typeof rawRuntime === 'object' && !Array.isArray(rawRuntime)) {
+    const policy = (rawRuntime as {policy?: unknown}).policy;
+    if (typeof policy === 'string' && policy.trim() === 'appVersion') {
+      const version = expoConfig.version;
+      if (typeof version === 'string' && version.trim()) {
+        return version.trim();
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Format the native runtime base string with optional channel tag, e.g. `0.2.0 · production`.
  */
 export function formatRuntimeBaseLabel(
   runtimeVersion: string | null | undefined,
