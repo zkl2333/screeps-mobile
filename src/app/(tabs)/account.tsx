@@ -589,7 +589,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.xs,
     gap: SPACING.xl,
-    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 24,
   },
   largeHeader: {
     flexDirection: 'row',

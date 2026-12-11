@@ -6,6 +6,7 @@ import {
 } from '../core/official-renderer-bridge.ts';
 import {
   patchCreepMetadataForSmoothResourceTween,
+  patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
   patchSpawnMetadataForSafeSpawningAndLighting,
 } from '../core/renderer-metadata-patch.ts';
@@ -1181,6 +1182,7 @@ class OfficialRoomHost {
         patchCreepMetadataForSmoothResourceTween(metadata);
         patchMetadataForDynamicDisplayOptions(metadata);
         patchSpawnMetadataForSafeSpawningAndLighting(metadata);
+        patchInvaderCoreMetadataForSafeTimers(metadata);
         GameRenderer.compileMetadata(metadata);
 
         const dpr = resolveDpr();

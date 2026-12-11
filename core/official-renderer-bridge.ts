@@ -671,11 +671,11 @@ export function prepareOfficialRendererPayload(
       const storeDefaults = STORE_DEFAULTS_BY_TYPE[item.type];
       if (storeDefaults) {
         item.store = normalizeStoreObject(item, storeDefaults);
+        const resourcesTotal = Object.values(item.store as Record<string, number>).reduce(
+          (sum, val) => sum + (Number(val) || 0),
+          0,
+        );
         if (item.type === 'creep') {
-          const resourcesTotal = Object.values(item.store as Record<string, number>).reduce(
-            (sum, val) => sum + (Number(val) || 0),
-            0,
-          );
           const explicitCap = finiteOr(raw.storeCapacity, null);
           if (explicitCap !== null && explicitCap >= 0) {
             item.storeCapacity =
@@ -689,11 +689,19 @@ export function prepareOfficialRendererPayload(
             item.storeCapacity = Math.max(inferredCap, resourcesTotal);
           }
         } else {
-          const capFromLegacy = positiveFiniteOr(
-            item.storeCapacity,
-            positiveFiniteOr(item.energyCapacity, positiveFiniteOr(item.powerCapacity, null)),
-          );
-          item.storeCapacity = capFromLegacy ?? storeDefaults.storeCapacity;
+          if (finiteOr(raw.storeCapacity, null) === 0) {
+            item.storeCapacity =
+              resourcesTotal > 0 ? resourcesTotal : storeDefaults.storeCapacity;
+          } else {
+            const capFromLegacy = positiveFiniteOr(
+              item.storeCapacity,
+              positiveFiniteOr(item.energyCapacity, positiveFiniteOr(item.powerCapacity, null)),
+            );
+            item.storeCapacity = Math.max(
+              capFromLegacy ?? storeDefaults.storeCapacity,
+              resourcesTotal,
+            );
+          }
         }
         if (storeDefaults.storeCapacityResource) {
           item.storeCapacityResource = normalizeStoreCapacityResource(
@@ -791,7 +799,12 @@ export function prepareOfficialRendererPayload(
         item.destroyTime = destroyTime;
         item.decayTime = decayTime > destroyTime ? decayTime : destroyTime + 500;
       } else if (item.type === 'invaderCore') {
-        item.decayTime = finiteOr(item.decayTime, safeGameTime + 75_000);
+        const rawDecayTime = finiteOr(raw.decayTime, null);
+        if (rawDecayTime !== null && rawDecayTime > 0) {
+          item.decayTime = rawDecayTime;
+        } else {
+          delete item.decayTime;
+        }
         if (isPlainObject(item.spawning)) {
           item.spawning = {
             ...item.spawning,

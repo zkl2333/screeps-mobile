@@ -309,3 +309,62 @@ export function patchSpawnMetadataForSafeSpawningAndLighting(metadata: any): boo
   spawn.__screepsSafeSpawnPatched = true;
   return patched;
 }
+
+export const INVADER_CORE_MAX_TTL = 75_000;
+
+/**
+ * Computes a safe `ttl` value in `[0, 75_000]` quantized to 100-tick steps for
+ * `invaderCore`'s `siteProgress` decay disc (`progressTotal: 75_000`).
+ * Returns `0` when `decayTime` is missing/non-finite or when `gameTime <= 0`
+ * (e.g. Frame #1 before gameTime arrives), preventing oversized/negative arcs.
+ */
+export function computeSafeInvaderCoreTtl(params: {
+  state?: {decayTime?: unknown};
+  stateExtra?: {gameTime?: unknown};
+}): number {
+  const rawDecay = params?.state?.decayTime;
+  if (rawDecay === null || rawDecay === undefined || rawDecay === '') {
+    return 0;
+  }
+  const decayTime = Number(rawDecay);
+  const gameTime = Number(params?.stateExtra?.gameTime);
+  if (!Number.isFinite(decayTime) || !(gameTime > 0)) {
+    return 0;
+  }
+  const clamped = Math.max(0, Math.min(INVADER_CORE_MAX_TTL, decayTime - gameTime));
+  return 100 * Math.floor(clamped / 100);
+}
+
+/**
+ * Idempotently patches `@screeps/renderer-metadata`'s `invaderCore` definition so:
+ * 1. `spawningAngle` uses `computeSafeSpawnSpawningAngle` (preventing negative wraparound).
+ * 2. `ttl` uses `computeSafeInvaderCoreTtl` (preventing missing/oversized `siteProgress` arcs).
+ *
+ * Must be called BEFORE `GameRenderer.compileMetadata(metadata)`.
+ */
+export function patchInvaderCoreMetadataForSafeTimers(metadata: any): boolean {
+  const invaderCore = metadata?.objects?.invaderCore;
+  if (!invaderCore || !Array.isArray(invaderCore.calculations)) {
+    return false;
+  }
+  if (invaderCore.__screepsSafeInvaderCorePatched) {
+    return false;
+  }
+
+  let patched = false;
+
+  const angleCalc = invaderCore.calculations.find((c: any) => c?.id === 'spawningAngle');
+  if (angleCalc) {
+    angleCalc.func = computeSafeSpawnSpawningAngle;
+    patched = true;
+  }
+
+  const ttlCalc = invaderCore.calculations.find((c: any) => c?.id === 'ttl');
+  if (ttlCalc) {
+    ttlCalc.func = computeSafeInvaderCoreTtl;
+    patched = true;
+  }
+
+  invaderCore.__screepsSafeInvaderCorePatched = true;
+  return patched;
+}

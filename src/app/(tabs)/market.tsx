@@ -1042,13 +1042,13 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: SPACING.lg,
     paddingTop: 2,
-    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 24,
   },
   scrollTabContent: {
     paddingHorizontal: SPACING.lg,
     paddingTop: 2,
     gap: SPACING.md,
-    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 24,
   },
   errorCard: {
     padding: SPACING.md,

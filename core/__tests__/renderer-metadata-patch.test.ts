@@ -11,8 +11,11 @@ import {
   computeCreepEnergyScale,
   computeCreepPowerScale,
   computeCreepResourcesTotalScale,
+  computeSafeInvaderCoreTtl,
   computeSafeSpawnSpawningAngle,
+  INVADER_CORE_MAX_TTL,
   patchCreepMetadataForSmoothResourceTween,
+  patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
   patchSpawnMetadataForSafeSpawningAndLighting,
   SPAWN_ARC_START_ANGLE,
@@ -301,4 +304,86 @@ test('patchSpawnMetadataForSafeSpawningAndLighting clamps spawningAngle safely a
   );
   assert.equal(mockMeta.objects.spawn.processors[0].once, true);
   assert.equal(mockMeta.objects.spawn.processors[1].once, true);
+});
+
+test('computeSafeInvaderCoreTtl and patchInvaderCoreMetadataForSafeTimers clamp ttl and spawningAngle safely', () => {
+  const start = SPAWN_ARC_START_ANGLE;
+
+  // Missing / invalid decayTime or Frame #1 gameTime=0 -> 0
+  assert.equal(computeSafeInvaderCoreTtl({state: {}, stateExtra: {gameTime: 50_000}}), 0);
+  assert.equal(computeSafeInvaderCoreTtl({state: {decayTime: null}, stateExtra: {gameTime: 50_000}}), 0);
+  assert.equal(computeSafeInvaderCoreTtl({state: {decayTime: 100_000}, stateExtra: {gameTime: 0}}), 0);
+  assert.equal(computeSafeInvaderCoreTtl({state: {decayTime: 100_000}, stateExtra: {}}), 0);
+
+  // Remaining > 75_000 -> clamped to INVADER_CORE_MAX_TTL (75_000)
+  assert.equal(
+    computeSafeInvaderCoreTtl({state: {decayTime: 200_000}, stateExtra: {gameTime: 100_000}}),
+    INVADER_CORE_MAX_TTL,
+  );
+
+  // Normal countdown quantized to 100-tick floor
+  assert.equal(
+    computeSafeInvaderCoreTtl({state: {decayTime: 150_275}, stateExtra: {gameTime: 100_000}}),
+    50_200,
+  );
+  assert.equal(
+    computeSafeInvaderCoreTtl({state: {decayTime: 100_050}, stateExtra: {gameTime: 100_000}}),
+    0,
+  );
+
+  // Already expired -> 0
+  assert.equal(
+    computeSafeInvaderCoreTtl({state: {decayTime: 99_500}, stateExtra: {gameTime: 100_000}}),
+    0,
+  );
+
+  // Metadata patching & idempotency
+  const mockMeta: any = {
+    objects: {
+      invaderCore: {
+        calculations: [
+          {
+            id: 'spawningAngle',
+            func: ({state, stateExtra}: any) =>
+              start + (2 * Math.PI * (state.spawning.needTime - (state.spawning.spawnTime - stateExtra.gameTime))) / state.spawning.needTime,
+          },
+          {
+            id: 'ttl',
+            func: ({state, stateExtra}: any) => 100 * Math.floor((state.decayTime - stateExtra.gameTime) / 100),
+          },
+        ],
+        processors: [],
+      },
+    },
+  };
+
+  assert.equal(patchInvaderCoreMetadataForSafeTimers(mockMeta), true);
+  assert.equal(patchInvaderCoreMetadataForSafeTimers(mockMeta), false);
+
+  const angleCalc = mockMeta.objects.invaderCore.calculations.find((c: any) => c.id === 'spawningAngle');
+  const ttlCalc = mockMeta.objects.invaderCore.calculations.find((c: any) => c.id === 'ttl');
+
+  assert.equal(
+    angleCalc.func({
+      state: {spawning: {needTime: 90, spawnTime: 50_200}},
+      stateExtra: {gameTime: 0},
+    }),
+    start,
+  );
+  assert.equal(
+    angleCalc.func({
+      state: {spawning: {needTime: 90, spawnTime: 50_200}},
+      stateExtra: {gameTime: 50_050},
+    }),
+    start,
+  );
+  const halfAngle = angleCalc.func({
+    state: {spawning: {needTime: 100, spawnTime: 50_100}},
+    stateExtra: {gameTime: 50_050},
+  });
+  assert.ok(Math.abs(halfAngle - (start + Math.PI)) < 1e-9);
+
+  assert.equal(ttlCalc.func({state: {}, stateExtra: {gameTime: 50_000}}), 0);
+  assert.equal(ttlCalc.func({state: {decayTime: 160_000}, stateExtra: {gameTime: 50_000}}), 75_000);
+  assert.equal(ttlCalc.func({state: {decayTime: 82_345}, stateExtra: {gameTime: 50_000}}), 32_300);
 });

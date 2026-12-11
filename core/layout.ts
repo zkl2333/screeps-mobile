@@ -7,11 +7,15 @@ export interface FloatingBottomOffsetOptions {
 
 /**
  * Computes consistent bottom clearance for floating overlays/sheets above
- * either iOS 26/27 Liquid Glass NativeTabs, Android bottom tabs, or full-screen
- * standalone routes without a tab bar.
+ * either iOS 26/27 Liquid Glass NativeTabs, Android docked bottom tabs, or
+ * full-screen standalone routes without a tab bar.
  *
  * On iOS with NativeTabs (UITabBarController), `useSafeAreaInsets().bottom`
  * already includes the full floating tab bar height (~83pt when >= 60pt).
+ *
+ * On Android with docked expo-router `<Tabs>`, the screen container's `bottom: 0`
+ * already sits flush against the top edge of the tab bar (which absorbs `insets.bottom`),
+ * so floating elements only need a clean gap without double-adding `safeBottom + 60`.
  */
 export function computeFloatingBottomOffset({
   platform,
@@ -31,5 +35,5 @@ export function computeFloatingBottomOffset({
     return base + extra;
   }
 
-  return Math.max(safeBottom, 8) + 60 + extra;
+  return 12 + extra;
 }

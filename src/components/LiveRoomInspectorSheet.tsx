@@ -51,7 +51,7 @@ interface LiveRoomInspectorSheetProps {
   users: Record<string, LiveRoomUser>;
   gameTime: number | null;
   currentUserId: string | null;
-  summary: LiveRoomSummaryStats;
+  summary?: LiveRoomSummaryStats;
   serverUrl: string;
   token: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
@@ -81,7 +81,6 @@ export function LiveRoomInspectorSheet({
   users,
   gameTime,
   currentUserId,
-  summary,
   serverUrl,
   token,
   mode,
@@ -113,64 +112,8 @@ export function LiveRoomInspectorSheet({
     return fallback;
   };
 
-  // Compact summary bar when no tile is selected
   if (!selectedTile) {
-    const summaryInner = (
-      <View style={styles.summaryBarInner}>
-        <View style={styles.summaryMetricGroup}>
-          <View style={styles.summaryPill}>
-            <View style={[styles.dot, {backgroundColor: palette.success}]} />
-            <Text style={[styles.summaryText, {color: palette.textPrimary}]}>
-              己方 {summary.myCreeps}
-            </Text>
-          </View>
-          {summary.hostileCreeps > 0 ? (
-            <View style={[styles.summaryPill, {backgroundColor: palette.dangerSoft}]}>
-              <View style={[styles.dot, {backgroundColor: palette.danger}]} />
-              <Text style={[styles.summaryText, {color: palette.danger}]}>
-                敌方 {summary.hostileCreeps}
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.summaryPill}>
-              <View style={[styles.dot, {backgroundColor: palette.textMuted}]} />
-              <Text style={[styles.summaryText, {color: palette.textSecondary}]}>
-                敌方 0
-              </Text>
-            </View>
-          )}
-          <View style={styles.summaryPill}>
-            <Text style={[styles.summaryText, {color: palette.warning}]}>
-              {summary.energyCapacity > 0
-                ? `⚡ ${formatNumber(summary.energyAvailable)}/${formatNumber(summary.energyCapacity)}`
-                : summary.sourceCount > 0
-                  ? `⚡ 能量源 ${formatNumber(summary.sourceEnergyAvailable)}/${formatNumber(summary.sourceEnergyCapacity)}`
-                  : `⚡ ${formatNumber(summary.energyAvailable)}/${formatNumber(summary.energyCapacity)}`}
-            </Text>
-          </View>
-        </View>
-        <Text style={[styles.summaryHint, {color: palette.textMuted}]} numberOfLines={1}>
-          点击格子查详情
-        </Text>
-      </View>
-    );
-
-    return (
-      <View style={[styles.summaryWrap, {bottom: bottomOffset}]} pointerEvents="box-none">
-        {useGlass ? (
-          <GlassView
-            glassEffectStyle="regular"
-            colorScheme={appearance}
-            style={[styles.summaryShell, {borderColor: borderCol}]}>
-            {summaryInner}
-          </GlassView>
-        ) : (
-          <View style={[styles.summaryShell, {backgroundColor: fallbackBg, borderColor: borderCol}]}>
-            {summaryInner}
-          </View>
-        )}
-      </View>
-    );
+    return null;
   }
 
   // Empty terrain tile inspector
@@ -768,13 +711,16 @@ export function LiveRoomInspectorSheet({
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>库存资源</Text>
               <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
-                {formatNumber(report.store.used, 'full')}
-                {report.store.capacity !== null
-                  ? ` / ${formatNumber(report.store.capacity, 'full')}`
-                  : ''}
+                {report.store.capacity === 0 && report.store.used > 0
+                  ? `${formatNumber(report.store.used, 'full')} · 只取不存`
+                  : `${formatNumber(report.store.used, 'full')}${
+                      report.store.capacity !== null
+                        ? ` / ${formatNumber(report.store.capacity, 'full')}`
+                        : ''
+                    }`}
               </Text>
             </View>
-            {storeCapacityPercent !== null ? (
+            {storeCapacityPercent !== null && (report.store.capacity ?? 0) > 0 ? (
               <ProgressBar percent={storeCapacityPercent} color={palette.accent} height={4} />
             ) : null}
             {report.store.resources.length === 0 ? (
@@ -844,58 +790,6 @@ export function LiveRoomInspectorSheet({
 }
 
 const styles = StyleSheet.create({
-  summaryWrap: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    zIndex: 30,
-  },
-  summaryShell: {
-    borderRadius: RADIUS.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.28,
-    shadowRadius: 12,
-    shadowOffset: {width: 0, height: 4},
-    elevation: 6,
-  },
-  summaryBarInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    gap: 8,
-  },
-  summaryMetricGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexShrink: 1,
-  },
-  summaryPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: RADIUS.pill,
-  },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  summaryText: {
-    fontSize: 12,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  summaryHint: {
-    fontSize: 11,
-    fontWeight: '500',
-  },
   sheetWrap: {
     position: 'absolute',
     left: 14,

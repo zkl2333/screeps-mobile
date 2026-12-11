@@ -339,3 +339,105 @@ test('buildInjectBridgeScript safely escapes U+2028, U+2029, quotes, and script 
   assert.equal(ret, true);
   assert.deepEqual(JSON.parse(JSON.stringify(received)), msg);
 });
+
+test('prepareOfficialRendererPayload normalizes stronghold loot containers, overfilled stores, and invaderCore decayTime', () => {
+  const payload = prepareOfficialRendererPayload({
+    roomName: 'W5S5',
+    shard: 'shard2',
+    encodedTerrain: null,
+    currentUserId: 'u1',
+    roomState: {
+      gameTime: 50_000,
+      users: {},
+      flags: '',
+      visual: '',
+      info: {},
+      objects: {
+        lootFull: {
+          _id: 'lootFull',
+          type: 'container',
+          x: 20,
+          y: 20,
+          storeCapacity: 0,
+          store: {utrium_bar: 6000, lemergium_bar: 4000},
+        },
+        lootEmpty: {
+          _id: 'lootEmpty',
+          type: 'container',
+          x: 21,
+          y: 20,
+          storeCapacity: 0,
+          store: {},
+        },
+        overfilledContainer: {
+          _id: 'overfilledContainer',
+          type: 'container',
+          x: 22,
+          y: 20,
+          storeCapacity: 2000,
+          store: {energy: 3500},
+        },
+        overfilledFactory: {
+          _id: 'overfilledFactory',
+          type: 'factory',
+          x: 23,
+          y: 20,
+          storeCapacity: 50_000,
+          store: {energy: 60_000},
+        },
+        normalContainer: {
+          _id: 'normalContainer',
+          type: 'container',
+          x: 24,
+          y: 20,
+          storeCapacity: 2000,
+          store: {energy: 800},
+        },
+        lvl0Core: {
+          _id: 'lvl0Core',
+          type: 'invaderCore',
+          x: 25,
+          y: 25,
+          level: 0,
+          user: '2',
+        },
+        zeroDecayCore: {
+          _id: 'zeroDecayCore',
+          type: 'invaderCore',
+          x: 26,
+          y: 25,
+          level: 0,
+          user: '2',
+          decayTime: 0,
+        },
+        strongholdCore: {
+          _id: 'strongholdCore',
+          type: 'invaderCore',
+          x: 27,
+          y: 25,
+          level: 3,
+          user: '2',
+          decayTime: 112_500,
+        },
+      },
+    },
+  });
+
+  const byId = new Map(payload.objects.map(o => [o._id, o as Record<string, any>]));
+
+  // Non-empty withdraw-only stronghold loot container -> storeCapacity matches total resources (100% fill, no 5x tower)
+  assert.equal(byId.get('lootFull')?.storeCapacity, 10_000);
+  // Emptied withdraw-only container -> falls back to positive default (2000) to avoid 0/0 NaN
+  assert.equal(byId.get('lootEmpty')?.storeCapacity, 2000);
+  // Overfilled normal container / factory -> clamped up to resourcesTotal
+  assert.equal(byId.get('overfilledContainer')?.storeCapacity, 3500);
+  assert.equal(byId.get('overfilledFactory')?.storeCapacity, 60_000);
+  // Standard container keeps its capacity
+  assert.equal(byId.get('normalContainer')?.storeCapacity, 2000);
+
+  // Level-0 / non-positive decayTime invaderCore must NOT synthesize a fake decayTime
+  assert.equal('decayTime' in (byId.get('lvl0Core') ?? {}), false);
+  assert.equal('decayTime' in (byId.get('zeroDecayCore') ?? {}), false);
+  // Stronghold invaderCore with positive decayTime preserves it
+  assert.equal(byId.get('strongholdCore')?.decayTime, 112_500);
+});

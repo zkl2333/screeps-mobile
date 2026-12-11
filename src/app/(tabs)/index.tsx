@@ -875,7 +875,7 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.sm,
-    paddingBottom: Platform.OS === 'ios' ? 112 : 92,
+    paddingBottom: Platform.OS === 'ios' ? 112 : 24,
   },
   headerSections: {
     gap: SPACING.xl,

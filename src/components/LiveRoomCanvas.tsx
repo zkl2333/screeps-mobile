@@ -186,6 +186,52 @@ function getEnergyRatio(obj: LiveRoomObject, defaultCap = 1): number {
   return Math.max(0, Math.min(1, cur / cap));
 }
 
+function getContainerFillState(
+  obj: LiveRoomObject,
+  defaultCap = 2000,
+): {ratio: number; color: string} {
+  let total = 0;
+  let energy = 0;
+  if (obj.store && typeof obj.store === 'object') {
+    for (const [key, rawVal] of Object.entries(obj.store)) {
+      const val = Number(rawVal);
+      if (Number.isFinite(val) && val > 0) {
+        total += val;
+        if (key === 'energy') {
+          energy += val;
+        }
+      }
+    }
+  } else if (typeof obj.energy === 'number' && Number.isFinite(obj.energy) && obj.energy > 0) {
+    total = obj.energy;
+    energy = obj.energy;
+  }
+
+  if (total <= 0) {
+    return {ratio: 0, color: '#FFE56D'};
+  }
+
+  const color = total > energy ? '#F8FAFC' : '#FFE56D';
+
+  if (typeof obj.storeCapacity === 'number' && Number.isFinite(obj.storeCapacity)) {
+    if (obj.storeCapacity <= 0) {
+      return {ratio: 1, color};
+    }
+    return {ratio: Math.max(0, Math.min(1, total / obj.storeCapacity)), color};
+  }
+
+  const cap =
+    typeof obj.energyCapacity === 'number' &&
+    Number.isFinite(obj.energyCapacity) &&
+    obj.energyCapacity > 0
+      ? obj.energyCapacity
+      : defaultCap;
+  return {
+    ratio: cap > 0 ? Math.max(0, Math.min(1, total / cap)) : 1,
+    color,
+  };
+}
+
 function getOwnershipTone(
   userId: string | undefined,
   currentUserId: string | null,
@@ -326,7 +372,7 @@ function renderStructureOrBase(
 
   switch (obj.type) {
     case 'container': {
-      const fillRatio = getEnergyRatio(obj, 2000);
+      const {ratio: fillRatio, color: fillColor} = getContainerFillState(obj, 2000);
       return (
         <G key={obj._id}>
           <Rect
@@ -345,7 +391,7 @@ function renderStructureOrBase(
               y={cy + 4.8 - fillRatio * 9.6}
               width={7.6}
               height={Math.max(1.2, fillRatio * 9.6)}
-              fill="#FACC15"
+              fill={fillColor}
             />
           ) : null}
         </G>
