@@ -3,10 +3,9 @@ import test from 'node:test';
 
 import {
   decideUpdateOrchestration,
+  formatOtaDate,
   formatOtaRuntimeInfo,
   formatOtaShortId,
-  formatOtaTimestamp,
-  formatRuntimeBaseLabel,
   resolveConfiguredRuntimeVersion,
   shouldCheckNativePackageFirst,
 } from '../ota-update.ts';
@@ -21,19 +20,21 @@ test('formatOtaShortId extracts lowercase compact prefix from UUIDs and rejects 
   assert.equal(formatOtaShortId(undefined), null);
 });
 
-test('formatOtaTimestamp omits year within the same calendar year and keeps year across years', () => {
+test('formatOtaDate omits year within the same calendar year and keeps year across years', () => {
   const now2026 = new Date(2026, 11, 11, 22, 0, 0);
   const sameYearDate = new Date(2026, 11, 11, 20, 5, 0);
   const prevYearDate = new Date(2025, 11, 11, 20, 5, 0);
   const nextYearDate = new Date(2027, 0, 2, 8, 15, 0);
 
-  assert.equal(formatOtaTimestamp(sameYearDate, now2026), '12-11 20:05');
-  assert.equal(formatOtaTimestamp(sameYearDate.getTime(), now2026), '12-11 20:05');
-  assert.equal(formatOtaTimestamp(prevYearDate, now2026), '2025-12-11 20:05');
-  assert.equal(formatOtaTimestamp(nextYearDate, now2026), '2027-01-02 08:15');
-  assert.equal(formatOtaTimestamp('not-a-date', now2026), null);
-  assert.equal(formatOtaTimestamp(null, now2026), null);
-  assert.equal(formatOtaTimestamp('', now2026), null);
+  assert.equal(formatOtaDate(sameYearDate, now2026), '12-11');
+  assert.equal(formatOtaDate(sameYearDate.getTime(), now2026), '12-11');
+  assert.equal(formatOtaDate(prevYearDate, now2026), '2025-12-11');
+  assert.equal(formatOtaDate(nextYearDate, now2026), '2027-01-02');
+  assert.equal(formatOtaDate('not-a-date', now2026), null);
+  assert.equal(formatOtaDate(null, now2026), null);
+  assert.equal(formatOtaDate(undefined, now2026), null);
+  assert.equal(formatOtaDate('', now2026), null);
+  assert.equal(formatOtaDate('   ', now2026), null);
 });
 
 test('resolveConfiguredRuntimeVersion supports literal strings, appVersion policy, and invalid inputs', () => {
@@ -78,147 +79,126 @@ test('resolveConfiguredRuntimeVersion supports literal strings, appVersion polic
   assert.equal(resolveConfiguredRuntimeVersion(undefined), null);
 });
 
-test('formatRuntimeBaseLabel combines runtime version and channel across locales', () => {
-  assert.equal(formatRuntimeBaseLabel('0.2.0', 'production', 'en'), '0.2.0 · production');
-  assert.equal(formatRuntimeBaseLabel('0.2.0', null, 'zh-Hans'), '0.2.0');
-  assert.equal(formatRuntimeBaseLabel('', 'production', 'en'), 'Unknown · production');
-  assert.equal(formatRuntimeBaseLabel(null, null, 'zh-Hans'), '未知');
-});
-
-test('formatOtaRuntimeInfo builds compact non-redundant summaries and appends mismatched runtime', () => {
+test('formatOtaRuntimeInfo exposes patchDisplayLabel only when an OTA patch is active', () => {
   const now2026 = new Date(2026, 11, 11, 22, 30, 0);
 
-  const disabledEn = formatOtaRuntimeInfo(
+  // Disabled (dev / web / Updates.isEnabled === false) -> null
+  const disabled = formatOtaRuntimeInfo(
     {
       isEnabled: false,
-      isEmbeddedLaunch: true,
-      updateId: null,
-      createdAt: null,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
+      isEmbeddedLaunch: false,
+      updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
+      createdAt: new Date(2026, 11, 11, 21, 40, 0),
     },
-    {locale: 'en', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(disabledEn.mode, 'disabled');
-  assert.equal(disabledEn.shortUpdateId, null);
-  assert.equal(disabledEn.runtimeDisplayLabel, '0.2.0 · production');
-  assert.equal(disabledEn.bundleSummaryLabel, 'Dev mode / OTA disabled');
+  assert.deepEqual(disabled, {
+    mode: 'disabled',
+    shortUpdateId: null,
+    formattedDate: null,
+    patchDisplayLabel: null,
+  });
 
-  const disabledZh = formatOtaRuntimeInfo(
-    {
-      isEnabled: false,
-      isEmbeddedLaunch: true,
-      updateId: null,
-      createdAt: null,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
-    },
-    {locale: 'zh-Hans', installedVersionName: 'v0.2.0', now: now2026},
-  );
-  assert.equal(disabledZh.bundleSummaryLabel, '开发模式 / 未启用');
-
-  const embeddedCreatedAt = new Date(2026, 11, 11, 21, 0, 0);
-  const embeddedZh = formatOtaRuntimeInfo(
+  // Embedded launch -> null even when updateId & createdAt exist
+  const embedded = formatOtaRuntimeInfo(
     {
       isEnabled: true,
       isEmbeddedLaunch: true,
       updateId: '0f7fea1b-d5c7-4ac6-ad62-cc01709d663d',
-      createdAt: embeddedCreatedAt,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
+      createdAt: new Date(2026, 11, 11, 21, 0, 0),
     },
-    {locale: 'zh-Hans', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(embeddedZh.mode, 'embedded');
-  assert.equal(embeddedZh.bundleSummaryLabel, '内嵌底座 · 12-11 21:00 · production');
+  assert.deepEqual(embedded, {
+    mode: 'embedded',
+    shortUpdateId: '0f7fea1b',
+    formattedDate: '12-11',
+    patchDisplayLabel: null,
+  });
 
-  const embeddedEn = formatOtaRuntimeInfo(
-    {
-      isEnabled: true,
-      isEmbeddedLaunch: true,
-      updateId: null,
-      createdAt: embeddedCreatedAt,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
-    },
-    {locale: 'en', installedVersionName: '0.2.0', now: now2026},
-  );
-  assert.equal(embeddedEn.bundleSummaryLabel, 'Embedded · 12-11 21:00 · production');
-
-  const otaCreatedAt = new Date(2026, 11, 11, 21, 40, 0);
-  const otaInfoEn = formatOtaRuntimeInfo(
+  // Non-embedded launch without a valid updateId degrades to embedded -> null
+  const missingId = formatOtaRuntimeInfo(
     {
       isEnabled: true,
       isEmbeddedLaunch: false,
-      updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
-      createdAt: otaCreatedAt,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
+      updateId: '   ',
+      createdAt: new Date(2026, 11, 11, 21, 40, 0),
     },
-    {locale: 'en', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(otaInfoEn.mode, 'ota');
-  assert.equal(otaInfoEn.shortUpdateId, '01a26557');
-  assert.equal(otaInfoEn.formattedCreatedAt, '12-11 21:40');
-  assert.equal(otaInfoEn.bundleSummaryLabel, 'OTA #01a26557 · 12-11 21:40 · production');
+  assert.deepEqual(missingId, {
+    mode: 'embedded',
+    shortUpdateId: null,
+    formattedDate: '12-11',
+    patchDisplayLabel: null,
+  });
 
-  const otaInfoZh = formatOtaRuntimeInfo(
+  // Active OTA patch within same year -> `<shortId> · MM-DD`
+  const otaSameYear = formatOtaRuntimeInfo(
     {
       isEnabled: true,
       isEmbeddedLaunch: false,
-      updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
-      createdAt: otaCreatedAt,
-      runtimeVersion: '0.2.0',
-      channel: 'production',
+      updateId: '01A26557-E5F6-4789-9012-ABCDEFABCDEF',
+      createdAt: new Date(2026, 11, 11, 21, 40, 0),
     },
-    {locale: 'zh-Hans', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(otaInfoZh.bundleSummaryLabel, 'OTA #01a26557 · 12-11 21:40 · production');
+  assert.deepEqual(otaSameYear, {
+    mode: 'ota',
+    shortUpdateId: '01a26557',
+    formattedDate: '12-11',
+    patchDisplayLabel: '01a26557 · 12-11',
+  });
 
-  // Cross-year timestamp keeps full YYYY-MM-DD HH:mm
+  // Active OTA patch across calendar years -> `<shortId> · YYYY-MM-DD`
   const otaCrossYear = formatOtaRuntimeInfo(
     {
       isEnabled: true,
       isEmbeddedLaunch: false,
       updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
       createdAt: new Date(2025, 11, 11, 21, 40, 0),
-      runtimeVersion: '0.2.0',
-      channel: 'production',
     },
-    {locale: 'en', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(otaCrossYear.formattedCreatedAt, '2025-12-11 21:40');
-  assert.equal(otaCrossYear.bundleSummaryLabel, 'OTA #01a26557 · 2025-12-11 21:40 · production');
+  assert.deepEqual(otaCrossYear, {
+    mode: 'ota',
+    shortUpdateId: '01a26557',
+    formattedDate: '2025-12-11',
+    patchDisplayLabel: '01a26557 · 2025-12-11',
+  });
 
-  // Runtime mismatch appends `runtime <value>` automatically without duplicating normal appVersion runtime
-  const mismatchedOta = formatOtaRuntimeInfo(
+  // Active OTA patch with missing or invalid createdAt -> `<shortId>`
+  const otaNoDate = formatOtaRuntimeInfo(
     {
       isEnabled: true,
       isEmbeddedLaunch: false,
       updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
-      createdAt: otaCreatedAt,
-      runtimeVersion: 'native-1',
-      channel: 'production',
-    },
-    {locale: 'zh-Hans', installedVersionName: '0.2.0', now: now2026},
-  );
-  assert.equal(
-    mismatchedOta.bundleSummaryLabel,
-    'OTA #01a26557 · 12-11 21:40 · production · runtime native-1',
-  );
-
-  const mismatchedDisabled = formatOtaRuntimeInfo(
-    {
-      isEnabled: false,
-      isEmbeddedLaunch: true,
-      updateId: null,
       createdAt: null,
-      runtimeVersion: 'native-1',
-      channel: 'production',
     },
-    {locale: 'en', installedVersionName: '0.2.0', now: now2026},
+    {now: now2026},
   );
-  assert.equal(mismatchedDisabled.bundleSummaryLabel, 'Dev mode / OTA disabled · runtime native-1');
+  assert.deepEqual(otaNoDate, {
+    mode: 'ota',
+    shortUpdateId: '01a26557',
+    formattedDate: null,
+    patchDisplayLabel: '01a26557',
+  });
+
+  const otaInvalidDate = formatOtaRuntimeInfo(
+    {
+      isEnabled: true,
+      isEmbeddedLaunch: false,
+      updateId: '01a26557-e5f6-4789-9012-abcdefabcdef',
+      createdAt: 'invalid-date',
+    },
+    {now: now2026},
+  );
+  assert.deepEqual(otaInvalidDate, {
+    mode: 'ota',
+    shortUpdateId: '01a26557',
+    formattedDate: null,
+    patchDisplayLabel: '01a26557',
+  });
 });
 
 test('decideUpdateOrchestration prioritizes native APK on Android and checks OTA directly on iOS', () => {

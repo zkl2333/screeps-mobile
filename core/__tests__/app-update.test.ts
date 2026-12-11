@@ -221,8 +221,19 @@ test('evaluateAndroidUpdate respects versionCode comparison, ignore suppression,
 });
 
 test('formatAppVersion and formatDownloadProgress produce clean labels without decimals under 1 KB', () => {
-  assert.equal(formatAppVersion('0.1.0', 2), 'v0.1.0 (b2)');
-  assert.equal(formatAppVersion('v0.2.0-beta.1', 15), 'v0.2.0-beta.1 (b15)');
+  assert.equal(formatAppVersion('0.2.0', 14), '0.2.0 (14)');
+  assert.equal(formatAppVersion('0.1.0', 2), '0.1.0 (2)');
+  assert.equal(formatAppVersion('v0.2.0-beta.1', 15), '0.2.0-beta.1 (15)');
+  assert.equal(formatAppVersion('V1.0.0', 1), '1.0.0 (1)');
+  assert.equal(formatAppVersion('0.2.0', 0), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', -1), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', 2.5), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', Number.NaN), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', Number.POSITIVE_INFINITY), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', undefined), '0.2.0');
+  assert.equal(formatAppVersion('0.2.0', null), '0.2.0');
+  assert.equal(formatAppVersion('   ', 14), '0.0.0 (14)');
+  assert.equal(formatAppVersion('', 0), '0.0.0');
 
   assert.equal(formatDownloadProgress(512, 1024), '512 B / 1 KB');
   assert.equal(

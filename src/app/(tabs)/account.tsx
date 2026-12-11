@@ -32,7 +32,6 @@ import {
   getServerPresets,
   formatServerDisplayHost,
   resolveApiRoot,
-  resolveWsUrl,
   type ServerPresetId,
 } from '@core/screeps-routing';
 import {formatByteSize} from '@core/storage-stats';
@@ -133,8 +132,6 @@ export default function AccountScreen() {
   const otaIsEmbeddedLaunch = useOtaUpdateStore(s => s.isEmbeddedLaunch);
   const otaUpdateId = useOtaUpdateStore(s => s.updateId);
   const otaCreatedAt = useOtaUpdateStore(s => s.createdAt);
-  const otaRuntimeVersion = useOtaUpdateStore(s => s.runtimeVersion);
-  const otaChannel = useOtaUpdateStore(s => s.channel);
   const otaPhase = useOtaUpdateStore(s => s.phase);
   const otaPendingUpdateId = useOtaUpdateStore(s => s.pendingUpdateId);
   const otaReloading = useOtaUpdateStore(s => s.reloading);
@@ -143,30 +140,13 @@ export default function AccountScreen() {
 
   const otaRuntimeMeta = useMemo(
     () =>
-      formatOtaRuntimeInfo(
-        {
-          isEnabled: otaIsEnabled,
-          isEmbeddedLaunch: otaIsEmbeddedLaunch,
-          updateId: otaUpdateId,
-          createdAt: otaCreatedAt,
-          runtimeVersion: otaRuntimeVersion,
-          channel: otaChannel,
-        },
-        {
-          locale,
-          installedVersionName,
-        },
-      ),
-    [
-      installedVersionName,
-      locale,
-      otaChannel,
-      otaCreatedAt,
-      otaIsEmbeddedLaunch,
-      otaIsEnabled,
-      otaRuntimeVersion,
-      otaUpdateId,
-    ],
+      formatOtaRuntimeInfo({
+        isEnabled: otaIsEnabled,
+        isEmbeddedLaunch: otaIsEmbeddedLaunch,
+        updateId: otaUpdateId,
+        createdAt: otaCreatedAt,
+      }),
+    [otaCreatedAt, otaIsEmbeddedLaunch, otaIsEnabled, otaUpdateId],
   );
 
   const isUpdateBusy =
@@ -403,7 +383,6 @@ export default function AccountScreen() {
   ]);
 
   const apiRoot = useMemo(() => resolveApiRoot(defaultShard, serverUrl), [defaultShard, serverUrl]);
-  const wsUrl = useMemo(() => resolveWsUrl(serverUrl), [serverUrl]);
 
   const gcl = useMemo(() => computeGclProgress(overview?.account.gcl ?? 0), [overview?.account.gcl]);
   const gpl = useMemo(() => computeGplProgress(overview?.account.power ?? 0), [overview?.account.power]);
@@ -801,10 +780,6 @@ export default function AccountScreen() {
           <GroupedRow
             label={t('account.screen.currentVersionLabel')}
             value={formatAppVersion(installedVersionName, installedVersionCode)}
-            monoValue
-            subtitle={otaRuntimeMeta.bundleSummaryLabel}
-            monoSubtitle
-            subtitleFullWidth
             right={
               hasAvailableAndroidUpdate && updateManifest ? (
                 <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
@@ -826,6 +801,12 @@ export default function AccountScreen() {
                 : undefined
             }
           />
+          {otaRuntimeMeta.patchDisplayLabel ? (
+            <GroupedRow
+              label={t('account.screen.patchVersionLabel')}
+              value={otaRuntimeMeta.patchDisplayLabel}
+            />
+          ) : null}
           <GroupedRow
             label={updateActionRowMeta.label}
             value={updateActionRowMeta.value}
@@ -905,7 +886,6 @@ export default function AccountScreen() {
             />
           ) : null}
           <GroupedRow label="API Root" value={apiRoot} monoValue />
-          <GroupedRow label={t('account.screen.wsUrlLabel')} value={wsUrl} monoValue />
           <GroupedRow
             label={t('account.screen.lastMessageLabel')}
             value={formatUpdated(wsStatus.lastMessageAt, locale)}

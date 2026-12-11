@@ -20,7 +20,6 @@ interface GroupedRowProps {
   accent?: boolean;
   centered?: boolean;
   monoValue?: boolean;
-  monoSubtitle?: boolean;
   subtitleFullWidth?: boolean;
   onPress?: () => void;
   accessibilityLabel?: string;
@@ -39,7 +38,6 @@ export function GroupedRow({
   accent = false,
   centered = false,
   monoValue = false,
-  monoSubtitle = false,
   subtitleFullWidth = false,
   onPress,
   accessibilityLabel,
@@ -62,11 +60,7 @@ export function GroupedRow({
         </Text>
         {subtitle && !subtitleFullWidth ? (
           <Text
-            style={[
-              styles.subtitle,
-              {color: palette.textSecondary},
-              monoSubtitle && styles.monoSubtitle,
-            ]}
+            style={[styles.subtitle, {color: palette.textSecondary}]}
             numberOfLines={2}>
             {subtitle}
           </Text>
@@ -114,7 +108,6 @@ export function GroupedRow({
           styles.subtitle,
           styles.fullWidthSubtitle,
           {color: palette.textSecondary},
-          monoSubtitle && styles.monoSubtitle,
         ]}>
         {subtitle}
       </Text>
@@ -186,12 +179,6 @@ const styles = StyleSheet.create({
   },
   fullWidthSubtitle: {
     width: '100%',
-  },
-  monoSubtitle: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontFamily: MONO_FONT,
-    fontVariant: ['tabular-nums'],
   },
   rightWrap: {
     flex: 1,

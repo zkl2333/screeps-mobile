@@ -460,13 +460,15 @@ export function evaluateAndroidUpdate(
 }
 
 /**
- * Format app versionName + versionCode consistently, e.g. `v0.1.0 (b2)`.
+ * Format app versionName + optional positive integer versionCode in native settings style,
+ * e.g. `0.2.0 (14)` or `0.2.0`.
  */
-export function formatAppVersion(versionName: string, versionCode: number): string {
+export function formatAppVersion(versionName: string, versionCode?: number | null): string {
   const cleanName = (versionName ?? '').trim().replace(/^v/i, '') || '0.0.0';
-  const safeCode =
-    Number.isFinite(versionCode) && versionCode > 0 ? Math.floor(versionCode) : 0;
-  return `v${cleanName} (b${safeCode})`;
+  if (typeof versionCode === 'number' && Number.isSafeInteger(versionCode) && versionCode > 0) {
+    return `${cleanName} (${versionCode})`;
+  }
+  return cleanName;
 }
 
 /**

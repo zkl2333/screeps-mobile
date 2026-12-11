@@ -2,11 +2,6 @@ export const tools = {
   update: {
     defaultNote: 'Android v{{versionName}} (b{{versionCode}}) routine update and improvements',
     downloadedProgress: 'Downloaded {{size}}',
-    otaEmbedded: 'Embedded',
-    otaActive: 'OTA #{{id}}',
-    otaDisabled: 'Dev mode / OTA disabled',
-    otaRuntimeTag: 'runtime {{runtime}}',
-    otaUnknownRuntime: 'Unknown',
   },
   storage: {
     units: {

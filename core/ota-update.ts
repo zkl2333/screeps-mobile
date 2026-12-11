@@ -1,5 +1,3 @@
-import {getActiveLocale, t, type SupportedLocale} from './i18n/index.ts';
-
 export type OtaBundleMode = 'embedded' | 'ota' | 'disabled';
 
 export type UpdatePlatform = 'android' | 'ios' | 'web' | (string & {});
@@ -16,19 +14,20 @@ export interface OtaRuntimeSnapshot {
   isEmbeddedLaunch: boolean;
   updateId: string | null;
   createdAt: Date | string | number | null;
-  runtimeVersion: string | null;
-  channel: string | null;
+  runtimeVersion?: string | null;
+  channel?: string | null;
   isEmergencyLaunch?: boolean;
 }
 
 export interface FormattedOtaMetadata {
   mode: OtaBundleMode;
   shortUpdateId: string | null;
-  formattedCreatedAt: string | null;
-  runtimeVersion: string;
-  channel: string | null;
-  runtimeDisplayLabel: string;
-  bundleSummaryLabel: string;
+  formattedDate: string | null;
+  patchDisplayLabel: string | null;
+}
+
+export interface FormatOtaRuntimeInfoOptions {
+  now?: Date | string | number;
 }
 
 export interface UpdateOrchestrationInput {
@@ -75,23 +74,21 @@ function padTwo(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
 
-export interface FormatOtaRuntimeInfoOptions {
-  locale?: SupportedLocale;
-  installedVersionName?: string | null;
-  now?: Date | string | number;
-}
-
 /**
- * Format an update creation timestamp into a compact, deterministic local string:
- * - Same calendar year as `now`: `MM-DD HH:mm` (e.g. `12-11 21:40`)
- * - Different calendar year from `now`: `YYYY-MM-DD HH:mm` (e.g. `2025-12-11 21:40`)
+ * Format an update creation date into a compact, deterministic local date string:
+ * - Same calendar year as `now`: `MM-DD` (e.g. `12-11`)
+ * - Different calendar year from `now`: `YYYY-MM-DD` (e.g. `2025-12-11`)
  * Returns `null` for missing or invalid dates.
  */
-export function formatOtaTimestamp(
+export function formatOtaDate(
   createdAt: Date | string | number | null | undefined,
   now: Date | string | number = new Date(),
 ): string | null {
-  if (createdAt === null || createdAt === undefined || createdAt === '') {
+  if (
+    createdAt === null ||
+    createdAt === undefined ||
+    (typeof createdAt === 'string' && !createdAt.trim())
+  ) {
     return null;
   }
   const date = createdAt instanceof Date ? createdAt : new Date(createdAt);
@@ -106,20 +103,10 @@ export function formatOtaTimestamp(
   const year = date.getFullYear();
   const month = padTwo(date.getMonth() + 1);
   const day = padTwo(date.getDate());
-  const hours = padTwo(date.getHours());
-  const minutes = padTwo(date.getMinutes());
   if (year === referenceYear) {
-    return `${month}-${day} ${hours}:${minutes}`;
+    return `${month}-${day}`;
   }
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
-}
-
-function normalizeVersionForCompare(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') {
-    return null;
-  }
-  const trimmed = value.trim().replace(/^v/i, '');
-  return trimmed || null;
+  return `${year}-${month}-${day}`;
 }
 
 export interface ExpoConfigRuntimeLike {
@@ -158,114 +145,41 @@ export function resolveConfiguredRuntimeVersion(
 }
 
 /**
- * Format the native runtime base string with optional channel tag, e.g. `0.2.0 · production`.
- */
-export function formatRuntimeBaseLabel(
-  runtimeVersion: string | null | undefined,
-  channel?: string | null,
-  locale?: SupportedLocale,
-): string {
-  const targetLocale: SupportedLocale = locale ?? getActiveLocale();
-  const cleanRuntime =
-    typeof runtimeVersion === 'string' && runtimeVersion.trim()
-      ? runtimeVersion.trim()
-      : t('tools.update.otaUnknownRuntime', {lng: targetLocale});
-  const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim() : null;
-  return cleanChannel ? `${cleanRuntime} · ${cleanChannel}` : cleanRuntime;
-}
-
-/**
- * Normalize and format runtime metadata from `expo-updates` for display on both iOS and Android.
+ * Normalize runtime metadata from `expo-updates` and derive the optional sibling Patch display
+ * label (`01a26557 · 12-11`, or `01a26557` when date is unavailable) only when an OTA patch
+ * bundle is actively running.
  */
 export function formatOtaRuntimeInfo(
   snapshot: OtaRuntimeSnapshot,
-  localeOrOptions?: SupportedLocale | FormatOtaRuntimeInfoOptions,
+  options: FormatOtaRuntimeInfoOptions = {},
 ): FormattedOtaMetadata {
-  const options: FormatOtaRuntimeInfoOptions =
-    typeof localeOrOptions === 'string'
-      ? {locale: localeOrOptions}
-      : (localeOrOptions ?? {});
-  const targetLocale: SupportedLocale = options.locale ?? getActiveLocale();
-  const rawRuntime =
-    typeof snapshot.runtimeVersion === 'string' && snapshot.runtimeVersion.trim()
-      ? snapshot.runtimeVersion.trim()
-      : null;
-  const cleanRuntime = rawRuntime ?? t('tools.update.otaUnknownRuntime', {lng: targetLocale});
-  const cleanChannel =
-    typeof snapshot.channel === 'string' && snapshot.channel.trim()
-      ? snapshot.channel.trim()
-      : null;
-  const runtimeDisplayLabel = formatRuntimeBaseLabel(rawRuntime, cleanChannel, targetLocale);
-
-  const normalizedInstalled = normalizeVersionForCompare(options.installedVersionName);
-  const normalizedRuntime = normalizeVersionForCompare(rawRuntime);
-  const runtimeMismatchTag =
-    rawRuntime && normalizedInstalled && normalizedRuntime !== normalizedInstalled
-      ? t('tools.update.otaRuntimeTag', {runtime: rawRuntime, lng: targetLocale})
-      : null;
-
   if (!snapshot.isEnabled) {
-    const parts = [t('tools.update.otaDisabled', {lng: targetLocale})];
-    if (runtimeMismatchTag) {
-      parts.push(runtimeMismatchTag);
-    }
     return {
       mode: 'disabled',
       shortUpdateId: null,
-      formattedCreatedAt: null,
-      runtimeVersion: cleanRuntime,
-      channel: cleanChannel,
-      runtimeDisplayLabel,
-      bundleSummaryLabel: parts.join(' · '),
+      formattedDate: null,
+      patchDisplayLabel: null,
     };
   }
 
   const shortUpdateId = formatOtaShortId(snapshot.updateId);
-  const formattedCreatedAt = formatOtaTimestamp(snapshot.createdAt, options.now);
+  const formattedDate = formatOtaDate(snapshot.createdAt, options.now);
   const isOta = !snapshot.isEmbeddedLaunch && Boolean(shortUpdateId);
 
   if (isOta && shortUpdateId) {
-    const parts = [t('tools.update.otaActive', {id: shortUpdateId, lng: targetLocale})];
-    if (formattedCreatedAt) {
-      parts.push(formattedCreatedAt);
-    }
-    if (cleanChannel) {
-      parts.push(cleanChannel);
-    }
-    if (runtimeMismatchTag) {
-      parts.push(runtimeMismatchTag);
-    }
-
     return {
       mode: 'ota',
       shortUpdateId,
-      formattedCreatedAt,
-      runtimeVersion: cleanRuntime,
-      channel: cleanChannel,
-      runtimeDisplayLabel,
-      bundleSummaryLabel: parts.join(' · '),
+      formattedDate,
+      patchDisplayLabel: formattedDate ? `${shortUpdateId} · ${formattedDate}` : shortUpdateId,
     };
-  }
-
-  const parts = [t('tools.update.otaEmbedded', {lng: targetLocale})];
-  if (formattedCreatedAt) {
-    parts.push(formattedCreatedAt);
-  }
-  if (cleanChannel) {
-    parts.push(cleanChannel);
-  }
-  if (runtimeMismatchTag) {
-    parts.push(runtimeMismatchTag);
   }
 
   return {
     mode: 'embedded',
     shortUpdateId,
-    formattedCreatedAt,
-    runtimeVersion: cleanRuntime,
-    channel: cleanChannel,
-    runtimeDisplayLabel,
-    bundleSummaryLabel: parts.join(' · '),
+    formattedDate,
+    patchDisplayLabel: null,
   };
 }
 

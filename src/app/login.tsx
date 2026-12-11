@@ -32,7 +32,6 @@ import {
   getPresetDefaultShard,
   normalizeServerUrl,
   resolveApiRoot,
-  resolveWsUrl,
   type ServerPresetId,
 } from '@core/screeps-routing';
 import {AppIcon} from '@/components/AppIcon';
@@ -145,7 +144,6 @@ export default function LoginScreen() {
       return {
         normalized,
         apiRoot: resolveApiRoot(shard, normalized),
-        wsUrl: resolveWsUrl(normalized),
       };
     } catch {
       return null;
@@ -427,12 +425,6 @@ export default function LoginScreen() {
                   <Text style={[styles.endpointLabel, {color: palette.textSecondary}]}>REST</Text>
                   <Text style={[styles.endpointValue, {color: palette.textMuted}]} numberOfLines={1}>
                     {endpointPreview.apiRoot}
-                  </Text>
-                </View>
-                <View style={styles.endpointRow}>
-                  <Text style={[styles.endpointLabel, {color: palette.textSecondary}]}>WS</Text>
-                  <Text style={[styles.endpointValue, {color: palette.textMuted}]} numberOfLines={1}>
-                    {endpointPreview.wsUrl}
                   </Text>
                 </View>
                 <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
@@ -779,7 +771,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.lg,
     paddingTop: 10,
-    paddingBottom: 2,
+    paddingBottom: 4,
     gap: SPACING.md,
   },
   endpointLabel: {

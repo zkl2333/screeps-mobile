@@ -5,11 +5,6 @@ export const tools: DeepStringRecord<typeof enTools> = {
   update: {
     defaultNote: 'Android v{{versionName}} (b{{versionCode}}) 常规更新与体验优化',
     downloadedProgress: '已下载 {{size}}',
-    otaEmbedded: '内嵌底座',
-    otaActive: 'OTA #{{id}}',
-    otaDisabled: '开发模式 / 未启用',
-    otaRuntimeTag: 'runtime {{runtime}}',
-    otaUnknownRuntime: '未知',
   },
   storage: {
     units: {
