@@ -126,7 +126,7 @@ jobs:
 
       - name: Run official Expo fingerprint guard
         id: guard
-        if: ${{ inputs.skip_guard != true || github.event_name != 'workflow_call' }}
+        if: ${{ inputs.skip_guard != true }}
         env:
           ALLOW_NATIVE_CHANGES: ${{ inputs.allow_native_changes }}
         run: |
@@ -291,6 +291,7 @@ jobs:
         id: publish
         if: ${{ inputs.dry_run != true }}
         env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           CHANNEL: ${{ steps.meta.outputs.channel }}
           PLATFORM: ${{ steps.meta.outputs.platform }}
           UPDATE_MESSAGE: ${{ steps.meta.outputs.message }}
@@ -342,7 +343,6 @@ jobs:
       - name: Write EAS OTA summary
         if: always()
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_SKIP_GUARD: ${{ inputs.skip_guard }}
           INPUT_CHANNEL: ${{ inputs.channel || 'production' }}
@@ -363,7 +363,7 @@ jobs:
           fi
 
           GUARD_LABEL="Passed (official fingerprint unchanged since ${BASE_REF:-unknown})"
-          if [ "${EVENT_NAME}" = "workflow_call" ] && [ "${INPUT_SKIP_GUARD}" = "true" ]; then
+          if [ "${INPUT_SKIP_GUARD}" = "true" ]; then
             GUARD_LABEL="Pre-verified by caller workflow (release.yml)"
           elif [ "${GUARD_BYPASSED}" = "true" ]; then
             GUARD_LABEL="Bypassed via allow_native_changes (${GUARD_REASONS:-0} official diff reason(s) since ${BASE_REF:-unknown})"

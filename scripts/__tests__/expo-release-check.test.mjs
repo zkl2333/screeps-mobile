@@ -485,6 +485,12 @@ test('ota-update.yml supports workflow_dispatch + workflow_call, uses expo-githu
   const triggers = workflow.on || workflow.true;
   assert.ok(triggers.workflow_dispatch, 'ota-update.yml must have workflow_dispatch');
   assert.ok(triggers.workflow_call, 'ota-update.yml must support workflow_call');
+  assert.equal(
+    triggers.workflow_dispatch.inputs?.skip_guard,
+    undefined,
+    'workflow_dispatch must NOT expose skip_guard so manual OTA runs always execute fingerprint guard',
+  );
+  assert.equal(triggers.workflow_call.inputs?.skip_guard?.default, false);
   assert.equal(triggers.push, undefined, 'ota-update.yml must not trigger on push');
   assert.equal(triggers.pull_request, undefined, 'ota-update.yml must not trigger on pull_request');
 
@@ -499,7 +505,21 @@ test('ota-update.yml supports workflow_dispatch + workflow_call, uses expo-githu
   const guardStep = steps.find(s => typeof s.run === 'string' && s.run.includes('expo-release-check.mjs'));
   assert.ok(guardStep, 'ota-update.yml must call scripts/expo-release-check.mjs');
   assert.match(guardStep.run, /--mode ota-guard/);
-  assert.match(guardStep.if, /github\.event_name != 'workflow_call'/);
+  assert.equal(guardStep.if, '${{ inputs.skip_guard != true }}');
+  assert.doesNotMatch(guardStep.if, /github\.event_name/);
+
+  const publishStep = steps.find(s => s.id === 'publish');
+  assert.ok(publishStep, 'ota-update.yml must have publish step');
+  assert.equal(
+    publishStep.env?.EXPO_TOKEN,
+    '${{ secrets.EXPO_TOKEN }}',
+    'Publish step should explicitly pass EXPO_TOKEN as a safeguard alongside expo-github-action',
+  );
+
+  const summaryStep = steps.find(s => s.name === 'Write EAS OTA summary');
+  assert.ok(summaryStep, 'ota-update.yml must have Write EAS OTA summary step');
+  assert.match(summaryStep.run, /\[ "\$\{INPUT_SKIP_GUARD\}" = "true" \]/);
+  assert.doesNotMatch(summaryStep.run, /workflow_call/);
 
   const allRuns = steps.map(s => s.run || '').join('\n');
   assert.match(allRuns, /expo-updates runtimeversion:resolve --platform ios/);
