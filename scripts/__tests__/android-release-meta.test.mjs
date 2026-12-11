@@ -240,7 +240,7 @@ test('normalizeReleaseNotes strips bullets/blanks and falls back when empty', ()
 
   assert.deepEqual(
     normalizeReleaseNotes('   \n\n  ', {versionName: '0.1.0', versionCode: 2}),
-    ['Android v0.1.0 (b2) 常规更新与体验优化'],
+    ['Android v0.1.0 (b2) routine updates and improvements'],
   );
 });
 
@@ -471,7 +471,7 @@ test('extractChangelogSection matches exact Android builds, iOS latest build, se
   assert.ok(b3);
   assert.equal(b3.matchType, 'exact-build');
   assert.equal(b3.label, '0.1.0-b3');
-  assert.match(b3.body, /修复要塞容器白柱/);
+  assert.match(b3.body, /Fix stronghold container artifacts/);
 
   const b2 = extractChangelogSection(realChangelog, {
     platform: 'android',
@@ -482,7 +482,7 @@ test('extractChangelogSection matches exact Android builds, iOS latest build, se
   assert.ok(b2);
   assert.equal(b2.matchType, 'exact-build');
   assert.equal(b2.label, '0.1.0-b2');
-  assert.match(b2.body, /零 GMS 应用内更新闭环/);
+  assert.match(b2.body, /zero-GMS in-app updater/);
 
   const iosLatest = extractChangelogSection(realChangelog, {
     platform: 'ios',
@@ -592,7 +592,7 @@ test('resolveReleaseNotes falls back to git commits instead of stale semver sect
     });
     assert.equal(b4Resolved.source, 'git-log');
     assert.deepEqual(b4Resolved.notes, ['feat(room): 优化弱网房间重连提示']);
-    assert.match(b4Resolved.markdownBlock, /^#### 本次更新\n- feat\(room\): 优化弱网房间重连提示$/);
+    assert.match(b4Resolved.markdownBlock, /^#### What's Changed\n- feat\(room\): 优化弱网房间重连提示$/);
 
     // New major/minor version 0.2.0 has no older android-v0.2.0-b* tag: matches ## [0.2.0]
     const v020Resolved = resolveReleaseNotes({
@@ -641,10 +641,10 @@ test('formatAndroidGithubReleaseBody and formatPlainReleaseNotes format outputs 
 
   assert.match(body, /^### Terminal for Screeps v0\.1\.0 \(b3\)/);
   assert.match(body, /#### 修复要塞容器白柱/);
-  assert.match(body, /#### 📦 安装与升级说明/);
-  assert.match(body, /`screeps-mobile-android-v0\.1\.0-b3-arm64-v8a\.apk`（`arm64-v8a`）/);
-  assert.match(body, /#### 🔐 构建与校验信息/);
-  assert.match(body, /`android-v0\.1\.0-b3`（`versionName: 0\.1\.0` · `versionCode: 3`）/);
+  assert.match(body, /#### 📦 Installation & Upgrade/);
+  assert.match(body, /`screeps-mobile-android-v0\.1\.0-b3-arm64-v8a\.apk` \(`arm64-v8a`\)/);
+  assert.match(body, /#### 🔐 Build & Verification/);
+  assert.match(body, /`android-v0\.1\.0-b3` \(`versionName: 0\.1\.0` · `versionCode: 3`\)/);
   assert.match(body, /`27\.00` MB \/ `28311552` B/);
   assert.match(body, new RegExp(`\`${SAMPLE_SHA256}\``));
   assert.match(body, new RegExp(`\`${certSha}\``));
@@ -703,7 +703,7 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
 
     const manifest = JSON.parse(manifestStdout);
     assert.equal(manifest.notes.length, 3);
-    assert.match(manifest.notes[0], /^修复要塞与特殊房间容器白柱渲染异常：/);
+    assert.match(manifest.notes[0], /^Fix stronghold & special-room container white-pillar artifact:/);
     for (const note of manifest.notes) {
       assert.equal(note.includes('####'), false);
       assert.equal(note.includes('**'), false);
@@ -749,9 +749,12 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
     );
     const renderedReleaseBody = fs.readFileSync(releaseNotesOut, 'utf8');
     assert.match(renderedReleaseBody, /### Terminal for Screeps v0\.1\.0 \(b3\)/);
-    assert.match(renderedReleaseBody, /#### 修复要塞容器白柱、移除实时房底部常驻条并收紧安卓底栏/);
-    assert.match(renderedReleaseBody, /#### 📦 安装与升级说明/);
-    assert.match(renderedReleaseBody, /#### 🔐 构建与校验信息/);
+    assert.match(
+      renderedReleaseBody,
+      /#### Fix stronghold container artifacts, remove persistent live-room footer, and tighten Android tab bar/,
+    );
+    assert.match(renderedReleaseBody, /#### 📦 Installation & Upgrade/);
+    assert.match(renderedReleaseBody, /#### 🔐 Build & Verification/);
 
     const iosPlain = execFileSync(
       'node',
@@ -774,7 +777,7 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
       {cwd: REPO_ROOT, encoding: 'utf8'},
     ).trim();
     assert.ok(iosPlain.length > 0 && iosPlain.length <= 120);
-    assert.ok(iosPlain.startsWith('• 修复要塞与特殊房间容器白柱渲染异常：'));
+    assert.ok(iosPlain.startsWith('• Fix stronghold & special-room container white-pillar artifact:'));
     assert.equal(iosPlain.includes('####'), false);
     assert.equal(iosPlain.includes('**'), false);
     assert.equal(iosPlain.includes('`'), false);

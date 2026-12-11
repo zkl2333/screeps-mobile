@@ -1,17 +1,17 @@
 # Changelog
 
-本文件记录 **Terminal for Screeps** 各版本的面向用户更新日志。双端发版流水线会自动提取当前版本章节，同步写入 GitHub Release、Android 应用内更新清单（`android-latest.json`）与 iOS TestFlight 测试说明。
+This file documents user-facing changes for **Terminal for Screeps**. Both Android and iOS release pipelines automatically extract the matching version section to populate GitHub Releases, the Android in-app update manifest (`android-latest.json`), and iOS TestFlight beta notes.
 
 ## [0.1.0-b3] - 2026-12-11
 
-#### 修复要塞容器白柱、移除实时房底部常驻条并收紧安卓底栏
-- **修复要塞与特殊房间容器白柱渲染异常**：补齐渲染器元数据补丁 `renderer-metadata-patch` 与桥接处理，消除入侵要塞等场景下容器及叠加特效显示为异常高亮白柱的问题。
-- **移除实时房间底部常驻状态条**：去掉实时房间画布底部常驻遮挡横条，释放纵向可视空间，对象详情统一由点选检视抽屉呈现。
-- **安卓紧凑五栏底部导航适配**：重构 Android 端「总览 / 世界 / 终端 / 市场 / 账户」五栏高度、图标字号与底部安全区留白，消除窄屏拥挤与多余空隙。
+#### Fix stronghold container artifacts, remove persistent live-room footer, and tighten Android tab bar
+- **Fix stronghold & special-room container white-pillar artifact**: Added `renderer-metadata-patch` and bridge handling to eliminate abnormal bright white pillar rendering on containers and overlays in Invader strongholds and similar rooms.
+- **Remove persistent live-room footer bar**: Removed the bottom status strip overlaying the live room canvas to maximize vertical viewport space; object details are now presented solely via the tap-to-inspect drawer.
+- **Compact 5-tab Android bottom navigation**: Reworked Android tab bar height, icon/label sizing, and bottom safe-area spacing across Overview, World, Console, Market, and Account to eliminate crowding on narrow screens.
 
 ## [0.1.0-b2] - 2026-12-11
 
-#### 首发 Android 自动签名发版与零 GMS 应用内更新闭环
-- **Android 云端单调版本与签名发版流水线**：支持远端 tag 严格发现与 `versionCode` 单调递增、Release 证书指纹校验，自动发布 `arm64-v8a` APK 与 `android-latest.json` 更新清单并做线上端点校验。
-- **零 GMS 应用内检查更新与 SHA-256 校验安装**：内置原生更新模块与升级弹窗，支持启动自动巡检与「账户」页手动检查、流式下载进度、取消与重下生命周期串行保护，以及本地 `SHA-256` 校验后拉起安装。
-- **Screeps 移动端核心体验基线**：内嵌离线官方渲染器的实时房间与历史回放、无缝世界大地图、多镜面总览与实时终端、跨镜面市场、超能 creep 管理及正式服/赛季服/私服多账号切换。
+#### Initial automated signed Android release pipeline and zero-GMS in-app updater
+- **Monotonic cloud Android signing & release pipeline**: Added strict remote tag discovery, monotonic `versionCode` bumping, release signing certificate fingerprint verification, and automated publishing of signed `arm64-v8a` APKs and `android-latest.json` with live endpoint validation.
+- **Zero-GMS in-app update check & SHA-256 verified install**: Added native Android updater module and upgrade modal with automatic launch checks, manual check in Account, streaming download progress, serialized cancel/restart lifecycle protection, and local `SHA-256` verification before launch.
+- **Core Screeps mobile client baseline**: Offline official renderer for live rooms and history replay, seamless world map, multi-shard overview and live console, cross-shard market, Power Creep management, and multi-account switching across Official, Season, and private servers.

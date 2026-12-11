@@ -308,16 +308,16 @@ function buildDefaultReleaseNote(fallbackMeta) {
     const platform = fallbackMeta.platform === 'ios' ? 'ios' : 'android';
 
     if (platform === 'ios' && versionName) {
-      return `iOS v${versionName} 常规更新与体验优化`;
+      return `iOS v${versionName} routine updates and improvements`;
     }
     if (versionName && Number.isSafeInteger(versionCode) && versionCode > 0) {
-      return `Android v${versionName} (b${versionCode}) 常规更新与体验优化`;
+      return `Android v${versionName} (b${versionCode}) routine updates and improvements`;
     }
     if (versionName) {
-      return `Android v${versionName} 常规更新与体验优化`;
+      return `Android v${versionName} routine updates and improvements`;
     }
   }
-  return '常规更新与体验优化';
+  return 'Routine updates and improvements';
 }
 
 /**
@@ -607,7 +607,7 @@ function extractGitFallbackMarkdown({platform, versionCode, tagName, gitRef, cwd
     return null;
   }
 
-  return `#### 本次更新\n${subjects.map(subject => `- ${subject}`).join('\n')}`;
+  return `#### What's Changed\n${subjects.map(subject => `- ${subject}`).join('\n')}`;
 }
 
 /**
@@ -719,7 +719,7 @@ export function resolveReleaseNotes(options) {
     const notes = normalizeReleaseNotes(override, fallbackMeta);
     const markdownBlock = hasMarkdownStructure
       ? override.replace(/\r\n/g, '\n')
-      : `#### 本次更新\n${notes.map(line => `- ${line}`).join('\n')}`;
+      : `#### What's Changed\n${notes.map(line => `- ${line}`).join('\n')}`;
 
     return {
       source: 'override',
@@ -792,7 +792,7 @@ export function resolveReleaseNotes(options) {
   const notes = [defaultLine];
   return {
     source: 'default',
-    markdownBlock: `#### 本次更新\n- ${defaultLine}`,
+    markdownBlock: `#### What's Changed\n- ${defaultLine}`,
     notes,
     plainText: formatPlainReleaseNotes(notes, {maxChars}),
   };
@@ -833,7 +833,7 @@ export function formatAndroidGithubReleaseBody(params) {
   const notesMarkdown =
     typeof params.notesMarkdown === 'string' && params.notesMarkdown.trim()
       ? params.notesMarkdown.replace(/\r\n/g, '\n').trim()
-      : `#### 本次更新\n- ${buildDefaultReleaseNote({platform: 'android', versionName, versionCode})}`;
+      : `#### What's Changed\n- ${buildDefaultReleaseNote({platform: 'android', versionName, versionCode})}`;
   const commitSha = typeof params.commitSha === 'string' ? params.commitSha.trim() : '';
   if (!commitSha) {
     throw new Error('Missing commitSha for GitHub Release body.');
@@ -875,17 +875,17 @@ export function formatAndroidGithubReleaseBody(params) {
     '',
     '---',
     '',
-    '#### 📦 安装与升级说明',
-    `- **首次安装 / 手动升级**：下载下方 \`${apkFileName}\`（\`${archs}\`）直接安装或覆盖升级。`,
-    '- **应用内自动更新**：已安装 `v0.1.0 (b2)` 及以上版本的 Android 设备，启动应用或前往「账户 → 检查更新」即可自动拉取更新清单、完成 `SHA-256` 校验并覆盖安装。',
+    '#### 📦 Installation & Upgrade',
+    `- **Fresh install / manual upgrade**: Download \`${apkFileName}\` (\`${archs}\`) below to install or upgrade directly.`,
+    '- **In-app auto-update**: Android devices running `v0.1.0 (b2)` or later can check for updates automatically on launch or via **Account → Check for Updates**, verify the APK `SHA-256` locally, and install in place.',
     '',
-    '#### 🔐 构建与校验信息',
-    `- **版本标签**：\`${tagName}\`（\`versionName: ${versionName}\` · \`versionCode: ${versionCode}\`）`,
-    `- **构建提交**：\`${commitSha}\``,
-    `- **目标架构**：\`${archs}\``,
-    `- **安装包**：\`${apkFileName}\`（\`${apkMb}\` MB / \`${sizeBytes}\` B）`,
-    `- **APK SHA-256**：\`${sha256}\``,
-    `- **签名证书 SHA-256**：\`${certSha256}\``,
+    '#### 🔐 Build & Verification',
+    `- **Tag**: \`${tagName}\` (\`versionName: ${versionName}\` · \`versionCode: ${versionCode}\`)`,
+    `- **Commit**: \`${commitSha}\``,
+    `- **Target ABI**: \`${archs}\``,
+    `- **Package**: \`${apkFileName}\` (\`${apkMb}\` MB / \`${sizeBytes}\` B)`,
+    `- **APK SHA-256**: \`${sha256}\``,
+    `- **Signing Certificate SHA-256**: \`${certSha256}\``,
   ].join('\n');
 }
 
