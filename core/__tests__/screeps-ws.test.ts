@@ -161,3 +161,79 @@ test('ScreepsWsClient authenticates, subscribes to user streams, and forwards co
   wsClient.stop();
   assert.equal(wsClient.getStatus().connected, false);
 });
+
+test('parseScreepsWsFrame and ScreepsWsClient handle mapVisual multi-shard, shardless, null frames, and unsubscribe', async () => {
+  const linePayload = JSON.stringify({t: 'l', x1: 10, y1: 10, n1: 'W1N1', x2: 40, y2: 40, n2: 'W1N1'});
+  const multiShard = parseScreepsWsFrame(
+    `a${JSON.stringify([
+      JSON.stringify(['mapVisual:u99/shard3', linePayload]),
+      JSON.stringify(['mapVisual:u99/shard3', null]),
+      JSON.stringify(['mapVisual:u99', linePayload]),
+    ])}`,
+    'shard0',
+  );
+  assert.deepEqual(multiShard, [
+    {type: 'mapVisual', channel: 'mapVisual:u99/shard3', userId: 'u99', shard: 'shard3', payload: linePayload},
+    {type: 'mapVisual', channel: 'mapVisual:u99/shard3', userId: 'u99', shard: 'shard3', payload: null},
+    {type: 'mapVisual', channel: 'mapVisual:u99', userId: 'u99', shard: 'shard0', payload: linePayload},
+  ]);
+
+  class FakeWebSocket {
+    readyState = 1;
+    sent: string[] = [];
+    listeners = new Map<string, Array<(e: any) => void>>();
+    url: string;
+    static instances: FakeWebSocket[] = [];
+    constructor(url: string) {
+      this.url = url;
+      FakeWebSocket.instances.push(this);
+    }
+    addEventListener(type: string, fn: (e: any) => void) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(msg: string) {
+      this.sent.push(msg);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    emit(type: string, event: any) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+  }
+
+  FakeWebSocket.instances = [];
+  const wsClient = new ScreepsWsClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok-mv',
+    defaultShard: 'shard3',
+    userId: 'u99',
+    subscribeUserStreams: false,
+    WebSocketImpl: FakeWebSocket as any,
+    pingIntervalMs: 0,
+  });
+
+  const received: Array<string | null> = [];
+  const unsub = wsClient.subscribeChannel('mapVisual:u99/shard3', frame => {
+    if (frame.type === 'mapVisual') {
+      received.push(frame.payload);
+    }
+  });
+
+  await wsClient.start();
+  const socket = FakeWebSocket.instances[0];
+  socket.emit('open', {});
+  socket.emit('message', {data: 'auth ok tok-mv'});
+  assert.ok(socket.sent.includes('subscribe mapVisual:u99/shard3'));
+
+  socket.emit('message', {data: JSON.stringify(['mapVisual:u99/shard3', linePayload])});
+  socket.emit('message', {data: JSON.stringify(['mapVisual:u99/shard3', null])});
+  assert.deepEqual(received, [linePayload, null]);
+
+  // Turning off showMapVisuals / leaving world map immediately unsubscribes
+  unsub();
+  assert.ok(socket.sent.includes('unsubscribe mapVisual:u99/shard3'));
+  wsClient.stop();
+});

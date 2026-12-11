@@ -22,11 +22,14 @@ import {
 import {
   buildOfficialMapTileUrl,
   createDemoWorldMapState,
+  DEFAULT_WORLD_MAP_PREFERENCES,
   getDisplayModeMeta,
   getMineralColor,
   getPlayerColor,
+  isRoomClaimable,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
+  normalizeWorldMapPreferences,
   WORLD_MAP_DISPLAY_MODES,
 } from '../world-map.ts';
 
@@ -462,4 +465,220 @@ test('color helpers and createDemoWorldMapState produce deterministic rich world
   assert.ok((demo.rooms.W11N28.respawnUntil ?? 0) > 1_700_000_000_000);
   assert.equal(demo.terrains.W14N23.length, 2500);
   assert.ok(demo.users.demo_user_001.username === 'Commander_CN');
+});
+
+test('normalizeMapStatsResponse parses top-level and per-room decorations into world-visible skins and preserves across mode merges', () => {
+  const payload = {
+    ok: 1,
+    decorations: {
+      decoLandscape: {
+        _id: 'decoLandscape',
+        type: 'landscape',
+        props: {
+          world: {default: true},
+          floorBackgroundColor: {default: '#8EFF99'},
+          floorBackgroundBrightness: {default: 1},
+          floorForegroundColor: {default: '#50A672'},
+          floorForegroundAlpha: {default: 0.4},
+          swampColor: {default: '#CDA418'},
+          swampStrokeColor: {default: '#F3C300'},
+          backgroundColor: {default: '#158542'},
+          backgroundBrightness: {default: 0.9},
+          foregroundColor: {default: '#5BBB87'},
+          foregroundAlpha: {default: 0.7},
+          strokeColor: {default: '#318B64'},
+          strokeLighting: {default: 0.3},
+        },
+      },
+      decoWall: {
+        _id: 'decoWall',
+        type: 'wallLandscape',
+        props: {
+          world: {default: true},
+          backgroundColor: {default: '#322932'},
+        },
+      },
+      decoFloor: {
+        _id: 'decoFloor',
+        type: 'floorLandscape',
+        props: {
+          world: {default: true},
+          floorBackgroundColor: {default: '#442233'},
+        },
+      },
+      decoGraffiti: {
+        _id: 'decoGraffiti',
+        type: 'wallGraffiti',
+        graphics: [
+          {url: 'https://static.screeps.com/decorations/g1.png', color: 'mainColor', alpha: 'alpha'},
+          {url: 'http://insecure.example.com/bad.png'},
+        ],
+        props: {
+          world: {default: true},
+          mainColor: {default: '#FFFFFF'},
+          x: {default: 10},
+          y: {default: 12},
+          width: {default: 8},
+          height: {default: 6},
+          alpha: {default: '0.85'},
+          rotation: {default: '15'},
+          flip: {default: false},
+        },
+      },
+    },
+    stats: {
+      W11N32: {
+        status: 'normal',
+        own: {user: 'u1', level: 8},
+        decorations: [
+          {
+            _id: 'inst1',
+            decoration: 'decoLandscape',
+            active: {world: true, floorBackgroundColor: '#77EE88'},
+          },
+        ],
+      },
+      W12N29: {
+        status: 'normal',
+        decorations: [
+          {
+            _id: 'inst2',
+            decoration: 'decoWall',
+            active: {
+              world: true,
+              backgroundColor: '#37170F',
+              foregroundColor: '#FF7859',
+              foregroundAlpha: '0.5',
+              strokeColor: '#B0452D',
+              strokeBrightness: '0.83',
+              strokeLighting: '0.2',
+            },
+          },
+          {
+            _id: 'inst3',
+            decoration: 'decoFloor',
+            active: {world: false, floorBackgroundColor: '#112233'},
+          },
+          {
+            _id: 'inst4',
+            decoration: 'decoGraffiti',
+            active: {world: true, x: 20, y: 18, flip: true},
+          },
+        ],
+      },
+    },
+  };
+
+  const normalized = normalizeMapStatsResponse(payload, 'shard3', 'owner0');
+  const roomA = normalized.rooms.W11N32;
+  assert.ok(roomA.skin?.floor);
+  assert.ok(roomA.skin?.wall);
+  assert.equal(roomA.skin.floor.floorBackgroundColor, '#77ee88');
+  assert.equal(roomA.skin.floor.swampColor, '#cda418');
+  assert.equal(roomA.skin.wall.backgroundColor, '#158542');
+  assert.equal(roomA.skin.wall.strokeColor, '#318b64');
+  assert.equal(roomA.skin.wall.strokeLighting, 0.3);
+
+  const roomB = normalized.rooms.W12N29;
+  assert.ok(roomB.skin?.wall);
+  // Active world: false floorLandscape must be excluded
+  assert.equal(roomB.skin.floor, undefined);
+  assert.equal(roomB.skin.wall.backgroundColor, '#37170f');
+  assert.equal(roomB.skin.wall.foregroundAlpha, 0.5);
+  assert.equal(roomB.skin.wall.strokeBrightness, 0.83);
+  // Only https graffiti graphic is kept
+  assert.equal(roomB.skin.graffiti?.length, 1);
+  assert.equal(roomB.skin.graffiti?.[0].url, 'https://static.screeps.com/decorations/g1.png');
+  assert.equal(roomB.skin.graffiti?.[0].x, 20);
+  assert.equal(roomB.skin.graffiti?.[0].y, 18);
+  assert.equal(roomB.skin.graffiti?.[0].alpha, 0.85);
+  assert.equal(roomB.skin.graffiti?.[0].rotation, 15);
+  assert.equal(roomB.skin.graffiti?.[0].flip, true);
+
+  // Switching to minerals0 (without decorations in payload) preserves existing skin
+  const mineralOnly = normalizeMapStatsResponse(
+    {ok: 1, stats: {W11N32: {status: 'normal', minerals0: {type: 'U', density: 3}}}},
+    'shard3',
+    'minerals0',
+  ).rooms.W11N32;
+  const mergedMineral = mergeMapRoomStat(roomA, mineralOnly);
+  assert.equal(mergedMineral.skin?.floor?.floorBackgroundColor, '#77ee88');
+  assert.equal(mergedMineral.mineral?.type, 'U');
+
+  // Refreshing owner0 when room removed its skin clears stale skin
+  const clearedOwner = normalizeMapStatsResponse(
+    {ok: 1, stats: {W11N32: {status: 'normal', own: {user: 'u1', level: 8}}}},
+    'shard3',
+    'owner0',
+  ).rooms.W11N32;
+  const mergedCleared = mergeMapRoomStat(roomA, clearedOwner);
+  assert.equal(mergedCleared.skin, null);
+});
+
+test('isRoomClaimable enforces official controller, ownership, status, openTime, and novice/respawn rules', () => {
+  const now = 1_750_000_000_000;
+  const baseNormal = {
+    status: 'normal',
+    ownerUserId: null,
+    ownerLevel: 0,
+    isClaimed: false,
+    isReserved: false,
+    openTime: null,
+    noviceUntil: null,
+    respawnUntil: null,
+  };
+
+  // Unowned normal room is claimable
+  assert.equal(isRoomClaimable('W14N23', baseNormal, now), true);
+
+  // Missing stat (unloaded) or invalid room name is NOT claimable
+  assert.equal(isRoomClaimable('W14N23', undefined, now), false);
+  assert.equal(isRoomClaimable('INVALID', baseNormal, now), false);
+
+  // Claimed or reserved rooms are NOT claimable
+  assert.equal(
+    isRoomClaimable('W14N23', {...baseNormal, ownerUserId: 'u1', ownerLevel: 8, isClaimed: true}, now),
+    false,
+  );
+  assert.equal(
+    isRoomClaimable('W14N23', {...baseNormal, ownerUserId: 'u1', ownerLevel: 0, isReserved: true}, now),
+    false,
+  );
+
+  // Highways, SK rooms, and center portal rooms have no claimable controller
+  assert.equal(isRoomClaimable('W10N23', baseNormal, now), false);
+  assert.equal(isRoomClaimable('E0S0', baseNormal, now), false);
+  assert.equal(isRoomClaimable('W14N25', baseNormal, now), false); // SK room (4..6, 4..6)
+  assert.equal(isRoomClaimable('W15N25', baseNormal, now), false); // Center room (5, 5)
+
+  // Closed or out-of-borders rooms are NOT claimable
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, status: 'closed'}, now), false);
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, status: 'out of borders'}, now), false);
+
+  // Future openTime blocks claiming; past openTime allows claiming
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, openTime: now + 60_000}, now), false);
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, openTime: now - 1000}, now), true);
+
+  // Active novice/respawn locks block claiming; expired locks allow claiming
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, noviceUntil: now + 10_000}, now), false);
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, noviceUntil: now - 10_000}, now), true);
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, respawnUntil: now + 10_000}, now), false);
+  assert.equal(isRoomClaimable('W14N23', {...baseNormal, respawnUntil: now - 10_000}, now), true);
+});
+
+test('normalizeWorldMapPreferences falls back cleanly and preserves boolean overrides', () => {
+  assert.deepEqual(normalizeWorldMapPreferences(null), DEFAULT_WORLD_MAP_PREFERENCES);
+  assert.deepEqual(normalizeWorldMapPreferences([]), DEFAULT_WORLD_MAP_PREFERENCES);
+  assert.deepEqual(
+    normalizeWorldMapPreferences({
+      showPlayerUnits: false,
+      showMapVisuals: 'invalid',
+      highlightClaimableRooms: false,
+    }),
+    {
+      showPlayerUnits: false,
+      showMapVisuals: true,
+      highlightClaimableRooms: false,
+    },
+  );
 });

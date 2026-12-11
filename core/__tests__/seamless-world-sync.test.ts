@@ -11,6 +11,7 @@ import {
   resolveOfficialTileBaseUrl,
   resolveSeamlessWebViewBootState,
   selectNextFallbackTerrainBatch,
+  selectSkinnedRoomsNeedingTerrain,
   shouldFetchViewportFallbackTerrains,
   shouldSyncLiveRoomSession,
   type SeamlessBootStage,
@@ -677,4 +678,111 @@ test('selectNextFallbackTerrainBatch prioritizes forced rooms, orders viewport c
 
   // 60 rooms minus 1 pre-cached (E4S2), 1 closed (E5S2), 1 failed (E0S0) = 57 fetched across 12 batches
   assert.equal(totalFetched, 57);
+});
+
+test('computeWorldDataDelta tracks world map preferences, showDecorations, and mapVisual incrementally', () => {
+  const visualA = JSON.stringify({t: 'c', x: 25, y: 25, n: 'W14N23', r: 8});
+  const base = makeBaseState({
+    showDecorations: true,
+    showPlayerUnits: true,
+    showMapVisuals: true,
+    highlightClaimableRooms: true,
+    mapVisual: visualA,
+  });
+
+  const initialDelta = computeWorldDataDelta(null, base);
+  assert.ok(initialDelta);
+  assert.equal(initialDelta.showDecorations, true);
+  assert.equal(initialDelta.showPlayerUnits, true);
+  assert.equal(initialDelta.showMapVisuals, true);
+  assert.equal(initialDelta.highlightClaimableRooms, true);
+  assert.equal(initialDelta.mapVisual, visualA);
+
+  // Unchanged snapshot emits null
+  assert.equal(computeWorldDataDelta(base, {...base}), null);
+
+  // Toggling preferences and clearing mapVisual emits only changed fields
+  const toggled: SeamlessWorldSyncState = {
+    ...base,
+    showDecorations: false,
+    showPlayerUnits: false,
+    showMapVisuals: false,
+    highlightClaimableRooms: false,
+    mapVisual: null,
+  };
+  const toggleDelta = computeWorldDataDelta(base, toggled);
+  assert.deepEqual(toggleDelta, {
+    showDecorations: false,
+    showPlayerUnits: false,
+    showMapVisuals: false,
+    highlightClaimableRooms: false,
+    mapVisual: null,
+  });
+});
+
+test('selectSkinnedRoomsNeedingTerrain returns only visible rooms with floor/wall skins missing local terrain', () => {
+  const roomsByKey: Record<string, Pick<MapRoomStat, 'status' | 'skin'>> = {
+    'shard3:W11N32': {
+      status: 'normal',
+      skin: {
+        floor: {floorBackgroundColor: '#8eff99', floorBackgroundBrightness: 1, swampColor: '#cda418'},
+      },
+    },
+    'shard3:W12N29': {
+      status: 'normal',
+      skin: {
+        wall: {backgroundColor: '#322932', backgroundBrightness: 1},
+      },
+    },
+    'shard3:W14N29': {
+      status: 'normal',
+      skin: {
+        graffiti: [
+          {
+            url: 'https://static.screeps.com/decorations/g.png',
+            x: 10,
+            y: 10,
+            width: 5,
+            height: 5,
+            alpha: 1,
+            brightness: 1,
+            rotation: 0,
+            flip: false,
+          },
+        ],
+      },
+    },
+    'shard3:W13N33': {
+      status: 'closed',
+      skin: {
+        wall: {backgroundColor: '#37170f', backgroundBrightness: 1},
+      },
+    },
+  };
+  const terrainsByKey: Record<string, string> = {
+    'shard3:W11N32': '0'.repeat(2500),
+  };
+
+  assert.deepEqual(
+    selectSkinnedRoomsNeedingTerrain({
+      shard: 'shard3',
+      rooms: ['W11N32', 'W12N29', 'W14N29', 'W13N33', 'W10N30'],
+      roomsByKey,
+      terrainsByKey,
+      showDecorations: true,
+    }),
+    ['W12N29'],
+  );
+
+  // Disabled decorations switch requests no extra terrain
+  assert.deepEqual(
+    selectSkinnedRoomsNeedingTerrain({
+      shard: 'shard3',
+      rooms: ['W12N29'],
+      roomsByKey,
+      terrainsByKey: {},
+      showDecorations: false,
+    }),
+    [],
+  );
 });

@@ -469,6 +469,13 @@ class OfficialRoomHost {
       swampObjectsCount,
       rampartsCount,
       layers: {...this.layers},
+      worldPreferences: {
+        showDecorations: this.worldRenderer.showDecorations,
+        showPlayerUnits: this.worldRenderer.showPlayerUnits,
+        showMapVisuals: this.worldRenderer.showMapVisuals,
+        highlightClaimableRooms: this.worldRenderer.highlightClaimableRooms,
+      },
+      worldMapVisualCount: this.worldRenderer.getMapVisualCount(),
       decorationsCount: this.activeDecorations.length,
       worldDecorationsCount: Array.isArray(this.renderer?.world?.decorations)
         ? this.renderer.world.decorations.length
@@ -1294,12 +1301,17 @@ class OfficialRoomHost {
     }
 
     if (this.mode === 'seamlessWorld') {
+      if (decorationsChanged) {
+        this.worldRenderer.showDecorations = next.showDecorations;
+      }
       if (this.liveStageVisible && this.focusedRoom) {
         if (this.isLiveTickerDrivingFrame()) {
           this.scheduleSeamlessRender();
         } else {
           this.syncSeamlessLiveTransform();
         }
+      } else if (decorationsChanged && this.worldInitialized) {
+        this.scheduleSeamlessRender();
       }
     } else {
       this.drawOverlay();

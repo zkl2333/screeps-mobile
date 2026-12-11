@@ -48,6 +48,7 @@ import {
 } from '@core/live-room-state';
 import {isValidRoomName} from '@core/screeps-routing';
 import {
+  selectSkinnedRoomsNeedingTerrain,
   shouldFetchViewportFallbackTerrains,
   shouldSyncLiveRoomSession,
 } from '@core/seamless-world-sync';
@@ -168,11 +169,13 @@ export default function WorldScreen() {
 
   const shard = useWorldMapStore(s => s.shard);
   const displayMode = useWorldMapStore(s => s.displayMode);
+  const worldPreferences = useWorldMapStore(s => s.preferences);
   const worldSizeByShard = useWorldMapStore(s => s.worldSizeByShard);
   const roomsByKey = useWorldMapStore(s => s.roomsByKey);
   const usersById = useWorldMapStore(s => s.usersById);
   const terrainsByKey = useWorldMapStore(s => s.terrainsByKey);
   const roomMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
+  const mapVisualByShard = useWorldMapStore(s => s.mapVisualByShard);
   const statsMaxByMode = useWorldMapStore(s => s.statsMaxByMode);
   const selectedRoomName = useWorldMapStore(s => s.selectedRoomName);
   const pendingNavigation = useWorldMapStore(s => s.pendingNavigation);
@@ -180,12 +183,14 @@ export default function WorldScreen() {
   const mapError = useWorldMapStore(s => s.error);
   const setShard = useWorldMapStore(s => s.setShard);
   const setDisplayMode = useWorldMapStore(s => s.setDisplayMode);
+  const toggleWorldPreference = useWorldMapStore(s => s.togglePreference);
   const selectRoom = useWorldMapStore(s => s.selectRoom);
   const clearPendingNavigation = useWorldMapStore(s => s.clearPendingNavigation);
   const ensureWorldSize = useWorldMapStore(s => s.ensureWorldSize);
   const fetchViewportStats = useWorldMapStore(s => s.fetchViewportStats);
   const ensureFallbackTerrains = useWorldMapStore(s => s.ensureFallbackTerrains);
   const syncRoomMap2Subscriptions = useWorldMapStore(s => s.syncRoomMap2Subscriptions);
+  const syncMapVisualSubscription = useWorldMapStore(s => s.syncMapVisualSubscription);
 
   const liveStoreRoomName = useLiveRoomStore(s => s.roomName);
   const liveStoreShard = useLiveRoomStore(s => s.shard);
@@ -274,8 +279,8 @@ export default function WorldScreen() {
   }, [availableShards, defaultShard, mode, pendingFocusRoom, pendingNavigation, setShard, shard]);
 
   const mapClientParams = useMemo(
-    () => ({serverUrl, token, mode}),
-    [mode, serverUrl, token],
+    () => ({serverUrl, token, mode, userId}),
+    [mode, serverUrl, token, userId],
   );
 
   // Fetch world size for active shard
@@ -473,9 +478,32 @@ export default function WorldScreen() {
         if (shouldFetchViewportFallbackTerrains(win)) {
           void ensureFallbackTerrains(mapClientParams, shard, win.rooms);
         }
+        if (mode === 'live' && liveLayers.showDecorations && win.lod !== 'overview') {
+          const storeState = useWorldMapStore.getState();
+          const missingSkinned = selectSkinnedRoomsNeedingTerrain({
+            shard,
+            rooms: win.rooms,
+            roomsByKey: storeState.roomsByKey,
+            terrainsByKey: storeState.terrainsByKey,
+            showDecorations: liveLayers.showDecorations,
+          });
+          if (missingSkinned.length > 0) {
+            void ensureFallbackTerrains(mapClientParams, shard, missingSkinned, {
+              bypassOfficialCheck: true,
+            });
+          }
+        }
       }, delay);
     },
-    [displayMode, ensureFallbackTerrains, fetchViewportStats, mapClientParams, mode, shard],
+    [
+      displayMode,
+      ensureFallbackTerrains,
+      fetchViewportStats,
+      liveLayers.showDecorations,
+      mapClientParams,
+      mode,
+      shard,
+    ],
   );
 
   const handleVisibleWindowChange = useCallback(
@@ -562,6 +590,53 @@ export default function WorldScreen() {
       syncRoomMap2Subscriptions(mapClientParams, shard, [], false);
     };
   }, [isFocused, mapClientParams, mode, shard, syncRoomMap2Subscriptions]);
+
+  // Sync on-demand mapVisual WebSocket subscription (auto-unsubscribe when disabled, unfocused, or switching shard/account)
+  useEffect(() => {
+    const shouldStreamMapVisual = Boolean(
+      isFocused && mode === 'live' && worldPreferences.showMapVisuals && userId,
+    );
+    syncMapVisualSubscription(mapClientParams, shard, shouldStreamMapVisual);
+    return () => {
+      syncMapVisualSubscription(mapClientParams, shard, false);
+    };
+  }, [
+    isFocused,
+    mapClientParams,
+    mode,
+    shard,
+    syncMapVisualSubscription,
+    userId,
+    worldPreferences.showMapVisuals,
+  ]);
+
+  // Hydrate/fetch local terrain encoding for visible skinned rooms so skinned tiles render locally
+  // without issuing any extra /api/game/room-decorations requests
+  useEffect(() => {
+    if (mode !== 'live' || !liveLayers.showDecorations) return;
+    const win = lastWindowRef.current;
+    if (!win || win.lod === 'overview' || win.rooms.length === 0) return;
+    const missingSkinnedRooms = selectSkinnedRoomsNeedingTerrain({
+      shard,
+      rooms: win.rooms,
+      roomsByKey,
+      terrainsByKey,
+      showDecorations: liveLayers.showDecorations,
+    });
+    if (missingSkinnedRooms.length > 0) {
+      void ensureFallbackTerrains(mapClientParams, shard, missingSkinnedRooms, {
+        bypassOfficialCheck: true,
+      });
+    }
+  }, [
+    ensureFallbackTerrains,
+    liveLayers.showDecorations,
+    mapClientParams,
+    mode,
+    roomsByKey,
+    shard,
+    terrainsByKey,
+  ]);
 
   // Re-fetch active viewport whenever displayMode or shard changes
   useEffect(() => {
@@ -922,6 +997,10 @@ export default function WorldScreen() {
         roomMap2ByKey={roomMap2ByKey}
         statsMaxByMode={statsMaxByMode}
         selectedRoomName={selectedRoomName}
+        showPlayerUnits={worldPreferences.showPlayerUnits}
+        showMapVisuals={worldPreferences.showMapVisuals}
+        highlightClaimableRooms={worldPreferences.highlightClaimableRooms}
+        mapVisual={mapVisualByShard[shard] ?? null}
         initialFocusRoom={initialFocusRoom}
         isDark={isDark}
         isScreenFocused={isFocused}
@@ -1581,6 +1660,8 @@ export default function WorldScreen() {
         visible={layerSheetOpen}
         displayMode={displayMode}
         onSelectMode={setDisplayMode}
+        preferences={worldPreferences}
+        onTogglePreference={toggleWorldPreference}
         showDecorations={liveLayers.showDecorations}
         onToggleDecorations={() => toggleLiveLayer('showDecorations')}
         onClose={() => setLayerSheetOpen(false)}
