@@ -8,6 +8,10 @@ import {SafeAreaProvider} from 'react-native-safe-area-context';
 
 import {i18n} from '@core/i18n';
 import {registerApiRateLimitObserver} from '@core/screeps-api';
+import {
+  appWsLifecycleController,
+  handleAppWsLifecycleStateChange,
+} from '@core/ws-lifecycle';
 import {AppUpdateModal} from '@/components/AppUpdateModal';
 import {OtaUpdateBanner} from '@/components/OtaUpdateBanner';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
@@ -106,6 +110,16 @@ function RootNavigator() {
     syncRateLimitTokenStatus,
     token,
   ]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      handleAppWsLifecycleStateChange(nextState);
+    });
+    return () => {
+      subscription.remove();
+      appWsLifecycleController.cancelPendingTimers();
+    };
+  }, []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {

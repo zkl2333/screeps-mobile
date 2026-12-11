@@ -1280,6 +1280,7 @@ export type LiveRoomConnectionStatus =
 export interface LiveRoomWsStatusSnapshot {
   connected: boolean;
   authenticated: boolean;
+  paused?: boolean;
   reconnectAttempts: number;
   lastError: string | null;
 }
@@ -1313,6 +1314,14 @@ export function resolveLiveRoomWsStateChange(
       status: 'live',
       loading: context.restSnapshotSettled || context.hasReceivedWsFrame ? false : prev.loading,
       error: prev.error && wsStatus.lastError === null ? null : prev.error,
+    };
+  }
+
+  if (wsStatus.paused) {
+    return {
+      status: prev.status === 'live' || prev.status === 'error' ? 'reconnecting' : prev.status,
+      loading: false,
+      error: null,
     };
   }
 

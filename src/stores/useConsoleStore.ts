@@ -8,6 +8,10 @@ import {
   type ShardLiveState,
 } from '@core/console-buffer';
 import {
+  ConsoleFrameCoalescer,
+  DEFAULT_CONSOLE_COALESCE_WINDOW_MS,
+} from '@core/console-frame-coalescer';
+import {
   createDemoInitialLogs,
   createDemoShardLiveStates,
   evaluateDemoCommand,
@@ -19,6 +23,7 @@ const INITIAL_WS_STATUS: ScreepsWsStatus = {
   enabled: false,
   connected: false,
   authenticated: false,
+  paused: false,
   userId: null,
   reconnectAttempts: 0,
   lastConnectedAt: null,
@@ -71,15 +76,27 @@ interface ConsoleState {
 
 let bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});
 let wsInstance: ScreepsWsClient | null = null;
+let wsSessionSeq = 0;
+let frameCoalescer: ConsoleFrameCoalescer | null = null;
 let demoTimer: ReturnType<typeof setInterval> | null = null;
 let demoTickCounter = 68_421_905;
 
-function syncFromBuffer(set: (partial: Partial<ConsoleState>) => void) {
+function cancelFrameCoalescer() {
+  if (frameCoalescer) {
+    frameCoalescer.cancel();
+  }
+}
+
+function syncFromBuffer(
+  set: (partial: Partial<ConsoleState>) => void,
+  extra?: Partial<ConsoleState>,
+) {
   const status = bufferInstance.getLiveStatus();
   set({
     logs: bufferInstance.listLogs({limit: 500}),
     shardLiveStates: status.shards,
     accountTelemetry: status.accountTelemetry,
+    ...extra,
   });
 }
 
@@ -119,6 +136,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   setTargetShard: shard => set({targetShard: shard}),
 
   clearLogs: () => {
+    cancelFrameCoalescer();
     bufferInstance.clearLogs(get().filterShard);
     syncFromBuffer(set);
   },
@@ -129,10 +147,33 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   },
 
   startLiveWs: ({serverUrl, token, userId, defaultShard}) => {
+    wsSessionSeq += 1;
+    const currentSessionSeq = wsSessionSeq;
+    cancelFrameCoalescer();
     stopDemoTimer();
     stopWsClient();
 
     bufferInstance = new ConsoleStreamBuffer({defaultShard, maxLogs: 500});
+    frameCoalescer = new ConsoleFrameCoalescer({
+      windowMs: DEFAULT_CONSOLE_COALESCE_WINDOW_MS,
+      onFlush: ({bufferDirty, lastServerTime}) => {
+        if (currentSessionSeq !== wsSessionSeq) return;
+        const partial: Partial<ConsoleState> = {};
+        if (bufferDirty) {
+          const status = bufferInstance.getLiveStatus();
+          partial.logs = bufferInstance.listLogs({limit: 500});
+          partial.shardLiveStates = status.shards;
+          partial.accountTelemetry = status.accountTelemetry;
+        }
+        if (lastServerTime !== null) {
+          partial.lastServerTime = lastServerTime;
+        }
+        if (Object.keys(partial).length > 0) {
+          set(partial);
+        }
+      },
+    });
+
     set({
       logs: [],
       shardLiveStates: [],
@@ -151,19 +192,23 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       defaultShard,
       api,
       onConsole: frame => {
+        if (currentSessionSeq !== wsSessionSeq) return;
         bufferInstance.ingestConsoleFrame(frame);
-        syncFromBuffer(set);
+        frameCoalescer?.markBufferDirty();
       },
       onCpu: frame => {
+        if (currentSessionSeq !== wsSessionSeq) return;
         bufferInstance.ingestCpuFrame(frame);
-        syncFromBuffer(set);
+        frameCoalescer?.markBufferDirty();
       },
       onServerTime: time => {
+        if (currentSessionSeq !== wsSessionSeq) return;
         if (time !== null) {
-          set({lastServerTime: time});
+          frameCoalescer?.markServerTime(time);
         }
       },
       onStateChange: wsStatus => {
+        if (currentSessionSeq !== wsSessionSeq) return;
         set({wsStatus});
       },
     });
@@ -179,6 +224,8 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   },
 
   startDemoStream: () => {
+    wsSessionSeq += 1;
+    cancelFrameCoalescer();
     stopDemoTimer();
     stopWsClient();
 
@@ -252,6 +299,9 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   },
 
   stopAll: () => {
+    wsSessionSeq += 1;
+    cancelFrameCoalescer();
+    frameCoalescer = null;
     stopDemoTimer();
     stopWsClient();
     bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});

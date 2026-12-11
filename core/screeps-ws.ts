@@ -1,6 +1,11 @@
 import {t} from './i18n/index.ts';
 import {resolveWsUrl} from './screeps-routing.ts';
 import type {ScreepsApiClient} from './screeps-api.ts';
+import {
+  isGlobalWsLifecyclePaused,
+  registerManagedWsClient,
+  unregisterManagedWsClient,
+} from './ws-lifecycle.ts';
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 15_000, 60_000];
 
@@ -41,6 +46,7 @@ export interface ScreepsWsStatus {
   enabled: boolean;
   connected: boolean;
   authenticated: boolean;
+  paused?: boolean;
   userId: string | null;
   reconnectAttempts: number;
   lastConnectedAt: string | null;
@@ -74,6 +80,7 @@ export interface ScreepsWsClientOptions {
   api?: Pick<ScreepsApiClient, 'get'> | null;
   enabled?: boolean;
   subscribeUserStreams?: boolean;
+  autoManageLifecycle?: boolean;
   WebSocketImpl?: WebSocketConstructorLike;
   pingIntervalMs?: number;
   staleTimeoutMs?: number;
@@ -257,6 +264,7 @@ export class ScreepsWsClient {
   private api: Pick<ScreepsApiClient, 'get'> | null;
   private enabled: boolean;
   private subscribeUserStreams: boolean;
+  private autoManageLifecycle: boolean;
   private WebSocketImpl: WebSocketConstructorLike | undefined;
   private pingIntervalMs: number;
   private staleTimeoutMs: number;
@@ -270,7 +278,9 @@ export class ScreepsWsClient {
 
   private ws: WebSocketLike | null = null;
   private connectPromise: Promise<void> | null = null;
+  private connectSeq = 0;
   private stopped = false;
+  private paused = false;
   private connected = false;
   private authenticated = false;
   private reconnectAttempts = 0;
@@ -291,6 +301,7 @@ export class ScreepsWsClient {
     this.api = options.api ?? null;
     this.enabled = options.enabled ?? true;
     this.subscribeUserStreams = options.subscribeUserStreams ?? true;
+    this.autoManageLifecycle = options.autoManageLifecycle ?? true;
     this.WebSocketImpl = options.WebSocketImpl ?? (globalThis.WebSocket as unknown as WebSocketConstructorLike);
     this.pingIntervalMs = options.pingIntervalMs ?? 25_000;
     this.staleTimeoutMs = options.staleTimeoutMs ?? 90_000;
@@ -340,9 +351,29 @@ export class ScreepsWsClient {
     };
   }
 
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  isPrimaryUserStream(): boolean {
+    return this.subscribeUserStreams;
+  }
+
+  getStaleTimeoutMs(): number {
+    return this.staleTimeoutMs;
+  }
+
   async start(): Promise<void> {
     if (!this.enabled) return;
     this.stopped = false;
+    this.paused = false;
+    if (this.autoManageLifecycle) {
+      registerManagedWsClient(this);
+      if (isGlobalWsLifecyclePaused()) {
+        this.pause();
+        return;
+      }
+    }
     if (this.ws && (this.ws.readyState === undefined || this.ws.readyState === 0 || this.ws.readyState === 1)) {
       return;
     }
@@ -358,8 +389,44 @@ export class ScreepsWsClient {
     await this.connect();
   }
 
+  pause(): void {
+    if (this.stopped || this.paused) return;
+    this.paused = true;
+    this.connectSeq += 1;
+    this.connectPromise = null;
+    this.stopPing();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const socket = this.ws;
+      this.ws = null;
+      try {
+        socket.close(1000, 'paused');
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.connected = false;
+    this.authenticated = false;
+    this.emitState();
+  }
+
+  resume(): void {
+    if (this.stopped || !this.paused || !this.enabled) return;
+    this.paused = false;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.emitState();
+    void this.connect();
+  }
+
   reconnect(): boolean {
-    if (this.stopped || !this.enabled) return false;
+    if (this.stopped || this.paused || !this.enabled) return false;
     this.stopPing();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -387,6 +454,12 @@ export class ScreepsWsClient {
 
   stop(): void {
     this.stopped = true;
+    this.paused = false;
+    this.connectSeq += 1;
+    this.connectPromise = null;
+    if (this.autoManageLifecycle) {
+      unregisterManagedWsClient(this);
+    }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.reconnectTimer = null;
@@ -411,6 +484,7 @@ export class ScreepsWsClient {
       enabled: this.enabled,
       connected: this.connected,
       authenticated: this.authenticated,
+      paused: this.paused,
       userId: this.userId,
       reconnectAttempts: this.reconnectAttempts,
       lastConnectedAt: this.lastConnectedAt,
@@ -483,7 +557,7 @@ export class ScreepsWsClient {
   }
 
   private async connect(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.paused) return;
     if (this.connectPromise) {
       await this.connectPromise;
       return;
@@ -492,18 +566,19 @@ export class ScreepsWsClient {
       return;
     }
 
-    this.connectPromise = (async () => {
+    const seq = ++this.connectSeq;
+    const promise = (async () => {
       if (typeof this.WebSocketImpl !== 'function') {
         this.lastError = 'WebSocket implementation unavailable';
         this.emitState();
         return;
       }
 
-      if (this.subscribeUserStreams) {
+      if (this.subscribeUserStreams && !this.userId) {
         try {
           await this.resolveUserId();
         } catch (error: any) {
-          if (this.stopped) return;
+          if (this.stopped || this.paused || seq !== this.connectSeq) return;
           this.lastError = error?.message || String(error);
           if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
           this.emitState();
@@ -512,17 +587,25 @@ export class ScreepsWsClient {
         }
       }
 
-      if (this.stopped) return;
+      if (this.stopped || this.paused || seq !== this.connectSeq) return;
       if (this.ws && (this.ws.readyState === undefined || this.ws.readyState === 0 || this.ws.readyState === 1)) {
         return;
       }
 
       const wsUrl = buildScreepsWsUrl(this.serverUrl);
       const socket = new this.WebSocketImpl(wsUrl);
+      if (this.stopped || this.paused || seq !== this.connectSeq) {
+        try {
+          socket.close(1000, this.paused ? 'paused' : 'shutdown');
+        } catch {
+          // ignore close errors
+        }
+        return;
+      }
       this.ws = socket;
 
       const handleOpen = () => {
-        if (this.ws !== socket || this.stopped) return;
+        if (this.ws !== socket || this.stopped || this.paused) return;
         this.connected = true;
         this.authenticated = false;
         this.lastConnectedAt = new Date().toISOString();
@@ -534,7 +617,7 @@ export class ScreepsWsClient {
       };
 
       const handleMessage = (event: any) => {
-        if (this.ws !== socket || this.stopped) return;
+        if (this.ws !== socket || this.stopped || this.paused) return;
         const nowIso = new Date().toISOString();
         this.lastMessageAt = nowIso;
         const data = typeof event?.data === 'string' ? event.data : String(event?.data ?? '');
@@ -587,11 +670,11 @@ export class ScreepsWsClient {
         this.authenticated = false;
         if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
         this.emitState();
-        if (!this.stopped) this.scheduleReconnect();
+        if (!this.stopped && !this.paused) this.scheduleReconnect();
       };
 
       const handleError = (err: any) => {
-        if (this.ws !== socket) return;
+        if (this.ws !== socket || this.stopped || this.paused) return;
         const message = err?.message || err?.error?.message || t('account.wsErrors.connectionError');
         this.lastError = String(message);
         this.logger.warn?.(`Screeps WS error: ${this.lastError}`);
@@ -610,10 +693,13 @@ export class ScreepsWsClient {
         socket.onerror = handleError;
       }
     })().finally(() => {
-      this.connectPromise = null;
+      if (this.connectPromise === promise) {
+        this.connectPromise = null;
+      }
     });
 
-    await this.connectPromise;
+    this.connectPromise = promise;
+    await promise;
   }
 
   private startPing(): void {
@@ -650,7 +736,7 @@ export class ScreepsWsClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return;
+    if (this.stopped || this.paused || this.reconnectTimer) return;
     const idx = Math.min(this.reconnectAttempts, this.reconnectDelaysMs.length - 1);
     const delayMs = this.reconnectDelaysMs[idx] || 5000;
     this.reconnectAttempts++;

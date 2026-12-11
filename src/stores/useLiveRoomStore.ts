@@ -1,6 +1,7 @@
 import {create} from 'zustand';
 
 import {t} from '@core/i18n';
+import {BurstFrameThrottle} from '@core/console-frame-coalescer';
 import {
   createDemoLiveRoomSession,
   stepDemoLiveRoomState,
@@ -61,6 +62,7 @@ export interface LiveRoomTileCoord {
 
 const DEMO_TICK_INTERVAL_MS = 1500;
 const REST_FALLBACK_DELAY_MS = 900;
+const LIVE_ROOM_BURST_THROTTLE_MS = 80;
 const MAX_TERRAIN_CACHE = 64;
 
 const displayOptionsStorage = createPlatformJsonStorage({
@@ -73,7 +75,9 @@ let activeWsClient: ScreepsWsClient | null = null;
 let activeUnsubscribe: (() => void) | null = null;
 let demoTimer: ReturnType<typeof setInterval> | null = null;
 let restFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let roomFrameThrottle: BurstFrameThrottle | null = null;
 let latestLiveState: LiveRoomState = createEmptyLiveRoomState();
+let latestLiveFrameAt: string | null = null;
 let hasReceivedWsFrame = false;
 let activeChannelError: string | null = null;
 let activeRoomParams: LiveRoomConnectionParams | null = null;
@@ -114,6 +118,10 @@ function persistLayerOptions(layers: LiveRoomLayerOptions): void {
 function teardownActiveConnections(): void {
   stopDemoTimer();
   stopRestFallbackTimer();
+  if (roomFrameThrottle) {
+    roomFrameThrottle.reset();
+    roomFrameThrottle = null;
+  }
   if (activeUnsubscribe) {
     try {
       activeUnsubscribe();
@@ -133,6 +141,7 @@ function teardownActiveConnections(): void {
   hasReceivedWsFrame = false;
   activeChannelError = null;
   latestLiveState = createEmptyLiveRoomState();
+  latestLiveFrameAt = null;
 }
 
 interface LiveRoomStoreState {
@@ -455,6 +464,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
               {
                 connected: wsStatus.connected,
                 authenticated: wsStatus.authenticated,
+                paused: wsStatus.paused,
                 reconnectAttempts: wsStatus.reconnectAttempts,
                 lastError: wsStatus.lastError,
               },
@@ -478,6 +488,29 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       });
 
       activeWsClient = wsClient;
+      roomFrameThrottle = new BurstFrameThrottle({
+        windowMs: LIVE_ROOM_BURST_THROTTLE_MS,
+        onFlush: () => {
+          if (currentSeq !== sessionSeq) return;
+          const frameAt = latestLiveFrameAt ?? new Date().toISOString();
+          if (get().paused) {
+            set({
+              status: 'live',
+              loading: false,
+              error: null,
+              lastFrameAt: frameAt,
+            });
+          } else {
+            set({
+              status: 'live',
+              loading: false,
+              error: null,
+              roomState: latestLiveState,
+              lastFrameAt: frameAt,
+            });
+          }
+        },
+      });
       let triedPrivateChannelFallback = false;
 
       const subscribeToRoomChannel = (targetChannel: string) => {
@@ -523,22 +556,8 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           latestLiveState = nextState;
 
           const nowIso = new Date().toISOString();
-          if (get().paused) {
-            set({
-              status: 'live',
-              loading: false,
-              error: null,
-              lastFrameAt: nowIso,
-            });
-          } else {
-            set({
-              status: 'live',
-              loading: false,
-              error: null,
-              roomState: nextState,
-              lastFrameAt: nowIso,
-            });
-          }
+          latestLiveFrameAt = nowIso;
+          roomFrameThrottle?.trigger();
         });
       };
 
@@ -574,8 +593,10 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         if (mode === 'demo') {
           stopDemoTimer();
         }
+        roomFrameThrottle?.cancel();
         set({paused: true});
       } else {
+        roomFrameThrottle?.cancel();
         set({
           paused: false,
           roomState: latestLiveState,

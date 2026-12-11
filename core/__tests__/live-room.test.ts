@@ -291,6 +291,23 @@ test('resolveLiveRoomWsStateChange preserves channelError and resolveRestSnapsho
     loading: false,
     error: '房间快照加载失败',
   });
+
+  // 5. Background pause transitions live room gracefully to reconnecting without error
+  const afterBackgroundPause = resolveLiveRoomWsStateChange(
+    {status: 'live', loading: false, error: null},
+    {connected: false, authenticated: false, paused: true, reconnectAttempts: 0, lastError: null},
+    {
+      channelError: null,
+      hasReceivedWsFrame: true,
+      restSnapshotSettled: true,
+      restSnapshotError: null,
+    },
+  );
+  assert.deepEqual(afterBackgroundPause, {
+    status: 'reconnecting',
+    loading: false,
+    error: null,
+  });
 });
 
 test('getObjectsAtTile and normalizeRoomObjects prioritize user-relevant objects and extract action beams', () => {
