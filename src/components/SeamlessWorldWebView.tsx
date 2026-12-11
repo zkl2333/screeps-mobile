@@ -174,7 +174,7 @@ export interface SeamlessWorldWebViewProps {
   onWorldRoomTap: (roomName: string, wx: number, wy: number) => void;
   onWorldRoomDoubleTap?: (roomName: string, wx: number, wy: number) => void;
   onSelectTile: (tile: LiveRoomTileCoord, roomName?: string) => void;
-  onTileImageError?: (roomName: string) => void;
+  onTileImageError?: (roomName: string, shard?: string) => void;
   onWorldReady?: () => void;
   onEngineError?: (reason: string | null) => void;
 }
@@ -1009,6 +1009,11 @@ export const SeamlessWorldWebView = forwardRef<
           break;
         }
 
+        case 'tileImageError': {
+          onTileImageError?.(parsed.roomName, parsed.shard);
+          break;
+        }
+
         case 'rendererError': {
           reportEngineError('renderer', parsed.message);
           break;
@@ -1022,6 +1027,7 @@ export const SeamlessWorldWebView = forwardRef<
       injectMessage,
       onSeamlessFocusChanged,
       onSelectTile,
+      onTileImageError,
       onVisibleWindowChange,
       onWorldReady,
       onWorldRoomDoubleTap,

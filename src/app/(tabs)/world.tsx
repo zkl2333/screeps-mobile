@@ -46,7 +46,10 @@ import {
   selectActiveRoomFrameData,
 } from '@core/live-room-state';
 import {isValidRoomName} from '@core/screeps-routing';
-import {shouldSyncLiveRoomSession} from '@core/seamless-world-sync';
+import {
+  shouldFetchViewportFallbackTerrains,
+  shouldSyncLiveRoomSession,
+} from '@core/seamless-world-sync';
 import {
   getWorldBoundsFromSize,
   isWithinWorldBounds,
@@ -462,8 +465,8 @@ export default function WorldScreen() {
           shard,
           displayMode,
         });
-        if (win.lod !== 'overview' && win.rooms.length > 0) {
-          void ensureFallbackTerrains(mapClientParams, shard, win.rooms.slice(0, 160));
+        if (shouldFetchViewportFallbackTerrains(win)) {
+          void ensureFallbackTerrains(mapClientParams, shard, win.rooms);
         }
       }, delay);
     },
@@ -483,13 +486,14 @@ export default function WorldScreen() {
   );
 
   const handleTileImageError = useCallback(
-    (roomName: string) => {
+    (roomName: string, eventShard?: string) => {
       if (mode !== 'live') return;
-      void ensureFallbackTerrains(mapClientParams, shard, [roomName], {
+      if (eventShard && eventShard !== shardRef.current) return;
+      void ensureFallbackTerrains(mapClientParams, shardRef.current, [roomName], {
         bypassOfficialCheck: true,
       });
     },
-    [ensureFallbackTerrains, mapClientParams, mode, shard],
+    [ensureFallbackTerrains, mapClientParams, mode],
   );
 
   const handleSeamlessFocusChanged = useCallback(

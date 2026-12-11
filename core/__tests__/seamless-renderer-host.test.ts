@@ -9,19 +9,34 @@ import {
   type TerrainTileObject,
 } from '../../renderer-web/seamless-pending-frame.ts';
 import {
+  canScheduleTileEntry,
   computeDynamicCacheLimit,
+  computeZoneOuterEdges,
+  evaluateTileFailureTransition,
   isRoomMap2CacheEntryValid,
+  planTileLoadQueue,
   pruneLruCache,
+  resolveOwnerModeCellTint,
+  resolveRoomZoneKind,
   resolveWorldMapDpr,
   resolveWorldMapLod,
   WORLD_CACHE_VISIBLE_HEADROOM,
+  WORLD_GRID_LINE_COLOR,
+  WORLD_GRID_LINE_MIN_CELL_PX,
   WORLD_MAP_MAX_DPR,
+  WORLD_OVERVIEW_MAX_VISIBLE_ROOMS,
   WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
   WORLD_PNG_TILE_MAX_VISIBLE_ROOMS,
+  WORLD_ROOM_LABEL_MIN_CELL_PX,
   WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX,
+  WORLD_ROOM_RCL_MIN_CELL_PX,
   WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX,
   WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS,
   WORLD_TILE_CACHE_BASE_MAX,
+  WORLD_TILE_FAILURE_COOLDOWN_MS,
+  WORLD_TILE_MAX_CONCURRENT_LOADS,
+  WORLD_TILE_MAX_RETRIES,
+  WORLD_TILE_RETRY_DELAYS_MS,
   WorldMapRenderer,
 } from '../../renderer-web/world-map-renderer.ts';
 
@@ -166,38 +181,40 @@ test('computeDynamicCacheLimit and pruneLruCache protect visible keys and keep v
   assert.equal(cache.size, 5);
 });
 
-test('resolveWorldMapLod degrades PNG fetches and terrain canvases on small cellPx or huge viewports', () => {
+test('resolveWorldMapLod keeps PNG tiles and terrain canvases consistent without half-terrain splits', () => {
+  assert.equal(WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX, 18);
+  assert.equal(WORLD_OVERVIEW_MAX_VISIBLE_ROOMS, 450);
+
   const belowThreshold = resolveWorldMapLod(WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX - 1, 50);
   assert.equal(belowThreshold.isOverview, true);
   assert.equal(belowThreshold.allowRemotePngTiles, false);
   assert.equal(belowThreshold.allowTerrainCanvas, false);
 
-  const normalDetail = resolveWorldMapLod(
+  // Mid-far zoom (e.g. 180~450 rooms) must allow BOTH PNG tiles and fallback terrain canvases
+  const midFarDetail = resolveWorldMapLod(24, 200);
+  assert.equal(midFarDetail.isOverview, false);
+  assert.equal(midFarDetail.allowRemotePngTiles, true);
+  assert.equal(midFarDetail.allowTerrainCanvas, true);
+
+  const atMaxRooms = resolveWorldMapLod(
     WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
-    WORLD_PNG_TILE_MAX_VISIBLE_ROOMS,
+    WORLD_OVERVIEW_MAX_VISIBLE_ROOMS,
   );
-  assert.equal(normalDetail.isOverview, false);
-  assert.equal(normalDetail.allowRemotePngTiles, true);
-  assert.equal(normalDetail.allowTerrainCanvas, true);
+  assert.equal(atMaxRooms.isOverview, false);
+  assert.equal(atMaxRooms.allowRemotePngTiles, true);
+  assert.equal(atMaxRooms.allowTerrainCanvas, true);
 
-  const manyRoomsNoPng = resolveWorldMapLod(
-    WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX + 10,
-    WORLD_PNG_TILE_MAX_VISIBLE_ROOMS + 1,
-  );
-  assert.equal(manyRoomsNoPng.isOverview, false);
-  assert.equal(manyRoomsNoPng.allowRemotePngTiles, false);
-  assert.equal(manyRoomsNoPng.allowTerrainCanvas, true);
-
+  // Over max visible rooms enters unified macro overview (both disabled together)
   const extremeViewport = resolveWorldMapLod(
     WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX + 20,
-    WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS + 1,
+    WORLD_OVERVIEW_MAX_VISIBLE_ROOMS + 1,
   );
   assert.equal(extremeViewport.isOverview, true);
   assert.equal(extremeViewport.allowRemotePngTiles, false);
   assert.equal(extremeViewport.allowTerrainCanvas, false);
 });
 
-test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw thrashing when visible rooms exceed base cache max', t => {
+test('WorldMapRenderer queues PNG tiles by viewport center with concurrency cap and never evicts visible tiles', t => {
   const {createdImages} = installFakeDom(t);
 
   let assetLoadedCount = 0;
@@ -208,7 +225,9 @@ test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw th
     },
     tileCacheBaseMax: 12,
     pngTileMaxVisibleRooms: 80,
+    tileMaxConcurrentLoads: WORLD_TILE_MAX_CONCURRENT_LOADS,
   });
+  t.after(() => renderer.destroy());
 
   const bounds = getWorldBoundsFromSize(122);
   renderer.initWorld({
@@ -221,7 +240,7 @@ test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw th
     tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
   });
 
-  // 500x400 viewport at cellPx=80 -> 7x6 = 42 on-screen rooms (well above tileCacheBaseMax=12)
+  // 500x400 viewport at cellPx=80 -> 7x6 = 42 on-screen rooms (> tileMaxConcurrentLoads=14, > tileCacheBaseMax=12)
   const viewport = {width: 500, height: 400};
   const cameraA = {offsetX: 0, offsetY: 0, cellPx: 80};
   renderer.render({
@@ -232,12 +251,21 @@ test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw th
     liveStageVisible: false,
   });
 
-  const firstFrameImageCount = createdImages.length;
-  assert.ok(firstFrameImageCount > 12, `expected > 12 visible tiles, got ${firstFrameImageCount}`);
-  assert.equal(renderer.getCacheSizes().tiles, firstFrameImageCount);
+  // Concurrency cap limits simultaneous in-flight PNG requests on first frame
+  assert.equal(createdImages.length, WORLD_TILE_MAX_CONCURRENT_LOADS);
+  assert.equal(renderer.getTileLoaderStats().inFlight, WORLD_TILE_MAX_CONCURRENT_LOADS);
+  assert.ok(renderer.getTileLoaderStats().queued > 0);
+  // First requested tile must be near viewport center (250, 200) -> E3S2
+  assert.ok(
+    createdImages[0].src.endsWith('/E3S2.png'),
+    `expected viewport center tile E3S2 first, got ${createdImages[0].src}`,
+  );
 
-  // Simulate every tile finishing load and triggering a re-render (the exact loop that previously thrashed)
-  for (const img of [...createdImages]) {
+  // Drain all queued images as each onload finishes; queue auto-pumps until all 42 visible rooms load
+  let processed = 0;
+  while (processed < createdImages.length) {
+    const img = createdImages[processed];
+    processed += 1;
     img.onload?.();
     renderer.render({
       viewport,
@@ -248,33 +276,48 @@ test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw th
     });
   }
 
-  assert.equal(assetLoadedCount, firstFrameImageCount);
-  assert.equal(
-    createdImages.length,
-    firstFrameImageCount,
-    're-rendering after onload must NOT re-request any visible tile',
-  );
-  assert.equal(renderer.getCacheSizes().tiles, firstFrameImageCount);
+  const totalVisibleTiles = processed;
+  assert.ok(totalVisibleTiles > WORLD_TILE_MAX_CONCURRENT_LOADS, `expected > 14 total visible tiles, got ${totalVisibleTiles}`);
+  assert.equal(assetLoadedCount, totalVisibleTiles);
+  assert.equal(renderer.getTileLoaderStats().inFlight, 0);
+  assert.equal(renderer.getTileLoaderStats().queued, 0);
+  assert.equal(renderer.getCacheSizes().tiles, totalVisibleTiles);
 
-  // Pan far away twice to push old off-screen tiles beyond visibleCount + headroom
-  const cameraB = {offsetX: -1600, offsetY: 0, cellPx: 80};
+  // Additional render on same camera must NOT re-request any visible tile
   renderer.render({
     viewport,
     dpr: 1,
-    camera: cameraB,
+    camera: cameraA,
     focusedRoom: null,
     liveStageVisible: false,
   });
-  const cameraC = {offsetX: -3200, offsetY: 0, cellPx: 80};
-  renderer.render({
-    viewport,
-    dpr: 1,
-    camera: cameraC,
-    focusedRoom: null,
-    liveStageVisible: false,
-  });
+  assert.equal(createdImages.length, totalVisibleTiles);
 
-  const expectedMaxAfterPrune = computeDynamicCacheLimit(12, firstFrameImageCount);
+  // Pan far away repeatedly and drain to push old off-screen tiles beyond visibleCount + headroom
+  for (const offsetX of [-1600, -3200, -4800]) {
+    const cam = {offsetX, offsetY: 0, cellPx: 80};
+    renderer.render({
+      viewport,
+      dpr: 1,
+      camera: cam,
+      focusedRoom: null,
+      liveStageVisible: false,
+    });
+    while (processed < createdImages.length) {
+      const img = createdImages[processed];
+      processed += 1;
+      img.onload?.();
+    }
+    renderer.render({
+      viewport,
+      dpr: 1,
+      camera: cam,
+      focusedRoom: null,
+      liveStageVisible: false,
+    });
+  }
+
+  const expectedMaxAfterPrune = computeDynamicCacheLimit(12, totalVisibleTiles);
   assert.ok(
     renderer.getCacheSizes().tiles <= expectedMaxAfterPrune,
     `off-screen tiles should prune down to dynamic cap ${expectedMaxAfterPrune}, got ${renderer.getCacheSizes().tiles}`,
@@ -283,24 +326,25 @@ test('WorldMapRenderer never evicts visible PNG tiles or enters onload redraw th
   renderer.render({
     viewport,
     dpr: 1,
-    camera: cameraC,
+    camera: {offsetX: -4800, offsetY: 0, cellPx: 80},
     focusedRoom: null,
     liveStageVisible: false,
   });
   assert.equal(
     createdImages.length,
     countBeforeRepeatC,
-    'currently visible tiles in cameraC must survive post-render pruning',
+    'currently visible tiles in final camera must survive post-render pruning',
   );
 });
 
-test('WorldMapRenderer degrades PNG fetches on large viewports and dynamically protects >240 terrain canvases', t => {
+test('WorldMapRenderer supports 280-room viewports with throttled PNGs + terrain canvases and cleanly enters macro overview on huge viewports', t => {
   const {createdImages, getCreatedTerrainCanvases} = installFakeDom(t);
 
   const renderer = new WorldMapRenderer({
     canvas: createFakeCanvas(),
     onAssetLoaded: () => {},
   });
+  t.after(() => renderer.destroy());
 
   const bounds = getWorldBoundsFromSize(122);
   renderer.initWorld({
@@ -313,12 +357,11 @@ test('WorldMapRenderer degrades PNG fetches on large viewports and dynamically p
     tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
   });
 
-  // 1000x700 at cellPx=50 -> 20x14 = 280 visible rooms (>240 terrain base max, >160 PNG cap, <=360 terrain cap)
+  // 1000x700 at cellPx=50 -> 20x14 = 280 visible rooms (<=450 max, still terrain-visible LOD!)
   const viewport = {width: 1000, height: 700};
   const camera = {offsetX: 0, offsetY: 0, cellPx: 50};
   const encodedTerrain = '0'.repeat(2500);
 
-  // First render gives us the visible room list to populate terrain data
   const win = renderer.render({
     viewport,
     dpr: 1,
@@ -326,12 +369,16 @@ test('WorldMapRenderer degrades PNG fetches on large viewports and dynamically p
     focusedRoom: null,
     liveStageVisible: false,
   });
+
+  // PNG fetches ARE allowed at 280 rooms (no half-terrain cutoff at 160), bounded by concurrency limit
+  assert.equal(createdImages.length, WORLD_TILE_MAX_CONCURRENT_LOADS);
+
+  // Supplying fallback terrains lets unloaded rooms immediately draw 50x50 terrain canvases while PNGs stream in
   const terrains: Record<string, string> = {};
   for (const roomName of win.rooms) {
     terrains[roomName] = encodedTerrain;
   }
   renderer.applyWorldData({terrains});
-
   renderer.render({
     viewport,
     dpr: 1,
@@ -340,17 +387,11 @@ test('WorldMapRenderer degrades PNG fetches on large viewports and dynamically p
     liveStageVisible: false,
   });
 
-  // Must NOT initiate hundreds of concurrent PNG requests when visible rooms > WORLD_PNG_TILE_MAX_VISIBLE_ROOMS
-  assert.equal(createdImages.length, 0);
-
   const builtOnFirstTerrainFrame = getCreatedTerrainCanvases();
-  assert.ok(
-    builtOnFirstTerrainFrame > WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX,
-    `expected > ${WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX} visible terrain canvases, got ${builtOnFirstTerrainFrame}`,
-  );
+  assert.ok(builtOnFirstTerrainFrame >= 280, `expected >= 280 terrain canvases, got ${builtOnFirstTerrainFrame}`);
   assert.equal(renderer.getCacheSizes().terrains, builtOnFirstTerrainFrame);
 
-  // Rendering the same frame again must hit 100% cache with zero rebuilds
+  // Rendering the same frame again hits 100% cache with zero rebuilds
   renderer.render({
     viewport,
     dpr: 1,
@@ -360,19 +401,21 @@ test('WorldMapRenderer degrades PNG fetches on large viewports and dynamically p
   });
   assert.equal(getCreatedTerrainCanvases(), builtOnFirstTerrainFrame);
 
-  // Below overview threshold (< 44px), neither PNGs nor new terrain canvases should be created
+  // Below overview threshold (< 18px) or > 450 rooms: unified macro overview (zero new PNGs or terrain canvases)
   renderer.clearShardData();
   renderer.applyWorldData({terrains});
+  const countBeforeOverview = createdImages.length;
   const beforeOverviewCanvases = getCreatedTerrainCanvases();
   renderer.render({
     viewport: {width: 390, height: 844},
     dpr: 1,
-    camera: {offsetX: 0, offsetY: 0, cellPx: WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX - 2},
+    camera: {offsetX: 0, offsetY: 0, cellPx: WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX - 1},
     focusedRoom: null,
     liveStageVisible: false,
   });
-  assert.equal(createdImages.length, 0);
+  assert.equal(createdImages.length, countBeforeOverview);
   assert.equal(getCreatedTerrainCanvases(), beforeOverviewCanvases);
+  assert.equal(renderer.getTileLoaderStats().queued, 0);
 });
 
 test('mergePendingSeamlessFrame preserves forceRoomReset, isReset, and initial terrain across cold-start same-room updates', () => {
@@ -793,4 +836,334 @@ test('WorldMapRenderer clears tileCache on tileBaseUrl change and resolves shard
   });
   assert.equal(renderer.getCacheSizes().tiles, 0);
   assert.equal(assetLoadedCalls, 2);
+});
+
+test('planTileLoadQueue, evaluateTileFailureTransition, and canScheduleTileEntry enforce priority, backoff, fallback, and cooldown', () => {
+  const planned = planTileLoadQueue(
+    [
+      {roomName: 'FAR', distanceSq: 500},
+      {roomName: 'NEAR', distanceSq: 10},
+      {roomName: 'MID', distanceSq: 100},
+      {roomName: 'MID2', distanceSq: 150},
+    ],
+    2,
+    4,
+  );
+  assert.deepEqual(
+    planned.startNow.map(c => c.roomName),
+    ['NEAR', 'MID'],
+  );
+  assert.deepEqual(
+    planned.queued.map(c => c.roomName),
+    ['MID2', 'FAR'],
+  );
+
+  // First failure -> retry_wait +1500ms, no fallback yet
+  const t1 = evaluateTileFailureTransition(0, 10_000);
+  assert.equal(t1.status, 'retry_wait');
+  assert.equal(t1.retryCount, 1);
+  assert.equal(t1.delayMs, WORLD_TILE_RETRY_DELAYS_MS[0]);
+  assert.equal(t1.nextRetryAt, 10_000 + WORLD_TILE_RETRY_DELAYS_MS[0]);
+  assert.equal(t1.shouldTriggerFallback, false);
+
+  // Second failure -> retry_wait +4000ms, no fallback yet
+  const t2 = evaluateTileFailureTransition(t1.retryCount, 12_000);
+  assert.equal(t2.status, 'retry_wait');
+  assert.equal(t2.retryCount, 2);
+  assert.equal(t2.delayMs, WORLD_TILE_RETRY_DELAYS_MS[1]);
+  assert.equal(t2.shouldTriggerFallback, false);
+
+  // Third failure (exhausted WORLD_TILE_MAX_RETRIES=2 retries) -> failed + 60s cooldown + trigger fallback
+  assert.equal(WORLD_TILE_MAX_RETRIES, 2);
+  const t3 = evaluateTileFailureTransition(t2.retryCount, 16_000);
+  assert.equal(t3.status, 'failed');
+  assert.equal(t3.retryCount, 3);
+  assert.equal(t3.delayMs, WORLD_TILE_FAILURE_COOLDOWN_MS);
+  assert.equal(t3.nextRetryAt, 16_000 + WORLD_TILE_FAILURE_COOLDOWN_MS);
+  assert.equal(t3.shouldTriggerFallback, true);
+
+  // Scheduling eligibility checks
+  assert.equal(canScheduleTileEntry(undefined, 10_000), true);
+  assert.equal(canScheduleTileEntry({status: 'loading', nextRetryAt: 0}, 10_000), false);
+  assert.equal(canScheduleTileEntry({status: 'ready', nextRetryAt: 0}, 10_000), false);
+  assert.equal(canScheduleTileEntry({status: 'retry_wait', nextRetryAt: 11_500}, 11_499), false);
+  assert.equal(canScheduleTileEntry({status: 'retry_wait', nextRetryAt: 11_500}, 11_500), true);
+  assert.equal(canScheduleTileEntry({status: 'failed', nextRetryAt: 76_000}, 75_999), false);
+  assert.equal(canScheduleTileEntry({status: 'failed', nextRetryAt: 76_000}, 76_000), true);
+});
+
+test('WorldMapRenderer retries failed tiles with backoff, notifies onTileImageError after exhaustion, drops scrolled-out queue items, and recovers after cooldown', t => {
+  const {createdImages} = installFakeDom(t);
+
+  let fakeNow = 100_000;
+  const tileErrors: Array<{roomName: string; shard: string}> = [];
+  const renderer = new WorldMapRenderer({
+    canvas: createFakeCanvas(),
+    onAssetLoaded: () => {},
+    onTileImageError: (roomName, shard) => {
+      tileErrors.push({roomName, shard});
+    },
+    tileMaxConcurrentLoads: 2,
+    tileMaxRetries: 2,
+    tileRetryDelaysMs: [1500, 4000],
+    tileFailureCooldownMs: 60_000,
+    now: () => fakeNow,
+  });
+  t.after(() => renderer.destroy());
+
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(122),
+    serverUrl: 'https://screeps.com',
+    authMode: 'live',
+    currentUserId: null,
+    displayMode: 'owner0',
+    tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
+  });
+
+  // Strictly 1-room viewport focusing E0S0 (rx=-5..95 covers 90x90 viewport without touching neighbors)
+  const singleVp = {width: 90, height: 90};
+  const singleCam = {offsetX: -5, offsetY: -5, cellPx: 100};
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 1);
+
+  // Attempt 1 fails -> retry_wait (+1500ms), must NOT trigger fallback yet
+  createdImages[0].onerror?.();
+  assert.equal(tileErrors.length, 0);
+
+  // Before 1500ms backoff elapses, re-rendering does NOT re-request
+  fakeNow += 1000;
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 1);
+
+  // After 1500ms backoff elapses -> Retry #1 fires
+  fakeNow += 600;
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 2);
+
+  // Retry #1 fails -> retry_wait (+4000ms), still no fallback
+  createdImages[1].onerror?.();
+  assert.equal(tileErrors.length, 0);
+
+  // After 4000ms backoff elapses -> Retry #2 fires
+  fakeNow += 4000;
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 3);
+
+  // Retry #2 fails -> retries exhausted -> triggers onTileImageError ONCE and enters 60s cooldown
+  createdImages[2].onerror?.();
+  assert.deepEqual(tileErrors, [{roomName: 'E0S0', shard: 'shard0'}]);
+
+  // Inside 60s cooldown -> re-render does NOT hammer CDN
+  fakeNow += 30_000;
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 3);
+
+  // After 60s cooldown expires -> allows re-attempt and recovers cleanly on onload
+  fakeNow += 30_000;
+  renderer.render({viewport: singleVp, dpr: 1, camera: singleCam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 4);
+  createdImages[3].onload?.();
+  assert.equal(tileErrors.length, 1);
+
+  // Verify scrolled-out queued items are dropped when viewport pans away
+  const panVp = {width: 390, height: 90}; // Strictly 4 rooms visible (E10S0..E13S0), concurrency=2 -> 2 inFlight + 2 queued
+  renderer.render({
+    viewport: panVp,
+    dpr: 1,
+    camera: {offsetX: -1005, offsetY: -5, cellPx: 100}, // E10S0..E13S0
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  const countAfterPanA = createdImages.length;
+  assert.equal(renderer.getTileLoaderStats().inFlight, 2);
+  assert.equal(renderer.getTileLoaderStats().queued, 2);
+
+  // Immediately pan far away to E30S0..E33S0 before first 2 finish -> old 2 queued items dropped
+  renderer.render({
+    viewport: panVp,
+    dpr: 1,
+    camera: {offsetX: -3005, offsetY: -5, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  // Finish the 2 old in-flight loads -> queue should now pull E30S0..E33S0, NOT the dropped E10..E13 rooms
+  createdImages[countAfterPanA - 2].onload?.();
+  createdImages[countAfterPanA - 1].onload?.();
+  const newlyStarted = createdImages.slice(countAfterPanA).map(img => img.src);
+  assert.equal(newlyStarted.length, 2);
+  for (const src of newlyStarted) {
+    assert.ok(
+      /\/E3[0-3]S0\.png$/.test(src),
+      `expected newly pumped tile from new viewport E30..E33S0, got ${src}`,
+    );
+  }
+});
+
+test('computeZoneOuterEdges computes outer perimeter only without interior grid seams across quadrants and adjacent zone types', () => {
+  const nowMs = 1_700_000_000_000;
+  const future = nowMs + 86_400_000;
+  const past = nowMs - 1000;
+
+  assert.equal(resolveRoomZoneKind({noviceUntil: future}, nowMs), 'novice');
+  assert.equal(resolveRoomZoneKind({respawnUntil: future}, nowMs), 'respawn');
+  assert.equal(resolveRoomZoneKind({noviceUntil: past, respawnUntil: past}, nowMs), null);
+  assert.equal(resolveRoomZoneKind(undefined, nowMs), null);
+
+  // 3x3 novice block centered on (0, 0) = E0S0 -> spans W0N0..E1S1 across quadrant axes
+  const zones = new Map<string, 'novice' | 'respawn'>([
+    ['W0N0', 'novice'],
+    ['E0N0', 'novice'],
+    ['E1N0', 'novice'],
+    ['W0S0', 'novice'],
+    ['E0S0', 'novice'],
+    ['E1S0', 'novice'],
+    ['W0S1', 'novice'],
+    ['E0S1', 'novice'],
+    ['E1S1', 'novice'],
+    // Respawn zone directly east of E1S0
+    ['E2S0', 'respawn'],
+  ]);
+  const lookup = (name: string) => zones.get(name) ?? null;
+
+  // Interior room E0S0 (0,0) has NO outer edges at all
+  assert.deepEqual(computeZoneOuterEdges(0, 0, 'novice', lookup), {
+    top: false,
+    right: false,
+    bottom: false,
+    left: false,
+  });
+
+  // Top-left corner W0N0 (-1,-1) only draws top & left outer edges
+  assert.deepEqual(computeZoneOuterEdges(-1, -1, 'novice', lookup), {
+    top: true,
+    right: false,
+    bottom: false,
+    left: true,
+  });
+
+  // East edge E1S0 (1,0) borders respawn E2S0 -> right edge MUST be drawn because zone types differ
+  assert.deepEqual(computeZoneOuterEdges(1, 0, 'novice', lookup), {
+    top: false,
+    right: true,
+    bottom: false,
+    left: false,
+  });
+
+  // Isolated respawn room E2S0 (2,0) draws all 4 outer edges
+  assert.deepEqual(computeZoneOuterEdges(2, 0, 'respawn', lookup), {
+    top: true,
+    right: true,
+    bottom: true,
+    left: true,
+  });
+});
+
+test('resolveOwnerModeCellTint keeps terrain-visible owner0 clean and applies soft tint only in macro overview', () => {
+  const claimedOwned = {ownerUserId: 'u1', ownerLevel: 5, isClaimed: true};
+  // Terrain-visible (non-overview): ZERO muddy overlays on highway, center, sk, or player rooms
+  assert.equal(resolveOwnerModeCellTint('highway', undefined, false, false), null);
+  assert.equal(resolveOwnerModeCellTint('center', undefined, false, false), null);
+  assert.equal(resolveOwnerModeCellTint('sk', undefined, false, false), null);
+  assert.equal(resolveOwnerModeCellTint('normal', claimedOwned, false, true), null);
+  assert.equal(resolveOwnerModeCellTint('normal', claimedOwned, false, false), null);
+
+  // Macro overview: soft regional/owner fills distinguish macro territories
+  assert.ok(resolveOwnerModeCellTint('highway', undefined, true, false));
+  assert.ok(resolveOwnerModeCellTint('center', undefined, true, false));
+  assert.ok(resolveOwnerModeCellTint('sk', undefined, true, false));
+  assert.ok(resolveOwnerModeCellTint('normal', claimedOwned, true, true));
+  assert.equal(resolveOwnerModeCellTint('normal', undefined, true, false), null);
+});
+
+test('WorldMapRenderer honors raised room label, RCL, and subtle grid line thresholds', t => {
+  installFakeDom(t);
+  assert.equal(WORLD_ROOM_LABEL_MIN_CELL_PX, 68);
+  assert.equal(WORLD_ROOM_RCL_MIN_CELL_PX, 88);
+  assert.equal(WORLD_GRID_LINE_MIN_CELL_PX, 28);
+  assert.equal(WORLD_GRID_LINE_COLOR, 'rgba(255, 255, 255, 0.045)');
+
+  const drawnTexts: string[] = [];
+  const strokeStyles: string[] = [];
+  const canvas = createFakeCanvas();
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillText = ((text: string) => {
+    drawnTexts.push(text);
+  }) as unknown as CanvasRenderingContext2D['fillText'];
+  ctx.stroke = (() => {
+    strokeStyles.push(String(ctx.strokeStyle));
+  }) as unknown as CanvasRenderingContext2D['stroke'];
+
+  const renderer = new WorldMapRenderer({
+    canvas,
+    onAssetLoaded: () => {},
+  });
+  t.after(() => renderer.destroy());
+
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: 'u1',
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+  });
+  renderer.applyWorldData({
+    rooms: {
+      E0S0: {roomName: 'E0S0', ownerUserId: 'u1', ownerLevel: 6, isClaimed: true},
+    },
+    users: {
+      u1: {id: 'u1', username: 'Alice'},
+    },
+  });
+
+  // cellPx = 24 (< 28 grid threshold, < 68 label threshold) -> no grid line, no room label
+  drawnTexts.length = 0;
+  strokeStyles.length = 0;
+  renderer.render({
+    viewport: {width: 120, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 24},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(strokeStyles.includes(WORLD_GRID_LINE_COLOR), false);
+  assert.equal(drawnTexts.includes('E0S0'), false);
+
+  // cellPx = 56 (>= 28 grid, < 68 label) -> subtle grid drawn, still no room name clutter
+  drawnTexts.length = 0;
+  strokeStyles.length = 0;
+  renderer.render({
+    viewport: {width: 120, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 56},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(strokeStyles.includes(WORLD_GRID_LINE_COLOR), true);
+  assert.equal(drawnTexts.includes('E0S0'), false);
+  assert.equal(drawnTexts.includes('RCL 6'), false);
+
+  // cellPx = 72 (>= 68 label, < 88 RCL) -> room name shown, RCL hidden
+  drawnTexts.length = 0;
+  renderer.render({
+    viewport: {width: 120, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 72},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(drawnTexts.includes('E0S0'), true);
+  assert.equal(drawnTexts.includes('RCL 6'), false);
+
+  // cellPx = 92 (>= 88 RCL) -> both room name and RCL shown
+  drawnTexts.length = 0;
+  renderer.render({
+    viewport: {width: 120, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 92},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(drawnTexts.includes('E0S0'), true);
+  assert.equal(drawnTexts.includes('RCL 6'), true);
 });

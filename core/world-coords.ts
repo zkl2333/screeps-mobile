@@ -54,6 +54,7 @@ export interface VisibleRoomWindow {
   rooms: string[];
   cells: VisibleRoomCell[];
   lod: MapLodLevel;
+  cellPx?: number;
 }
 
 export const DEFAULT_WORLD_SIZE = 122;

@@ -1013,6 +1013,20 @@ export function parseOfficialRendererMessage(
       return {type: parsed.type, roomName, wx, wy};
     }
 
+    case 'tileImageError': {
+      const rawRoom = parsed.roomName;
+      if (typeof rawRoom !== 'string') return null;
+      const roomName = rawRoom.trim().toUpperCase();
+      if (!isValidRoomName(roomName)) return null;
+      const shard =
+        typeof parsed.shard === 'string' && parsed.shard.trim().length > 0
+          ? parsed.shard.trim()
+          : undefined;
+      return shard
+        ? {type: 'tileImageError', roomName, shard}
+        : {type: 'tileImageError', roomName};
+    }
+
     case 'cameraChanged': {
       const tilePx = Number(parsed.tilePx);
       const offsetX = Number(parsed.offsetX);

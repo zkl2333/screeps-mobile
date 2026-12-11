@@ -454,3 +454,22 @@ test('prepareOfficialRendererPayload normalizes stronghold loot containers, over
   // Stronghold invaderCore with positive decayTime preserves it
   assert.equal(byId.get('strongholdCore')?.decayTime, 112_500);
 });
+
+test('parseOfficialRendererMessage validates tileImageError messages with optional shard', () => {
+  assert.deepEqual(
+    parseOfficialRendererMessage(JSON.stringify({type: 'tileImageError', roomName: ' w14n23 ', shard: ' shard2 '})),
+    {type: 'tileImageError', roomName: 'W14N23', shard: 'shard2'},
+  );
+  assert.deepEqual(
+    parseOfficialRendererMessage(JSON.stringify({type: 'tileImageError', roomName: 'E0S0'})),
+    {type: 'tileImageError', roomName: 'E0S0'},
+  );
+  assert.equal(
+    parseOfficialRendererMessage(JSON.stringify({type: 'tileImageError', roomName: 'INVALID_ROOM'})),
+    null,
+  );
+  assert.equal(
+    parseOfficialRendererMessage(JSON.stringify({type: 'tileImageError'})),
+    null,
+  );
+});

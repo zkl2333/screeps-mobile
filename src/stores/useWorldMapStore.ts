@@ -11,6 +11,10 @@ import {ScreepsApiClient} from '@core/screeps-api';
 import {inferServerPreset} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
 import {
+  FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+  selectNextFallbackTerrainBatch,
+} from '@core/seamless-world-sync';
+import {
   chunkRoomNames,
   getWorldBoundsFromSize,
   isWithinWorldBounds,
@@ -55,17 +59,28 @@ export function mapRoomKey(shard: string, roomName: string): string {
 }
 
 const DEFAULT_BOUNDS = getWorldBoundsFromSize();
-const MAX_CACHED_TERRAINS = 240;
+const MAX_CACHED_TERRAINS = 520;
 const MAX_CACHED_ROOM_MAP2 = 180;
 const MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS = 28;
 const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
 
 let sessionEpoch = 0;
+let fallbackTerrainEpoch = 0;
 let statsReqSeq = 0;
 let navigationReqSeq = 0;
 const sizeReqSeqByShard = new Map<string, number>();
 const activeSizeShards = new Set<string>();
 const activeTerrainReqs = new Set<string>();
+
+interface FallbackTerrainQueueState {
+  params: WorldMapClientParams;
+  viewportRooms: string[];
+  forcedRooms: Set<string>;
+  failedKeys: Set<string>;
+  running: boolean;
+}
+
+const fallbackQueueByShard = new Map<string, FallbackTerrainQueueState>();
 
 // Dedicated on-demand roomMap2 WebSocket state (isolated from console & live room)
 let roomMap2WsClient: ScreepsWsClient | null = null;
@@ -257,6 +272,8 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     setShard: nextShard => {
       if (!nextShard || nextShard === get().shard) return;
       statsReqSeq += 1;
+      fallbackTerrainEpoch += 1;
+      fallbackQueueByShard.clear();
       teardownRoomMap2Ws();
       set({
         shard: nextShard,
@@ -523,65 +540,152 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         return;
       }
 
-      const currentTerrains = get().terrainsByKey;
-      const hydratedFromShared: Record<string, string> = {};
-      const missing: string[] = [];
+      const normalizedRooms: string[] = [];
+      const seenRooms = new Set<string>();
+      for (const raw of rooms) {
+        const parsed = parseRoomName(raw);
+        if (!parsed || seenRooms.has(parsed.roomName)) continue;
+        seenRooms.add(parsed.roomName);
+        normalizedRooms.push(parsed.roomName);
+      }
+      if (normalizedRooms.length === 0) return;
 
-      for (const roomName of rooms) {
-        const key = mapRoomKey(shard, roomName);
-        if (currentTerrains[key]) continue;
-        const sharedTerrain = getCachedTerrain(params.serverUrl, shard, roomName);
-        if (sharedTerrain) {
-          hydratedFromShared[key] = sharedTerrain;
-          continue;
+      const hydrateFromSharedCache = (targetRooms: readonly string[], serverUrl: string): void => {
+        const currentTerrains = get().terrainsByKey;
+        const hydratedFromShared: Record<string, string> = {};
+        for (const roomName of targetRooms) {
+          const key = mapRoomKey(shard, roomName);
+          if (currentTerrains[key]) continue;
+          const sharedTerrain = getCachedTerrain(serverUrl, shard, roomName);
+          if (sharedTerrain) {
+            hydratedFromShared[key] = sharedTerrain;
+          }
         }
-        if (!activeTerrainReqs.has(key) && missing.length < 24) {
-          missing.push(roomName);
+        if (Object.keys(hydratedFromShared).length > 0) {
+          set(state => ({
+            terrainsByKey: trimRecordCache(
+              {...state.terrainsByKey, ...hydratedFromShared},
+              MAX_CACHED_TERRAINS,
+            ),
+          }));
         }
+      };
+
+      hydrateFromSharedCache(normalizedRooms, params.serverUrl);
+
+      let queue = fallbackQueueByShard.get(shard);
+      if (!queue) {
+        queue = {
+          params,
+          viewportRooms: [],
+          forcedRooms: new Set<string>(),
+          failedKeys: new Set<string>(),
+          running: false,
+        };
+        fallbackQueueByShard.set(shard, queue);
+      } else {
+        queue.params = params;
       }
 
-      if (Object.keys(hydratedFromShared).length > 0) {
-        set(state => ({
-          terrainsByKey: trimRecordCache(
-            {...state.terrainsByKey, ...hydratedFromShared},
-            MAX_CACHED_TERRAINS,
-          ),
-        }));
+      if (options?.bypassOfficialCheck) {
+        const currentTerrains = get().terrainsByKey;
+        for (const roomName of normalizedRooms) {
+          const key = mapRoomKey(shard, roomName);
+          if (!currentTerrains[key]) {
+            queue.failedKeys.delete(key);
+            queue.forcedRooms.add(roomName);
+          }
+        }
+      } else {
+        queue.viewportRooms = normalizedRooms;
       }
 
-      if (missing.length === 0) return;
-
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token ?? undefined,
-      });
-
-      const epoch = sessionEpoch;
-      for (const roomName of missing) {
-        activeTerrainReqs.add(mapRoomKey(shard, roomName));
+      if (queue.running) {
+        return;
       }
 
-      await mapLimited(missing, 3, async roomName => {
-        const key = mapRoomKey(shard, roomName);
-        try {
-          const encoded = await api.getRoomTerrainEncoded(roomName, shard);
-          if (encoded) {
-            setCachedTerrain(params.serverUrl, shard, roomName, encoded);
-            if (epoch === sessionEpoch) {
-              set(state => ({
-                terrainsByKey: trimRecordCache(
-                  {...state.terrainsByKey, [key]: encoded},
-                  MAX_CACHED_TERRAINS,
-                ),
-              }));
+      const expectedSessionEpoch = sessionEpoch;
+      const expectedFallbackEpoch = fallbackTerrainEpoch;
+      queue.running = true;
+
+      try {
+        while (
+          expectedSessionEpoch === sessionEpoch &&
+          expectedFallbackEpoch === fallbackTerrainEpoch &&
+          get().shard === shard &&
+          fallbackQueueByShard.get(shard) === queue
+        ) {
+          const activeParams = queue.params;
+          if (activeParams.mode !== 'live') break;
+
+          if (queue.forcedRooms.size > 0) {
+            hydrateFromSharedCache(Array.from(queue.forcedRooms), activeParams.serverUrl);
+            const loadedTerrains = get().terrainsByKey;
+            for (const roomName of Array.from(queue.forcedRooms)) {
+              if (loadedTerrains[mapRoomKey(shard, roomName)]) {
+                queue.forcedRooms.delete(roomName);
+              }
             }
           }
-        } finally {
-          if (epoch === sessionEpoch) {
-            activeTerrainReqs.delete(key);
+          if (queue.viewportRooms.length > 0) {
+            hydrateFromSharedCache(queue.viewportRooms, activeParams.serverUrl);
           }
+
+          const state = get();
+          const {batch} = selectNextFallbackTerrainBatch({
+            shard,
+            forcedRooms: Array.from(queue.forcedRooms),
+            viewportRooms: queue.viewportRooms,
+            roomsByKey: state.roomsByKey,
+            terrainsByKey: state.terrainsByKey,
+            inFlightKeys: activeTerrainReqs,
+            failedKeys: queue.failedKeys,
+            batchSize: FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+          });
+
+          if (batch.length === 0) {
+            break;
+          }
+
+          const api = new ScreepsApiClient({
+            serverUrl: activeParams.serverUrl,
+            token: activeParams.token ?? undefined,
+          });
+
+          for (const roomName of batch) {
+            activeTerrainReqs.add(mapRoomKey(shard, roomName));
+          }
+
+          await mapLimited(batch, FALLBACK_TERRAIN_BATCH_CONCURRENCY, async roomName => {
+            const key = mapRoomKey(shard, roomName);
+            try {
+              const encoded = await api.getRoomTerrainEncoded(roomName, shard);
+              if (encoded) {
+                setCachedTerrain(activeParams.serverUrl, shard, roomName, encoded);
+                if (expectedSessionEpoch === sessionEpoch) {
+                  set(prev => ({
+                    terrainsByKey: trimRecordCache(
+                      {...prev.terrainsByKey, [key]: encoded},
+                      MAX_CACHED_TERRAINS,
+                    ),
+                  }));
+                }
+              } else {
+                queue.failedKeys.add(key);
+              }
+            } catch {
+              queue.failedKeys.add(key);
+            } finally {
+              queue.forcedRooms.delete(roomName);
+              if (expectedSessionEpoch === sessionEpoch) {
+                activeTerrainReqs.delete(key);
+              }
+            }
+          });
         }
-      });
+      } finally {
+        queue.running = false;
+      }
     },
 
     syncRoomMap2Subscriptions: (params, shard, rooms, enabled) => {
@@ -753,10 +857,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
     reset: () => {
       sessionEpoch += 1;
+      fallbackTerrainEpoch += 1;
       statsReqSeq += 1;
       sizeReqSeqByShard.clear();
       activeSizeShards.clear();
       activeTerrainReqs.clear();
+      fallbackQueueByShard.clear();
       teardownRoomMap2Ws();
       set({
         shard: 'shard0',
@@ -792,6 +898,9 @@ function trimRecordCache<T>(
 }
 
 registerCacheClearHook('terrain', () => {
+  for (const queue of fallbackQueueByShard.values()) {
+    queue.failedKeys.clear();
+  }
   useWorldMapStore.setState({terrainsByKey: {}});
 });
 

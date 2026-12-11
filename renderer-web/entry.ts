@@ -300,6 +300,9 @@ class OfficialRoomHost {
     this.worldRenderer = new WorldMapRenderer({
       canvas: this.worldCanvasEl,
       onAssetLoaded: () => this.scheduleSeamlessRender(),
+      onTileImageError: (roomName, shard) => {
+        postToRN({type: 'tileImageError', roomName, shard});
+      },
     });
 
     this.measureViewport();
@@ -341,6 +344,7 @@ class OfficialRoomHost {
 
     this.cancelPendingSeamlessRender();
     this.cancelWebGLPrewarm();
+    this.worldRenderer.destroy();
 
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pagehide', this.handleUnload);
@@ -1630,6 +1634,7 @@ class OfficialRoomHost {
     this.seamlessGestures?.cancelMotion();
     this.cancelPendingSeamlessRender();
     this.cancelWebGLPrewarm();
+    this.worldRenderer.destroy();
 
     // Clear and pause any active live WebGL room
     this.clearLiveWebGLRoom();

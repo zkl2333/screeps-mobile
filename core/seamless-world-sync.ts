@@ -1,9 +1,11 @@
 import type {RoomMap2Data} from './room-map2.ts';
 import {isValidRoomName} from './screeps-routing.ts';
-import type {
-  SeamlessDisplayMode,
-  SeamlessUpdateWorldDataPayload,
-  SeamlessWorldOutboundMessage,
+import {
+  resolveWorldMapLod,
+  WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
+  type SeamlessDisplayMode,
+  type SeamlessUpdateWorldDataPayload,
+  type SeamlessWorldOutboundMessage,
 } from './seamless-map.ts';
 import {
   classifyRoomSector,
@@ -539,5 +541,127 @@ export function buildVisibleRoomWindowFromMessage(
     rooms,
     cells,
     lod: msg.lod,
+    cellPx: msg.cellPx,
   };
+}
+
+export const FALLBACK_TERRAIN_BATCH_CONCURRENCY = 5;
+
+/**
+ * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
+ * and should trigger fallback terrain loading on servers without static PNG tiles.
+ */
+export function shouldFetchViewportFallbackTerrains(
+  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
+): boolean {
+  if (!win.rooms || win.rooms.length === 0) return false;
+  const effectiveCellPx =
+    typeof win.cellPx === 'number' && Number.isFinite(win.cellPx) && win.cellPx > 0
+      ? win.cellPx
+      : win.lod === 'overview'
+        ? WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX - 1
+        : 60;
+  // Visible window includes 1-room overscan around each edge; approximate on-screen rooms
+  const approxCols = win.cols > 2 ? win.cols - 2 : Math.max(1, win.cols);
+  const approxRows = win.rows > 2 ? win.rows - 2 : Math.max(1, win.rows);
+  const approxVisibleCount = Math.min(win.rooms.length, approxCols * approxRows);
+  return !resolveWorldMapLod(effectiveCellPx, approxVisibleCount).isOverview;
+}
+
+export interface SelectFallbackTerrainBatchParams {
+  shard: string;
+  forcedRooms: readonly string[];
+  viewportRooms: readonly string[];
+  roomsByKey: Record<string, Pick<MapRoomStat, 'status'> | undefined>;
+  terrainsByKey: Record<string, string | undefined>;
+  inFlightKeys: ReadonlySet<string>;
+  failedKeys?: ReadonlySet<string>;
+  batchSize?: number;
+}
+
+export interface FallbackTerrainBatchSelection {
+  batch: string[];
+  remainingCount: number;
+}
+
+/**
+ * Selects the next batch of rooms that still need fallback terrain fetched:
+ * 1. Explicit forced rooms (e.g. from tileImageError) take top priority.
+ * 2. Remaining viewport rooms are ordered from viewport center outward.
+ * Closed, already-cached, in-flight, and already-failed rooms are skipped.
+ */
+export function selectNextFallbackTerrainBatch(
+  params: SelectFallbackTerrainBatchParams,
+): FallbackTerrainBatchSelection {
+  const {
+    shard,
+    forcedRooms,
+    viewportRooms,
+    roomsByKey,
+    terrainsByKey,
+    inFlightKeys,
+    failedKeys,
+  } = params;
+  const batchSize = Math.max(
+    1,
+    Math.floor(params.batchSize ?? FALLBACK_TERRAIN_BATCH_CONCURRENCY),
+  );
+
+  const selected: string[] = [];
+  const seen = new Set<string>();
+
+  const isEligible = (roomName: string): boolean => {
+    const key = `${shard}:${roomName}`;
+    if (terrainsByKey[key]) return false;
+    if (inFlightKeys.has(key)) return false;
+    if (failedKeys?.has(key)) return false;
+    const stat = roomsByKey[key];
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') return false;
+    return true;
+  };
+
+  for (const raw of forcedRooms) {
+    const parsed = parseRoomName(raw);
+    if (!parsed || seen.has(parsed.roomName)) continue;
+    seen.add(parsed.roomName);
+    if (isEligible(parsed.roomName)) {
+      selected.push(parsed.roomName);
+    }
+  }
+
+  const parsedViewport: Array<{roomName: string; wx: number; wy: number}> = [];
+  let vpSumX = 0;
+  let vpSumY = 0;
+  let vpCount = 0;
+  for (const raw of viewportRooms) {
+    const parsed = parseRoomName(raw);
+    if (!parsed) continue;
+    vpSumX += parsed.wx;
+    vpSumY += parsed.wy;
+    vpCount += 1;
+    if (seen.has(parsed.roomName)) continue;
+    seen.add(parsed.roomName);
+    if (isEligible(parsed.roomName)) {
+      parsedViewport.push({roomName: parsed.roomName, wx: parsed.wx, wy: parsed.wy});
+    }
+  }
+
+  if (parsedViewport.length > 0) {
+    const cx = vpCount > 0 ? vpSumX / vpCount : 0;
+    const cy = vpCount > 0 ? vpSumY / vpCount : 0;
+
+    parsedViewport.sort((a, b) => {
+      const da = (a.wx - cx) * (a.wx - cx) + (a.wy - cy) * (a.wy - cy);
+      const db = (b.wx - cx) * (b.wx - cx) + (b.wy - cy) * (b.wy - cy);
+      return da - db;
+    });
+
+    for (const item of parsedViewport) {
+      selected.push(item.roomName);
+    }
+  }
+
+  const batch = selected.slice(0, batchSize);
+  const remainingCount = Math.max(0, selected.length - batch.length);
+  return {batch, remainingCount};
 }

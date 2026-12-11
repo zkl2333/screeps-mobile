@@ -3,6 +3,9 @@ import {ROOM_MAP2_COLORS, type RoomMap2Data} from '../core/room-map2.ts';
 import {
   computeRoomScreenRect,
   computeSeamlessVisibleWindow,
+  resolveWorldMapLod,
+  WORLD_OVERVIEW_MAX_VISIBLE_ROOMS,
+  WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
   type SeamlessCamera,
   type SeamlessDisplayMode,
   type SeamlessInitWorldPayload,
@@ -11,9 +14,12 @@ import {
   type SeamlessVisibleWindow,
   type SeamlessWorldRoomData,
   type SeamlessWorldUserData,
+  type WorldMapLodDecision,
 } from '../core/seamless-map.ts';
 import {
+  formatRoomName,
   getWorldBoundsFromSize,
+  isWithinWorldBounds,
   type RoomSectorKind,
   type WorldBounds,
 } from '../core/world-coords.ts';
@@ -24,15 +30,32 @@ import {
   isZoneActive,
 } from '../core/world-map.ts';
 
-export const WORLD_TILE_CACHE_BASE_MAX = 180;
-export const WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX = 240;
+export {
+  resolveWorldMapLod,
+  WORLD_OVERVIEW_MAX_VISIBLE_ROOMS,
+  WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
+  type WorldMapLodDecision,
+};
+
+export const WORLD_TILE_CACHE_BASE_MAX = 320;
+export const WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX = 320;
 export const WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX = 240;
 export const WORLD_BADGE_CACHE_BASE_MAX = 240;
-export const WORLD_CACHE_VISIBLE_HEADROOM = 64;
-export const WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX = 44;
-export const WORLD_PNG_TILE_MAX_VISIBLE_ROOMS = 160;
-export const WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS = 360;
+export const WORLD_CACHE_VISIBLE_HEADROOM = 96;
+export const WORLD_PNG_TILE_MAX_VISIBLE_ROOMS = WORLD_OVERVIEW_MAX_VISIBLE_ROOMS;
+export const WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS = WORLD_OVERVIEW_MAX_VISIBLE_ROOMS;
 export const WORLD_MAP_MAX_DPR = 2;
+
+export const WORLD_TILE_MAX_CONCURRENT_LOADS = 14;
+export const WORLD_TILE_MAX_RETRIES = 2;
+export const WORLD_TILE_RETRY_DELAYS_MS = [1500, 4000] as const;
+export const WORLD_TILE_FAILURE_COOLDOWN_MS = 60_000;
+
+export const WORLD_ROOM_LABEL_MIN_CELL_PX = 68;
+export const WORLD_ROOM_RCL_MIN_CELL_PX = 88;
+export const WORLD_GRID_LINE_MIN_CELL_PX = 28;
+export const WORLD_GRID_LINE_COLOR = 'rgba(255, 255, 255, 0.045)';
+
 const ROOM_MAP2_MIN_CELL_PX = 28;
 const FONT_SANS =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Roboto, Arial, sans-serif';
@@ -42,9 +65,51 @@ const TERRAIN_PLAIN_COLOR = '#2B2B2B';
 const TERRAIN_SWAMP_COLOR = '#232917';
 const TERRAIN_WALL_COLOR = '#000000';
 
-interface CachedTileEntry {
-  status: 'loading' | 'ready' | 'error';
+export type TileLoadStatus = 'loading' | 'ready' | 'retry_wait' | 'failed';
+
+export interface CachedTileEntry {
+  key: string;
+  shard: string;
+  roomName: string;
+  url: string;
+  status: TileLoadStatus;
   img: HTMLImageElement | null;
+  retryCount: number;
+  nextRetryAt: number;
+  fallbackNotified: boolean;
+  generation: number;
+}
+
+export interface PendingTileRequest {
+  key: string;
+  shard: string;
+  roomName: string;
+  url: string;
+  distanceSq: number;
+}
+
+export interface TileFailureTransition {
+  status: 'retry_wait' | 'failed';
+  retryCount: number;
+  delayMs: number;
+  nextRetryAt: number;
+  shouldTriggerFallback: boolean;
+}
+
+export type RoomZoneKind = 'novice' | 'respawn' | null;
+
+export interface ZoneOuterEdges {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+}
+
+interface LineSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 interface CachedBadgeEntry {
@@ -152,32 +217,131 @@ export function pruneLruCache<K, V>(
   return removed;
 }
 
-export interface WorldMapLodDecision {
-  isOverview: boolean;
-  allowRemotePngTiles: boolean;
-  allowTerrainCanvas: boolean;
+export function evaluateTileFailureTransition(
+  currentRetryCount: number,
+  nowMs: number,
+  options?: {
+    maxRetries?: number;
+    retryDelaysMs?: readonly number[];
+    cooldownMs?: number;
+  },
+): TileFailureTransition {
+  const maxRetries = Math.max(0, Math.floor(options?.maxRetries ?? WORLD_TILE_MAX_RETRIES));
+  const retryDelaysMs =
+    options?.retryDelaysMs && options.retryDelaysMs.length > 0
+      ? options.retryDelaysMs
+      : WORLD_TILE_RETRY_DELAYS_MS;
+  const cooldownMs = Math.max(0, Math.floor(options?.cooldownMs ?? WORLD_TILE_FAILURE_COOLDOWN_MS));
+
+  const nextRetryCount = Math.max(0, Math.floor(currentRetryCount)) + 1;
+  if (nextRetryCount <= maxRetries) {
+    const delayMs = Math.max(
+      0,
+      Math.floor(retryDelaysMs[Math.min(nextRetryCount - 1, retryDelaysMs.length - 1)] ?? 1500),
+    );
+    return {
+      status: 'retry_wait',
+      retryCount: nextRetryCount,
+      delayMs,
+      nextRetryAt: nowMs + delayMs,
+      shouldTriggerFallback: false,
+    };
+  }
+
+  return {
+    status: 'failed',
+    retryCount: nextRetryCount,
+    delayMs: cooldownMs,
+    nextRetryAt: nowMs + cooldownMs,
+    shouldTriggerFallback: true,
+  };
 }
 
-export function resolveWorldMapLod(
-  cellPx: number,
-  visibleRoomCount: number,
-  options?: {
-    overviewThresholdPx?: number;
-    pngTileMaxVisibleRooms?: number;
-    terrainCanvasMaxVisibleRooms?: number;
-  },
-): WorldMapLodDecision {
-  const overviewThresholdPx = options?.overviewThresholdPx ?? WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX;
-  const pngTileMaxVisibleRooms =
-    options?.pngTileMaxVisibleRooms ?? WORLD_PNG_TILE_MAX_VISIBLE_ROOMS;
-  const terrainCanvasMaxVisibleRooms =
-    options?.terrainCanvasMaxVisibleRooms ?? WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS;
+export function canScheduleTileEntry(
+  entry: Pick<CachedTileEntry, 'status' | 'nextRetryAt'> | undefined,
+  nowMs: number,
+): boolean {
+  if (!entry) return true;
+  if (entry.status === 'ready' || entry.status === 'loading') return false;
+  return nowMs >= entry.nextRetryAt;
+}
 
-  const isOverview =
-    cellPx < overviewThresholdPx || visibleRoomCount > terrainCanvasMaxVisibleRooms;
-  const allowTerrainCanvas = !isOverview;
-  const allowRemotePngTiles = !isOverview && visibleRoomCount <= pngTileMaxVisibleRooms;
-  return {isOverview, allowRemotePngTiles, allowTerrainCanvas};
+export function planTileLoadQueue<T extends {distanceSq: number}>(
+  candidates: readonly T[],
+  inFlightCount: number,
+  maxConcurrent = WORLD_TILE_MAX_CONCURRENT_LOADS,
+): {startNow: T[]; queued: T[]} {
+  if (candidates.length === 0) {
+    return {startNow: [], queued: []};
+  }
+  const safeMax = Math.max(1, Math.floor(maxConcurrent));
+  const safeInFlight = Math.max(0, Math.floor(inFlightCount));
+  const sorted = [...candidates].sort((a, b) => a.distanceSq - b.distanceSq);
+  const availableSlots = Math.max(0, safeMax - safeInFlight);
+  return {
+    startNow: sorted.slice(0, availableSlots),
+    queued: sorted.slice(availableSlots),
+  };
+}
+
+export function resolveRoomZoneKind(
+  stat: Pick<SeamlessWorldRoomData, 'noviceUntil' | 'respawnUntil'> | undefined,
+  nowMs: number,
+): RoomZoneKind {
+  if (isZoneActive(stat?.noviceUntil, nowMs)) return 'novice';
+  if (isZoneActive(stat?.respawnUntil, nowMs)) return 'respawn';
+  return null;
+}
+
+export function computeZoneOuterEdges(
+  wx: number,
+  wy: number,
+  zoneKind: Exclude<RoomZoneKind, null>,
+  getNeighborZone: (neighborRoomName: string, neighborWx: number, neighborWy: number) => RoomZoneKind,
+): ZoneOuterEdges {
+  const topName = formatRoomName(wx, wy - 1);
+  const rightName = formatRoomName(wx + 1, wy);
+  const bottomName = formatRoomName(wx, wy + 1);
+  const leftName = formatRoomName(wx - 1, wy);
+
+  return {
+    top: getNeighborZone(topName, wx, wy - 1) !== zoneKind,
+    right: getNeighborZone(rightName, wx + 1, wy) !== zoneKind,
+    bottom: getNeighborZone(bottomName, wx, wy + 1) !== zoneKind,
+    left: getNeighborZone(leftName, wx - 1, wy) !== zoneKind,
+  };
+}
+
+/**
+ * Resolves the per-cell background tint for `owner0` mode:
+ * - In terrain-visible LOD (`!isOverview`), returns `null` so native terrain stays crisp & clean.
+ * - In zoomed-out macro overview (`isOverview`), returns a soft regional/owner fill color.
+ */
+export function resolveOwnerModeCellTint(
+  sectorKind: RoomSectorKind,
+  stat: Pick<SeamlessWorldRoomData, 'ownerUserId' | 'ownerLevel' | 'isClaimed'> | undefined,
+  isOverview: boolean,
+  isMe: boolean,
+): string | null {
+  if (!isOverview) {
+    return null;
+  }
+  if (sectorKind === 'highway') {
+    return 'rgba(38, 42, 50, 0.55)';
+  }
+  if (sectorKind === 'center') {
+    return 'rgba(147, 51, 234, 0.34)';
+  }
+  if (sectorKind === 'sk') {
+    return 'rgba(217, 119, 6, 0.28)';
+  }
+  if (stat?.ownerUserId) {
+    const isClaimed = Boolean(stat.isClaimed || (stat.ownerLevel ?? 0) > 0);
+    const base = getPlayerColor(stat.ownerUserId, isMe);
+    const alpha = isClaimed ? (isMe ? '78' : '64') : '36';
+    return `${base}${alpha}`;
+  }
+  return null;
 }
 
 function drawOutlinedText(
@@ -188,10 +352,11 @@ function drawOutlinedText(
   fillColor: string,
   strokeWidth = 3,
   maxWidth?: number,
+  strokeColor = 'rgba(8, 11, 17, 0.85)',
 ): void {
   ctx.lineJoin = 'round';
   ctx.lineWidth = strokeWidth;
-  ctx.strokeStyle = 'rgba(8, 11, 17, 0.92)';
+  ctx.strokeStyle = strokeColor;
   if (maxWidth !== undefined) {
     ctx.strokeText(text, x, y, maxWidth);
     ctx.fillStyle = fillColor;
@@ -326,12 +491,18 @@ function buildRoomMap2Canvas(
 export interface WorldMapRendererOptions {
   canvas: HTMLCanvasElement;
   onAssetLoaded: () => void;
+  onTileImageError?: (roomName: string, shard: string) => void;
   tileCacheBaseMax?: number;
   terrainCanvasCacheBaseMax?: number;
   roomMap2CanvasCacheBaseMax?: number;
   badgeCacheBaseMax?: number;
   pngTileMaxVisibleRooms?: number;
   terrainCanvasMaxVisibleRooms?: number;
+  tileMaxConcurrentLoads?: number;
+  tileMaxRetries?: number;
+  tileRetryDelaysMs?: readonly number[];
+  tileFailureCooldownMs?: number;
+  now?: () => number;
 }
 
 export interface WorldMapRenderParams {
@@ -346,6 +517,8 @@ export class WorldMapRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D | null;
   private onAssetLoaded: () => void;
+  private onTileImageError?: (roomName: string, shard: string) => void;
+  private now: () => number;
 
   public shard = 'shard0';
   public bounds: WorldBounds = getWorldBoundsFromSize();
@@ -376,6 +549,17 @@ export class WorldMapRenderer {
   private badgeCacheBaseMax: number;
   private pngTileMaxVisibleRooms: number;
   private terrainCanvasMaxVisibleRooms: number;
+  private tileMaxConcurrentLoads: number;
+  private tileMaxRetries: number;
+  private tileRetryDelaysMs: readonly number[];
+  private tileFailureCooldownMs: number;
+
+  private tileGeneration = 0;
+  private inFlightTileKeys = new Set<string>();
+  private pendingTileQueue: PendingTileRequest[] = [];
+  private visibleTileCandidates = new Map<string, PendingTileRequest>();
+  private tileRetryTimerId: ReturnType<typeof setTimeout> | null = null;
+  private tileRetryTimerDueAt = 0;
 
   private activeTileKeys: Set<string> | null = null;
   private activeTerrainKeys: Set<string> | null = null;
@@ -387,6 +571,8 @@ export class WorldMapRenderer {
     this.canvas = options.canvas;
     this.ctx = options.canvas.getContext('2d');
     this.onAssetLoaded = options.onAssetLoaded;
+    this.onTileImageError = options.onTileImageError;
+    this.now = options.now ?? (() => Date.now());
     this.tileCacheBaseMax = options.tileCacheBaseMax ?? WORLD_TILE_CACHE_BASE_MAX;
     this.terrainCanvasCacheBaseMax =
       options.terrainCanvasCacheBaseMax ?? WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX;
@@ -397,6 +583,22 @@ export class WorldMapRenderer {
       options.pngTileMaxVisibleRooms ?? WORLD_PNG_TILE_MAX_VISIBLE_ROOMS;
     this.terrainCanvasMaxVisibleRooms =
       options.terrainCanvasMaxVisibleRooms ?? WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS;
+    this.tileMaxConcurrentLoads = Math.max(
+      1,
+      Math.floor(options.tileMaxConcurrentLoads ?? WORLD_TILE_MAX_CONCURRENT_LOADS),
+    );
+    this.tileMaxRetries = Math.max(
+      0,
+      Math.floor(options.tileMaxRetries ?? WORLD_TILE_MAX_RETRIES),
+    );
+    this.tileRetryDelaysMs =
+      options.tileRetryDelaysMs && options.tileRetryDelaysMs.length > 0
+        ? options.tileRetryDelaysMs
+        : WORLD_TILE_RETRY_DELAYS_MS;
+    this.tileFailureCooldownMs = Math.max(
+      0,
+      Math.floor(options.tileFailureCooldownMs ?? WORLD_TILE_FAILURE_COOLDOWN_MS),
+    );
   }
 
   public getCacheSizes(): {tiles: number; terrains: number; roomMap2: number; badges: number} {
@@ -406,6 +608,34 @@ export class WorldMapRenderer {
       roomMap2: this.roomMap2CanvasCache.size,
       badges: this.badgeImageCache.size,
     };
+  }
+
+  public getTileLoaderStats(): {inFlight: number; queued: number; cached: number} {
+    return {
+      inFlight: this.inFlightTileKeys.size,
+      queued: this.pendingTileQueue.length,
+      cached: this.tileImageCache.size,
+    };
+  }
+
+  public destroy(): void {
+    this.resetTileLoaderState();
+  }
+
+  private clearTileRetryTimer(): void {
+    if (this.tileRetryTimerId !== null) {
+      clearTimeout(this.tileRetryTimerId);
+      this.tileRetryTimerId = null;
+      this.tileRetryTimerDueAt = 0;
+    }
+  }
+
+  private resetTileLoaderState(): void {
+    this.tileGeneration += 1;
+    this.inFlightTileKeys.clear();
+    this.pendingTileQueue = [];
+    this.visibleTileCandidates.clear();
+    this.clearTileRetryTimer();
   }
 
   public initWorld(payload: SeamlessInitWorldPayload): void {
@@ -428,6 +658,7 @@ export class WorldMapRenderer {
     if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
       this.tileImageCache.clear();
+      this.resetTileLoaderState();
     }
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
@@ -444,6 +675,7 @@ export class WorldMapRenderer {
     this.terrainCanvasCache.clear();
     this.roomMap2CanvasCache.clear();
     this.tileImageCache.clear();
+    this.resetTileLoaderState();
   }
 
   public applyWorldData(payload: SeamlessUpdateWorldDataPayload): void {
@@ -474,6 +706,7 @@ export class WorldMapRenderer {
     if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
       this.tileImageCache.clear();
+      this.resetTileLoaderState();
       tileBaseUrlChanged = true;
     }
     if (payload.isDark !== undefined) {
@@ -606,9 +839,13 @@ export class WorldMapRenderer {
     return buildOfficialMapTileUrl(this.serverUrl, this.shard, roomName);
   }
 
-  private getOrRequestTileImage(
+  private lookupOrCollectTileImage(
     roomName: string,
     allowNetworkFetch: boolean,
+    distanceSq: number,
+    nowMs: number,
+    nextVisibleCandidates: Map<string, PendingTileRequest>,
+    desiredCandidates: PendingTileRequest[],
   ): HTMLImageElement | null {
     const url = this.resolveTileUrl(roomName);
     if (!url) return null;
@@ -617,33 +854,175 @@ export class WorldMapRenderer {
     const cached = lruTouch(this.tileImageCache, cacheKey);
     if (cached) {
       this.activeTileKeys?.add(cacheKey);
-      return cached.status === 'ready' ? cached.img : null;
+      if (cached.status === 'ready' && cached.img) {
+        return cached.img;
+      }
     }
 
     if (!allowNetworkFetch) {
       return null;
     }
 
-    const entry: CachedTileEntry = {status: 'loading', img: null};
-    lruPutNoEvict(this.tileImageCache, cacheKey, entry);
-    this.activeTileKeys?.add(cacheKey);
+    const req: PendingTileRequest = {
+      key: cacheKey,
+      shard: this.shard,
+      roomName,
+      url,
+      distanceSq,
+    };
+    nextVisibleCandidates.set(cacheKey, req);
+    if (canScheduleTileEntry(cached, nowMs)) {
+      desiredCandidates.push(req);
+    }
+    return null;
+  }
+
+  private syncTileLoadQueue(candidates: readonly PendingTileRequest[], nowMs: number): void {
+    const planned = planTileLoadQueue(
+      candidates,
+      this.inFlightTileKeys.size,
+      this.tileMaxConcurrentLoads,
+    );
+    this.pendingTileQueue = planned.queued;
+    for (let i = 0; i < planned.startNow.length; i++) {
+      this.startTileLoad(planned.startNow[i], nowMs);
+    }
+  }
+
+  private pumpTileQueue(): void {
+    const nowMs = this.now();
+    while (
+      this.pendingTileQueue.length > 0 &&
+      this.inFlightTileKeys.size < this.tileMaxConcurrentLoads
+    ) {
+      const next = this.pendingTileQueue.shift()!;
+      if (!this.visibleTileCandidates.has(next.key)) continue;
+      const existing = this.tileImageCache.get(next.key);
+      if (!canScheduleTileEntry(existing, nowMs)) continue;
+      this.startTileLoad(next, nowMs);
+    }
+  }
+
+  private startTileLoad(req: PendingTileRequest, _nowMs: number): void {
+    if (this.inFlightTileKeys.has(req.key)) return;
+    const generation = this.tileGeneration;
+    let entry = this.tileImageCache.get(req.key);
+    if (entry) {
+      if (entry.status === 'failed') {
+        // Cooldown expired: start a fresh retry cycle
+        entry.retryCount = 0;
+        entry.fallbackNotified = false;
+      }
+      entry.status = 'loading';
+      entry.img = null;
+      entry.nextRetryAt = 0;
+      entry.generation = generation;
+    } else {
+      entry = {
+        key: req.key,
+        shard: req.shard,
+        roomName: req.roomName,
+        url: req.url,
+        status: 'loading',
+        img: null,
+        retryCount: 0,
+        nextRetryAt: 0,
+        fallbackNotified: false,
+        generation,
+      };
+    }
+
+    lruPutNoEvict(this.tileImageCache, req.key, entry);
+    this.activeTileKeys?.add(req.key);
+    this.inFlightTileKeys.add(req.key);
 
     const img = new Image();
     // Do NOT set crossOrigin so WKWebView loads CloudFront PNGs without CORS rejection
     img.decoding = 'async';
     img.onload = () => {
-      entry.status = 'ready';
-      entry.img = img;
-      if (this.tileImageCache.get(cacheKey) === entry) {
-        this.onAssetLoaded();
+      if (entry!.generation !== this.tileGeneration) return;
+      this.inFlightTileKeys.delete(req.key);
+      if (this.tileImageCache.get(req.key) !== entry) {
+        this.pumpTileQueue();
+        return;
       }
+      entry!.status = 'ready';
+      entry!.img = img;
+      entry!.retryCount = 0;
+      entry!.nextRetryAt = 0;
+      this.pumpTileQueue();
+      this.onAssetLoaded();
     };
     img.onerror = () => {
-      entry.status = 'error';
-      entry.img = null;
+      if (entry!.generation !== this.tileGeneration) return;
+      this.inFlightTileKeys.delete(req.key);
+      if (this.tileImageCache.get(req.key) !== entry) {
+        this.pumpTileQueue();
+        return;
+      }
+      const failNow = this.now();
+      const transition = evaluateTileFailureTransition(entry!.retryCount, failNow, {
+        maxRetries: this.tileMaxRetries,
+        retryDelaysMs: this.tileRetryDelaysMs,
+        cooldownMs: this.tileFailureCooldownMs,
+      });
+      entry!.status = transition.status;
+      entry!.retryCount = transition.retryCount;
+      entry!.nextRetryAt = transition.nextRetryAt;
+      entry!.img = null;
+
+      if (transition.shouldTriggerFallback && !entry!.fallbackNotified) {
+        entry!.fallbackNotified = true;
+        this.onTileImageError?.(entry!.roomName, entry!.shard);
+      }
+
+      this.pumpTileQueue();
+      this.scheduleNextTileRetryTimer(failNow);
     };
-    img.src = url;
-    return null;
+    img.src = req.url;
+  }
+
+  private scheduleNextTileRetryTimer(nowMs: number): void {
+    let earliestDueAt = Number.POSITIVE_INFINITY;
+    for (const key of this.visibleTileCandidates.keys()) {
+      const entry = this.tileImageCache.get(key);
+      if (entry && entry.status === 'retry_wait' && entry.nextRetryAt > 0) {
+        if (entry.nextRetryAt < earliestDueAt) {
+          earliestDueAt = entry.nextRetryAt;
+        }
+      }
+    }
+
+    if (!Number.isFinite(earliestDueAt)) {
+      this.clearTileRetryTimer();
+      return;
+    }
+
+    if (this.tileRetryTimerId !== null && this.tileRetryTimerDueAt <= earliestDueAt) {
+      return;
+    }
+
+    this.clearTileRetryTimer();
+    this.tileRetryTimerDueAt = earliestDueAt;
+    const delayMs = Math.max(16, earliestDueAt - nowMs);
+    const generation = this.tileGeneration;
+    this.tileRetryTimerId = setTimeout(() => {
+      this.tileRetryTimerId = null;
+      this.tileRetryTimerDueAt = 0;
+      if (generation !== this.tileGeneration) return;
+      const fireNow = this.now();
+      const dueRequests: PendingTileRequest[] = [];
+      for (const req of this.visibleTileCandidates.values()) {
+        const entry = this.tileImageCache.get(req.key);
+        if (canScheduleTileEntry(entry, fireNow)) {
+          dueRequests.push(req);
+        }
+      }
+      if (dueRequests.length > 0) {
+        this.syncTileLoadQueue(dueRequests, fireNow);
+      }
+      this.scheduleNextTileRetryTimer(fireNow);
+    }, delayMs);
   }
 
   private getOrBuildTerrainCanvas(roomName: string): HTMLCanvasElement | null {
@@ -781,11 +1160,14 @@ export class WorldMapRenderer {
       Math.min(height, worldY0 + worldH) - Math.max(0, worldY0),
     );
 
-    const nowMs = Date.now();
+    const nowMs = this.now();
+    const vpCx = width / 2;
+    const vpCy = height / 2;
     const visibleCells: Array<{
       cell: SeamlessVisibleWindow['cells'][number];
       rx: number;
       ry: number;
+      distanceSq: number;
     }> = [];
     for (let i = 0; i < visibleWindow.cells.length; i++) {
       const cell = visibleWindow.cells[i];
@@ -794,7 +1176,9 @@ export class WorldMapRenderer {
       if (rx + cellPx < -2 || rx > width + 2 || ry + cellPx < -2 || ry > height + 2) {
         continue;
       }
-      visibleCells.push({cell, rx, ry});
+      const dx = rx + cellPx / 2 - vpCx;
+      const dy = ry + cellPx / 2 - vpCy;
+      visibleCells.push({cell, rx, ry, distanceSq: dx * dx + dy * dy});
     }
 
     const visibleCount = visibleCells.length;
@@ -804,7 +1188,9 @@ export class WorldMapRenderer {
     });
     const isOverview = lodDecision.isOverview;
     const showRoomMap2 =
-      cellPx >= ROOM_MAP2_MIN_CELL_PX && visibleCount <= this.terrainCanvasMaxVisibleRooms;
+      !isOverview &&
+      cellPx >= ROOM_MAP2_MIN_CELL_PX &&
+      visibleCount <= this.terrainCanvasMaxVisibleRooms;
     const statConfig = resolveStatModeConfig(this.displayMode);
     const statsMax = statConfig ? this.resolveStatsMax(this.displayMode) : 0;
 
@@ -812,6 +1198,23 @@ export class WorldMapRenderer {
     const activeTerrainKeys = new Set<string>();
     const activeRoomMap2Keys = new Set<string>();
     const activeBadgeKeys = new Set<string>();
+    const nextVisibleTileCandidates = new Map<string, PendingTileRequest>();
+    const desiredTileCandidates: PendingTileRequest[] = [];
+    const noviceOuterSegments: LineSegment[] = [];
+    const respawnOuterSegments: LineSegment[] = [];
+    const zoneLineWidth = cellPx >= 64 ? 2.4 : cellPx >= 28 ? 1.8 : 1.3;
+    const zoneInset = Math.min(cellPx * 0.25, Math.max(0.75, zoneLineWidth * 0.5));
+    const getNeighborZone = (
+      neighborRoomName: string,
+      neighborWx: number,
+      neighborWy: number,
+    ): RoomZoneKind => {
+      if (!isWithinWorldBounds(neighborWx, neighborWy, this.bounds)) {
+        return null;
+      }
+      return resolveRoomZoneKind(this.rooms.get(neighborRoomName), nowMs);
+    };
+
     this.activeTileKeys = activeTileKeys;
     this.activeTerrainKeys = activeTerrainKeys;
     this.activeRoomMap2Keys = activeRoomMap2Keys;
@@ -820,7 +1223,7 @@ export class WorldMapRenderer {
     try {
       // 2. Render each visible room cell (no mid-frame LRU eviction)
       for (let i = 0; i < visibleCells.length; i++) {
-        const {cell, rx, ry} = visibleCells[i];
+        const {cell, rx, ry, distanceSq} = visibleCells[i];
 
         const stat = this.rooms.get(cell.roomName);
         this.drawRoomTerrain(
@@ -832,7 +1235,51 @@ export class WorldMapRenderer {
           ry,
           cellPx,
           lodDecision,
+          distanceSq,
+          nowMs,
+          nextVisibleTileCandidates,
+          desiredTileCandidates,
         );
+
+        const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
+        if (!isClosedRoom) {
+          const zoneKind = resolveRoomZoneKind(stat, nowMs);
+          if (zoneKind) {
+            ctx.fillStyle =
+              zoneKind === 'novice' ? 'rgba(52, 199, 89, 0.045)' : 'rgba(255, 214, 10, 0.045)';
+            ctx.fillRect(rx, ry, cellPx, cellPx);
+
+            const edges = computeZoneOuterEdges(cell.wx, cell.wy, zoneKind, getNeighborZone);
+            const targetSegments =
+              zoneKind === 'novice' ? noviceOuterSegments : respawnOuterSegments;
+            const leftX = rx + (edges.left ? zoneInset : 0);
+            const rightX = rx + cellPx - (edges.right ? zoneInset : 0);
+            const topY = ry + (edges.top ? zoneInset : 0);
+            const bottomY = ry + cellPx - (edges.bottom ? zoneInset : 0);
+            if (edges.top) {
+              targetSegments.push({x1: leftX, y1: ry + zoneInset, x2: rightX, y2: ry + zoneInset});
+            }
+            if (edges.bottom) {
+              targetSegments.push({
+                x1: leftX,
+                y1: ry + cellPx - zoneInset,
+                x2: rightX,
+                y2: ry + cellPx - zoneInset,
+              });
+            }
+            if (edges.left) {
+              targetSegments.push({x1: rx + zoneInset, y1: topY, x2: rx + zoneInset, y2: bottomY});
+            }
+            if (edges.right) {
+              targetSegments.push({
+                x1: rx + cellPx - zoneInset,
+                y1: topY,
+                x2: rx + cellPx - zoneInset,
+                y2: bottomY,
+              });
+            }
+          }
+        }
 
         if (showRoomMap2) {
           const map2 = this.roomMap2.get(cell.roomName);
@@ -859,16 +1306,29 @@ export class WorldMapRenderer {
           statsMax,
         );
 
-        this.drawRoomLabelAndBorders(
+        this.drawRoomLabel(
           ctx,
           cell.roomName,
           stat,
           rx,
           ry,
           cellPx,
-          nowMs,
           focusedRoom,
         );
+      }
+
+      if (lodDecision.isOverview || !lodDecision.allowRemotePngTiles) {
+        this.pendingTileQueue = [];
+        this.visibleTileCandidates.clear();
+        this.clearTileRetryTimer();
+      } else {
+        this.visibleTileCandidates = nextVisibleTileCandidates;
+        this.syncTileLoadQueue(desiredTileCandidates, nowMs);
+        this.scheduleNextTileRetryTimer(nowMs);
+      }
+
+      for (const inFlightKey of this.inFlightTileKeys) {
+        activeTileKeys.add(inFlightKey);
       }
     } finally {
       this.activeTileKeys = null;
@@ -898,8 +1358,8 @@ export class WorldMapRenderer {
     }
 
     // 3. Subtle grid lines and world border frame
-    if (cellPx >= 18) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    if (cellPx >= WORLD_GRID_LINE_MIN_CELL_PX) {
+      ctx.strokeStyle = WORLD_GRID_LINE_COLOR;
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let wx = visibleWindow.startWx; wx <= visibleWindow.endWx + 1; wx++) {
@@ -913,6 +1373,26 @@ export class WorldMapRenderer {
         ctx.lineTo(Math.min(width, worldX0 + worldW), y);
       }
       ctx.stroke();
+    }
+
+    // 3.5 Novice (green) & Respawn (yellow) outer zone perimeters
+    if (noviceOuterSegments.length > 0) {
+      this.drawZoneOuterSegments(
+        ctx,
+        noviceOuterSegments,
+        '#34C759',
+        'rgba(52, 199, 89, 0.24)',
+        zoneLineWidth,
+      );
+    }
+    if (respawnOuterSegments.length > 0) {
+      this.drawZoneOuterSegments(
+        ctx,
+        respawnOuterSegments,
+        '#FFD60A',
+        'rgba(255, 214, 10, 0.24)',
+        zoneLineWidth,
+      );
     }
 
     // World outer border
@@ -939,6 +1419,36 @@ export class WorldMapRenderer {
     return visibleWindow;
   }
 
+  private drawZoneOuterSegments(
+    ctx: CanvasRenderingContext2D,
+    segments: readonly LineSegment[],
+    strokeColor: string,
+    glowColor: string,
+    lineWidth: number,
+  ): void {
+    if (segments.length === 0) return;
+    ctx.save();
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+
+    // Soft outer glow stroke
+    ctx.beginPath();
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+    }
+    ctx.strokeStyle = glowColor;
+    ctx.lineWidth = lineWidth * 2.4;
+    ctx.stroke();
+
+    // Crisp outer perimeter stroke
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private drawRoomTerrain(
     ctx: CanvasRenderingContext2D,
     roomName: string,
@@ -948,6 +1458,10 @@ export class WorldMapRenderer {
     ry: number,
     cellPx: number,
     lod: WorldMapLodDecision,
+    distanceSq: number,
+    nowMs: number,
+    nextVisibleCandidates: Map<string, PendingTileRequest>,
+    desiredCandidates: PendingTileRequest[],
   ): void {
     if (stat?.status === 'closed' || stat?.status === 'out of borders') {
       ctx.fillStyle = '#0D1016';
@@ -971,8 +1485,15 @@ export class WorldMapRenderer {
       return;
     }
 
-    // Priority 1: Official static PNG tile (only initiate new network fetches when visible room count is bounded)
-    const tileImg = this.getOrRequestTileImage(roomName, lod.allowRemotePngTiles);
+    // Priority 1: Official static PNG tile (queued & concurrency-limited by viewport center proximity)
+    const tileImg = this.lookupOrCollectTileImage(
+      roomName,
+      lod.allowRemotePngTiles,
+      distanceSq,
+      nowMs,
+      nextVisibleCandidates,
+      desiredCandidates,
+    );
     if (tileImg) {
       ctx.imageSmoothingEnabled = cellPx < 100;
       ctx.drawImage(tileImg, rx, ry, cellPx, cellPx);
@@ -1022,29 +1543,9 @@ export class WorldMapRenderer {
     }
 
     if (mode === 'owner0') {
-      if (sectorKind === 'highway') {
-        ctx.fillStyle = isOverview ? 'rgba(38, 42, 50, 0.55)' : 'rgba(18, 22, 28, 0.22)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (sectorKind === 'center') {
-        ctx.fillStyle = isOverview ? 'rgba(147, 51, 234, 0.34)' : 'rgba(147, 51, 234, 0.14)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (sectorKind === 'sk') {
-        ctx.fillStyle = isOverview ? 'rgba(217, 119, 6, 0.28)' : 'rgba(217, 119, 6, 0.11)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (stat?.ownerUserId) {
-        const base = getPlayerColor(stat.ownerUserId, isMe);
-        const alpha = isOverview
-          ? isClaimed
-            ? isMe
-              ? '78'
-              : '64'
-            : '36'
-          : isClaimed
-            ? isMe
-              ? '26'
-              : '21'
-            : '17';
-        ctx.fillStyle = `${base}${alpha}`;
+      const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe);
+      if (overviewTint) {
+        ctx.fillStyle = overviewTint;
         ctx.fillRect(rx, ry, cellPx, cellPx);
       }
 
@@ -1270,39 +1771,38 @@ export class WorldMapRenderer {
     ctx.restore();
   }
 
-  private drawRoomLabelAndBorders(
+  private drawRoomLabel(
     ctx: CanvasRenderingContext2D,
     roomName: string,
     stat: SeamlessWorldRoomData | undefined,
     rx: number,
     ry: number,
     cellPx: number,
-    nowMs: number,
     focusedRoom: string | null,
   ): void {
-    // Novice (green) & Respawn (yellow) zone borders
-    const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
-    const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
-    if (isNovice || isRespawn) {
-      ctx.strokeStyle = isNovice ? '#34C759' : '#FFD60A';
-      ctx.lineWidth = cellPx >= 64 ? 2 : 1.25;
-      ctx.strokeRect(rx + 1, ry + 1, Math.max(1, cellPx - 2), Math.max(1, cellPx - 2));
-    }
-
-    // Room name label (avoid cluttering tiny overview cells or the active live room)
-    if (cellPx >= 42 && roomName !== focusedRoom) {
-      const fontSize = Math.max(8.5, Math.min(12, Math.round(cellPx * 0.13)));
-      ctx.font = `700 ${fontSize}px ${FONT_MONO}`;
+    // Room name label (avoid cluttering mid/far zoom cells or the active live room)
+    if (cellPx >= WORLD_ROOM_LABEL_MIN_CELL_PX && roomName !== focusedRoom) {
+      const fontSize = Math.max(9, Math.min(12, Math.round(cellPx * 0.125)));
+      ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      const pad = Math.max(3, Math.min(6, cellPx * 0.05));
-      drawOutlinedText(ctx, roomName, rx + pad, ry + pad, 'rgba(241, 245, 249, 0.92)', 2.6);
+      const pad = Math.max(3.5, Math.min(6, cellPx * 0.05));
+      drawOutlinedText(
+        ctx,
+        roomName,
+        rx + pad,
+        ry + pad,
+        'rgba(241, 245, 249, 0.86)',
+        1.8,
+        undefined,
+        'rgba(8, 11, 17, 0.62)',
+      );
 
       if (
         this.displayMode === 'owner0' &&
         stat?.ownerLevel &&
         stat.ownerLevel > 0 &&
-        cellPx >= 64
+        cellPx >= WORLD_ROOM_RCL_MIN_CELL_PX
       ) {
         ctx.textAlign = 'right';
         ctx.textBaseline = 'bottom';
@@ -1311,8 +1811,10 @@ export class WorldMapRenderer {
           `RCL ${stat.ownerLevel}`,
           rx + cellPx - pad,
           ry + cellPx - pad,
-          '#E2E8F0',
-          2.6,
+          'rgba(226, 232, 240, 0.80)',
+          1.8,
+          undefined,
+          'rgba(8, 11, 17, 0.62)',
         );
       }
     }

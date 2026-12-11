@@ -18,6 +18,49 @@ export const SEAMLESS_LIVE_ENTER_CELL_PX = 240;
 export const SEAMLESS_LIVE_EXIT_CELL_PX = 200;
 export const SEAMLESS_SWITCH_MARGIN_RATIO = 0.15;
 
+export const WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX = 18;
+export const WORLD_OVERVIEW_MAX_VISIBLE_ROOMS = 450;
+
+export interface WorldMapLodDecision {
+  isOverview: boolean;
+  allowRemotePngTiles: boolean;
+  allowTerrainCanvas: boolean;
+}
+
+/**
+ * Resolves the world map terrain LOD consistently so PNG tiles and fallback terrain canvases
+ * never split into half-terrain / half-solid-block states.
+ */
+export function resolveWorldMapLod(
+  cellPx: number,
+  visibleRoomCount: number,
+  options?: {
+    overviewThresholdPx?: number;
+    pngTileMaxVisibleRooms?: number;
+    terrainCanvasMaxVisibleRooms?: number;
+    maxVisibleRooms?: number;
+  },
+): WorldMapLodDecision {
+  const overviewThresholdPx = options?.overviewThresholdPx ?? WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX;
+  const maxVisibleCandidates = [
+    options?.maxVisibleRooms,
+    options?.pngTileMaxVisibleRooms,
+    options?.terrainCanvasMaxVisibleRooms,
+  ].filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const maxVisibleRooms =
+    maxVisibleCandidates.length > 0
+      ? Math.min(...maxVisibleCandidates)
+      : WORLD_OVERVIEW_MAX_VISIBLE_ROOMS;
+
+  const isOverview = cellPx < overviewThresholdPx || visibleRoomCount > maxVisibleRooms;
+  const allowTerrain = !isOverview;
+  return {
+    isOverview,
+    allowRemotePngTiles: allowTerrain,
+    allowTerrainCanvas: allowTerrain,
+  };
+}
+
 export interface SeamlessCamera {
   /** Screen X (CSS px / pt) of continuous world origin wx = 0 */
   offsetX: number;
@@ -216,7 +259,8 @@ export type SeamlessWorldOutboundMessage =
       reason: SeamlessFocusChangeReason;
     }
   | {type: 'worldRoomTap'; roomName: string; wx: number; wy: number}
-  | {type: 'worldRoomDoubleTap'; roomName: string; wx: number; wy: number};
+  | {type: 'worldRoomDoubleTap'; roomName: string; wx: number; wy: number}
+  | {type: 'tileImageError'; roomName: string; shard?: string};
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));

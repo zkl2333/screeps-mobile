@@ -7,8 +7,11 @@ import {
   advanceSeamlessBootStage,
   buildVisibleRoomWindowFromMessage,
   computeWorldDataDelta,
+  FALLBACK_TERRAIN_BATCH_CONCURRENCY,
   resolveOfficialTileBaseUrl,
   resolveSeamlessWebViewBootState,
+  selectNextFallbackTerrainBatch,
+  shouldFetchViewportFallbackTerrains,
   shouldSyncLiveRoomSession,
   type SeamlessBootStage,
   type SeamlessWorldSyncState,
@@ -364,6 +367,7 @@ test('buildVisibleRoomWindowFromMessage converts outbound visibleWindowChanged t
   assert.equal(win.cols, 2);
   assert.equal(win.rows, 2);
   assert.equal(win.lod, 'detail');
+  assert.equal(win.cellPx, 96);
   assert.deepEqual(win.rooms, ['W0N0', 'E0N0', 'W0S0', 'E0S0']);
   assert.equal(win.cells.length, 4);
   assert.deepEqual(win.cells[0], {wx: -1, wy: -1, roomName: 'W0N0', sectorKind: 'highway'});
@@ -568,4 +572,109 @@ test('advanceSeamlessBootStage progresses monotonically and ignores late onLoadS
   assert.equal(advanceSeamlessBootStage('ready', 'load_start'), 'ready');
   assert.equal(advanceSeamlessBootStage('ready', 'load_end'), 'ready');
   assert.equal(advanceSeamlessBootStage('ready', 'bridge_ready'), 'ready');
+});
+
+test('shouldFetchViewportFallbackTerrains aligns with WorldMapRenderer LOD thresholds across mid-far zoom', () => {
+  const rooms200 = Array.from({length: 200}, (_, idx) => `E${idx % 20}S${Math.floor(idx / 20)}`);
+
+  // Mid-far zoom (cellPx = 30, 200 rooms): even though legacy MapLodLevel is 'overview',
+  // WorldMapRenderer renders terrain so fallback terrains MUST be fetched.
+  assert.equal(
+    shouldFetchViewportFallbackTerrains({
+      rooms: rooms200,
+      cols: 20,
+      rows: 10,
+      lod: 'overview',
+      cellPx: 30,
+    }),
+    true,
+  );
+
+  // Below 18px macro overview -> skip fallback terrain fetches
+  assert.equal(
+    shouldFetchViewportFallbackTerrains({
+      rooms: rooms200,
+      cols: 20,
+      rows: 10,
+      lod: 'overview',
+      cellPx: 16,
+    }),
+    false,
+  );
+
+  // Huge viewport (> 450 on-screen rooms) -> skip fallback terrain fetches
+  const rooms600 = Array.from({length: 600}, (_, idx) => `E${idx % 30}S${Math.floor(idx / 30)}`);
+  assert.equal(
+    shouldFetchViewportFallbackTerrains({
+      rooms: rooms600,
+      cols: 30,
+      rows: 20,
+      lod: 'overview',
+      cellPx: 24,
+    }),
+    false,
+  );
+});
+
+test('selectNextFallbackTerrainBatch prioritizes forced rooms, orders viewport center-out, and drains >24 rooms across batches', () => {
+  const viewportRooms: string[] = [];
+  for (let y = 0; y < 6; y++) {
+    for (let x = 0; x < 10; x++) {
+      viewportRooms.push(`E${x}S${y}`);
+    }
+  }
+  // 60 rooms total: center is around (4.5, 2.5) -> E4S2 / E5S2 / E4S3 / E5S3
+  const terrainsByKey: Record<string, string> = {
+    'shardSeason:E4S2': '0'.repeat(2500),
+  };
+  const roomsByKey: Record<string, Pick<MapRoomStat, 'status'>> = {
+    'shardSeason:E5S2': {status: 'closed'},
+  };
+  const inFlightKeys = new Set<string>(['shardSeason:E4S3']);
+  const failedKeys = new Set<string>(['shardSeason:E0S0']);
+
+  // Batch 1: forced room E9S5 must come first, followed by closest eligible center rooms
+  const first = selectNextFallbackTerrainBatch({
+    shard: 'shardSeason',
+    forcedRooms: ['E9S5'],
+    viewportRooms,
+    roomsByKey,
+    terrainsByKey,
+    inFlightKeys,
+    failedKeys,
+    batchSize: FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+  });
+  assert.equal(first.batch.length, FALLBACK_TERRAIN_BATCH_CONCURRENCY);
+  assert.equal(first.batch[0], 'E9S5');
+  assert.equal(first.batch[1], 'E5S3');
+  assert.equal(first.batch.includes('E4S2'), false, 'already cached room must be skipped');
+  assert.equal(first.batch.includes('E5S2'), false, 'closed room must be skipped');
+  assert.equal(first.batch.includes('E4S3'), false, 'in-flight room must be skipped');
+  assert.equal(first.batch.includes('E0S0'), false, 'failed room must be skipped');
+
+  // Simulate draining ALL remaining rooms across multiple batches (must exceed old 24-room cap)
+  let totalFetched = 0;
+  let forced: string[] = ['E9S5'];
+  inFlightKeys.clear();
+  while (true) {
+    const next = selectNextFallbackTerrainBatch({
+      shard: 'shardSeason',
+      forcedRooms: forced,
+      viewportRooms,
+      roomsByKey,
+      terrainsByKey,
+      inFlightKeys,
+      failedKeys,
+      batchSize: 5,
+    });
+    forced = [];
+    if (next.batch.length === 0) break;
+    for (const roomName of next.batch) {
+      terrainsByKey[`shardSeason:${roomName}`] = '0'.repeat(2500);
+      totalFetched += 1;
+    }
+  }
+
+  // 60 rooms minus 1 pre-cached (E4S2), 1 closed (E5S2), 1 failed (E0S0) = 57 fetched across 12 batches
+  assert.equal(totalFetched, 57);
 });
