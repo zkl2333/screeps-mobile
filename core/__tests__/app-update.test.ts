@@ -11,6 +11,7 @@ import {
   parseAndroidUpdateManifest,
   type AndroidUpdateManifest,
 } from '../app-update.ts';
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 
 const VALID_SHA256 = '0123456789abcdef'.repeat(4);
 
@@ -58,19 +59,36 @@ test('parseAndroidUpdateManifest validates required fields and normalizes option
     notes: ['新增零 GMS 应用内更新', '优化房间渲染性能'],
   });
 
-  // Minimal valid manifest gets clean defaults
-  const minimal = parseAndroidUpdateManifest({
-    versionName: '0.2.0',
-    versionCode: 3,
-    sizeBytes: 0,
-    sha256: VALID_SHA256,
-    downloadUrl: 'https://github.com/zkl2333/screeps-mobile/releases/download/t/app.apk',
-  });
-  assert.ok(minimal);
-  assert.equal(minimal.abi, 'universal');
-  assert.equal(minimal.apkFileName, 'app.apk');
-  assert.equal(minimal.pageUrl, GITHUB_RELEASES_LATEST_PAGE_URL);
-  assert.deepEqual(minimal.notes, ['Android v0.2.0 (b3) 常规更新与体验优化']);
+  // Minimal valid manifest gets clean defaults in active locale
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const minimalZh = parseAndroidUpdateManifest({
+      versionName: '0.2.0',
+      versionCode: 3,
+      sizeBytes: 0,
+      sha256: VALID_SHA256,
+      downloadUrl: 'https://github.com/zkl2333/screeps-mobile/releases/download/t/app.apk',
+    });
+    assert.ok(minimalZh);
+    assert.equal(minimalZh.abi, 'universal');
+    assert.equal(minimalZh.apkFileName, 'app.apk');
+    assert.equal(minimalZh.pageUrl, GITHUB_RELEASES_LATEST_PAGE_URL);
+    assert.deepEqual(minimalZh.notes, ['Android v0.2.0 (b3) 常规更新与体验优化']);
+
+    setActiveLocale('en');
+    const minimalEn = parseAndroidUpdateManifest({
+      versionName: '0.2.0',
+      versionCode: 3,
+      sizeBytes: 0,
+      sha256: VALID_SHA256,
+      downloadUrl: 'https://github.com/zkl2333/screeps-mobile/releases/download/t/app.apk',
+    });
+    assert.ok(minimalEn);
+    assert.deepEqual(minimalEn.notes, ['Android v0.2.0 (b3) routine update and improvements']);
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('parseAndroidUpdateManifest rejects insecure URLs, bad digests, and invalid numeric fields', () => {
@@ -210,5 +228,13 @@ test('formatAppVersion and formatDownloadProgress produce clean labels without d
     '10.0 MB / 27.0 MB',
   );
   assert.equal(formatDownloadProgress(30 * 1024 * 1024, 27 * 1024 * 1024), '27.0 MB / 27.0 MB');
-  assert.equal(formatDownloadProgress(512, 0), '已下载 512 B');
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.equal(formatDownloadProgress(512, 0), '已下载 512 B');
+    setActiveLocale('en');
+    assert.equal(formatDownloadProgress(512, 0), 'Downloaded 512 B');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

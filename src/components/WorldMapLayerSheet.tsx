@@ -5,10 +5,11 @@ import {Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
-  WORLD_MAP_DISPLAY_MODES,
+  getWorldMapDisplayModes,
   type WorldMapDisplayMode,
 } from '@core/world-map';
 import {AppIcon} from '@/components/AppIcon';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -25,7 +26,9 @@ export function WorldMapLayerSheet({
   onSelectMode,
   onClose,
 }: WorldMapLayerSheetProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
+  const displayModes = getWorldMapDisplayModes(locale);
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
@@ -49,11 +52,13 @@ export function WorldMapLayerSheet({
               color={palette.accent}
               fallback={<Layers size={18} color={palette.accent} />}
             />
-            <Text style={[styles.headerTitle, {color: palette.textPrimary}]}>地图显示模式</Text>
+            <Text style={[styles.headerTitle, {color: palette.textPrimary}]}>
+              {t('components.worldLayerSheet.title')}
+            </Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭图层面板"
+            accessibilityLabel={t('components.worldLayerSheet.closeA11y')}
             onPress={onClose}
             hitSlop={8}
             style={({pressed}) => [
@@ -72,11 +77,11 @@ export function WorldMapLayerSheet({
 
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-            基于官方 /api/game/map-stats 实时统计维度，切换世界地图着色与图例。
+            {t('components.worldLayerSheet.subtitle')}
           </Text>
 
           <View style={styles.modeList}>
-            {WORLD_MAP_DISPLAY_MODES.map(item => {
+            {displayModes.map(item => {
               const active = item.id === displayMode;
               return (
                 <Pressable

@@ -1,3 +1,4 @@
+import {t, type SupportedLocale} from './i18n/index.ts';
 import type {ScreepsMeResponse, ScreepsShardsInfoResponse} from './screeps-api.ts';
 
 export const CPU_SHARD_COOLDOWN_MS = 12 * 60 * 60 * 1000;
@@ -157,7 +158,9 @@ export function validateShardCpuDraft(
   totalCpu: number,
   shardNames: ReadonlyArray<string>,
   current?: Record<string, number>,
+  locale?: SupportedLocale,
 ): ShardCpuDraftValidation {
+  const opts = locale ? {lng: locale} : undefined;
   const safeTotal = Math.max(0, Math.floor(Number(totalCpu) || 0));
   let allocated = 0;
 
@@ -166,7 +169,7 @@ export function validateShardCpuDraft(
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       return {
         ok: false,
-        reason: `${shard} 的 CPU 数值无效`,
+        reason: t('tools.cpuShards.invalidValue', {shard, ...opts}),
         allocated,
         remaining: Math.max(0, safeTotal - allocated),
         overBy: 0,
@@ -176,7 +179,7 @@ export function validateShardCpuDraft(
     if (val < 0) {
       return {
         ok: false,
-        reason: `${shard} 的 CPU 不能为负数`,
+        reason: t('tools.cpuShards.negativeValue', {shard, ...opts}),
         allocated,
         remaining: Math.max(0, safeTotal - allocated),
         overBy: 0,
@@ -186,7 +189,7 @@ export function validateShardCpuDraft(
     if (!Number.isInteger(val)) {
       return {
         ok: false,
-        reason: `${shard} 的 CPU 必须为整数`,
+        reason: t('tools.cpuShards.nonIntegerValue', {shard, ...opts}),
         allocated,
         remaining: Math.max(0, safeTotal - allocated),
         overBy: 0,
@@ -204,7 +207,12 @@ export function validateShardCpuDraft(
     const overBy = allocated - safeTotal;
     return {
       ok: false,
-      reason: `分配总和超出总上限 ${overBy} CPU（${allocated} / ${safeTotal}）`,
+      reason: t('tools.cpuShards.exceedsTotal', {
+        overBy,
+        allocated,
+        total: safeTotal,
+        ...opts,
+      }),
       allocated,
       remaining: safeTotal - allocated,
       overBy,
@@ -215,7 +223,7 @@ export function validateShardCpuDraft(
   if (!hasChanges) {
     return {
       ok: false,
-      reason: '与当前线上分配一致，无需提交',
+      reason: t('tools.cpuShards.noChanges', opts),
       allocated,
       remaining: safeTotal - allocated,
       overBy: 0,
@@ -272,21 +280,22 @@ export function diffShardCpuAllocation(
   return diffs;
 }
 
-export function formatCpuCooldown(ms: number): string {
+export function formatCpuCooldown(ms: number, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
   const safeMs = Number(ms);
   if (!Number.isFinite(safeMs) || safeMs <= 0) {
-    return '当前可立即调整';
+    return t('tools.cpuShards.readyNow', opts);
   }
   const totalMinutes = Math.ceil(safeMs / 60_000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   if (hours > 0 && minutes > 0) {
-    return `${hours} 小时 ${minutes} 分钟后可再次调整`;
+    return t('tools.cpuShards.cooldownHoursMinutes', {hours, minutes, ...opts});
   }
   if (hours > 0) {
-    return `${hours} 小时后可再次调整`;
+    return t('tools.cpuShards.cooldownHours', {hours, ...opts});
   }
-  return `${Math.max(1, minutes)} 分钟后可再次调整`;
+  return t('tools.cpuShards.cooldownMinutes', {minutes: Math.max(1, minutes), ...opts});
 }
 
 export function formatShardTickDuration(tickMs: number | null): string {

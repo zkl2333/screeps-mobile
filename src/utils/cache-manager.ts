@@ -3,6 +3,7 @@ import {Image as ExpoImage} from 'expo-image';
 import {Platform} from 'react-native';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {t, tDynamic} from '@core/i18n';
 import {
   buildPlayerProfileCacheKey,
   normalizeCacheServerUrl,
@@ -72,56 +73,18 @@ const HISTORY_CHUNK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const OVERVIEW_SNAPSHOT_MAX_ENTRIES = 16;
 const OVERVIEW_SNAPSHOT_TTL_MS = 3 * 60 * 1000; // 3 minutes (SWR)
 
-const CATEGORY_META: Record<
+const CATEGORY_COLORS: Record<
   StorageCategoryId,
   {
-    label: string;
     lightColor: string;
     darkColor: string;
-    clearConfirmTitle: string;
-    clearConfirmMessage: string;
   }
 > = {
-  terrain: {
-    label: '房间地形',
-    lightColor: '#E06D3B',
-    darkColor: '#FF7A45',
-    clearConfirmTitle: '清理房间地形缓存',
-    clearConfirmMessage:
-      '将清理本机保存的所有房间 50×50 地形网格。下次查看相关房间时会重新从服务器拉取，不影响登录状态。',
-  },
-  tiles: {
-    label: '地图缩略图',
-    lightColor: '#007AFF',
-    darkColor: '#0A84FF',
-    clearConfirmTitle: '清理地图缩略图缓存',
-    clearConfirmMessage:
-      '将清理系统图片缓存（含世界地图房间缩略图 PNG）。下次浏览地图时会重新加载，不影响登录状态。',
-  },
-  badges: {
-    label: '玩家徽章',
-    lightColor: '#AF52DE',
-    darkColor: '#BF5AF2',
-    clearConfirmTitle: '清理玩家徽章缓存',
-    clearConfirmMessage:
-      '将清理已缓存的官方玩家徽章 SVG。界面将在需要时重新拉取最新徽章，不影响登录状态。',
-  },
-  profiles: {
-    label: '玩家资料',
-    lightColor: '#34C759',
-    darkColor: '#30D158',
-    clearConfirmTitle: '清理玩家资料缓存',
-    clearConfirmMessage:
-      '将清理用户基础目录与玩家主页快照缓存。下次查看排行榜或房间归属信息时会重新拉取，不影响登录状态。',
-  },
-  snapshots: {
-    label: '快照与回放',
-    lightColor: '#E5A435',
-    darkColor: '#FFD60A',
-    clearConfirmTitle: '清理快照与回放缓存',
-    clearConfirmMessage:
-      '将清理帝国总览快照与房间历史回放分片缓存。下次进入总览或回放时会重新请求最新数据，不影响登录状态。',
-  },
+  terrain: {lightColor: '#E06D3B', darkColor: '#FF7A45'},
+  tiles: {lightColor: '#007AFF', darkColor: '#0A84FF'},
+  badges: {lightColor: '#AF52DE', darkColor: '#BF5AF2'},
+  profiles: {lightColor: '#34C759', darkColor: '#30D158'},
+  snapshots: {lightColor: '#E5A435', darkColor: '#FFD60A'},
 };
 
 export const STORAGE_CATEGORY_ORDER: readonly StorageCategoryId[] = [
@@ -133,7 +96,14 @@ export const STORAGE_CATEGORY_ORDER: readonly StorageCategoryId[] = [
 ];
 
 export function getStorageCategoryMeta(id: StorageCategoryId) {
-  return CATEGORY_META[id];
+  const colors = CATEGORY_COLORS[id];
+  return {
+    label: tDynamic(`stores.cache.${id}.label`),
+    lightColor: colors.lightColor,
+    darkColor: colors.darkColor,
+    clearConfirmTitle: tDynamic(`stores.cache.${id}.clearTitle`),
+    clearConfirmMessage: tDynamic(`stores.cache.${id}.clearMessage`),
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -674,46 +644,52 @@ function buildCategorySubtitle(
   switch (id) {
     case 'terrain':
       return entryCount > 0
-        ? `${entryCount} 个房间 · 永久地形网格`
-        : '暂无缓存 · 浏览地图或房间后自动保存';
+        ? t('stores.cache.terrain.subWithCount', {count: entryCount})
+        : t('stores.cache.terrain.subEmpty');
     case 'tiles':
       if (!measured) {
-        return '系统图片缓存 · 点击可清理';
+        return t('stores.cache.tiles.subUnmeasured');
       }
       return entryCount > 0
-        ? `${entryCount} 张 · 图片磁盘缓存`
-        : '暂无缓存 · 世界地图缩略图';
+        ? t('stores.cache.tiles.subWithCount', {count: entryCount})
+        : t('stores.cache.tiles.subEmpty');
     case 'badges':
       return entryCount > 0
-        ? `${entryCount} 枚 · 7 天自动更新`
-        : '暂无缓存 · 官方玩家徽章 SVG';
+        ? t('stores.cache.badges.subWithCount', {count: entryCount})
+        : t('stores.cache.badges.subEmpty');
     case 'profiles': {
       const profilesCount = entryCount;
       const usersCount = secondaryCount;
       if (profilesCount > 0 && usersCount > 0) {
-        return `${profilesCount} 份主页快照 · ${usersCount} 条用户目录`;
+        return t('stores.cache.profiles.subBoth', {
+          profiles: profilesCount,
+          users: usersCount,
+        });
       }
       if (profilesCount > 0) {
-        return `${profilesCount} 份玩家主页 · 3 分钟自动更新`;
+        return t('stores.cache.profiles.subProfilesOnly', {profiles: profilesCount});
       }
       if (usersCount > 0) {
-        return `${usersCount} 条用户目录 · 7 天自动更新`;
+        return t('stores.cache.profiles.subUsersOnly', {users: usersCount});
       }
-      return '暂无缓存 · 玩家主页与用户目录';
+      return t('stores.cache.profiles.subEmpty');
     }
     case 'snapshots': {
       const chunksCount = entryCount;
       const overviewsCount = secondaryCount;
       if (chunksCount > 0 && overviewsCount > 0) {
-        return `${chunksCount} 个回放分片 · ${overviewsCount} 份总览快照`;
+        return t('stores.cache.snapshots.subBoth', {
+          chunks: chunksCount,
+          overviews: overviewsCount,
+        });
       }
       if (chunksCount > 0) {
-        return `${chunksCount} 个历史回放分片 · 24 小时有效`;
+        return t('stores.cache.snapshots.subChunksOnly', {chunks: chunksCount});
       }
       if (overviewsCount > 0) {
-        return `${overviewsCount} 份帝国总览快照 · 3 分钟自动更新`;
+        return t('stores.cache.snapshots.subOverviewsOnly', {overviews: overviewsCount});
       }
-      return '暂无缓存 · 帝国总览与历史回放';
+      return t('stores.cache.snapshots.subEmpty');
     }
   }
 }
@@ -773,12 +749,12 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
   const snapshotsEntryCount = historyStats.entryCount + overviewStats.entryCount;
 
   const pickColor = (id: StorageCategoryId) =>
-    isDark ? CATEGORY_META[id].darkColor : CATEGORY_META[id].lightColor;
+    isDark ? CATEGORY_COLORS[id].darkColor : CATEGORY_COLORS[id].lightColor;
 
   const categories: StorageCategorySummary[] = [
     {
       id: 'terrain',
-      label: CATEGORY_META.terrain.label,
+      label: getStorageCategoryMeta('terrain').label,
       color: pickColor('terrain'),
       bytes: terrainBytes,
       entryCount: terrainStats.entryCount,
@@ -790,7 +766,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
     },
     {
       id: 'tiles',
-      label: CATEGORY_META.tiles.label,
+      label: getStorageCategoryMeta('tiles').label,
       color: pickColor('tiles'),
       bytes: tilesMeasurement.bytes,
       entryCount: tilesMeasurement.fileCount,
@@ -802,7 +778,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
     },
     {
       id: 'badges',
-      label: CATEGORY_META.badges.label,
+      label: getStorageCategoryMeta('badges').label,
       color: pickColor('badges'),
       bytes: badgeBytes,
       entryCount: badgeStats.entryCount,
@@ -814,7 +790,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
     },
     {
       id: 'profiles',
-      label: CATEGORY_META.profiles.label,
+      label: getStorageCategoryMeta('profiles').label,
       color: pickColor('profiles'),
       bytes: profilesBytes,
       entryCount: profilesEntryCount,
@@ -827,7 +803,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
     },
     {
       id: 'snapshots',
-      label: CATEGORY_META.snapshots.label,
+      label: getStorageCategoryMeta('snapshots').label,
       color: pickColor('snapshots'),
       bytes: snapshotsBytes,
       entryCount: snapshotsEntryCount,

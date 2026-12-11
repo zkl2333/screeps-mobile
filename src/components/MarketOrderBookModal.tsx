@@ -27,6 +27,7 @@ import {
 } from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -63,6 +64,7 @@ export function MarketOrderBookModal({
   onClose,
   onRefresh,
 }: MarketOrderBookModalProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, appearance, isDark} = useTheme();
   const [side, setSide] = useState<OrderSideTab>('sell');
   const userSelectedSideRef = useRef(false);
@@ -89,13 +91,13 @@ export function MarketOrderBookModal({
   }, [loading, orderBook, resourceType, shard, visible]);
 
   const info = useMemo(
-    () => (resourceType ? getMarketResourceInfo(resourceType) : null),
-    [resourceType],
+    () => (resourceType ? getMarketResourceInfo(resourceType, locale) : null),
+    [locale, resourceType],
   );
 
   const badge = useMemo(
-    () => (resourceType ? getResourceVisualBadge(resourceType, appearance) : null),
-    [appearance, resourceType],
+    () => (resourceType ? getResourceVisualBadge(resourceType, appearance, locale) : null),
+    [appearance, locale, resourceType],
   );
 
   const chartPaths = useMemo(
@@ -111,10 +113,16 @@ export function MarketOrderBookModal({
 
   const sideOptions = useMemo<ReadonlyArray<SegmentOption<OrderSideTab>>>(
     () => [
-      {value: 'sell', label: `卖盘 (${orderBook?.sellOrders.length ?? 0})`},
-      {value: 'buy', label: `买盘 (${orderBook?.buyOrders.length ?? 0})`},
+      {
+        value: 'sell',
+        label: t('components.orderBook.sellSideTab', {count: orderBook?.sellOrders.length ?? 0}),
+      },
+      {
+        value: 'buy',
+        label: t('components.orderBook.buySideTab', {count: orderBook?.buyOrders.length ?? 0}),
+      },
     ],
-    [orderBook?.buyOrders.length, orderBook?.sellOrders.length],
+    [orderBook?.buyOrders.length, orderBook?.sellOrders.length, t],
   );
 
   const activeOrders: MarketOrderEntry[] = useMemo(
@@ -152,7 +160,9 @@ export function MarketOrderBookModal({
 
   const heroPrice = history?.latestPrice ?? orderBook?.bestSell ?? orderBook?.bestBuy ?? null;
   const heroPriceLabel =
-    history?.latestPrice !== null && history?.latestPrice !== undefined ? '最新均价' : '盘口参考价';
+    history?.latestPrice !== null && history?.latestPrice !== undefined
+      ? t('components.orderBook.latestAvgPrice')
+      : t('components.orderBook.referencePrice');
 
   const depthBarColor =
     side === 'buy'
@@ -199,7 +209,7 @@ export function MarketOrderBookModal({
                 </View>
                 <View style={[styles.pill, {backgroundColor: actionBtnBg}]}>
                   <Text style={[styles.pillText, {color: palette.textSecondary}]}>
-                    {info.isAccountItem ? '全局市场' : shard}
+                    {info.isAccountItem ? t('components.orderBook.globalMarket') : shard}
                   </Text>
                 </View>
               </View>
@@ -212,7 +222,7 @@ export function MarketOrderBookModal({
           <View style={styles.headerActions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="刷新盘口"
+              accessibilityLabel={t('components.orderBook.refreshA11y')}
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 onRefresh();
@@ -236,7 +246,7 @@ export function MarketOrderBookModal({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭"
+              accessibilityLabel={t('components.orderBook.closeA11y')}
               onPress={onClose}
               hitSlop={4}
               style={({pressed}) => [
@@ -281,38 +291,52 @@ export function MarketOrderBookModal({
                     {periodDelta > 0 ? '+' : ''}
                     {periodDelta.toFixed(2)}%
                   </Text>
-                  <Text style={[styles.deltaPillSub, {color: deltaTextColor}]}>14日</Text>
+                  <Text style={[styles.deltaPillSub, {color: deltaTextColor}]}>
+                    {t('components.orderBook.days14')}
+                  </Text>
                 </View>
               ) : null}
               <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
-                14日成交 {formatNumber(history?.totalVolume ?? 0)}
+                {t('components.orderBook.volume14d', {
+                  volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale),
+                })}
               </Text>
             </View>
           </View>
 
           <View style={[styles.kpiStrip, {backgroundColor: cardBg}]}>
             <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>最优卖价</Text>
+              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+                {t('components.orderBook.bestSell')}
+              </Text>
               <Text style={[styles.kpiValue, {color: palette.danger}]} numberOfLines={1}>
-                {formatCreditPrice(orderBook?.bestSell)}
+                {formatCreditPrice(orderBook?.bestSell, locale)}
               </Text>
               <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                量 {formatNumber(orderBook?.totalSellVolume ?? 0)}
+                {t('components.orderBook.volumePrefix', {
+                  volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale),
+                })}
               </Text>
             </View>
             <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
             <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>最优买价</Text>
+              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+                {t('components.orderBook.bestBuy')}
+              </Text>
               <Text style={[styles.kpiValue, {color: palette.success}]} numberOfLines={1}>
-                {formatCreditPrice(orderBook?.bestBuy)}
+                {formatCreditPrice(orderBook?.bestBuy, locale)}
               </Text>
               <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                量 {formatNumber(orderBook?.totalBuyVolume ?? 0)}
+                {t('components.orderBook.volumePrefix', {
+                  volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale),
+                })}
               </Text>
             </View>
             <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
             <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>买卖价差</Text>
+              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+                {t('components.orderBook.spread')}
+              </Text>
               <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
                 {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
                   ? `${orderBook.spreadPercent.toFixed(1)}%`
@@ -320,17 +344,22 @@ export function MarketOrderBookModal({
               </Text>
               <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
                 {orderBook?.spread !== null && orderBook?.spread !== undefined
-                  ? `${formatCreditPrice(orderBook.spread)} Cr`
-                  : '暂无价差'}
+                  ? `${formatCreditPrice(orderBook.spread, locale)} Cr`
+                  : t('components.orderBook.noSpread')}
               </Text>
             </View>
           </View>
 
           <View style={[styles.chartCard, {backgroundColor: cardBg}]}>
             <View style={styles.chartHeader}>
-              <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>14 天均价走势</Text>
+              <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>
+                {t('components.orderBook.priceTrend14d')}
+              </Text>
               <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
-                低 {formatCreditPrice(history?.lowPrice)} · 高 {formatCreditPrice(history?.highPrice)}
+                {t('components.orderBook.lowHigh', {
+                  low: formatCreditPrice(history?.lowPrice, locale),
+                  high: formatCreditPrice(history?.highPrice, locale),
+                })}
               </Text>
             </View>
 
@@ -349,7 +378,7 @@ export function MarketOrderBookModal({
               ) : !history || history.points.length === 0 ? (
                 <View style={styles.chartEmpty}>
                   <Text style={[styles.emptyText, {color: palette.textMuted}]}>
-                    暂无 14 天成交历史数据
+                    {t('components.orderBook.noHistory14d')}
                   </Text>
                 </View>
               ) : (
@@ -419,8 +448,12 @@ export function MarketOrderBookModal({
 
             <View style={[styles.bookCard, {backgroundColor: cardBg}]}>
               <View style={[styles.bookHeadRow, {borderBottomColor: palette.separator}]}>
-                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>单价 (Cr)</Text>
-                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>剩余量 / 房间</Text>
+                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
+                  {t('components.orderBook.colPrice')}
+                </Text>
+                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
+                  {t('components.orderBook.colAmountRoom')}
+                </Text>
               </View>
 
               {loading && topOrders.length === 0 ? (
@@ -430,7 +463,9 @@ export function MarketOrderBookModal({
               ) : topOrders.length === 0 ? (
                 <View style={styles.bookEmpty}>
                   <Text style={[styles.emptyText, {color: palette.textMuted}]}>
-                    当前{side === 'sell' ? '卖单' : '买单'}盘口为空
+                    {side === 'sell'
+                      ? t('components.orderBook.emptySellBook')
+                      : t('components.orderBook.emptyBuyBook')}
                   </Text>
                 </View>
               ) : (
@@ -458,18 +493,20 @@ export function MarketOrderBookModal({
                               {formatCreditPrice(order.price)}
                             </Text>
                             <Text style={[styles.orderTotalValue, {color: palette.textMuted}]}>
-                              总额 {formatNumber(Math.round(totalValue))} Cr
+                              {t('components.orderBook.totalValue', {
+                                value: formatNumber(Math.round(totalValue), 'compact', locale),
+                              })}
                             </Text>
                           </View>
                           <View style={styles.orderMetaCol}>
                             <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
-                              {formatNumber(qty, 'full')}
+                              {formatNumber(qty, 'full', locale)}
                             </Text>
                             <View style={styles.orderLocationRow}>
                               {order.isNpc ? (
                                 <View
                                   accessible
-                                  accessibilityLabel="NPC 订单"
+                                  accessibilityLabel={t('components.orderBook.npcOrderA11y')}
                                   style={[
                                     styles.npcBadge,
                                     {
@@ -485,7 +522,9 @@ export function MarketOrderBookModal({
                                 </View>
                               ) : null}
                               <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
-                                {order.roomName ? `${order.roomName} · ${order.shard}` : '全局账号物品'}
+                                {order.roomName
+                                  ? `${order.roomName} · ${order.shard}`
+                                  : t('components.orderBook.globalAccountItem')}
                               </Text>
                             </View>
                           </View>

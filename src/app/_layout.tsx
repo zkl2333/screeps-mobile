@@ -1,10 +1,12 @@
 import {DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import React, {useEffect, useRef} from 'react';
+import {I18nextProvider} from 'react-i18next';
 import {ActivityIndicator, AppState, Appearance, Platform, StyleSheet, View} from 'react-native';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 
+import {i18n} from '@core/i18n';
 import {AppUpdateModal} from '@/components/AppUpdateModal';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
@@ -128,7 +130,9 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
-        <RootNavigator />
+        <I18nextProvider i18n={i18n}>
+          <RootNavigator />
+        </I18nextProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

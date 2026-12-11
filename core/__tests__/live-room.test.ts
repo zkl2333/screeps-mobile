@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   createDemoLiveRoomSession,
   DEMO_USER_ID,
@@ -340,7 +342,11 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
     ],
   };
 
-  assert.equal(getObjectDisplayTitle(creep), 'creep · HM_defender_1');
+  const prevLocale = getActiveLocale();
+  setActiveLocale('zh-Hans');
+  try {
+    assert.equal(getObjectDisplayTitle(creep), 'creep · HM_defender_1');
+    assert.equal(getObjectDisplayTitle(creep, 'en'), 'Creep · HM_defender_1');
 
   const bodySummary = summarizeCreepBody(creep.body);
   assert.ok(bodySummary);
@@ -472,6 +478,20 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   );
   assert.equal(controllerReport.title, '控制器 · RCL 8');
   assert.ok(controllerReport.sections.some(s => s.id === 'controller'));
+
+  setActiveLocale('en');
+  assert.equal(
+    buildObjectInspectSections(
+      {_id: 'ctrl1', type: 'controller', x: 14, y: 37, user: 'u1', level: 8},
+      {u1: {username: 'StarForge'}},
+      10_000,
+      'u1',
+    ).title,
+    'Controller · RCL 8',
+  );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('createDemoLiveRoomSession and stepDemoLiveRoomState run smoothly without wall collisions or mutation', () => {
@@ -949,6 +969,9 @@ test('mergeObjectPatch preserves full 50-part boosted creep body array across in
 });
 
 test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime, and all 8 live room object categories', () => {
+  const prevLocale = getActiveLocale();
+  setActiveLocale('zh-Hans');
+  try {
   const nowTick = 250_000;
   const nowMs = 1_750_000_000_000;
   const users = {u1: {username: 'SeasonAce'}};
@@ -1238,4 +1261,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     getObjectsAtTile(remoteState.objects, 25, 25).map(o => o.type),
     ['terminalNode', 'road'],
   );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

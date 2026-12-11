@@ -13,6 +13,7 @@ import {
   type OverviewInterval,
 } from '@core/stats-chart';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -43,6 +44,7 @@ export function OverviewStatsChart({
   onChangeStat,
   onChangeInterval,
 }: OverviewStatsChartProps) {
+  const {t, locale} = useAppTranslation();
   const {palette} = useTheme();
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 148;
@@ -75,10 +77,10 @@ export function OverviewStatsChart({
       <View style={styles.topRow}>
         <View style={styles.metricSummary}>
           <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>
-            {formatOfficialStatLabel(statName)}
+            {formatOfficialStatLabel(statName, locale)}
           </Text>
           <Text style={[styles.metricTotal, {color: palette.textPrimary}]}>
-            {series ? formatNumber(series.total) : '—'}
+            {series ? formatNumber(series.total, 'compact', locale) : '—'}
           </Text>
         </View>
 
@@ -121,7 +123,7 @@ export function OverviewStatsChart({
                   styles.statPillText,
                   {color: active ? palette.accent : palette.textSecondary},
                 ]}>
-                {formatOfficialStatLabel(key)}
+                {formatOfficialStatLabel(key, locale)}
               </Text>
             </Pressable>
           );
@@ -147,7 +149,7 @@ export function OverviewStatsChart({
         ) : !series || series.points.length === 0 ? (
           <View style={styles.chartOverlay}>
             <Text style={[styles.emptyChartText, {color: palette.textMuted}]}>
-              当前时段暂无统计采样数据
+              {t('components.overviewChart.emptyData')}
             </Text>
           </View>
         ) : (
@@ -204,7 +206,10 @@ export function OverviewStatsChart({
       <View style={styles.axisRow}>
         <Text style={[styles.axisText, {color: palette.textMuted}]}>{startLabel}</Text>
         <Text style={[styles.axisText, {color: palette.textSecondary}]}>
-          峰值 {formatNumber(series?.peak ?? 0)} · 均值 {formatNumber(series?.average ?? 0)}
+          {t('components.overviewChart.peakAvg', {
+            peak: formatNumber(series?.peak ?? 0, 'compact', locale),
+            avg: formatNumber(series?.average ?? 0, 'compact', locale),
+          })}
         </Text>
         <Text style={[styles.axisText, {color: palette.textMuted}]}>{endLabel}</Text>
       </View>

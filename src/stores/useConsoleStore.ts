@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   ConsoleStreamBuffer,
   type AccountLiveTelemetry,
@@ -241,7 +242,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
           gameTick: demoTickCounter,
           isError: false,
           channel: 'console',
-          message: `<font color="#38bdf8">[主循环]</font> Tick ${demoTickCounter} 完成 · W14N23 Link 能量传输正常`,
+          message: t('stores.console.demoTickLog', {tick: demoTickCounter}),
           createdAt: nowIso,
         });
       }
@@ -308,7 +309,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       set({sending: false, sendError: null});
       return true;
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '指令发送失败';
+      const msg = err?.message ? String(err.message) : t('stores.console.sendFailed');
       bufferInstance.appendEntry({
         shard,
         isError: true,

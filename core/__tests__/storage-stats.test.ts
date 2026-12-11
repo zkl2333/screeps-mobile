@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   buildStorageOverviewSummary,
   computeStorageSegments,
@@ -98,8 +100,6 @@ test('buildStorageOverviewSummary formats concise counts or empty fallback messa
       subtitle: '',
     },
   ];
-  assert.equal(buildStorageOverviewSummary(emptyCats), '本机暂无缓存数据');
-
   const populatedCats: StorageCategorySummary[] = [
     {
       id: 'terrain',
@@ -139,8 +139,21 @@ test('buildStorageOverviewSummary formats concise counts or empty fallback messa
     },
   ];
 
-  assert.equal(
-    buildStorageOverviewSummary(populatedCats),
-    '128 个房间地形 · 45 枚徽章 · 12 份玩家资料',
-  );
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.equal(buildStorageOverviewSummary(emptyCats), '本机暂无缓存数据');
+    assert.equal(
+      buildStorageOverviewSummary(populatedCats),
+      '128 个房间地形 · 45 枚徽章 · 12 份玩家资料',
+    );
+    setActiveLocale('en');
+    assert.equal(buildStorageOverviewSummary(emptyCats), 'No local cache data yet');
+    assert.equal(
+      buildStorageOverviewSummary(populatedCats),
+      '128 room terrains · 45 badges · 12 player profiles',
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

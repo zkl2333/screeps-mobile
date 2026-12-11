@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   OFFICIAL_ACCOUNT_CATALOG,
   OFFICIAL_BASE_CATALOG,
@@ -380,48 +382,65 @@ test('normalizeMarketStats slices last 14 days and buildMarketPricePaths produce
 });
 
 test('normalizeMoneyHistory sorts descending and formats deltas & details', () => {
-  const entries = normalizeMoneyHistory({
-    ok: 1,
-    list: [
-      {
-        _id: 'm1',
-        date: '2026-12-08T10:00:00.000Z',
-        tick: 100,
-        type: 'market.buy',
-        change: -1250.5,
-        balance: 8749.5,
-        market: {resourceType: 'energy', amount: 100, price: 12.505, roomName: 'W1N1', targetRoomName: 'W2N2'},
-      },
-      {
-        _id: 'm2',
-        date: '2026-12-09T10:00:00.000Z',
-        tick: 200,
-        type: 'market.sell',
-        change: 3000,
-        balance: 11749.5,
-      },
-    ],
-  });
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const entries = normalizeMoneyHistory({
+      ok: 1,
+      list: [
+        {
+          _id: 'm1',
+          date: '2026-12-08T10:00:00.000Z',
+          tick: 100,
+          type: 'market.buy',
+          change: -1250.5,
+          balance: 8749.5,
+          market: {resourceType: 'energy', amount: 100, price: 12.505, roomName: 'W1N1', targetRoomName: 'W2N2'},
+        },
+        {
+          _id: 'm2',
+          date: '2026-12-09T10:00:00.000Z',
+          tick: 200,
+          type: 'market.sell',
+          change: 3000,
+          balance: 11749.5,
+        },
+      ],
+    });
 
-  assert.deepEqual(
-    entries.map(e => e.id),
-    ['m2', 'm1'],
-  );
-  assert.equal(entries[0].direction, 'in');
-  assert.equal(entries[0].typeLabel, '市场卖出');
-  assert.equal(entries[1].direction, 'out');
-  assert.ok(entries[1].detail?.includes('energy'));
-  assert.equal(formatCreditPrice(12.5), '12.5');
-  assert.equal(formatCreditsDelta(45.2), '+45.2');
-  assert.equal(formatCreditsDelta(-12.5), '-12.5');
+    assert.deepEqual(
+      entries.map(e => e.id),
+      ['m2', 'm1'],
+    );
+    assert.equal(entries[0].direction, 'in');
+    assert.equal(entries[0].typeLabel, '市场卖出');
+    assert.equal(entries[1].direction, 'out');
+    assert.ok(entries[1].detail?.includes('energy'));
+    assert.equal(formatCreditPrice(12.5), '12.5');
+    assert.equal(formatCreditsDelta(45.2), '+45.2');
+    assert.equal(formatCreditsDelta(-12.5), '-12.5');
+
+    setActiveLocale('en');
+    const enEntries = normalizeMoneyHistory({
+      ok: 1,
+      list: [{_id: 'm2', date: '2026-12-09T10:00:00.000Z', tick: 200, type: 'market.sell', change: 3000, balance: 11749.5}],
+    });
+    assert.equal(enEntries[0].typeLabel, 'Market Sell');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('getResourceVisualBadge maps Screeps official element colors and compact 1-4 char symbols', () => {
-  const energy = getResourceVisualBadge('energy');
-  assert.equal(energy.symbol, 'E');
-  assert.equal(energy.tint, '#F59E0B');
-  assert.ok(energy.softBg.startsWith('rgba('));
-  assert.equal(energy.tierLabel, '基础');
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const energy = getResourceVisualBadge('energy');
+    assert.equal(energy.symbol, 'E');
+    assert.equal(energy.tint, '#F59E0B');
+    assert.ok(energy.softBg.startsWith('rgba('));
+    assert.equal(energy.tierLabel, '基础');
+    assert.equal(getResourceVisualBadge('energy', 'dark', 'en').tierLabel, 'Base');
 
   assert.equal(getResourceVisualBadge('power').tint, '#EF4444');
   assert.equal(getResourceVisualBadge('power').symbol, 'P');
@@ -473,4 +492,7 @@ test('getResourceVisualBadge maps Screeps official element colors and compact 1-
   assert.equal(formatCompactCredits(4_852_100), '4.85M');
   assert.equal(formatCompactCredits(125_400), '125.4K');
   assert.equal(formatCompactCredits(8_500), '8,500');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

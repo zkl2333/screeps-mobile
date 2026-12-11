@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   POWER_CREEP_DELETE_DELAY_MS,
   buildUpgradePowersPayload,
@@ -112,14 +113,14 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       set({
         loading: false,
         refreshing: false,
-        error: err?.message ? String(err.message) : '拉取超能 creep 列表失败',
+        error: err?.message ? String(err.message) : t('stores.powerCreeps.fetchFailed'),
       });
     }
   },
 
   createPowerCreep: async (params, name, className = 'operator') => {
     const cleanName = name.trim();
-    if (!cleanName) return {ok: false, error: '名称不能为空'};
+    if (!cleanName) return {ok: false, error: t('stores.powerCreeps.emptyName')};
 
     if (params.mode === 'demo') {
       const newItem = normalizePowerCreep({
@@ -152,7 +153,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       await get().fetchPowerCreeps(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '创建超能 creep 失败';
+      const msg = err?.message ? String(err.message) : t('stores.powerCreeps.createFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -160,7 +161,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
 
   renamePowerCreep: async (params, id, name) => {
     const cleanName = name.trim();
-    if (!cleanName) return {ok: false, error: '名称不能为空'};
+    if (!cleanName) return {ok: false, error: t('stores.powerCreeps.emptyName')};
 
     if (params.mode === 'demo') {
       set(state => ({
@@ -181,7 +182,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       await get().fetchPowerCreeps(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '重命名失败';
+      const msg = err?.message ? String(err.message) : t('stores.powerCreeps.renameFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -189,7 +190,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
 
   upgradePowerSkill: async (params, id, powerId) => {
     const target = get().creeps.find(c => c.id === id);
-    if (!target) return {ok: false, error: '未找到目标超能 creep'};
+    if (!target) return {ok: false, error: t('stores.powerCreeps.targetNotFound')};
     const payload = buildUpgradePowersPayload(target, powerId);
 
     if (params.mode === 'demo') {
@@ -231,7 +232,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       await get().fetchPowerCreeps(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '升级技能失败';
+      const msg = err?.message ? String(err.message) : t('stores.powerCreeps.upgradeFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -266,7 +267,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       await get().fetchPowerCreeps(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '发起删除失败';
+      const msg = err?.message ? String(err.message) : t('stores.powerCreeps.deleteFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -306,7 +307,7 @@ export const usePowerCreepsStore = create<PowerCreepsState>((set, get) => ({
       await get().fetchPowerCreeps(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '取消删除失败';
+      const msg = err?.message ? String(err.message) : t('stores.powerCreeps.cancelDeleteFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }

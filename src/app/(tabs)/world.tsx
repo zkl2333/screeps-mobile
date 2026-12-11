@@ -70,6 +70,7 @@ import {
   WorldMapMyRoomsModal,
   WorldMapRoomCard,
 } from '@/components/WorldMapRoomSheet';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
@@ -129,6 +130,7 @@ function FloatingSurface({children, style}: FloatingSurfaceProps) {
 
 export default function WorldScreen() {
   const {palette, isDark} = useTheme();
+  const {t, locale} = useAppTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
@@ -675,7 +677,7 @@ export default function WorldScreen() {
 
   const liveStatusMeta = useMemo(() => {
     if (livePaused) {
-      return {label: '已暂停', color: palette.warning};
+      return {label: t('screens.world.statusPaused'), color: palette.warning};
     }
     if (liveStatus === 'demo') {
       return {label: 'DEMO', color: palette.success};
@@ -684,12 +686,12 @@ export default function WorldScreen() {
       return {label: 'LIVE', color: palette.success};
     }
     if (liveStatus === 'reconnecting') {
-      return {label: '重连中', color: palette.warning};
+      return {label: t('screens.world.statusReconnecting'), color: palette.warning};
     }
     if (liveStatus === 'error') {
-      return {label: '连接异常', color: palette.danger};
+      return {label: t('screens.world.statusError'), color: palette.danger};
     }
-    return {label: '连接中', color: palette.accent};
+    return {label: t('screens.world.statusConnecting'), color: palette.accent};
   }, [
     livePaused,
     liveStatus,
@@ -697,6 +699,7 @@ export default function WorldScreen() {
     palette.danger,
     palette.success,
     palette.warning,
+    t,
   ]);
 
   const activeDetailRoom = useMemo(() => {
@@ -722,7 +725,10 @@ export default function WorldScreen() {
     ? usersById[selectedRoomStat.ownerUserId]
     : undefined;
 
-  const activeModeMeta = useMemo(() => getDisplayModeMeta(displayMode), [displayMode]);
+  const activeModeMeta = useMemo(
+    () => getDisplayModeMeta(displayMode, locale),
+    [displayMode, locale],
+  );
 
   const handleSearchSubmit = () => {
     const normalized = searchInput.trim().toUpperCase();
@@ -732,12 +738,12 @@ export default function WorldScreen() {
     }
     const parsed = parseRoomName(normalized);
     if (!isValidRoomName(normalized) || !parsed) {
-      setSearchError('请输入有效坐标（如 W14N23）');
+      setSearchError(t('screens.world.invalidCoord'));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       return;
     }
     if (!isWithinWorldBounds(parsed.wx, parsed.wy, activeBounds)) {
-      setSearchError(`${normalized} 超出 ${shard} 世界边界`);
+      setSearchError(t('screens.world.outOfBounds', {roomName: normalized, shard}));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       return;
     }
@@ -908,7 +914,7 @@ export default function WorldScreen() {
               <View style={styles.liveTitleInner}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="返回大地图"
+                  accessibilityLabel={t('screens.world.backToWorldA11y')}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     seamlessRef.current?.exitLiveToWorld(108, true);
@@ -928,7 +934,7 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="切换我的房间"
+                  accessibilityLabel={t('screens.world.switchMyRoomsA11y')}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setMyRoomsOpen(true);
@@ -958,7 +964,7 @@ export default function WorldScreen() {
                       numberOfLines={1}>
                       {liveStatusMeta.label}
                       {matchedLiveRoomState.gameTime !== null
-                        ? ` · #${formatNumber(matchedLiveRoomState.gameTime, 'full')}`
+                        ? ` · #${formatNumber(matchedLiveRoomState.gameTime, 'full', locale)}`
                         : ''}
                     </Text>
                   </View>
@@ -971,7 +977,9 @@ export default function WorldScreen() {
               <View style={styles.liveActionsInner}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={livePaused ? '恢复实时流' : '暂停实时流'}
+                  accessibilityLabel={
+                    livePaused ? t('screens.world.resumeLiveA11y') : t('screens.world.pauseLiveA11y')
+                  }
                   onPress={() => {
                     void Haptics.selectionAsync();
                     toggleLivePaused();
@@ -995,7 +1003,7 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="显示设置"
+                  accessibilityLabel={t('screens.world.displayOptionsA11y')}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setLiveLayerModalOpen(true);
@@ -1013,7 +1021,7 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="打开房间历史回放"
+                  accessibilityLabel={t('screens.world.openHistoryA11y')}
                   onPress={() => handleEnterRoomHistory(focusedLiveRoom)}
                   style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
                   <AppIcon
@@ -1028,7 +1036,7 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="打开房间统计详情"
+                  accessibilityLabel={t('screens.world.openRoomStatsA11y')}
                   onPress={() => void handleOpenRoomStatsDetail(focusedLiveRoom)}
                   style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
                   <AppIcon
@@ -1047,7 +1055,7 @@ export default function WorldScreen() {
             <View style={styles.statusSubRow} pointerEvents="box-none">
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="实时连接异常，点击重连"
+                accessibilityLabel={t('screens.world.liveErrorRetryA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   reconnectLiveRoom();
@@ -1057,7 +1065,7 @@ export default function WorldScreen() {
                   {backgroundColor: palette.danger, opacity: pressed ? 0.78 : 1},
                 ]}>
                 <Text style={styles.errorPillText} numberOfLines={1}>
-                  {liveError} · 点此重连
+                  {t('screens.world.liveErrorRetry', {error: liveError})}
                 </Text>
               </Pressable>
             </View>
@@ -1067,7 +1075,7 @@ export default function WorldScreen() {
                 <View style={styles.modePillBtn}>
                   <ActivityIndicator size="small" color={palette.accent} style={styles.miniSpinner} />
                   <Text style={[styles.modePillText, {color: palette.textSecondary}]}>
-                    正在同步 {focusedLiveRoom} 实时流…
+                    {t('screens.world.syncingLiveRoom', {roomName: focusedLiveRoom})}
                   </Text>
                 </View>
               </FloatingSurface>
@@ -1081,7 +1089,7 @@ export default function WorldScreen() {
             <FloatingSurface style={styles.shardCapsule}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`切换分片，当前 ${shard}`}
+                accessibilityLabel={t('screens.world.switchShardA11y', {shard})}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setShardPickerOpen(true);
@@ -1116,7 +1124,7 @@ export default function WorldScreen() {
                     setSearchInput(text.toUpperCase());
                     if (searchError) setSearchError(null);
                   }}
-                  placeholder="搜房间 W14N23"
+                  placeholder={t('screens.world.searchPlaceholder')}
                   placeholderTextColor={palette.textMuted}
                   autoCapitalize="characters"
                   autoCorrect={false}
@@ -1127,7 +1135,7 @@ export default function WorldScreen() {
                 {searchInput.length > 0 ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="清空搜索"
+                    accessibilityLabel={t('screens.world.clearSearchA11y')}
                     onPress={() => {
                       setSearchInput('');
                       setSearchError(null);
@@ -1148,7 +1156,7 @@ export default function WorldScreen() {
             <FloatingSurface style={styles.iconCapsule}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="打开排行榜与玩家搜索"
+                accessibilityLabel={t('screens.world.openLeaderboardA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   router.push('/leaderboard');
@@ -1172,7 +1180,7 @@ export default function WorldScreen() {
             <FloatingSurface style={styles.modePillSurface}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="切换地图显示模式"
+                accessibilityLabel={t('screens.world.switchDisplayModeA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setLayerSheetOpen(true);
@@ -1210,7 +1218,7 @@ export default function WorldScreen() {
                 onPress={handleForceRefresh}
                 style={[styles.errorPill, {backgroundColor: palette.warning}]}>
                 <Text style={styles.errorPillText} numberOfLines={1}>
-                  加载受限 · 点此重试
+                  {t('screens.world.mapLoadLimited')}
                 </Text>
               </Pressable>
             ) : null}
@@ -1224,7 +1232,7 @@ export default function WorldScreen() {
           <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="放大房间视角"
+              accessibilityLabel={t('screens.world.zoomInRoomA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 seamlessRef.current?.zoomBy(1.4, true);
@@ -1243,7 +1251,7 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="缩小房间视角"
+              accessibilityLabel={t('screens.world.zoomOutRoomA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 seamlessRef.current?.zoomBy(0.7, true);
@@ -1262,7 +1270,7 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="居中适配当前房间"
+              accessibilityLabel={t('screens.world.fitRoomA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 seamlessRef.current?.fitLiveRoom(focusedLiveRoom, true);
@@ -1283,7 +1291,7 @@ export default function WorldScreen() {
           <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="地图图层与显示模式"
+              accessibilityLabel={t('screens.world.mapLayersA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 setLayerSheetOpen(true);
@@ -1301,7 +1309,7 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="快速跳转我的房间"
+              accessibilityLabel={t('screens.world.jumpMyRoomsA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 if (myRooms.length === 1) {
@@ -1323,7 +1331,7 @@ export default function WorldScreen() {
           <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="放大地图"
+              accessibilityLabel={t('screens.world.zoomInMapA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 seamlessRef.current?.zoomBy(1.38, true);
@@ -1342,7 +1350,7 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="缩小地图"
+              accessibilityLabel={t('screens.world.zoomOutMapA11y')}
               onPress={() => {
                 void Haptics.selectionAsync();
                 seamlessRef.current?.zoomBy(0.72, true);
@@ -1361,7 +1369,7 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="刷新当前视口地图数据"
+              accessibilityLabel={t('screens.world.refreshViewportA11y')}
               onPress={handleForceRefresh}
               style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
               <AppIcon
@@ -1427,7 +1435,7 @@ export default function WorldScreen() {
             <View style={styles.hintWrap} pointerEvents="none">
               <FloatingSurface style={styles.hintPill}>
                 <Text style={[styles.hintText, {color: palette.textSecondary}]}>
-                  拖拽巡航 · 双指放大无缝进房 · 点选房间
+                  {t('screens.world.gestureHint')}
                 </Text>
               </FloatingSurface>
             </View>
@@ -1448,10 +1456,12 @@ export default function WorldScreen() {
             <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
           </View>
           <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>选择 Shard 分片</Text>
+            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>
+              {t('screens.world.selectShardTitle')}
+            </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭分片选择器"
+              accessibilityLabel={t('screens.world.closeShardPickerA11y')}
               onPress={() => setShardPickerOpen(false)}
               hitSlop={8}
               style={({pressed}) => [
@@ -1498,7 +1508,9 @@ export default function WorldScreen() {
                   <View style={styles.shardItemLeft}>
                     <Text style={[styles.shardItemName, {color: palette.textPrimary}]}>{sh}</Text>
                     <Text style={[styles.shardItemMeta, {color: palette.textSecondary}]}>
-                      {ownedCount > 0 ? `己方 ${ownedCount} 座房间` : '自由探索世界版图'}
+                      {ownedCount > 0
+                        ? t('screens.world.ownedRoomsCount', {count: ownedCount})
+                        : t('screens.world.exploreWorld')}
                     </Text>
                   </View>
                   {active ? (

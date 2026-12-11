@@ -1,3 +1,4 @@
+import {t, type SupportedLocale} from './i18n/index.ts';
 import type {ScreepsBranchRaw, ScreepsCodeModuleRaw} from './screeps-api.ts';
 
 export interface BranchSummary {
@@ -247,48 +248,53 @@ export function filterModuleLines(
 export function validateBranchName(
   name: string,
   existingBranches: ReadonlyArray<Pick<BranchSummary, 'branch'>>,
+  locale?: SupportedLocale,
 ): BranchNameValidation {
+  const opts = locale ? {lng: locale} : undefined;
   const raw = String(name ?? '');
   const trimmed = raw.trim();
   if (!trimmed) {
-    return {ok: false, error: '请输入分支名称'};
+    return {ok: false, error: t('tools.branches.emptyName', opts)};
   }
   if (raw !== trimmed || /\s/.test(trimmed)) {
-    return {ok: false, error: '分支名称不能包含空白字符'};
+    return {ok: false, error: t('tools.branches.whitespaceInName', opts)};
   }
   if (trimmed.length > 30) {
-    return {ok: false, error: '分支名称不能超过 30 个字符'};
+    return {ok: false, error: t('tools.branches.nameTooLong', opts)};
   }
   if (/[\x00-\x1f\x7f]/.test(trimmed)) {
-    return {ok: false, error: '分支名称包含非法控制字符'};
+    return {ok: false, error: t('tools.branches.invalidChars', opts)};
   }
   const lower = trimmed.toLowerCase();
   const exists = existingBranches.some(item => item.branch.toLowerCase() === lower);
   if (exists) {
-    return {ok: false, error: `分支「${trimmed}」已存在`};
+    return {ok: false, error: t('tools.branches.alreadyExists', {name: trimmed, ...opts})};
   }
   return {ok: true, value: trimmed};
 }
 
 export function canDeleteBranch(
   branch: Pick<BranchSummary, 'branch' | 'activeWorld' | 'activeSim'>,
+  locale?: SupportedLocale,
 ): {ok: boolean; reason?: string} {
+  const opts = locale ? {lng: locale} : undefined;
   if (branch.activeWorld) {
-    return {ok: false, reason: '当前分支正在 World 运行，请先切换 World 活跃分支后再删除'};
+    return {ok: false, reason: t('tools.branches.cannotDeleteActiveWorld', opts)};
   }
   if (branch.activeSim) {
-    return {ok: false, reason: '当前分支正在 Sim 运行，请先切换 Sim 活跃分支后再删除'};
+    return {ok: false, reason: t('tools.branches.cannotDeleteActiveSim', opts)};
   }
   return {ok: true};
 }
 
-export function formatBranchTimestamp(ts: number | null): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return '未知时间';
+export function formatBranchTimestamp(ts: number | null, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return t('tools.branches.unknownTime', opts);
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚更新';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  if (diffSec < 86_400 * 30) return `${Math.floor(diffSec / 86_400)} 天前`;
+  if (diffSec < 60) return t('tools.branches.justUpdated', opts);
+  if (diffSec < 3600) return t('tools.branches.minutesAgo', {count: Math.floor(diffSec / 60), ...opts});
+  if (diffSec < 86_400) return t('tools.branches.hoursAgo', {count: Math.floor(diffSec / 3600), ...opts});
+  if (diffSec < 86_400 * 30) return t('tools.branches.daysAgo', {count: Math.floor(diffSec / 86_400), ...opts});
   const d = new Date(ts);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');

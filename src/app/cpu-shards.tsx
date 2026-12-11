@@ -37,6 +37,7 @@ import {formatNumber} from '@core/format';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -53,6 +54,7 @@ const SHARD_SEGMENT_COLORS = [
 
 export default function CpuShardsScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
 
   const mode = useAuthStore(s => s.mode);
@@ -131,7 +133,7 @@ export default function CpuShardsScreen() {
         }
         setLoading(false);
         setRefreshing(false);
-        setError(err?.message ? String(err.message) : '拉取跨镜面 CPU 配置失败');
+        setError(err?.message ? String(err.message) : t('screens.cpuShards.loadFailed'));
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -175,7 +177,8 @@ export default function CpuShardsScreen() {
       };
     }
     return validateShardCpuDraft(draft, allocation.totalCpu, shardNames, allocation.currentMap);
-  }, [allocation, draft, shardNames]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allocation, draft, locale, shardNames]);
 
   const diffs = useMemo(() => {
     if (!allocation) return [];
@@ -220,15 +223,17 @@ export default function CpuShardsScreen() {
       .join('\n');
 
     const unallocatedLine =
-      validation.remaining > 0 ? `\n（未分配余量：${validation.remaining} CPU）` : '';
+      validation.remaining > 0
+        ? t('screens.cpuShards.unallocatedLine', {count: validation.remaining})
+        : '';
 
     Alert.alert(
-      '确认保存跨镜面 CPU 分配',
-      `${diffLines}${unallocatedLine}\n\n注意：保存后将进入官方 12 小时冷却期，期间无法再次修改分片 CPU 分配。${mode === 'demo' ? '\n\n演示模式下仅在本地模拟生效并进入演示冷却态。' : ''}`,
+      t('screens.cpuShards.confirmTitle'),
+      `${t('screens.cpuShards.confirmBody', {diffLines, unallocatedLine})}${mode === 'demo' ? t('screens.cpuShards.confirmDemoNote') : ''}`,
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认保存',
+          text: t('screens.cpuShards.confirmSaveAction'),
           onPress: () => {
             void executeSave();
           },
@@ -286,10 +291,10 @@ export default function CpuShardsScreen() {
         ),
       ]);
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '保存 CPU 分配失败';
+      const msg = err?.message ? String(err.message) : t('screens.cpuShards.saveFailedFallback');
       setSaving(false);
       setError(msg);
-      Alert.alert('保存失败', msg);
+      Alert.alert(t('screens.cpuShards.saveFailed'), msg);
     }
   };
 
@@ -301,7 +306,7 @@ export default function CpuShardsScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.cpuShards.back')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -311,14 +316,18 @@ export default function CpuShardsScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>返回</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.cpuShards.back')}
+          </Text>
         </Pressable>
 
-        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>跨镜面 CPU 分配</Text>
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
+          {t('screens.cpuShards.title')}
+        </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新 CPU 配置"
+          accessibilityLabel={t('screens.cpuShards.refreshA11y')}
           onPress={() => {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             void loadAllocation({isPullToRefresh: false});
@@ -354,7 +363,7 @@ export default function CpuShardsScreen() {
         {mode === 'demo' ? (
           <View style={[styles.infoBanner, {backgroundColor: palette.accentSoft}]}>
             <Text style={[styles.infoBannerText, {color: palette.accent}]}>
-              演示模式：保存分配将在本地内存立即生效并激活 12 小时演示冷却，不发送真实网络请求。
+              {t('screens.cpuShards.demoBanner')}
             </Text>
           </View>
         ) : null}
@@ -368,7 +377,9 @@ export default function CpuShardsScreen() {
         {loading && !allocation ? (
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <ActivityIndicator size="small" color={palette.accent} />
-            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>正在同步分片 CPU 配置…</Text>
+            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
+              {t('screens.cpuShards.loading')}
+            </Text>
           </View>
         ) : allocation ? (
           <>
@@ -377,7 +388,7 @@ export default function CpuShardsScreen() {
               <View style={styles.summaryTopRow}>
                 <View style={styles.summaryTitleCol}>
                   <Text style={[styles.summaryEyebrow, {color: palette.textSecondary}]}>
-                    账户总 CPU 额度
+                    {t('screens.cpuShards.totalQuotaEyebrow')}
                   </Text>
                   <View style={styles.summaryNumberLine}>
                     <Text
@@ -450,19 +461,19 @@ export default function CpuShardsScreen() {
                 <View style={styles.statusHintRow}>
                   <AlertCircle size={14} color={palette.danger} />
                   <Text style={[styles.statusHintText, {color: palette.danger}]}>
-                    已超出总额度 {validation.overBy} CPU，请调减后再保存
+                    {t('screens.cpuShards.overQuotaHint', {count: validation.overBy})}
                   </Text>
                 </View>
               ) : validation.remaining > 0 ? (
                 <View style={styles.statusHintRow}>
                   <Text style={[styles.statusHintText, {color: palette.warning}]}>
-                    尚有 {validation.remaining} CPU 未分配（允许保留余量或分配给各 shard）
+                    {t('screens.cpuShards.remainingHint', {count: validation.remaining})}
                   </Text>
                 </View>
               ) : (
                 <View style={styles.statusHintRow}>
                   <Text style={[styles.statusHintText, {color: palette.success}]}>
-                    全部 {totalCpu} CPU 已分配完毕
+                    {t('screens.cpuShards.fullyAllocatedHint', {total: totalCpu})}
                   </Text>
                 </View>
               )}
@@ -485,8 +496,10 @@ export default function CpuShardsScreen() {
                     {color: isLockedByCooldown ? palette.warning : palette.textSecondary},
                   ]}>
                   {isLockedByCooldown
-                    ? `冷却中：${formatCpuCooldown(allocation.cooldownRemainingMs)}`
-                    : '官方限制：每次保存跨镜面 CPU 分配后将触发 12 小时冷却'}
+                    ? t('screens.cpuShards.cooldownActive', {
+                        remaining: formatCpuCooldown(allocation.cooldownRemainingMs),
+                      })
+                    : t('screens.cpuShards.cooldownNotice')}
                 </Text>
               </View>
             </View>
@@ -495,16 +508,16 @@ export default function CpuShardsScreen() {
             {!allocation.isMultiShard ? (
               <View style={[styles.infoBanner, {backgroundColor: palette.bgCard}]}>
                 <Text style={[styles.infoBannerText, {color: palette.textSecondary}]}>
-                  当前服务器为单 shard 环境（如赛季服或单分片私服），全部 CPU 额度自动归属唯一分片，无需跨镜面分配。
+                  {t('screens.cpuShards.singleShardNotice')}
                 </Text>
               </View>
             ) : null}
 
             {/* Per-shard Steppers */}
             <GroupedSection
-              title="各 shard 额度调节"
-              rightTitle={`${allocation.entries.length} 个分片`}
-              footer="可通过 -10 / -1 / +1 / +10 微调各分片 CPU 上限，所有 shard 总和不可超过账户总 CPU。">
+              title={t('screens.cpuShards.sectionTitle')}
+              rightTitle={t('screens.cpuShards.shardsCount', {count: allocation.entries.length})}
+              footer={t('screens.cpuShards.sectionFooter')}>
               {allocation.entries.map((entry, idx) => {
                 const color = SHARD_SEGMENT_COLORS[idx % SHARD_SEGMENT_COLORS.length];
                 const draftVal = draft[entry.shard] ?? 0;
@@ -548,7 +561,7 @@ export default function CpuShardsScreen() {
                             <View style={styles.usersInline}>
                               <Users size={11} color={palette.textMuted} />
                               <Text style={[styles.shardMetaText, {color: palette.textMuted}]}>
-                                {formatNumber(entry.users, 'full')}
+                                {formatNumber(entry.users, 'full', locale)}
                               </Text>
                             </View>
                           ) : null}
@@ -558,7 +571,9 @@ export default function CpuShardsScreen() {
                       <View style={styles.stepperRow}>
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`${entry.shard} 减少 10 CPU`}
+                          accessibilityLabel={t('screens.cpuShards.decrease10A11y', {
+                            shard: entry.shard,
+                          })}
                           disabled={!isEditable || draftVal <= 0}
                           onPress={() => handleStep(entry.shard, -10)}
                           style={({pressed}) => [
@@ -573,7 +588,9 @@ export default function CpuShardsScreen() {
 
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`${entry.shard} 减少 1 CPU`}
+                          accessibilityLabel={t('screens.cpuShards.decrease1A11y', {
+                            shard: entry.shard,
+                          })}
                           disabled={!isEditable || draftVal <= 0}
                           onPress={() => handleStep(entry.shard, -1)}
                           style={({pressed}) => [
@@ -591,13 +608,15 @@ export default function CpuShardsScreen() {
                             {draftVal}
                           </Text>
                           <Text style={[styles.valueBoxSub, {color: palette.textMuted}]}>
-                            原 {entry.currentLimit}
+                            {t('screens.cpuShards.originalValue', {value: entry.currentLimit})}
                           </Text>
                         </View>
 
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`${entry.shard} 增加 1 CPU`}
+                          accessibilityLabel={t('screens.cpuShards.increase1A11y', {
+                            shard: entry.shard,
+                          })}
                           disabled={!isEditable || draftVal >= totalCpu}
                           onPress={() => handleStep(entry.shard, 1)}
                           style={({pressed}) => [
@@ -612,7 +631,9 @@ export default function CpuShardsScreen() {
 
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`${entry.shard} 增加 10 CPU`}
+                          accessibilityLabel={t('screens.cpuShards.increase10A11y', {
+                            shard: entry.shard,
+                          })}
                           disabled={!isEditable || draftVal >= totalCpu}
                           onPress={() => handleStep(entry.shard, 10)}
                           style={({pressed}) => [
@@ -650,7 +671,7 @@ export default function CpuShardsScreen() {
                   ]}>
                   <RotateCcw size={15} color={palette.textPrimary} />
                   <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]}>
-                    恢复原值
+                    {t('screens.cpuShards.resetDraft')}
                   </Text>
                 </Pressable>
 
@@ -666,13 +687,15 @@ export default function CpuShardsScreen() {
                     },
                   ]}>
                   <Equal size={15} color={palette.accent} />
-                  <Text style={[styles.secondaryBtnText, {color: palette.accent}]}>一键均分</Text>
+                  <Text style={[styles.secondaryBtnText, {color: palette.accent}]}>
+                    {t('screens.cpuShards.distributeEvenly')}
+                  </Text>
                 </Pressable>
               </View>
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="保存跨镜面 CPU 分配"
+                accessibilityLabel={t('screens.cpuShards.saveA11y')}
                 disabled={!validation.ok || !isEditable}
                 onPress={handleSave}
                 style={({pressed}) => [
@@ -695,12 +718,12 @@ export default function CpuShardsScreen() {
                       },
                     ]}>
                     {isLockedByCooldown
-                      ? '冷却期内暂不可保存'
+                      ? t('screens.cpuShards.saveCooldown')
                       : !allocation.isMultiShard
-                        ? '单分片无需调整'
+                        ? t('screens.cpuShards.saveSingleShard')
                         : validation.ok
-                          ? `保存分配（${diffs.length} 项变更）`
-                          : validation.reason ?? '保存分配'}
+                          ? t('screens.cpuShards.saveWithChanges', {count: diffs.length})
+                          : validation.reason ?? t('screens.cpuShards.saveDefault')}
                   </Text>
                 )}
               </Pressable>

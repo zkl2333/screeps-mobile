@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   SERVER_PRESETS,
   formatServerDisplayHost,
@@ -50,8 +52,17 @@ test('normalizeServerUrl normalizes protocols, LAN private hosts, and trailing s
   assert.equal(normalizeServerUrl('https://my-private.example.com:21025/'), 'https://my-private.example.com:21025');
   assert.equal(formatServerDisplayHost('http://192.168.1.25:21025/'), '192.168.1.25:21025');
   assert.equal(formatServerDisplayHost('https://screeps.com/season'), 'screeps.com/season');
-  assert.throws(() => normalizeServerUrl(''), /请输入服务器地址/);
-  assert.throws(() => normalizeServerUrl('ftp://screeps.com'), /仅支持/);
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.throws(() => normalizeServerUrl(''), /请输入服务器地址/);
+    assert.throws(() => normalizeServerUrl('ftp://screeps.com'), /仅支持/);
+    setActiveLocale('en');
+    assert.throws(() => normalizeServerUrl(''), /server URL/i);
+    assert.throws(() => normalizeServerUrl('ftp://screeps.com'), /only http/i);
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('preset inference and shard/room validation work accurately', () => {

@@ -18,6 +18,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {buildMessageTimeline, type ChatTimelineItem} from '@core/messages';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -27,6 +28,7 @@ const EMPTY_CHAT_ITEMS: never[] = [];
 
 export default function MessageConversationScreen() {
   const {palette, isDark} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
   const params = useLocalSearchParams<{respondentId?: string; username?: string}>();
   const respondentId = typeof params.respondentId === 'string' ? params.respondentId : '';
@@ -54,10 +56,12 @@ export default function MessageConversationScreen() {
   );
 
   const meta = respondentId ? respondentMeta[respondentId] : undefined;
-  const displayName = meta?.username || routeUsername || respondentId || '对话';
+  const displayName =
+    meta?.username || routeUsername || respondentId || t('screens.messages.fallbackConversationTitle');
   const rawMessages = respondentId ? messagesByRespondent[respondentId] ?? EMPTY_CHAT_ITEMS : EMPTY_CHAT_ITEMS;
 
-  const timeline = useMemo(() => buildMessageTimeline(rawMessages), [rawMessages]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const timeline = useMemo(() => buildMessageTimeline(rawMessages), [locale, rawMessages]);
 
   useEffect(() => {
     if (!respondentId || mode === 'unauthenticated') return;
@@ -122,7 +126,7 @@ export default function MessageConversationScreen() {
       <View style={[styles.navBar, {borderBottomColor: palette.separator}]}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.messages.backA11y')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -132,7 +136,9 @@ export default function MessageConversationScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>消息</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.messages.backToMessages')}
+          </Text>
         </Pressable>
 
         <View style={styles.navCenter}>
@@ -151,7 +157,7 @@ export default function MessageConversationScreen() {
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新对话"
+          accessibilityLabel={t('screens.messages.refreshChatA11y')}
           onPress={() => {
             if (respondentId) {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -189,7 +195,7 @@ export default function MessageConversationScreen() {
         <FlashList
           ref={listRef}
           data={timeline}
-          extraData={`${timeline.length}:${respondentId}`}
+          extraData={`${timeline.length}:${respondentId}:${locale}`}
           keyExtractor={item => item.id}
           renderItem={renderTimelineItem}
           ListEmptyComponent={
@@ -199,8 +205,8 @@ export default function MessageConversationScreen() {
               ) : null}
               <Text style={[styles.emptyText, {color: palette.textMuted}]}>
                 {activeChatLoading
-                  ? '正在同步历史消息…'
-                  : `还没有与 ${displayName} 的消息记录，发一条打个招呼吧`}
+                  ? t('screens.messages.loadingChat')
+                  : t('screens.messages.emptyChat', {name: displayName})}
               </Text>
             </View>
           }
@@ -220,7 +226,7 @@ export default function MessageConversationScreen() {
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder={`向 ${displayName} 发送站内信…`}
+            placeholder={t('screens.messages.composerPlaceholder', {name: displayName})}
             placeholderTextColor={palette.textMuted}
             multiline
             maxLength={1000}
@@ -235,7 +241,7 @@ export default function MessageConversationScreen() {
           />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="发送消息"
+            accessibilityLabel={t('screens.messages.sendA11y')}
             disabled={!draft.trim() || sending}
             onPress={() => void handleSend()}
             style={({pressed}) => [

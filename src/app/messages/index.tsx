@@ -18,6 +18,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {formatRelativeMessageTime, type MessageThreadSummary} from '@core/messages';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -25,6 +26,7 @@ import {useTheme} from '@/theme/useTheme';
 
 export default function MessagesInboxScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
 
   const mode = useAuthStore(s => s.mode);
@@ -73,7 +75,9 @@ export default function MessagesInboxScreen() {
     const isFirst = index === 0;
     const isLast = index === threads.length - 1;
     const preview =
-      item.lastDirection === 'out' ? `我: ${item.lastText}` : item.lastText;
+      item.lastDirection === 'out'
+        ? t('screens.messages.mePrefix', {text: item.lastText})
+        : item.lastText;
 
     return (
       <Pressable
@@ -142,7 +146,7 @@ export default function MessagesInboxScreen() {
                 {color: item.unread ? palette.textPrimary : palette.textSecondary},
               ]}
               numberOfLines={1}>
-              {preview || '（空消息）'}
+              {preview || t('screens.messages.emptyMessage')}
             </Text>
           </View>
         </View>
@@ -156,7 +160,7 @@ export default function MessagesInboxScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.messages.backA11y')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -166,16 +170,20 @@ export default function MessagesInboxScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>账户</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.messages.backToAccount')}
+          </Text>
         </Pressable>
 
         <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
-          站内信{unreadCount > 0 ? ` (${unreadCount})` : ''}
+          {unreadCount > 0
+            ? t('screens.messages.inboxTitleWithUnread', {count: unreadCount})
+            : t('screens.messages.inboxTitle')}
         </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="发起新对话"
+          accessibilityLabel={t('screens.messages.composeA11y')}
           onPress={() => {
             void Haptics.selectionAsync();
             clearOpenRecipientError();
@@ -204,7 +212,9 @@ export default function MessagesInboxScreen() {
       {composeOpen ? (
         <View style={styles.composeSection}>
           <View style={[styles.composeCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.composeLabel, {color: palette.textSecondary}]}>新建玩家对话</Text>
+            <Text style={[styles.composeLabel, {color: palette.textSecondary}]}>
+              {t('screens.messages.newConversationLabel')}
+            </Text>
             <View style={styles.composeRow}>
               <TextInput
                 value={recipientInput}
@@ -212,7 +222,7 @@ export default function MessagesInboxScreen() {
                   setRecipientInput(val);
                   if (openRecipientError) clearOpenRecipientError();
                 }}
-                placeholder="输入对方完整用户名（如 o4kapuk）"
+                placeholder={t('screens.messages.recipientPlaceholder')}
                 placeholderTextColor={palette.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -234,7 +244,9 @@ export default function MessagesInboxScreen() {
                 {openingRecipient ? (
                   <ActivityIndicator size="small" color={palette.accentText} />
                 ) : (
-                  <Text style={[styles.composeSubmitText, {color: palette.accentText}]}>对话</Text>
+                  <Text style={[styles.composeSubmitText, {color: palette.accentText}]}>
+                    {t('screens.messages.startChatButton')}
+                  </Text>
                 )}
               </Pressable>
             </View>
@@ -247,7 +259,7 @@ export default function MessagesInboxScreen() {
 
       <FlashList
         data={threads}
-        extraData={`${threads.length}:${unreadCount}`}
+        extraData={`${threads.length}:${unreadCount}:${locale}`}
         keyExtractor={item => item.respondentId}
         renderItem={renderThreadItem}
         ListHeaderComponent={
@@ -261,12 +273,14 @@ export default function MessagesInboxScreen() {
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             {threadsLoading ? <ActivityIndicator size="small" color={palette.accent} /> : null}
             <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
-              {threadsLoading ? '正在加载站内信…' : '暂无站内信对话'}
+              {threadsLoading
+                ? t('screens.messages.loadingInboxTitle')
+                : t('screens.messages.emptyInboxTitle')}
             </Text>
             <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
               {threadsLoading
-                ? '正在同步消息索引与未读状态'
-                : '点击右上角撰写按钮，输入任意玩家用户名即可发起站内信。'}
+                ? t('screens.messages.loadingInboxDesc')
+                : t('screens.messages.emptyInboxDesc')}
             </Text>
           </View>
         }

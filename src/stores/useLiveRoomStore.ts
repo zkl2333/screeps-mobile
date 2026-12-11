@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   createDemoLiveRoomSession,
   stepDemoLiveRoomState,
@@ -220,7 +221,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           status: 'error',
           loading: false,
           paused: false,
-          error: '房间坐标格式无效',
+          error: t('stores.liveRoom.invalidRoomCoord'),
           terrainEncoded: null,
           roomState: createEmptyLiveRoomState(),
           selectedTile: null,
@@ -237,7 +238,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           status: 'error',
           loading: false,
           paused: false,
-          error: '请先登录或进入演示模式',
+          error: t('stores.liveRoom.signInRequired'),
           terrainEncoded: null,
           roomState: createEmptyLiveRoomState(),
           selectedTile: null,
@@ -427,7 +428,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         .catch(err => {
           if (currentSeq !== sessionSeq) return;
           restSnapshotError =
-            err instanceof Error && err.message ? err.message : '房间快照加载失败';
+            err instanceof Error && err.message ? err.message : t('stores.liveRoom.snapshotFailed');
         })
         .finally(() => {
           if (currentSeq !== sessionSeq) return;
@@ -496,7 +497,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
               subscribeToRoomChannel(formatRoomChannel('', cleanRoom));
               return;
             }
-            const channelErrMsg = frame.error || '房间频道订阅失败';
+            const channelErrMsg = frame.error || t('stores.liveRoom.subscribeFailed');
             activeChannelError = channelErrMsg;
             set({
               status: 'error',

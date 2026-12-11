@@ -14,6 +14,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {AppIcon} from '@/components/AppIcon';
 import {SegmentedControl} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {
   DEFAULT_LIVE_ROOM_LAYERS,
   type LiveRoomBooleanLayerKey,
@@ -24,69 +25,11 @@ import {
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-const LIGHTING_OPTIONS: ReadonlyArray<{value: RoomLightingMode; label: string}> = [
-  {value: 'normal', label: '正常'},
-  {value: 'low', label: '低'},
-  {value: 'disabled', label: '关闭'},
-];
-
-const SWAMP_TEXTURE_OPTIONS: ReadonlyArray<{value: RoomSwampTextureMode; label: string}> = [
-  {value: 'animated', label: '动态'},
-  {value: 'static', label: '静态'},
-  {value: 'disabled', label: '关闭'},
-];
-
 interface ToggleOptionItem {
   key: LiveRoomBooleanLayerKey;
   label: string;
   desc: string;
 }
-
-const NAME_AND_SPEECH_ITEMS: ReadonlyArray<ToggleOptionItem> = [
-  {
-    key: 'showMyNames',
-    label: '显示己方名称',
-    desc: '在画布上显示己方 creep、power creep 与母巢名称',
-  },
-  {
-    key: 'showHostileNames',
-    label: '显示敌方名称',
-    desc: '显示敌方玩家名、Invader 与 Source Keeper 名称',
-  },
-  {
-    key: 'showFlags',
-    label: '显示旗帜（flag）',
-    desc: '在房间中渲染己方与场景旗帜标记',
-  },
-  {
-    key: 'showFlagNames',
-    label: '显示旗帜名称',
-    desc: '在旗帜下方展示对应的旗帜名称标签',
-  },
-  {
-    key: 'showCreepSpeech',
-    label: '显示 creep 的对话气泡',
-    desc: '显示 creep 通过 say 发出的公开或己方对话气泡',
-  },
-];
-
-const TACTICAL_OVERLAY_ITEMS: ReadonlyArray<ToggleOptionItem> = [
-  {
-    key: 'visuals',
-    label: '显示房间视觉效果（RoomVisual）',
-    desc: '显示脚本绘制的图形、圈选与文本注释',
-  },
-  {
-    key: 'effects',
-    label: '显示动作射线与特效',
-    desc: '显示攻击激光、治疗、建造、维修与升级光束',
-  },
-  {
-    key: 'grid',
-    label: '50×50 坐标网格',
-    desc: '叠加细网格线辅助查看精确格子坐标',
-  },
-];
 
 function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
   return (
@@ -124,10 +67,69 @@ export function RoomDisplayOptionsSheet({
   onClose,
   extraBottomContent,
 }: RoomDisplayOptionsSheetProps) {
+  const {t} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isAtDefault = isDefaultLayers(layers);
+
+  const lightingOptions: ReadonlyArray<{value: RoomLightingMode; label: string}> = [
+    {value: 'normal', label: t('components.roomDisplayOptions.lightingNormal')},
+    {value: 'low', label: t('components.roomDisplayOptions.lightingLow')},
+    {value: 'disabled', label: t('components.roomDisplayOptions.lightingDisabled')},
+  ];
+
+  const swampTextureOptions: ReadonlyArray<{value: RoomSwampTextureMode; label: string}> = [
+    {value: 'animated', label: t('components.roomDisplayOptions.swampAnimated')},
+    {value: 'static', label: t('components.roomDisplayOptions.swampStatic')},
+    {value: 'disabled', label: t('components.roomDisplayOptions.swampDisabled')},
+  ];
+
+  const nameAndSpeechItems: ReadonlyArray<ToggleOptionItem> = [
+    {
+      key: 'showMyNames',
+      label: t('components.roomDisplayOptions.showMyNames'),
+      desc: t('components.roomDisplayOptions.showMyNamesDesc'),
+    },
+    {
+      key: 'showHostileNames',
+      label: t('components.roomDisplayOptions.showHostileNames'),
+      desc: t('components.roomDisplayOptions.showHostileNamesDesc'),
+    },
+    {
+      key: 'showFlags',
+      label: t('components.roomDisplayOptions.showFlags'),
+      desc: t('components.roomDisplayOptions.showFlagsDesc'),
+    },
+    {
+      key: 'showFlagNames',
+      label: t('components.roomDisplayOptions.showFlagNames'),
+      desc: t('components.roomDisplayOptions.showFlagNamesDesc'),
+    },
+    {
+      key: 'showCreepSpeech',
+      label: t('components.roomDisplayOptions.showCreepSpeech'),
+      desc: t('components.roomDisplayOptions.showCreepSpeechDesc'),
+    },
+  ];
+
+  const tacticalOverlayItems: ReadonlyArray<ToggleOptionItem> = [
+    {
+      key: 'visuals',
+      label: t('components.roomDisplayOptions.visuals'),
+      desc: t('components.roomDisplayOptions.visualsDesc'),
+    },
+    {
+      key: 'effects',
+      label: t('components.roomDisplayOptions.effects'),
+      desc: t('components.roomDisplayOptions.effectsDesc'),
+    },
+    {
+      key: 'grid',
+      label: t('components.roomDisplayOptions.grid'),
+      desc: t('components.roomDisplayOptions.gridDesc'),
+    },
+  ];
 
   const renderToggleGroup = (title: string, items: ReadonlyArray<ToggleOptionItem>) => (
     <View style={styles.sectionBlock}>
@@ -183,11 +185,13 @@ export function RoomDisplayOptionsSheet({
         </View>
 
         <View style={styles.header}>
-          <Text style={[styles.title, {color: palette.textPrimary}]}>显示设置</Text>
+          <Text style={[styles.title, {color: palette.textPrimary}]}>
+            {t('components.roomDisplayOptions.title')}
+          </Text>
           <View style={styles.headerActions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="恢复官方默认显示设置"
+              accessibilityLabel={t('components.roomDisplayOptions.resetA11y')}
               disabled={isAtDefault}
               onPress={() => {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -207,12 +211,14 @@ export function RoomDisplayOptionsSheet({
                 color={palette.textSecondary}
                 fallback={<RotateCcw size={12} color={palette.textSecondary} />}
               />
-              <Text style={[styles.resetBtnText, {color: palette.textSecondary}]}>恢复官方默认</Text>
+              <Text style={[styles.resetBtnText, {color: palette.textSecondary}]}>
+                {t('components.roomDisplayOptions.resetBtn')}
+              </Text>
             </Pressable>
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭显示设置"
+              accessibilityLabel={t('components.roomDisplayOptions.closeA11y')}
               onPress={onClose}
               hitSlop={8}
               style={({pressed}) => [
@@ -239,7 +245,7 @@ export function RoomDisplayOptionsSheet({
           {/* 1. Rendering & Terrain Effects */}
           <View style={styles.sectionBlock}>
             <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-              渲染与地形效果
+              {t('components.roomDisplayOptions.sectionRendering')}
             </Text>
             <View
               style={[
@@ -248,18 +254,20 @@ export function RoomDisplayOptionsSheet({
               ]}>
               <View style={styles.segmentRow}>
                 <View style={styles.segmentHeader}>
-                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>光照</Text>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('components.roomDisplayOptions.lighting')}
+                  </Text>
                   <Text style={[styles.segmentMeta, {color: palette.textSecondary}]}>
                     {layers.lighting === 'normal'
-                      ? '完整光影与环境发光'
+                      ? t('components.roomDisplayOptions.lightingNormalDesc')
                       : layers.lighting === 'low'
-                        ? '柔和低对比光影'
-                        : '关闭光影（高对比平坦亮度）'}
+                        ? t('components.roomDisplayOptions.lightingLowDesc')
+                        : t('components.roomDisplayOptions.lightingDisabledDesc')}
                   </Text>
                 </View>
                 <SegmentedControl
                   size="compact"
-                  options={LIGHTING_OPTIONS}
+                  options={lightingOptions}
                   value={layers.lighting}
                   onChange={onSetLighting}
                 />
@@ -274,18 +282,20 @@ export function RoomDisplayOptionsSheet({
                   },
                 ]}>
                 <View style={styles.segmentHeader}>
-                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>沼泽纹理</Text>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('components.roomDisplayOptions.swampTexture')}
+                  </Text>
                   <Text style={[styles.segmentMeta, {color: palette.textSecondary}]}>
                     {layers.swampTexture === 'animated'
-                      ? '官方动态流动噪声纹理'
+                      ? t('components.roomDisplayOptions.swampAnimatedDesc')
                       : layers.swampTexture === 'static'
-                        ? '静态沼泽纹理（省电）'
-                        : '纯色沼泽（极致性能）'}
+                        ? t('components.roomDisplayOptions.swampStaticDesc')
+                        : t('components.roomDisplayOptions.swampDisabledDesc')}
                   </Text>
                 </View>
                 <SegmentedControl
                   size="compact"
-                  options={SWAMP_TEXTURE_OPTIONS}
+                  options={swampTextureOptions}
                   value={layers.swampTexture}
                   onChange={onSetSwampTexture}
                 />
@@ -294,10 +304,13 @@ export function RoomDisplayOptionsSheet({
           </View>
 
           {/* 2. Names & Speech */}
-          {renderToggleGroup('名称与气泡', NAME_AND_SPEECH_ITEMS)}
+          {renderToggleGroup(t('components.roomDisplayOptions.sectionNames'), nameAndSpeechItems)}
 
           {/* 3. Tactical & Overlays */}
-          {renderToggleGroup('战术与叠加层', TACTICAL_OVERLAY_ITEMS)}
+          {renderToggleGroup(
+            t('components.roomDisplayOptions.sectionOverlays'),
+            tacticalOverlayItems,
+          )}
 
           {/* Optional screen-specific settings (e.g. WebGL/SVG engine switch on single room screen) */}
           {extraBottomContent}

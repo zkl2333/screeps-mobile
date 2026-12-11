@@ -1,6 +1,7 @@
 import {create} from 'zustand';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {t} from '@core/i18n';
 import type {LiveRoomState, LiveRoomUser} from '@core/live-room-state';
 import {
   buildChunkFrameCache,
@@ -272,7 +273,11 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       const demo = activeDemoSession;
       const chunk = demo?.chunks[baseTick];
       if (!chunk) {
-        throw new ScreepsApiError(404, `demo://${roomName}/${baseTick}`, '演示回放块不存在');
+        throw new ScreepsApiError(
+          404,
+          `demo://${roomName}/${baseTick}`,
+          t('stores.roomHistory.demoChunkNotFound'),
+        );
       }
       const frameCache = buildChunkFrameCache(chunk);
       setCachedChunk(key, frameCache);
@@ -350,7 +355,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         chunkTimestamp: cache.timestamp,
         loading: false,
         playing: false,
-        error: `回放块 #${cache.base} 中没有可渲染的帧数据`,
+        error: t('stores.roomHistory.chunkNoRenderableFrames', {base: cache.base}),
       });
       return 'failed';
     }
@@ -473,7 +478,10 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       let errorMsg: string;
       if (err instanceof ScreepsApiError && err.status === 404) {
         if (get().isDemo && activeDemoSession) {
-          errorMsg = `演示回放仅包含 #${activeDemoSession.firstTick} ~ #${activeDemoSession.latestTick} 区间（共 300 tick）。`;
+          errorMsg = t('stores.roomHistory.demoRangeLimit', {
+            firstTick: activeDemoSession.firstTick,
+            latestTick: activeDemoSession.latestTick,
+          });
         } else {
           errorMsg = explainHistory404(
             roomName,
@@ -487,7 +495,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         errorMsg =
           err instanceof Error && err.message
             ? err.message
-            : `加载回放块 #${targetBase} 失败`;
+            : t('stores.roomHistory.loadChunkFailed', {base: targetBase});
       }
 
       set({
@@ -626,7 +634,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           shard: cleanShard || 'shard0',
           playing: false,
           loading: false,
-          error: '房间坐标格式无效，无法加载历史回放',
+          error: t('stores.roomHistory.invalidRoomCoord'),
         });
         return;
       }
@@ -639,7 +647,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           shard: cleanShard || 'shard0',
           playing: false,
           loading: false,
-          error: '请先登录或进入演示模式',
+          error: t('stores.roomHistory.signInRequired'),
         });
         return;
       }
@@ -772,7 +780,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         const msg =
           err instanceof Error && err.message
             ? err.message
-            : '获取服务器当前 tick 失败，无法加载历史回放';
+            : t('stores.roomHistory.fetchTickFailed');
         set({
           loading: false,
           playing: false,

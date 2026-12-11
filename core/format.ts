@@ -1,35 +1,103 @@
-const standardFormatter = new Intl.NumberFormat('zh-CN');
+import {
+  getActiveLocale,
+  getIntlLocale,
+  t,
+  tDynamic,
+  type SupportedLocale,
+} from './i18n/index.ts';
 
-export const STRUCTURE_LABELS: Record<string, string> = {
-  spawn: '母巢',
-  extension: '扩展',
-  road: '道路',
-  container: '容器',
-  storage: '仓库',
-  tower: '塔',
-  rampart: '城墙',
-  constructedWall: '建筑墙壁',
-  link: 'Link',
-  extractor: '矿机',
-  lab: '实验室',
-  terminal: '终端',
-  observer: '观察者',
-  factory: '工厂',
-  powerSpawn: '超能母巢',
-  nuker: '核弹发射井',
-  controller: '控制器',
-  constructionSite: '建筑工地',
-};
+const numberFormatters = new Map<SupportedLocale, Intl.NumberFormat>();
 
-export const OFFICIAL_STAT_LABELS: Record<string, string> = {
-  energyHarvested: '能量采集',
-  energyConstruction: '建造投入',
-  energyControl: '控制器升级',
-  energyCreeps: '孵化与维护',
-  creepsProduced: '孵化数量',
-  creepsLost: '损耗单位',
-  powerProcessed: '超能处理',
-};
+function getNumberFormatter(locale?: SupportedLocale): Intl.NumberFormat {
+  const active = locale ?? getActiveLocale();
+  let formatter = numberFormatters.get(active);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(getIntlLocale(active));
+    numberFormatters.set(active, formatter);
+  }
+  return formatter;
+}
+
+const STRUCTURE_KEYS = [
+  'spawn',
+  'extension',
+  'road',
+  'container',
+  'storage',
+  'tower',
+  'rampart',
+  'constructedWall',
+  'link',
+  'extractor',
+  'lab',
+  'terminal',
+  'observer',
+  'factory',
+  'powerSpawn',
+  'nuker',
+  'controller',
+  'constructionSite',
+] as const;
+
+const STRUCTURE_KEY_SET = new Set<string>(STRUCTURE_KEYS);
+
+const OFFICIAL_STAT_KEYS = [
+  'energyHarvested',
+  'energyConstruction',
+  'energyControl',
+  'energyCreeps',
+  'creepsProduced',
+  'creepsLost',
+  'powerProcessed',
+] as const;
+
+const OFFICIAL_STAT_KEY_SET = new Set<string>(OFFICIAL_STAT_KEYS);
+
+function createDynamicLabelProxy(
+  keys: readonly string[],
+  keySet: ReadonlySet<string>,
+  prefix: string,
+): Record<string, string> {
+  return new Proxy<Record<string, string>>(
+    {},
+    {
+      get(_target, prop) {
+        if (typeof prop === 'string' && keySet.has(prop)) {
+          return tDynamic(`${prefix}.${prop}`);
+        }
+        return undefined;
+      },
+      has(_target, prop) {
+        return typeof prop === 'string' && keySet.has(prop);
+      },
+      ownKeys() {
+        return [...keys];
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        if (typeof prop === 'string' && keySet.has(prop)) {
+          return {
+            configurable: true,
+            enumerable: true,
+            value: tDynamic(`${prefix}.${prop}`),
+          };
+        }
+        return undefined;
+      },
+    },
+  );
+}
+
+export const STRUCTURE_LABELS: Record<string, string> = createDynamicLabelProxy(
+  STRUCTURE_KEYS,
+  STRUCTURE_KEY_SET,
+  'format.structures',
+);
+
+export const OFFICIAL_STAT_LABELS: Record<string, string> = createDynamicLabelProxy(
+  OFFICIAL_STAT_KEYS,
+  OFFICIAL_STAT_KEY_SET,
+  'format.officialStats',
+);
 
 function trimTrailingZeros(text: string): string {
   return text.replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
@@ -44,15 +112,17 @@ function formatGroupedDecimal(absValue: number, maxFractionDigits: number): stri
   return fracPart ? `${groupedInt}.${fracPart}` : groupedInt;
 }
 
-function formatCompactNumber(num: number): string {
+function formatCompactNumberZh(num: number): string {
   const abs = Math.abs(num);
   const sign = num < 0 ? '-' : '';
+  const wanUnit = '\u4e07';
+  const yiUnit = '\u4ebf';
 
   if (abs < 10_000) {
     const rounded = Math.round(abs * 10) / 10;
     if (rounded === 0) return '0';
     if (rounded >= 10_000) {
-      return `${sign}1万`;
+      return `${sign}1${wanUnit}`;
     }
     return `${sign}${formatGroupedDecimal(rounded, 1)}`;
   }
@@ -60,26 +130,66 @@ function formatCompactNumber(num: number): string {
   if (abs < 100_000_000) {
     const roundedWan = Math.round((abs / 10_000) * 10) / 10;
     if (roundedWan >= 10_000) {
-      return `${sign}1亿`;
+      return `${sign}1${yiUnit}`;
     }
-    return `${sign}${trimTrailingZeros(roundedWan.toFixed(1))}万`;
+    return `${sign}${trimTrailingZeros(roundedWan.toFixed(1))}${wanUnit}`;
   }
 
   const roundedYi = Math.round((abs / 100_000_000) * 10) / 10;
-  return `${sign}${trimTrailingZeros(roundedYi.toFixed(1))}亿`;
+  return `${sign}${trimTrailingZeros(roundedYi.toFixed(1))}${yiUnit}`;
 }
 
-export function formatNumber(value: unknown, mode: 'compact' | 'full' = 'compact'): string {
+function formatCompactNumberEn(num: number): string {
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+
+  if (abs < 10_000) {
+    const rounded = Math.round(abs * 10) / 10;
+    if (rounded === 0) return '0';
+    if (rounded >= 10_000) {
+      return `${sign}10k`;
+    }
+    return `${sign}${formatGroupedDecimal(rounded, 1)}`;
+  }
+
+  if (abs < 1_000_000) {
+    const roundedK = Math.round((abs / 1_000) * 10) / 10;
+    if (roundedK >= 1_000) {
+      return `${sign}1M`;
+    }
+    return `${sign}${trimTrailingZeros(roundedK.toFixed(1))}k`;
+  }
+
+  if (abs < 1_000_000_000) {
+    const roundedM = Math.round((abs / 1_000_000) * 10) / 10;
+    if (roundedM >= 1_000) {
+      return `${sign}1B`;
+    }
+    return `${sign}${trimTrailingZeros(roundedM.toFixed(1))}M`;
+  }
+
+  const roundedB = Math.round((abs / 1_000_000_000) * 10) / 10;
+  return `${sign}${trimTrailingZeros(roundedB.toFixed(1))}B`;
+}
+
+export function formatNumber(
+  value: unknown,
+  mode: 'compact' | 'full' = 'compact',
+  locale?: SupportedLocale,
+): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';
   const normalized = num === 0 ? 0 : num;
+  const activeLocale = locale ?? getActiveLocale();
   if (mode === 'full') {
-    return standardFormatter.format(normalized);
+    return getNumberFormatter(activeLocale).format(normalized);
   }
-  return formatCompactNumber(normalized);
+  return activeLocale === 'zh-Hans'
+    ? formatCompactNumberZh(normalized)
+    : formatCompactNumberEn(normalized);
 }
 
-export function formatHits(value: unknown): string {
+export function formatHits(value: unknown, locale?: SupportedLocale): string {
   if (value === null || value === undefined) return '—';
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
@@ -89,7 +199,7 @@ export function formatHits(value: unknown): string {
   if (num >= 100_000) {
     return `${trimTrailingZeros((num / 1_000).toFixed(1))}k`;
   }
-  return standardFormatter.format(Math.round(num));
+  return getNumberFormatter(locale).format(Math.round(num));
 }
 
 export function formatPercent(value: unknown): string {
@@ -98,22 +208,26 @@ export function formatPercent(value: unknown): string {
   return `${num.toFixed(num >= 10 ? 1 : 2)}%`;
 }
 
-export function formatTicks(ticks: unknown): string {
+export function formatTicks(ticks: unknown, locale?: SupportedLocale): string {
   if (ticks === null || ticks === undefined) return '—';
   const n = Math.max(0, Math.round(Number(ticks) || 0));
-  return `${standardFormatter.format(n)} tick`;
+  return t('format.ticks', {
+    value: getNumberFormatter(locale).format(n),
+    ...(locale ? {lng: locale} : {}),
+  });
 }
 
-export function formatUpdated(iso: string | null | undefined): string {
-  if (!iso) return '尚未采样';
+export function formatUpdated(iso: string | null | undefined, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (!iso) return t('format.updated.notSampled', opts);
   const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return '—';
   const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (seconds < 5) return '刚刚';
-  if (seconds < 60) return `${seconds} 秒前`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} 小时前`;
-  return `${Math.floor(seconds / 86_400)} 天前`;
+  if (seconds < 5) return t('format.updated.justNow', opts);
+  if (seconds < 60) return t('format.updated.secondsAgo', {count: seconds, ...opts});
+  if (seconds < 3600) return t('format.updated.minutesAgo', {count: Math.floor(seconds / 60), ...opts});
+  if (seconds < 86_400) return t('format.updated.hoursAgo', {count: Math.floor(seconds / 3600), ...opts});
+  return t('format.updated.daysAgo', {count: Math.floor(seconds / 86_400), ...opts});
 }
 
 export function formatTimeShort(iso: string | null | undefined): string {
@@ -134,12 +248,18 @@ export function formatBytes(bytes: unknown): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function formatStructureLabel(key: string): string {
-  return STRUCTURE_LABELS[key] || key;
+export function formatStructureLabel(key: string, locale?: SupportedLocale): string {
+  if (STRUCTURE_KEY_SET.has(key)) {
+    return tDynamic(`format.structures.${key}`, locale ? {lng: locale} : undefined);
+  }
+  return key;
 }
 
-export function formatOfficialStatLabel(key: string): string {
-  return OFFICIAL_STAT_LABELS[key] || key;
+export function formatOfficialStatLabel(key: string, locale?: SupportedLocale): string {
+  if (OFFICIAL_STAT_KEY_SET.has(key)) {
+    return tDynamic(`format.officialStats.${key}`, locale ? {lng: locale} : undefined);
+  }
+  return key;
 }
 
 export interface LevelProgress {

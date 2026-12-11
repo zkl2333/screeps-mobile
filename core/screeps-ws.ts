@@ -1,3 +1,4 @@
+import {t} from './i18n/index.ts';
 import {resolveWsUrl} from './screeps-routing.ts';
 import type {ScreepsApiClient} from './screeps-api.ts';
 
@@ -557,7 +558,7 @@ export class ScreepsWsClient {
             this.emitState();
           } else if (frame.type === 'auth_failed') {
             this.authenticated = false;
-            this.lastError = 'WebSocket 鉴权失败';
+            this.lastError = t('account.wsErrors.authFailed');
             this.emitState();
             socket.close();
           } else if (frame.type === 'server_time') {
@@ -591,7 +592,7 @@ export class ScreepsWsClient {
 
       const handleError = (err: any) => {
         if (this.ws !== socket) return;
-        const message = err?.message || err?.error?.message || 'WebSocket 连接异常';
+        const message = err?.message || err?.error?.message || t('account.wsErrors.connectionError');
         this.lastError = String(message);
         this.logger.warn?.(`Screeps WS error: ${this.lastError}`);
         this.emitState();
@@ -622,7 +623,7 @@ export class ScreepsWsClient {
       if (!this.ws || !this.connected) return;
       const lastMsgMs = this.lastMessageAt ? new Date(this.lastMessageAt).getTime() : 0;
       if (this.staleTimeoutMs > 0 && lastMsgMs && Date.now() - lastMsgMs > this.staleTimeoutMs) {
-        this.lastError = 'WebSocket 心跳超时';
+        this.lastError = t('account.wsErrors.heartbeatTimeout');
         try {
           this.ws.close();
         } catch {

@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   buildMarketOrderBook,
   normalizeMarketOrdersIndex,
@@ -161,7 +162,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       if (isStale()) return;
       set({
         indexLoading: false,
-        indexError: err?.message ? String(err.message) : '拉取全服行情失败',
+        indexError: err?.message ? String(err.message) : t('stores.market.fetchIndexFailed'),
       });
     }
   },
@@ -226,7 +227,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       if (isStale()) return;
       set({
         detailLoading: false,
-        detailError: err?.message ? String(err.message) : '拉取盘口深度失败',
+        detailError: err?.message ? String(err.message) : t('stores.market.fetchDepthFailed'),
       });
     }
   },
@@ -276,7 +277,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       if (reqSeq !== myOrdersReqSeq) return;
       set({
         myOrdersLoading: false,
-        myOrdersError: err?.message ? String(err.message) : '拉取我的挂单失败',
+        myOrdersError: err?.message ? String(err.message) : t('stores.market.fetchMyOrdersFailed'),
       });
     }
   },
@@ -346,7 +347,9 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       set({
         moneyHistoryLoading: false,
         moneyHistoryLoadingMore: false,
-        moneyHistoryError: err?.message ? String(err.message) : '拉取资金流水失败',
+        moneyHistoryError: err?.message
+          ? String(err.message)
+          : t('stores.market.fetchMoneyHistoryFailed'),
       });
     }
   },

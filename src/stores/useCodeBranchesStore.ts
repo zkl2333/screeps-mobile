@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   createDemoBranchCode,
   createDemoBranches,
@@ -138,7 +139,7 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
       set({
         branchesLoading: false,
         branchesRefreshing: false,
-        error: err?.message ? String(err.message) : '拉取代码分支列表失败',
+        error: err?.message ? String(err.message) : t('stores.branches.fetchListFailed'),
       });
     }
   },
@@ -191,7 +192,9 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
       if (seq !== codeReqSeq) return;
       set({
         codeLoading: false,
-        codeError: err?.message ? String(err.message) : `拉取分支 ${branch} 源码失败`,
+        codeError: err?.message
+          ? String(err.message)
+          : t('stores.branches.fetchCodeFailed', {branch}),
       });
     }
   },
@@ -222,7 +225,7 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
       await get().fetchBranches(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '切换活跃分支失败';
+      const msg = err?.message ? String(err.message) : t('stores.branches.switchFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -230,7 +233,7 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
 
   cloneBranch: async (params, sourceBranch, newName) => {
     const cleanNew = newName.trim();
-    if (!cleanNew) return {ok: false, error: '新分支名不能为空'};
+    if (!cleanNew) return {ok: false, error: t('stores.branches.emptyNewBranch')};
 
     if (params.mode === 'demo') {
       const sourceCode =
@@ -279,7 +282,7 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
       await get().fetchBranches(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '克隆分支失败';
+      const msg = err?.message ? String(err.message) : t('stores.branches.cloneFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }
@@ -322,7 +325,7 @@ export const useCodeBranchesStore = create<CodeBranchesState>((set, get) => ({
       await get().fetchBranches(params, {force: true});
       return {ok: true};
     } catch (err: any) {
-      const msg = err?.message ? String(err.message) : '删除分支失败';
+      const msg = err?.message ? String(err.message) : t('stores.branches.deleteFailed');
       set({mutating: false, error: msg});
       return {ok: false, error: msg};
     }

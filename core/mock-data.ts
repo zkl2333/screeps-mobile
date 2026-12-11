@@ -1,5 +1,6 @@
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
+import {t} from './i18n/index.ts';
 import {
   buildMarketOrderBook,
   getMarketResourceInfo,
@@ -533,7 +534,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_896,
       isError: false,
       channel: 'console',
-      message: '<font color="#38bdf8">[情报]</font> [W16N23] 距上次收集情报 841 Tick，已派侦察单位。',
+      message: t('demo.console.log0'),
       createdAt: ts(58),
     },
     {
@@ -541,7 +542,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_896,
       isError: false,
       channel: 'console',
-      message: '<font color="#34d399">[单位]</font> [W14N23] 自动防区平安超时，撤销临时驻防任务。',
+      message: t('demo.console.log1'),
       createdAt: ts(56),
     },
     {
@@ -549,7 +550,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_896,
       isError: false,
       channel: 'console',
-      message: '<font color="#a78bfa">[战略]</font> 正在运行侦察进程，扫描周边 12 座外矿房。',
+      message: t('demo.console.log2'),
       createdAt: ts(55),
     },
     {
@@ -557,7 +558,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_898,
       isError: false,
       channel: 'console',
-      message: '<font color="#2dd4bf">[内存]</font> 已将 230KB 状态快照保存到 3 个 Segment。',
+      message: t('demo.console.log3'),
       createdAt: ts(48),
     },
     {
@@ -565,7 +566,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_898,
       isError: false,
       channel: 'console',
-      message: '<font color="#fbbf24">[交易]</font> W14N23 终端向 W15N22 调拨 20,000 能量（运费 4,200）。',
+      message: t('demo.console.log4'),
       createdAt: ts(47),
     },
     {
@@ -573,7 +574,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_899,
       isError: false,
       channel: 'console',
-      message: '<font color="#38bdf8">[主循环]</font> W14N23 实验室反应队列：XGH2O 剩余 6,400 / 目标 10,000。',
+      message: t('demo.console.log5'),
       createdAt: ts(42),
     },
     {
@@ -581,7 +582,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_899,
       isError: false,
       channel: 'console',
-      message: '<font color="#34d399">[经济]</font> W14N23 工厂 Lv.3 产出 utrium_bar × 200，库存 3,200。',
+      message: t('demo.console.log6'),
       createdAt: ts(41),
     },
     {
@@ -589,7 +590,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_900,
       isError: false,
       channel: 'console',
-      message: '<font color="#38bdf8">[主循环]</font> W14N23 RCL8 能量盈余 +14.2k/100t · Bucket 9,842',
+      message: t('demo.console.log7'),
       createdAt: ts(35),
     },
     {
@@ -597,7 +598,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_900,
       isError: false,
       channel: 'console',
-      message: '<font color="#2dd4bf">[情报]</font> [W13N23] 发现新 Deposit (silicon)，冷却 18 tick。',
+      message: t('demo.console.log8'),
       createdAt: ts(34),
     },
     {
@@ -605,7 +606,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_901,
       isError: false,
       channel: 'console',
-      message: '<font color="#34d399">[经济]</font> W15N22 仓库能量 295k · 终端准备接收 20k L 矿物',
+      message: t('demo.console.log9'),
       createdAt: ts(28),
     },
     {
@@ -613,7 +614,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_901,
       isError: false,
       channel: 'console',
-      message: '<font color="#a78bfa">[孵化]</font> W14N23 Spawn1 开始孵化 HM_upgrader_09 (48t)',
+      message: t('demo.console.log10'),
       createdAt: ts(27),
     },
     {
@@ -621,7 +622,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 54_118_318,
       isError: false,
       channel: 'console',
-      message: '<font color="#fbbf24">[防御]</font> E23S11 检测到 1 名 Invader，2 座塔已自动拦截',
+      message: t('demo.console.log11'),
       createdAt: ts(22),
     },
     {
@@ -629,7 +630,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 54_118_318,
       isError: false,
       channel: 'console',
-      message: '<font color="#34d399">[单位]</font> E23S11 驻防单位 HM_defender_1 已就位 (32, 21)',
+      message: t('demo.console.log12'),
       createdAt: ts(21),
     },
     {
@@ -645,7 +646,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 49_803_109,
       isError: false,
       channel: 'console',
-      message: '<font color="#a78bfa">[孵化]</font> W8S4 Spawn_W8S4 开始孵化 miner_02 (剩余 11 tick)',
+      message: t('demo.console.log13'),
       createdAt: ts(12),
     },
     {
@@ -653,7 +654,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_903,
       isError: false,
       channel: 'console',
-      message: '<font color="#fbbf24">[交易]</font> 挂单巡检完成：活跃卖单 3 笔，信用点余额 4.85M。',
+      message: t('demo.console.log14'),
       createdAt: ts(9),
     },
     {
@@ -661,7 +662,7 @@ export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLog
       gameTick: 68_421_903,
       isError: false,
       channel: 'console',
-      message: '<font color="#38bdf8">[主循环]</font> PowerSpawn 处理 100 power，GPL 进度 +0.42%。',
+      message: t('demo.console.log15'),
       createdAt: ts(8),
     },
     {
@@ -697,9 +698,9 @@ export function evaluateDemoCommand(expression: string, shard: string, tick: num
     return {result: '["W14N23","W15N22"]'};
   }
   if (expr.includes('throw')) {
-    return {error: 'Error: 演示模式模拟异常 — 请检查指令表达式'};
+    return {error: t('demo.console.evalError')};
   }
-  return {result: `[演示模式 @ ${shard}] 已执行: ${expr}`};
+  return {result: t('demo.console.evalResult', {shard, expr})};
 }
 
 const DEMO_STAT_BASE: Record<OfficialStatKey, {base: number; amp: number; phase: number}> = {
@@ -1417,7 +1418,7 @@ export function createDemoMessageThreads(nowMs = Date.now()): {
             respondent: 'demo_p_09',
             date: new Date(nowMs - 4 * minMs).toISOString(),
             type: 'in',
-            text: 'W14N23 那批 XUH2O 已经挂到终端了，需要的话直接拍单即可。',
+            text: t('demo.messages.thread1Last'),
             unread: true,
           },
         },
@@ -1428,7 +1429,7 @@ export function createDemoMessageThreads(nowMs = Date.now()): {
             respondent: 'demo_p_04',
             date: new Date(nowMs - 38 * minMs).toISOString(),
             type: 'in',
-            text: 'shard1 E23S11 附近的 Invader 要塞已经清理完毕，边界安全。',
+            text: t('demo.messages.thread2Last'),
             unread: true,
           },
         },
@@ -1439,7 +1440,7 @@ export function createDemoMessageThreads(nowMs = Date.now()): {
             respondent: 'demo_p_02',
             date: new Date(nowMs - 3 * hourMs).toISOString(),
             type: 'out',
-            text: '收到，今晚 shard0 能量过剩我可以按 12.15 出 200k。',
+            text: t('demo.messages.thread3Last'),
             unread: false,
           },
         },
@@ -1450,7 +1451,7 @@ export function createDemoMessageThreads(nowMs = Date.now()): {
             respondent: 'demo_p_06',
             date: new Date(nowMs - 26 * hourMs).toISOString(),
             type: 'in',
-            text: '周末一起测一下 Power Bank 协同采集脚本？',
+            text: t('demo.messages.thread4Last'),
             unread: false,
           },
         },
@@ -1493,28 +1494,28 @@ export function createDemoConversation(respondentId: string, nowMs = Date.now())
           _id: 'dm_c1_1',
           date: new Date(nowMs - 4 * hourMs).toISOString(),
           type: 'out',
-          text: '这周 shard0 还有多余的 T3 攻击强化化合物吗？',
+          text: t('demo.messages.conv1m1'),
           unread: false,
         },
         {
           _id: 'dm_c1_2',
           date: new Date(nowMs - 3.6 * hourMs).toISOString(),
           type: 'in',
-          text: '实验室刚产出一批 XUH2O，大概 20k 左右，我一会儿调配到 E8N19 终端。',
+          text: t('demo.messages.conv1m2'),
           unread: false,
         },
         {
           _id: 'dm_c1_3',
           date: new Date(nowMs - 6 * minMs).toISOString(),
           type: 'out',
-          text: '太好了，价格挂 24.8 我在市场直接吃单。',
+          text: t('demo.messages.conv1m3'),
           unread: false,
         },
         {
           _id: 'dm_c1_4',
           date: new Date(nowMs - 4 * minMs).toISOString(),
           type: 'in',
-          text: 'W14N23 那批 XUH2O 已经挂到终端了，需要的话直接拍单即可。',
+          text: t('demo.messages.thread1Last'),
           unread: true,
         },
       ],
@@ -1529,21 +1530,21 @@ export function createDemoConversation(respondentId: string, nowMs = Date.now())
           _id: 'dm_c2_1',
           date: new Date(nowMs - 2 * hourMs).toISOString(),
           type: 'in',
-          text: '提醒一下，E23S11 南侧刚刷了 Stronghold 巡逻队。',
+          text: t('demo.messages.conv2m1'),
           unread: false,
         },
         {
           _id: 'dm_c2_2',
           date: new Date(nowMs - 1.5 * hourMs).toISOString(),
           type: 'out',
-          text: '收到，已经切防卫模式并补充了 Tower 能量。',
+          text: t('demo.messages.conv2m2'),
           unread: false,
         },
         {
           _id: 'dm_c2_3',
           date: new Date(nowMs - 38 * minMs).toISOString(),
           type: 'in',
-          text: 'shard1 E23S11 附近的 Invader 要赛已经清理完毕，边界安全。',
+          text: t('demo.messages.thread2Last'),
           unread: true,
         },
       ],
@@ -1557,14 +1558,14 @@ export function createDemoConversation(respondentId: string, nowMs = Date.now())
         _id: `dm_gen_${respondentId}_1`,
         date: new Date(nowMs - 3.2 * hourMs).toISOString(),
         type: 'in',
-        text: '你好！已收到通信请求，随时同步多 shard 协同状态。',
+        text: t('demo.messages.conv3m1'),
         unread: false,
       },
       {
         _id: `dm_gen_${respondentId}_2`,
         date: new Date(nowMs - 3 * hourMs).toISOString(),
         type: 'out',
-        text: '收到，今晚 shard0 能量过剩我可以按 12.15 出 200k。',
+        text: t('demo.messages.thread3Last'),
         unread: false,
       },
     ],

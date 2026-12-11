@@ -2,6 +2,8 @@ import {Asset} from 'expo-asset';
 import {File as ExpoFile} from 'expo-file-system';
 import {Platform} from 'react-native';
 
+import {t} from '@core/i18n';
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const OFFICIAL_RENDERER_HTML_MODULE = require('../../assets/official-renderer.html');
 
@@ -18,7 +20,7 @@ export function loadOfficialRendererHtml(): Promise<string> {
       await asset.downloadAsync();
       const localUri = asset.localUri ?? asset.uri;
       if (!localUri) {
-        throw new Error('离线渲染器资产路径不可用');
+        throw new Error(t('stores.rendererHtml.assetUnavailable'));
       }
 
       if (Platform.OS !== 'web' && asset.localUri) {
@@ -34,11 +36,11 @@ export function loadOfficialRendererHtml(): Promise<string> {
 
       const res = await fetch(localUri);
       if (!res.ok) {
-        throw new Error(`加载离线渲染器失败 (${res.status})`);
+        throw new Error(t('stores.rendererHtml.loadFailed', {status: res.status}));
       }
       const html = await res.text();
       if (!html || !html.includes('__SCREEPS_INLINE_RESOURCES__')) {
-        throw new Error('离线渲染器 HTML 资产内容无效');
+        throw new Error(t('stores.rendererHtml.invalidContent'));
       }
       return html;
     })().catch(err => {

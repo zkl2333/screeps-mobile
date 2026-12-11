@@ -5,6 +5,7 @@ import {
   performLogoutTransition,
   type AuthMode,
 } from '@core/auth-session';
+import {t} from '@core/i18n';
 import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
@@ -256,7 +257,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   loginWithToken: async ({preset, serverUrl: rawServerUrl, token: rawToken, label, profileId}) => {
     const token = rawToken.trim();
     if (!token) {
-      set({error: '请输入 Screeps Auth Token'});
+      set({error: t('stores.auth.emptyToken')});
       return false;
     }
 
@@ -264,7 +265,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       normalizedUrl = normalizeServerUrl(rawServerUrl);
     } catch (err: any) {
-      set({error: err?.message || '服务器地址格式无效'});
+      set({error: err?.message || t('stores.auth.invalidServerUrl')});
       return false;
     }
 
@@ -280,7 +281,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       const me = await api.getMe();
       if (!me?._id) {
-        throw new Error('服务器未返回有效的账号 ID');
+        throw new Error(t('stores.auth.missingUserId'));
       }
 
       const username = me.username || 'Commander';
@@ -347,7 +348,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err: any) {
       set({
         connecting: false,
-        error: err?.message ? String(err.message) : '连接服务器失败',
+        error: err?.message ? String(err.message) : t('stores.auth.connectFailed'),
       });
       return false;
     }
@@ -363,7 +364,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   }) => {
     const email = rawEmail.trim();
     if (!email || !password) {
-      set({error: '请输入账号（邮箱/用户名）和密码'});
+      set({error: t('stores.auth.emptyCredentials')});
       return false;
     }
 
@@ -371,7 +372,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       normalizedUrl = normalizeServerUrl(rawServerUrl);
     } catch (err: any) {
-      set({error: err?.message || '服务器地址格式无效'});
+      set({error: err?.message || t('stores.auth.invalidServerUrl')});
       return false;
     }
 
@@ -385,13 +386,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const signInRes = await authApi.signInWithPassword(email, password);
       const token = typeof signInRes?.token === 'string' ? signInRes.token.trim() : '';
       if (!token) {
-        throw new Error('服务器未返回有效的登录 Token');
+        throw new Error(t('stores.auth.missingLoginToken'));
       }
 
       const api = new ScreepsApiClient({serverUrl: normalizedUrl, token});
       const me = await api.getMe();
       if (!me?._id) {
-        throw new Error('服务器未返回有效的账号 ID');
+        throw new Error(t('stores.auth.missingUserId'));
       }
 
       const username = me.username || email;
@@ -458,7 +459,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err: any) {
       set({
         connecting: false,
-        error: err?.message ? String(err.message) : '账号密码登录失败',
+        error: err?.message ? String(err.message) : t('stores.auth.passwordLoginFailed'),
       });
       return false;
     }
@@ -467,14 +468,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   switchProfile: async profileId => {
     const target = get().profiles.find(p => p.id === profileId);
     if (!target) {
-      set({error: '未找到目标服务器档案'});
+      set({error: t('stores.auth.profileNotFound')});
       return false;
     }
 
     const token = await loadProfileToken(profileId);
     if (!token) {
       set({
-        error: `档案 ${target.username} 缺少有效 Token，请重新鉴权`,
+        error: t('stores.auth.profileMissingToken', {username: target.username}),
         editingProfileId: profileId,
         addingProfile: true,
       });

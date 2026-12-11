@@ -1,4 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
+import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
 import {classifyRoomSector, parseRoomName} from './world-coords.ts';
@@ -40,119 +41,149 @@ export const MINERAL_COLORS: Record<string, string> = {
   X: '#EF5350',
 };
 
-export const MINERAL_LABELS: Record<string, string> = {
-  H: '氢 (H)',
-  O: '氧 (O)',
-  U: '铀 (U)',
-  L: '锂 (L)',
-  K: '钾 (K)',
-  Z: '锌 (Z)',
-  X: '催化剂 (X)',
-};
+const MINERAL_KEYS = ['H', 'O', 'U', 'L', 'K', 'Z', 'X'] as const;
+const MINERAL_KEY_SET = new Set<string>(MINERAL_KEYS);
 
-export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] = [
+export function getMineralLabel(mineralType: string, locale?: SupportedLocale): string {
+  const key = String(mineralType ?? '').trim().toUpperCase();
+  if (MINERAL_KEY_SET.has(key)) {
+    return tDynamic(`world.minerals.${key}`, locale ? {lng: locale} : undefined);
+  }
+  return mineralType;
+}
+
+export const MINERAL_LABELS: Record<string, string> = new Proxy<Record<string, string>>(
+  {},
+  {
+    get(_target, prop) {
+      if (typeof prop === 'string' && MINERAL_KEY_SET.has(prop)) {
+        return tDynamic(`world.minerals.${prop}`);
+      }
+      return undefined;
+    },
+    has(_target, prop) {
+      return typeof prop === 'string' && MINERAL_KEY_SET.has(prop);
+    },
+    ownKeys() {
+      return [...MINERAL_KEYS];
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop === 'string' && MINERAL_KEY_SET.has(prop)) {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: tDynamic(`world.minerals.${prop}`),
+        };
+      }
+      return undefined;
+    },
+  },
+);
+
+interface WorldMapDisplayModeSpec {
+  id: WorldMapDisplayMode;
+  statName: MapStatName;
+  legendColors: readonly string[];
+}
+
+const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
   {
     id: 'none',
-    label: '纯地形与建筑（无着色）',
-    shortLabel: '纯地形',
-    description: '无领地着色遮罩，100% 展示官方地形瓦片与 roomMap2 实时建筑、道路、能量源与 creep 像素',
     statName: 'owner0',
-    legend: [
-      {label: '己方建筑/creep', color: '#22FF44'},
-      {label: '他人建筑/creep', color: '#FF3B3B'},
-      {label: '能量源', color: '#FFEB3B'},
-      {label: '道路', color: '#76787C'},
-    ],
+    legendColors: ['#22FF44', '#FF3B3B', '#FFEB3B', '#76787C'],
   },
   {
     id: 'owner0',
-    label: '势力归属',
-    shortLabel: '势力',
-    description: '按玩家领地轻柔着色，清晰透出官方地形、建筑像素、控制器等级 (RCL) 与玩家徽章',
     statName: 'owner0',
-    legend: [
-      {label: '己方房间', color: '#30D158'},
-      {label: '其他玩家', color: '#5AC8FA'},
-      {label: '新手区', color: '#34C759'},
-      {label: '重生区', color: '#FFD60A'},
-    ],
+    legendColors: ['#30D158', '#5AC8FA', '#34C759', '#FFD60A'],
   },
   {
     id: 'claim0',
-    label: '占领与预订',
-    shortLabel: '占领',
-    description: '区分已占领、已预订、未占领可扩张区域以及新手/重生区',
     statName: 'claim0',
-    legend: [
-      {label: '己方占领', color: '#30D158'},
-      {label: '他人占领', color: '#FF6B6B'},
-      {label: '已预订', color: '#FF9F0A'},
-      {label: '未占领可扩张', color: '#38BDF8'},
-    ],
+    legendColors: ['#30D158', '#FF6B6B', '#FF9F0A', '#38BDF8'],
   },
   {
     id: 'minerals0',
-    label: '矿物分布',
-    shortLabel: '矿物',
-    description: '按官方 7 种原矿 (H/O/U/L/K/Z/X) 着色并标注矿脉密度',
     statName: 'minerals0',
-    legend: [
-      {label: 'H 氢', color: MINERAL_COLORS.H},
-      {label: 'O 氧', color: MINERAL_COLORS.O},
-      {label: 'U 铀', color: MINERAL_COLORS.U},
-      {label: 'L 锂', color: MINERAL_COLORS.L},
-      {label: 'K 钾', color: MINERAL_COLORS.K},
-      {label: 'Z 锌', color: MINERAL_COLORS.Z},
-      {label: 'X 催化剂', color: MINERAL_COLORS.X},
+    legendColors: [
+      MINERAL_COLORS.H,
+      MINERAL_COLORS.O,
+      MINERAL_COLORS.U,
+      MINERAL_COLORS.L,
+      MINERAL_COLORS.K,
+      MINERAL_COLORS.Z,
+      MINERAL_COLORS.X,
     ],
   },
   {
     id: 'power0',
-    label: '超能与高速',
-    shortLabel: '超能',
-    description: '高亮高速公路、中心传送门与超能区域',
     statName: 'power0',
-    legend: [
-      {label: '高速公路', color: '#FF453A'},
-      {label: '中心传送门', color: '#BF5AF2'},
-      {label: '守卫房 (SK)', color: '#FF9F0A'},
-      {label: '超能活跃', color: '#FF375F'},
-    ],
+    legendColors: ['#FF453A', '#BF5AF2', '#FF9F0A', '#FF375F'],
   },
   {
     id: 'energyHarvested8',
-    label: '能量采集热力',
-    shortLabel: '采集',
-    description: '最近 1 小时房间能量采集量热力分布',
     statName: 'energyHarvested8',
-    legend: [
-      {label: '低采集', color: '#453214'},
-      {label: '中采集', color: '#D97706'},
-      {label: '高采集', color: '#F59E0B'},
-      {label: '极高采集', color: '#FDE047'},
-    ],
+    legendColors: ['#453214', '#D97706', '#F59E0B', '#FDE047'],
   },
   {
     id: 'energyControl8',
-    label: '控制器升级热力',
-    shortLabel: '升级',
-    description: '最近 1 小时控制器升级能量投入热力分布',
     statName: 'energyControl8',
-    legend: [
-      {label: '低升级', color: '#172554'},
-      {label: '中升级', color: '#2563EB'},
-      {label: '高升级', color: '#38BDF8'},
-      {label: '冲级热点', color: '#A5F3FC'},
-    ],
+    legendColors: ['#172554', '#2563EB', '#38BDF8', '#A5F3FC'],
   },
 ] as const;
 
-export function getDisplayModeMeta(mode: WorldMapDisplayMode): WorldMapDisplayModeMeta {
-  return (
-    WORLD_MAP_DISPLAY_MODES.find(m => m.id === mode) ??
-    WORLD_MAP_DISPLAY_MODES.find(m => m.id === 'owner0') ??
-    WORLD_MAP_DISPLAY_MODES[0]
-  );
+function buildDisplayModeMeta(
+  spec: WorldMapDisplayModeSpec,
+  locale?: SupportedLocale,
+): WorldMapDisplayModeMeta {
+  const opts = locale ? {lng: locale} : undefined;
+  return {
+    id: spec.id,
+    label: tDynamic(`world.modes.${spec.id}.label`, opts),
+    shortLabel: tDynamic(`world.modes.${spec.id}.shortLabel`, opts),
+    description: tDynamic(`world.modes.${spec.id}.description`, opts),
+    statName: spec.statName,
+    legend: spec.legendColors.map((color, idx) => ({
+      label: tDynamic(`world.modes.${spec.id}.legend${idx}`, opts),
+      color,
+    })),
+  };
+}
+
+export function getWorldMapDisplayModes(locale?: SupportedLocale): WorldMapDisplayModeMeta[] {
+  return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale));
+}
+
+export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] =
+  WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => ({
+    id: spec.id,
+    statName: spec.statName,
+    get label() {
+      return tDynamic(`world.modes.${spec.id}.label`);
+    },
+    get shortLabel() {
+      return tDynamic(`world.modes.${spec.id}.shortLabel`);
+    },
+    get description() {
+      return tDynamic(`world.modes.${spec.id}.description`);
+    },
+    get legend(): readonly MapLegendItem[] {
+      return spec.legendColors.map((color, idx) => ({
+        label: tDynamic(`world.modes.${spec.id}.legend${idx}`),
+        color,
+      }));
+    },
+  }));
+
+export function getDisplayModeMeta(
+  mode: WorldMapDisplayMode,
+  locale?: SupportedLocale,
+): WorldMapDisplayModeMeta {
+  const spec =
+    WORLD_MAP_DISPLAY_MODE_SPECS.find(m => m.id === mode) ??
+    WORLD_MAP_DISPLAY_MODE_SPECS.find(m => m.id === 'owner0') ??
+    WORLD_MAP_DISPLAY_MODE_SPECS[0];
+  return buildDisplayModeMeta(spec, locale);
 }
 
 export interface MapRoomUser {
@@ -236,18 +267,22 @@ export function getMineralColor(mineralType: string | null | undefined): string 
   return MINERAL_COLORS[key] ?? '#8E8E93';
 }
 
-export function getMineralDensityLabel(density: number | null | undefined): string {
+export function getMineralDensityLabel(
+  density: number | null | undefined,
+  locale?: SupportedLocale,
+): string {
+  const opts = locale ? {lng: locale} : undefined;
   switch (Number(density)) {
     case 1:
-      return '低密度';
+      return t('world.density.low', opts);
     case 2:
-      return '中密度';
+      return t('world.density.moderate', opts);
     case 3:
-      return '高密度';
+      return t('world.density.high', opts);
     case 4:
-      return '极高密度';
+      return t('world.density.ultra', opts);
     default:
-      return '未知密度';
+      return t('world.density.unknown', opts);
   }
 }
 
@@ -809,7 +844,7 @@ export function createDemoWorldMapState(
         ownerUserId === 'demo_user_001' && ownerLevel >= 7
           ? {
               user: 'demo_user_001',
-              text: `${roomName} · 自动化运转中`,
+              text: t('demo.roomDemo.worldSign', {roomName}),
               time: 68_410_000,
             }
           : null,

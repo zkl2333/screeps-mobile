@@ -40,28 +40,36 @@ import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {SegmentedControl} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {ProfileAuthMode} from '@/storage/secure-storage';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-const SERVER_SEGMENTS: Array<{value: ServerPresetId; label: string}> = [
-  {value: 'official', label: '正式服'},
-  {value: 'season', label: '赛季服'},
-  {value: 'ptr', label: 'PTR'},
-  {value: 'custom', label: '私服'},
-];
-
-const AUTH_MODE_SEGMENTS: Array<{value: ProfileAuthMode; label: string}> = [
-  {value: 'token', label: 'Auth Token'},
-  {value: 'password', label: '账号密码'},
-];
-
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export default function LoginScreen() {
   const {palette} = useTheme();
+  const {t} = useAppTranslation();
   const router = useRouter();
+
+  const serverSegments = useMemo<Array<{value: ServerPresetId; label: string}>>(
+    () => [
+      {value: 'official', label: t('screens.login.serverSegments.official')},
+      {value: 'season', label: t('screens.login.serverSegments.season')},
+      {value: 'ptr', label: t('screens.login.serverSegments.ptr')},
+      {value: 'custom', label: t('screens.login.serverSegments.custom')},
+    ],
+    [t],
+  );
+
+  const authModeSegments = useMemo<Array<{value: ProfileAuthMode; label: string}>>(
+    () => [
+      {value: 'token', label: t('screens.login.authModes.token')},
+      {value: 'password', label: t('screens.login.authModes.password')},
+    ],
+    [t],
+  );
 
   const mode = useAuthStore(s => s.mode);
   const profiles = useAuthStore(s => s.profiles);
@@ -166,7 +174,7 @@ export default function LoginScreen() {
 
   const handleTestConnection = async () => {
     if (!endpointPreview) {
-      setConnTestResult({ok: false, text: '请先输入有效的 http:// 或 https:// 服务器地址'});
+      setConnTestResult({ok: false, text: t('screens.login.invalidUrl')});
       return;
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -178,17 +186,21 @@ export default function LoginScreen() {
         timeoutMs: 8000,
       });
       const ver = await api.getServerVersion();
-      const parts: string[] = ['连通成功'];
+      const parts: string[] = [t('screens.login.testSuccess')];
       if (ver.packageVersion) parts.push(`v${ver.packageVersion}`);
-      if (ver.protocol !== undefined) parts.push(`协议 ${ver.protocol}`);
-      if (ver.users !== undefined) parts.push(`${ver.users} 名玩家`);
-      if (ver.useNativeAuth) parts.push('支持账密登录');
+      if (ver.protocol !== undefined) {
+        parts.push(t('screens.login.testProtocol', {protocol: ver.protocol}));
+      }
+      if (ver.users !== undefined) {
+        parts.push(t('screens.login.testUsers', {count: ver.users}));
+      }
+      if (ver.useNativeAuth) parts.push(t('screens.login.testNativeAuth'));
       setConnTestResult({ok: true, text: parts.join(' · ')});
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err: any) {
       setConnTestResult({
         ok: false,
-        text: err?.message ? String(err.message) : '无法连接目标服务器',
+        text: err?.message ? String(err.message) : t('screens.login.testFailed'),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
@@ -251,7 +263,9 @@ export default function LoginScreen() {
               color={palette.accent}
               fallback={<ChevronLeft size={20} color={palette.accent} />}
             />
-            <Text style={[styles.navBackText, {color: palette.accent}]}>返回账户</Text>
+            <Text style={[styles.navBackText, {color: palette.accent}]}>
+              {t('screens.login.backToAccount')}
+            </Text>
           </Pressable>
         </View>
       ) : null}
@@ -275,18 +289,18 @@ export default function LoginScreen() {
             </View>
             <Text style={[styles.title, {color: palette.textPrimary}]}>
               {editingProfile
-                ? `重新鉴权 · ${editingProfile.username}`
+                ? t('screens.login.reauthTitle', {username: editingProfile.username})
                 : addingProfile
-                  ? '添加服务器或账号'
+                  ? t('screens.login.addProfileTitle')
                   : 'Terminal'}
             </Text>
             <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-              直连 Screeps 官方服或自建私服
+              {t('screens.login.subtitle')}
             </Text>
           </View>
 
           {!addingProfile && profiles.length > 0 ? (
-            <GroupedSection title="已保存档案">
+            <GroupedSection title={t('screens.login.savedProfiles')}>
               {profiles.slice(0, 3).map((profile, idx) => (
                 <GroupedRow
                   key={profile.id}
@@ -313,25 +327,29 @@ export default function LoginScreen() {
           ) : null}
 
           <View style={styles.segmentWrap}>
-            <Text style={[styles.sectionHeader, {color: palette.textSecondary}]}>服务器</Text>
+            <Text style={[styles.sectionHeader, {color: palette.textSecondary}]}>
+              {t('screens.login.serverSection')}
+            </Text>
             <SegmentedControl
-              options={SERVER_SEGMENTS}
+              options={serverSegments}
               value={preset}
               onChange={handleSelectPreset}
             />
           </View>
 
           <GroupedSection
-            title="鉴权凭据"
+            title={t('screens.login.credentialsSection')}
             footer={
               authMode === 'password'
-                ? '仅通过 POST /api/auth/signin 换取会话 Token 并存入本机钥匙串，绝不保存明文密码。'
-                : 'Token 仅加密保存在本机系统钥匙串中，直接连接目标服务器，绝不经过第三方中转或消耗 Memory 额度。'
+                ? t('screens.login.footerPassword')
+                : t('screens.login.footerToken')
             }>
             {preset === 'custom' ? (
               <View>
                 <View style={styles.formRow}>
-                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>服务器地址</Text>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('screens.login.serverUrlLabel')}
+                  </Text>
                   <TextInput
                     value={customUrl}
                     onChangeText={text => {
@@ -368,7 +386,7 @@ export default function LoginScreen() {
                       </View>
                     ) : (
                       <Text style={[styles.testConnHint, {color: palette.textMuted}]}>
-                        支持局域网 IP 与自定义端口
+                        {t('screens.login.serverUrlHint')}
                       </Text>
                     )}
                   </View>
@@ -391,7 +409,9 @@ export default function LoginScreen() {
                           color={palette.accent}
                           fallback={<Wifi size={13} color={palette.accent} />}
                         />
-                        <Text style={[styles.testConnBtnLabel, {color: palette.accent}]}>测试连通</Text>
+                        <Text style={[styles.testConnBtnLabel, {color: palette.accent}]}>
+                          {t('screens.login.testConnection')}
+                        </Text>
                       </>
                     )}
                   </Pressable>
@@ -423,7 +443,7 @@ export default function LoginScreen() {
               <View style={styles.authModeWrap}>
                 <SegmentedControl
                   size="compact"
-                  options={AUTH_MODE_SEGMENTS}
+                  options={authModeSegments}
                   value={authMode}
                   onChange={nextMode => {
                     clearError();
@@ -436,14 +456,16 @@ export default function LoginScreen() {
             {authMode === 'password' && canChoosePasswordAuth ? (
               <View>
                 <View style={styles.formRow}>
-                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>账号 / 邮箱</Text>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('screens.login.accountEmailLabel')}
+                  </Text>
                   <TextInput
                     value={email}
                     onChangeText={text => {
                       setEmail(text);
                       clearError();
                     }}
-                    placeholder="用户名或注册邮箱"
+                    placeholder={t('screens.login.accountEmailPlaceholder')}
                     placeholderTextColor={palette.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -456,7 +478,7 @@ export default function LoginScreen() {
 
                 <View style={styles.tokenInputRow}>
                   <Text style={[styles.rowLabel, {color: palette.textPrimary, marginRight: SPACING.md}]}>
-                    密码
+                    {t('screens.login.passwordLabel')}
                   </Text>
                   <TextInput
                     value={password}
@@ -464,7 +486,7 @@ export default function LoginScreen() {
                       setPassword(text);
                       clearError();
                     }}
-                    placeholder="输入服务器登录密码"
+                    placeholder={t('screens.login.passwordPlaceholder')}
                     placeholderTextColor={palette.textMuted}
                     secureTextEntry={!showPassword}
                     autoCapitalize="none"
@@ -475,7 +497,9 @@ export default function LoginScreen() {
                   />
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                    accessibilityLabel={
+                      showPassword ? t('screens.login.hidePassword') : t('screens.login.showPassword')
+                    }
                     onPress={() => setShowPassword(v => !v)}
                     style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
                     {showPassword ? (
@@ -510,7 +534,9 @@ export default function LoginScreen() {
                       color={palette.accent}
                       fallback={<ClipboardPaste size={14} color={palette.accent} />}
                     />
-                    <Text style={[styles.pasteBtnText, {color: palette.accent}]}>粘贴</Text>
+                    <Text style={[styles.pasteBtnText, {color: palette.accent}]}>
+                      {t('screens.login.paste')}
+                    </Text>
                   </Pressable>
                 </View>
 
@@ -521,7 +547,7 @@ export default function LoginScreen() {
                       setToken(text);
                       clearError();
                     }}
-                    placeholder="输入官方 Account · Auth Tokens 令牌"
+                    placeholder={t('screens.login.tokenPlaceholder')}
                     placeholderTextColor={palette.textMuted}
                     secureTextEntry={!showToken}
                     autoCapitalize="none"
@@ -532,7 +558,9 @@ export default function LoginScreen() {
                   />
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={showToken ? '隐藏 Token' : '显示 Token'}
+                    accessibilityLabel={
+                      showToken ? t('screens.login.hideToken') : t('screens.login.showToken')
+                    }
                     onPress={() => setShowToken(v => !v)}
                     style={({pressed}) => [styles.eyeBtn, {opacity: pressed ? 0.6 : 1}]}>
                     {showToken ? (
@@ -569,7 +597,9 @@ export default function LoginScreen() {
               }}
               style={({pressed}) => [styles.manualToggleBtn, {opacity: pressed ? 0.6 : 1}]}>
               <Text style={[styles.manualToggleText, {color: palette.textSecondary}]}>
-                {showManualAuthToggle ? '收起账号密码登录选项' : '改用账号密码登录（私服/自建常用）'}
+                {showManualAuthToggle
+                  ? t('screens.login.collapsePasswordAuth')
+                  : t('screens.login.usePasswordAuth')}
               </Text>
             </Pressable>
           ) : null}
@@ -603,10 +633,10 @@ export default function LoginScreen() {
               ) : (
                 <Text style={[styles.connectBtnText, {color: palette.accentText}]}>
                   {preset === 'custom'
-                    ? '连接私服'
+                    ? t('screens.login.connectPrivate')
                     : addingProfile
-                      ? '登录并保存档案'
-                      : '连接官方服'}
+                      ? t('screens.login.connectAndSave')
+                      : t('screens.login.connectOfficial')}
                 </Text>
               )}
             </Pressable>
@@ -616,7 +646,9 @@ export default function LoginScreen() {
                 accessibilityRole="button"
                 onPress={handleEnterDemo}
                 style={({pressed}) => [styles.demoTextBtn, {opacity: pressed ? 0.6 : 1}]}>
-                <Text style={[styles.demoTextBtnLabel, {color: palette.accent}]}>先用演示数据体验</Text>
+                <Text style={[styles.demoTextBtnLabel, {color: palette.accent}]}>
+                  {t('screens.login.tryDemo')}
+                </Text>
               </Pressable>
             ) : null}
           </View>

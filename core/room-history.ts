@@ -1,3 +1,4 @@
+import {t, type SupportedLocale} from './i18n/index.ts';
 import {buildDemoLiveTerrainEncoded, DEMO_USER_ID, DEMO_USERNAME} from './live-room-demo.ts';
 import type {
   LiveRoomCreepBodyPart,
@@ -253,9 +254,11 @@ export function estimateHistoryFrameTimestamp(
 export function replayChunkToTick(
   chunk: ScreepsHistoryChunk,
   targetTick: number,
+  locale?: SupportedLocale,
 ): HistoryReplayedFrame {
+  const opts = locale ? {lng: locale} : undefined;
   if (!chunk || !isPlainObject(chunk.ticks)) {
-    throw new Error('回放块数据结构无效：缺少 ticks 帧映射');
+    throw new Error(t('room.historyErrors.invalidChunk', opts));
   }
 
   const bounds = getHistoryChunkBounds(chunk);
@@ -263,31 +266,46 @@ export function replayChunkToTick(
   const safeTarget = Math.floor(Number(targetTick));
 
   if (!Number.isSafeInteger(safeTarget)) {
-    throw new Error('目标 tick 无效');
+    throw new Error(t('room.historyErrors.invalidTargetTick', opts));
   }
 
   if (bounds.firstTick === null || bounds.lastTick === null) {
-    throw new Error(`回放块 #${base} 不包含任何有效帧数据`);
+    throw new Error(t('room.historyErrors.emptyChunk', {base, ...opts}));
   }
 
   if (bounds.firstTick !== base || !isPlainObject(chunk.ticks[String(base)])) {
     throw new Error(
-      `回放块 #${base} 缺少基准起始帧（首个有效帧为 #${bounds.firstTick}），无法还原差分状态`,
+      t('room.historyErrors.missingBaseFrame', {
+        base,
+        firstTick: bounds.firstTick,
+        ...opts,
+      }),
     );
   }
 
   if (safeTarget < base || safeTarget > bounds.lastTick) {
     throw new Error(
-      `目标 tick #${safeTarget} 超出回放块 #${base} 的有效范围（#${bounds.firstTick} ~ #${bounds.lastTick}）`,
+      t('room.historyErrors.outOfRange', {
+        target: safeTarget,
+        base,
+        firstTick: bounds.firstTick,
+        lastTick: bounds.lastTick,
+        ...opts,
+      }),
     );
   }
 
   let objects: Record<string, LiveRoomObject> = {};
-  for (let t = base; t <= safeTarget; t += 1) {
-    const diff = chunk.ticks[String(t)];
+  for (let tickIdx = base; tickIdx <= safeTarget; tickIdx += 1) {
+    const diff = chunk.ticks[String(tickIdx)];
     if (!isPlainObject(diff)) {
       throw new Error(
-        `回放块 #${base} 在 tick #${t} 存在缺帧，无法连续还原至 #${safeTarget}`,
+        t('room.historyErrors.missingFrame', {
+          base,
+          tick: tickIdx,
+          target: safeTarget,
+          ...opts,
+        }),
       );
     }
     objects = applyHistoryFrameDiff(objects, diff);
@@ -526,8 +544,11 @@ export function explainHistory404(
   targetTick: number,
   currentGameTime?: number | null,
   chunkSize = HISTORY_CHUNK_SIZE,
+  locale?: SupportedLocale,
 ): string {
-  const cleanRoom = String(room ?? '').trim().toUpperCase() || '未知房间';
+  const opts = locale ? {lng: locale} : undefined;
+  const cleanRoom =
+    String(room ?? '').trim().toUpperCase() || t('room.historyErrors.unknownRoom', opts);
   const safeBase = Math.floor(Number(baseTick) || 0);
   const safeTarget = Math.floor(Number(targetTick) || 0);
 
@@ -541,19 +562,37 @@ export function explainHistory404(
     const latestComplete = Math.max(0, getLatestCompleteHistoryTick(nowTick, chunkSize));
 
     if (safeTarget > nowTick) {
-      return `目标 tick #${safeTarget} 尚未到达（当前约 #${nowTick}），最新可回放至 #${latestComplete}。`;
+      return t('room.historyErrors.futureTick', {
+        target: safeTarget,
+        nowTick,
+        latestComplete,
+        ...opts,
+      });
     }
 
     if (safeBase >= currentChunkBase || safeTarget > latestComplete) {
-      return `当前块 #${safeBase} 正在写入、尚未落盘，最新完整回放可查到 #${latestComplete}。`;
+      return t('room.historyErrors.writingChunk', {
+        base: safeBase,
+        latestComplete,
+        ...opts,
+      });
     }
 
     if (nowTick - safeTarget > HISTORY_RETENTION_TICKS) {
-      return `房间 ${cleanRoom} 的 tick #${safeTarget} 已超过约 19 天（${HISTORY_RETENTION_TICKS.toLocaleString('en-US')} tick）保留期，历史录像已过期清理。`;
+      return t('room.historyErrors.expiredRetention', {
+        room: cleanRoom,
+        target: safeTarget,
+        retention: HISTORY_RETENTION_TICKS.toLocaleString('en-US'),
+        ...opts,
+      });
     }
   }
 
-  return `未找到房间 ${cleanRoom} 在 #${safeBase} 块的历史录像：当时房间可能不活跃或官方缺失该块，可试试相邻 ±100 tick。`;
+  return t('room.historyErrors.notFound', {
+    room: cleanRoom,
+    base: safeBase,
+    ...opts,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -747,7 +786,7 @@ function buildDemoHistoryFrameObjects(roomName: string, tick: number): Record<st
     sign: {
       user: DEMO_USER_ID,
       username: DEMO_USERNAME,
-      text: `${roomName} · 房间历史回放演示`,
+      text: t('demo.roomDemo.historySign', {roomName}),
       time: 9_400,
     },
   });
@@ -1087,7 +1126,7 @@ function buildDemoHistoryFrameObjects(roomName: string, tick: number): Record<st
     storeCapacity: 300,
     body: makeBodyParts([['work', 4], ['carry', 6], ['move', 5]]),
     ...(builderWorking ? {actionLog: {build: {x: 28, y: 26}}} : {}),
-    ...(invaderActive ? {say: {message: '⚠ 撤退', isPublic: true}} : {}),
+    ...(invaderActive ? {say: {message: t('demo.roomDemo.sayRetreat'), isPublic: true}} : {}),
   });
 
   // 10. Invader Assault (10120..10184) -> Tombstone (10185..10284)
@@ -1120,7 +1159,7 @@ function buildDemoHistoryFrameObjects(roomName: string, tick: number): Record<st
       ...(invaderElapsed >= 14
         ? {actionLog: {rangedAttack: {x: 31, y: 22}, heal: {x: invaderPos[0], y: invaderPos[1]}}}
         : {}),
-      ...(invaderElapsed % 8 === 0 ? {say: {message: '⚔ 入侵', isPublic: true}} : {}),
+      ...(invaderElapsed % 8 === 0 ? {say: {message: t('demo.roomDemo.sayInvade'), isPublic: true}} : {}),
     });
   } else if (tick >= DEMO_INVADER_DEATH_TICK && tick < DEMO_TOMBSTONE_DECAY_TICK) {
     put({

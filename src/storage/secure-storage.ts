@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import {Platform} from 'react-native';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {isLanguagePreference, type LanguagePreference} from '@core/i18n';
 import type {ServerPresetId} from '@core/screeps-routing';
 import type {ThemePreference} from '@/theme/tokens';
 
@@ -10,6 +11,7 @@ const LEGACY_META_KEY = 'screeps_mobile_session_meta_v1';
 const PROFILES_KEY = 'screeps_mobile_profiles_v2';
 const PROFILE_TOKEN_PREFIX = 'screeps_profile_token_';
 const THEME_KEY = 'screeps_mobile_theme_pref_v1';
+const LANGUAGE_KEY = 'screeps_mobile_language_pref_v1';
 
 export type ProfileAuthMode = 'token' | 'password';
 
@@ -182,6 +184,18 @@ export async function saveThemePreference(pref: ThemePreference): Promise<void> 
 export async function loadThemePreference(): Promise<ThemePreference | null> {
   const val = await readItem(THEME_KEY);
   if (val === 'system' || val === 'dark' || val === 'light') {
+    return val;
+  }
+  return null;
+}
+
+export async function saveLanguagePreference(pref: LanguagePreference): Promise<void> {
+  await writeItem(LANGUAGE_KEY, pref);
+}
+
+export async function loadLanguagePreference(): Promise<LanguagePreference | null> {
+  const val = await readItem(LANGUAGE_KEY);
+  if (isLanguagePreference(val)) {
     return val;
   }
   return null;

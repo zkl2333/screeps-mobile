@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   createDemoRoomMap2,
   formatRoomMap2Channel,
@@ -504,7 +505,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         if (isStale()) return;
         set({
           loadingStats: false,
-          error: err?.message ? String(err.message) : '拉取世界地图数据失败',
+          error: err?.message ? String(err.message) : t('stores.worldMap.fetchFailed'),
         });
       }
     },

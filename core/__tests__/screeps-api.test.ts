@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {extractServerMapTileBaseUrl, ScreepsApiClient, ScreepsApiError} from '../screeps-api.ts';
 
 test('ScreepsApiClient attaches X-Token and X-Username headers and routes shards', async () => {
@@ -59,43 +60,56 @@ test('ScreepsApiClient supports POST /api/user/console and never calls /api/user
 });
 
 test('ScreepsApiClient formats 401 errors and handles AbortController timeouts', async () => {
-  const authFailFetch: typeof fetch = async () =>
-    new Response(JSON.stringify({error: 'Unauthorized'}), {
-      status: 401,
-      headers: {'Content-Type': 'application/json'},
-    });
-
-  const client = new ScreepsApiClient({
-    serverUrl: 'https://screeps.com',
-    token: 'bad',
-    fetch: authFailFetch,
-  });
-
-  await assert.rejects(
-    () => client.getMe(),
-    err => err instanceof ScreepsApiError && err.status === 401 && /Token 无效/.test(err.message),
-  );
-
-  const hangingFetch: typeof fetch = (_input, init) =>
-    new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => {
-        const abortErr = new Error('Aborted');
-        abortErr.name = 'AbortError';
-        reject(abortErr);
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const authFailFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({error: 'Unauthorized'}), {
+        status: 401,
+        headers: {'Content-Type': 'application/json'},
       });
+
+    const client = new ScreepsApiClient({
+      serverUrl: 'https://screeps.com',
+      token: 'bad',
+      fetch: authFailFetch,
     });
 
-  const timeoutClient = new ScreepsApiClient({
-    serverUrl: 'https://screeps.com',
-    token: 'tok',
-    fetch: hangingFetch,
-    timeoutMs: 15,
-  });
+    await assert.rejects(
+      () => client.getMe(),
+      err => err instanceof ScreepsApiError && err.status === 401 && /Token 无效/.test(err.message),
+    );
 
-  await assert.rejects(
-    () => timeoutClient.getMe(),
-    err => err instanceof ScreepsApiError && err.status === 408 && /请求超时/.test(err.message),
-  );
+    setActiveLocale('en');
+    await assert.rejects(
+      () => client.getMe(),
+      err => err instanceof ScreepsApiError && err.status === 401 && /invalid|expired/i.test(err.message),
+    );
+
+    setActiveLocale('zh-Hans');
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const abortErr = new Error('Aborted');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        });
+      });
+
+    const timeoutClient = new ScreepsApiClient({
+      serverUrl: 'https://screeps.com',
+      token: 'tok',
+      fetch: hangingFetch,
+      timeoutMs: 15,
+    });
+
+    await assert.rejects(
+      () => timeoutClient.getMe(),
+      err => err instanceof ScreepsApiError && err.status === 408 && /请求超时/.test(err.message),
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('ScreepsApiClient supports private server version, password signin, badge SVG, and room terrain', async () => {

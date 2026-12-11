@@ -1,4 +1,5 @@
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
+import {t} from './i18n/index.ts';
 import {buildRoomHistoryUrl, type ScreepsHistoryChunk} from './room-history.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
 import type {MapStatName} from './world-map.ts';
@@ -527,9 +528,17 @@ export class ScreepsApiClient {
     } catch (error: any) {
       if (error instanceof ScreepsApiError) throw error;
       if (error?.name === 'AbortError') {
-        throw new ScreepsApiError(408, endpoint, `请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+        throw new ScreepsApiError(
+          408,
+          endpoint,
+          t('account.apiErrors.timeout', {seconds: Math.round(timeoutMs / 1000)}),
+        );
       }
-      throw new ScreepsApiError(0, endpoint, error?.message ? String(error.message) : '网络请求失败');
+      throw new ScreepsApiError(
+        0,
+        endpoint,
+        error?.message ? String(error.message) : t('account.apiErrors.networkFailed'),
+      );
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -633,7 +642,7 @@ export class ScreepsApiClient {
         }
         const data = (await response.json().catch(() => null)) as Record<string, any> | null;
         if (!data || typeof data !== 'object' || !data.ticks || typeof data.ticks !== 'object') {
-          throw new ScreepsApiError(502, targetUrl, '房间历史块格式无效：缺少 ticks 数据');
+          throw new ScreepsApiError(502, targetUrl, t('account.apiErrors.invalidHistoryChunk'));
         }
         return {
           timestamp: typeof data.timestamp === 'number' ? data.timestamp : undefined,
@@ -644,9 +653,17 @@ export class ScreepsApiClient {
       } catch (error: any) {
         if (error instanceof ScreepsApiError) throw error;
         if (error?.name === 'AbortError') {
-          throw new ScreepsApiError(408, targetUrl, `请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+          throw new ScreepsApiError(
+            408,
+            targetUrl,
+            t('account.apiErrors.timeout', {seconds: Math.round(timeoutMs / 1000)}),
+          );
         }
-        throw new ScreepsApiError(0, targetUrl, error?.message ? String(error.message) : '网络请求失败');
+        throw new ScreepsApiError(
+          0,
+          targetUrl,
+          error?.message ? String(error.message) : t('account.apiErrors.networkFailed'),
+        );
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -918,10 +935,13 @@ export class ScreepsApiClient {
 function formatApiErrorMessage(status: number, detail: unknown): string {
   const detailText = detail ? String(detail) : '';
   if (status === 401 || status === 403 || detailText.toLowerCase() === 'unauthorized') {
-    return `认证失败 (${status || 401})：Token 无效或已过期`;
+    return t('account.apiErrors.authFailed', {status: status || 401});
   }
   if (status === 429) {
-    return '请求过于频繁 (429)，请稍后再试';
+    return t('account.apiErrors.rateLimited');
   }
-  return `Screeps API ${status}: ${detailText || '未知错误'}`;
+  return t('account.apiErrors.generic', {
+    status,
+    detail: detailText || t('account.apiErrors.unknownDetail'),
+  });
 }

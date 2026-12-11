@@ -23,23 +23,28 @@ import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-const MODE_OPTIONS: ReadonlyArray<SegmentOption<LeaderboardTabMode>> = [
-  {value: 'world', label: 'GCL 榜'},
-  {value: 'power', label: 'Power 榜'},
-  {value: 'scoreboard', label: '赛季榜'},
-];
-
 const MEDAL_COLORS = ['#FFD60A', '#C7C7CC', '#D98A4E'] as const;
 
 export default function LeaderboardScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
+
+  const modeOptions = useMemo<ReadonlyArray<SegmentOption<LeaderboardTabMode>>>(
+    () => [
+      {value: 'world', label: t('screens.leaderboard.modes.world')},
+      {value: 'power', label: t('screens.leaderboard.modes.power')},
+      {value: 'scoreboard', label: t('screens.leaderboard.modes.scoreboard')},
+    ],
+    [t],
+  );
 
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
@@ -149,7 +154,7 @@ export default function LeaderboardScreen() {
           <TextInput
             value={searchText}
             onChangeText={setSearchText}
-            placeholder="输入玩家用户名搜索档案或过滤榜单"
+            placeholder={t('screens.leaderboard.searchPlaceholder')}
             placeholderTextColor={palette.textMuted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -160,7 +165,7 @@ export default function LeaderboardScreen() {
           {searchText.length > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="清空搜索"
+              accessibilityLabel={t('screens.leaderboard.clearSearchA11y')}
               onPress={() => setSearchText('')}
               hitSlop={8}>
               <AppIcon
@@ -180,11 +185,13 @@ export default function LeaderboardScreen() {
             styles.searchBtn,
             {backgroundColor: palette.accent, opacity: pressed ? 0.78 : 1},
           ]}>
-          <Text style={[styles.searchBtnText, {color: palette.accentText}]}>搜索</Text>
+          <Text style={[styles.searchBtnText, {color: palette.accentText}]}>
+            {t('screens.leaderboard.searchButton')}
+          </Text>
         </Pressable>
       </View>
 
-      <SegmentedControl options={MODE_OPTIONS} value={tabMode} onChange={handleTabChange} />
+      <SegmentedControl options={modeOptions} value={tabMode} onChange={handleTabChange} />
 
       {tabMode !== 'scoreboard' && seasons.length > 0 ? (
         <ScrollView
@@ -237,7 +244,10 @@ export default function LeaderboardScreen() {
           />
           <View style={styles.myRankMeta}>
             <Text style={[styles.myRankTitle, {color: palette.textSecondary}]}>
-              我的{tabMode === 'power' ? ' Power ' : ' GCL '}排名 · {selectedSeason ?? '当月'}
+              {t('screens.leaderboard.myRankTitle', {
+                kind: tabMode === 'power' ? 'Power' : 'GCL',
+                season: selectedSeason ?? t('screens.leaderboard.currentMonth'),
+              })}
             </Text>
             <Text style={[styles.myRankName, {color: palette.textPrimary}]} numberOfLines={1}>
               {username}
@@ -250,11 +260,13 @@ export default function LeaderboardScreen() {
               <>
                 <Text style={[styles.myRankNumber, {color: palette.accent}]}>#{myRank.rank}</Text>
                 <Text style={[styles.myRankScore, {color: palette.textMuted}]}>
-                  {formatNumber(myRank.score)}
+                  {formatNumber(myRank.score, 'compact', locale)}
                 </Text>
               </>
             ) : (
-              <Text style={[styles.myRankUnranked, {color: palette.textMuted}]}>当月未上榜</Text>
+              <Text style={[styles.myRankUnranked, {color: palette.textMuted}]}>
+                {t('screens.leaderboard.unranked')}
+              </Text>
             )}
           </View>
         </Pressable>
@@ -334,9 +346,11 @@ export default function LeaderboardScreen() {
 
           <View style={styles.scoreCol}>
             <Text style={[styles.scoreValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatNumber(item.score)}
+              {formatNumber(item.score, 'compact', locale)}
             </Text>
-            <Text style={[styles.scoreUnit, {color: palette.textMuted}]}>积分</Text>
+            <Text style={[styles.scoreUnit, {color: palette.textMuted}]}>
+              {t('screens.leaderboard.scoreUnit')}
+            </Text>
           </View>
 
           <AppIcon
@@ -357,7 +371,7 @@ export default function LeaderboardScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.leaderboard.back')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -367,14 +381,18 @@ export default function LeaderboardScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>返回</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.leaderboard.back')}
+          </Text>
         </Pressable>
 
-        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>排行榜</Text>
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
+          {t('screens.leaderboard.title')}
+        </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新排行榜"
+          accessibilityLabel={t('screens.leaderboard.refreshA11y')}
           onPress={handleRefresh}
           style={({pressed}) => [
             styles.navRightBtn,
@@ -396,7 +414,7 @@ export default function LeaderboardScreen() {
 
       <FlashList
         data={filteredEntries}
-        extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}`}
+        extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}`}
         keyExtractor={item => `${item.userId}:${item.rank}`}
         renderItem={renderItem}
         ListHeaderComponent={renderHeader}
@@ -407,19 +425,19 @@ export default function LeaderboardScreen() {
             ) : null}
             <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
               {listLoading
-                ? '正在加载排行榜…'
+                ? t('screens.leaderboard.loadingTitle')
                 : scoreboardUnsupported
-                  ? '当前服务器未开启赛季积分榜'
+                  ? t('screens.leaderboard.scoreboardUnsupportedTitle')
                   : searchText.trim()
-                    ? '当前页榜单无匹配项'
-                    : '暂无排行榜数据'}
+                    ? t('screens.leaderboard.noSearchMatchTitle')
+                    : t('screens.leaderboard.emptyTitle')}
             </Text>
             <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
               {scoreboardUnsupported
-                ? '赛季积分榜仅在赛季服（Season）或支持该接口的私服可用，请切换 GCL / Power 榜查看。'
+                ? t('screens.leaderboard.scoreboardUnsupportedDesc')
                 : searchText.trim()
-                  ? '点击上方「搜索」按钮可直接向服务器查询任意玩家完整档案。'
-                  : '下拉刷新重试或切换其他月份查看'}
+                  ? t('screens.leaderboard.noSearchMatchDesc')
+                  : t('screens.leaderboard.emptyDesc')}
             </Text>
           </View>
         }
@@ -437,7 +455,9 @@ export default function LeaderboardScreen() {
                 {loadingMore ? (
                   <ActivityIndicator size="small" color={palette.accent} />
                 ) : (
-                  <Text style={[styles.loadMoreText, {color: palette.accent}]}>加载更多排名</Text>
+                  <Text style={[styles.loadMoreText, {color: palette.accent}]}>
+                    {t('screens.leaderboard.loadMore')}
+                  </Text>
                 )}
               </Pressable>
             </View>

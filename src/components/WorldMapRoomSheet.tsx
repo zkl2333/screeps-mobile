@@ -30,14 +30,15 @@ import {
   getDisplayModeMeta,
   getMineralColor,
   getMineralDensityLabel,
+  getMineralLabel,
   isZoneActive,
-  MINERAL_LABELS,
   type MapRoomStat,
   type MapRoomUser,
   type WorldMapDisplayMode,
 } from '@core/world-map';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -66,35 +67,72 @@ function getRoomBadges(
   roomName: string,
   stat: MapRoomStat | undefined,
   nowMs: number,
+  t: ReturnType<typeof useAppTranslation>['t'],
 ): Array<{label: string; bg: string; color: string}> {
   const parsed = parseRoomName(roomName);
   const sectorKind = parsed ? classifyRoomSector(parsed.wx, parsed.wy) : 'normal';
   const tags: Array<{label: string; bg: string; color: string}> = [];
 
   if (stat?.status === 'closed') {
-    tags.push({label: '已关闭', bg: 'rgba(142,142,147,0.22)', color: '#8E8E93'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeClosed'),
+      bg: 'rgba(142,142,147,0.22)',
+      color: '#8E8E93',
+    });
     return tags;
   }
 
   if (sectorKind === 'highway') {
-    tags.push({label: '高速公路', bg: 'rgba(142,142,147,0.22)', color: '#A1A1AA'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeHighway'),
+      bg: 'rgba(142,142,147,0.22)',
+      color: '#A1A1AA',
+    });
   } else if (sectorKind === 'center') {
-    tags.push({label: '中心传送门', bg: 'rgba(191,90,242,0.2)', color: '#BF5AF2'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgePortal'),
+      bg: 'rgba(191,90,242,0.2)',
+      color: '#BF5AF2',
+    });
   } else if (sectorKind === 'sk') {
-    tags.push({label: '守卫房 (SK)', bg: 'rgba(255,159,10,0.2)', color: '#FF9F0A'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeSk'),
+      bg: 'rgba(255,159,10,0.2)',
+      color: '#FF9F0A',
+    });
   } else if (stat?.isClaimed) {
-    tags.push({label: '控制房间', bg: 'rgba(48,209,88,0.18)', color: '#30D158'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeClaimed'),
+      bg: 'rgba(48,209,88,0.18)',
+      color: '#30D158',
+    });
   } else if (stat?.isReserved) {
-    tags.push({label: '预订中', bg: 'rgba(255,159,10,0.2)', color: '#FF9F0A'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeReserved'),
+      bg: 'rgba(255,159,10,0.2)',
+      color: '#FF9F0A',
+    });
   } else {
-    tags.push({label: '未占领', bg: 'rgba(56,189,248,0.18)', color: '#38BDF8'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeUnclaimed'),
+      bg: 'rgba(56,189,248,0.18)',
+      color: '#38BDF8',
+    });
   }
 
   if (isZoneActive(stat?.noviceUntil, nowMs)) {
-    tags.push({label: '新手区', bg: 'rgba(52,199,89,0.2)', color: '#34C759'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeNovice'),
+      bg: 'rgba(52,199,89,0.2)',
+      color: '#34C759',
+    });
   }
   if (isZoneActive(stat?.respawnUntil, nowMs)) {
-    tags.push({label: '重生区', bg: 'rgba(255,214,10,0.22)', color: '#FFD60A'});
+    tags.push({
+      label: t('components.worldRoomSheet.badgeRespawn'),
+      bg: 'rgba(255,214,10,0.22)',
+      color: '#FFD60A',
+    });
   }
 
   return tags;
@@ -118,11 +156,12 @@ export function WorldMapRoomCard({
   onOpenPlayerProfile,
   onClose,
 }: WorldMapRoomCardProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const nowMs = Date.now();
-  const tags = getRoomBadges(roomName, stat, nowMs);
-  const modeMeta = getDisplayModeMeta(displayMode);
+  const tags = getRoomBadges(roomName, stat, nowMs, t);
+  const modeMeta = getDisplayModeMeta(displayMode, locale);
   const isMe = Boolean(stat?.ownerUserId && currentUserId && stat.ownerUserId === currentUserId);
   const ownerUserId = stat?.ownerUserId ?? null;
   const isInvader = isInvaderUser(ownerUserId, owner?.username);
@@ -143,11 +182,17 @@ export function WorldMapRoomCard({
 
   const metricLabel =
     displayMode === 'energyHarvested8'
-      ? `1h 能量采集 ${formatNumber(stat?.metrics.energyHarvested8 ?? 0)}`
+      ? t('components.worldRoomSheet.metricHarvest', {
+          value: formatNumber(stat?.metrics.energyHarvested8 ?? 0, 'compact', locale),
+        })
       : displayMode === 'energyControl8'
-        ? `1h 控制器升级 ${formatNumber(stat?.metrics.energyControl8 ?? 0)}`
+        ? t('components.worldRoomSheet.metricControl', {
+            value: formatNumber(stat?.metrics.energyControl8 ?? 0, 'compact', locale),
+          })
         : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
-          ? `超能指标 ${formatNumber(stat?.metrics.power0 ?? 0)}`
+          ? t('components.worldRoomSheet.metricPower', {
+              value: formatNumber(stat?.metrics.power0 ?? 0, 'compact', locale),
+            })
           : null;
 
   const fallbackBg = isDark ? 'rgba(28, 28, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
@@ -173,7 +218,7 @@ export function WorldMapRoomCard({
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="取消选中房间"
+          accessibilityLabel={t('components.worldRoomSheet.deselectRoomA11y')}
           onPress={onClose}
           hitSlop={8}
           style={({pressed}) => [
@@ -223,15 +268,17 @@ export function WorldMapRoomCard({
               </View>
               <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
                 {stat?.isClaimed
-                  ? `NPC 控制 · RCL ${stat.ownerLevel}`
-                  : 'NPC 预订中'}
+                  ? t('components.worldRoomSheet.npcControlled', {level: stat.ownerLevel})
+                  : t('components.worldRoomSheet.npcReserved')}
               </Text>
             </View>
           </View>
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`查看玩家 ${resolvedOwnerUsername} 主页`}
+            accessibilityLabel={t('components.worldRoomSheet.viewProfileA11y', {
+              username: resolvedOwnerUsername,
+            })}
             onPress={() => {
               void Haptics.selectionAsync();
               onOpenPlayerProfile(resolvedOwner);
@@ -255,12 +302,16 @@ export function WorldMapRoomCard({
                 </Text>
                 {isMe ? (
                   <View style={[styles.meBadge, {backgroundColor: palette.successSoft}]}>
-                    <Text style={[styles.meBadgeText, {color: palette.success}]}>己方</Text>
+                    <Text style={[styles.meBadgeText, {color: palette.success}]}>
+                      {t('components.worldRoomSheet.meTag')}
+                    </Text>
                   </View>
                 ) : null}
               </View>
               <Text style={[styles.ownerMeta, {color: palette.textSecondary}]}>
-                {stat?.isClaimed ? `控制器 RCL ${stat.ownerLevel}` : '控制器预订中'}
+                {stat?.isClaimed
+                  ? t('components.worldRoomSheet.controllerRcl', {level: stat.ownerLevel})
+                  : t('components.worldRoomSheet.controllerReserved')}
               </Text>
             </View>
             <AppIcon
@@ -286,8 +337,8 @@ export function WorldMapRoomCard({
                 ]}
               />
               <Text style={[styles.metaChipText, {color: palette.textPrimary}]}>
-                {MINERAL_LABELS[stat.mineral.type] ?? stat.mineral.type} ·{' '}
-                {getMineralDensityLabel(stat.mineral.density)}
+                {getMineralLabel(stat.mineral.type, locale)} ·{' '}
+                {getMineralDensityLabel(stat.mineral.density, locale)}
               </Text>
             </View>
           ) : null}
@@ -300,7 +351,7 @@ export function WorldMapRoomCard({
           ) : (
             <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
               <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>
-                模式：{modeMeta.label}
+                {t('components.worldRoomSheet.modePrefix', {label: modeMeta.label})}
               </Text>
             </View>
           )}
@@ -309,7 +360,7 @@ export function WorldMapRoomCard({
 
       {stat?.sign?.text ? (
         <Text style={[styles.signText, {color: palette.textSecondary}]} numberOfLines={1}>
-          控制器签名：「{stat.sign.text}」
+          {t('components.worldRoomSheet.signPrefix', {text: stat.sign.text})}
         </Text>
       ) : null}
 
@@ -317,7 +368,7 @@ export function WorldMapRoomCard({
       <View style={styles.actionRow}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`居中定位房间 ${roomName}`}
+          accessibilityLabel={t('components.worldRoomSheet.centerRoomA11y', {roomName})}
           onPress={() => {
             void Haptics.selectionAsync();
             onCenterRoom();
@@ -336,7 +387,7 @@ export function WorldMapRoomCard({
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`打开房间 ${roomName} 统计详情`}
+          accessibilityLabel={t('components.worldRoomSheet.openStatsA11y', {roomName})}
           disabled={detailLoading || stat?.status === 'closed'}
           onPress={() => {
             void Haptics.selectionAsync();
@@ -360,7 +411,7 @@ export function WorldMapRoomCard({
                 fallback={<BarChart3 size={14} color={palette.textPrimary} />}
               />
               <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]} numberOfLines={1}>
-                统计
+                {t('components.worldRoomSheet.statsBtn')}
               </Text>
             </>
           )}
@@ -369,7 +420,7 @@ export function WorldMapRoomCard({
         {onEnterRoomHistory ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`查看房间 ${roomName} 历史回放`}
+            accessibilityLabel={t('components.worldRoomSheet.viewHistoryA11y', {roomName})}
             disabled={stat?.status === 'closed'}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -389,14 +440,14 @@ export function WorldMapRoomCard({
               fallback={<History size={14} color={palette.textPrimary} />}
             />
             <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]} numberOfLines={1}>
-              历史回放
+              {t('components.worldRoomSheet.historyBtn')}
             </Text>
           </Pressable>
         ) : null}
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`进入房间 ${roomName} 实时视图`}
+          accessibilityLabel={t('components.worldRoomSheet.enterLiveA11y', {roomName})}
           disabled={stat?.status === 'closed'}
           onPress={() => {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -427,7 +478,9 @@ export function WorldMapRoomCard({
               {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
             ]}
             numberOfLines={1}>
-            {onEnterRoomHistory ? '实时房间' : '进入实时房间'}
+            {onEnterRoomHistory
+              ? t('components.worldRoomSheet.liveBtnShort')
+              : t('components.worldRoomSheet.liveBtnFull')}
           </Text>
         </Pressable>
       </View>
@@ -477,6 +530,7 @@ export function WorldMapMyRoomsModal({
   onSelectRoom,
   onClose,
 }: WorldMapMyRoomsModalProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
@@ -501,11 +555,13 @@ export function WorldMapMyRoomsModal({
               color={palette.accent}
               fallback={<Home size={17} color={palette.accent} />}
             />
-            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>我的房间</Text>
+            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>
+              {t('components.worldRoomSheet.myRoomsTitle')}
+            </Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭我的房间列表"
+            accessibilityLabel={t('components.worldRoomSheet.closeMyRoomsA11y')}
             onPress={onClose}
             hitSlop={8}
             style={({pressed}) => [
@@ -526,7 +582,7 @@ export function WorldMapMyRoomsModal({
           {rooms.length === 0 ? (
             <View style={[styles.emptyCard, {backgroundColor: cardBg}]}>
               <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-                当前账号名下暂无已占领房间，可在顶部搜索栏输入任意坐标跳转。
+                {t('components.worldRoomSheet.myRoomsEmpty')}
               </Text>
             </View>
           ) : (
@@ -568,7 +624,11 @@ export function WorldMapMyRoomsModal({
                       </View>
                     </View>
                     <Text style={[styles.myRoomMeta, {color: palette.textSecondary}]}>
-                      RCL {room.rcl} · 能量源 {room.sources} · 储能 {formatNumber(room.storedEnergy)}
+                      {t('components.worldRoomSheet.myRoomMeta', {
+                        rcl: room.rcl,
+                        sources: room.sources,
+                        energy: formatNumber(room.storedEnergy, 'compact', locale),
+                      })}
                     </Text>
                   </View>
                   <AppIcon

@@ -54,6 +54,7 @@ import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
 import {SegmentedControl} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
@@ -74,11 +75,6 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const EMPTY_LIVE_STATE = createEmptyLiveRoomState();
 
 type RoomRenderEngine = 'webgl' | 'svg';
-
-const RENDER_ENGINE_OPTIONS = [
-  {value: 'webgl' as const, label: '官方 WebGL'},
-  {value: 'svg' as const, label: '极速 SVG'},
-];
 
 const HISTORY_TICK_DURATION_SEC: Record<HistoryPlaybackSpeed, number> = {
   1: 0.95,
@@ -126,7 +122,16 @@ function FloatingGlass({children, style}: FloatingGlassProps) {
 
 export default function LiveRoomScreen() {
   const {palette, isDark} = useTheme();
+  const {t, locale} = useAppTranslation();
   const insets = useSafeAreaInsets();
+
+  const renderEngineOptions = useMemo(
+    () => [
+      {value: 'webgl' as const, label: t('screens.liveRoom.renderEngines.webgl')},
+      {value: 'svg' as const, label: t('screens.liveRoom.renderEngines.svg')},
+    ],
+    [t],
+  );
   const router = useRouter();
   const pathname = usePathname();
   const params = useLocalSearchParams<{
@@ -542,12 +547,12 @@ export default function LiveRoomScreen() {
   const statusMeta = useMemo(() => {
     if (historyActive) {
       return {
-        label: '回放',
+        label: t('screens.liveRoom.statusReplay'),
         color: historyPlaying ? palette.accent : palette.warning,
       };
     }
     if (paused) {
-      return {label: '已暂停', color: palette.warning};
+      return {label: t('screens.liveRoom.statusPaused'), color: palette.warning};
     }
     if (status === 'demo') {
       return {label: 'DEMO', color: palette.success};
@@ -556,12 +561,12 @@ export default function LiveRoomScreen() {
       return {label: 'LIVE', color: palette.success};
     }
     if (status === 'reconnecting') {
-      return {label: '重连中', color: palette.warning};
+      return {label: t('screens.liveRoom.statusReconnecting'), color: palette.warning};
     }
     if (status === 'error') {
-      return {label: '连接异常', color: palette.danger};
+      return {label: t('screens.liveRoom.statusError'), color: palette.danger};
     }
-    return {label: '连接中', color: palette.accent};
+    return {label: t('screens.liveRoom.statusConnecting'), color: palette.accent};
   }, [
     historyActive,
     historyPlaying,
@@ -571,6 +576,7 @@ export default function LiveRoomScreen() {
     palette.warning,
     paused,
     status,
+    t,
   ]);
 
   const displayedTick = historyActive
@@ -633,7 +639,7 @@ export default function LiveRoomScreen() {
             <View style={styles.titleInner}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="返回上一页"
+                accessibilityLabel={t('screens.liveRoom.backA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   router.back();
@@ -653,7 +659,7 @@ export default function LiveRoomScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="切换房间"
+                accessibilityLabel={t('screens.liveRoom.switchRoomA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setRoomsModalOpen(true);
@@ -675,7 +681,7 @@ export default function LiveRoomScreen() {
                   <Text style={[styles.tickText, {color: palette.textSecondary}]} numberOfLines={1}>
                     {statusMeta.label}
                     {displayedTick !== null
-                      ? ` · #${formatNumber(displayedTick, 'full')}`
+                      ? ` · #${formatNumber(displayedTick, 'full', locale)}`
                       : ''}
                   </Text>
                 </View>
@@ -691,11 +697,11 @@ export default function LiveRoomScreen() {
                 accessibilityLabel={
                   historyActive
                     ? historyPlaying
-                      ? '暂停历史回放'
-                      : '播放历史回放'
+                      ? t('screens.liveRoom.pauseHistoryA11y')
+                      : t('screens.liveRoom.playHistoryA11y')
                     : paused
-                      ? '恢复实时流'
-                      : '暂停实时流'
+                      ? t('screens.liveRoom.resumeLiveA11y')
+                      : t('screens.liveRoom.pauseLiveA11y')
                 }
                 onPress={() => {
                   void Haptics.selectionAsync();
@@ -746,7 +752,7 @@ export default function LiveRoomScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="显示设置"
+                accessibilityLabel={t('screens.liveRoom.displayOptionsA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setLayerModalOpen(true);
@@ -764,7 +770,7 @@ export default function LiveRoomScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="切换邻房或我的房间"
+                accessibilityLabel={t('screens.liveRoom.switchNeighborOrMyA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setRoomsModalOpen(true);
@@ -782,7 +788,7 @@ export default function LiveRoomScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="打开房间统计详情"
+                accessibilityLabel={t('screens.liveRoom.openStatsA11y')}
                 onPress={handleOpenStatsDetail}
                 style={({pressed}) => [styles.topIconBtn, {opacity: pressed ? 0.65 : 1}]}>
                 <AppIcon
@@ -796,7 +802,7 @@ export default function LiveRoomScreen() {
           </FloatingGlass>
         </View>
 
-        {/* Compact Segmented Mode Switcher: 实时 / 回放 */}
+        {/* Compact Segmented Mode Switcher: Live / Replay */}
         <View style={styles.modeSwitcherRow} pointerEvents="box-none">
           <FloatingGlass style={styles.modeCapsule}>
             <View style={styles.modeCapsuleInner}>
@@ -817,7 +823,7 @@ export default function LiveRoomScreen() {
                     styles.modeSegmentText,
                     {color: !historyActive ? palette.textPrimary : palette.textSecondary},
                   ]}>
-                  实时
+                  {t('screens.liveRoom.modeLive')}
                 </Text>
               </Pressable>
               <Pressable
@@ -837,7 +843,7 @@ export default function LiveRoomScreen() {
                     styles.modeSegmentText,
                     {color: historyActive ? palette.warning : palette.textSecondary},
                   ]}>
-                  回放
+                  {t('screens.liveRoom.modeReplay')}
                 </Text>
               </Pressable>
             </View>
@@ -849,7 +855,7 @@ export default function LiveRoomScreen() {
           <View style={styles.bannerRow}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭渲染降级提示"
+              accessibilityLabel={t('screens.liveRoom.dismissFallbackA11y')}
               onPress={() => setWebglFallbackBanner(null)}
               style={[
                 styles.fallbackPill,
@@ -907,7 +913,9 @@ export default function LiveRoomScreen() {
                         {backgroundColor: palette.dangerSoft, opacity: pressed ? 0.72 : 1},
                       ]}>
                       <RefreshCw size={11} color={palette.danger} />
-                      <Text style={[styles.historyActionText, {color: palette.danger}]}>重试</Text>
+                      <Text style={[styles.historyActionText, {color: palette.danger}]}>
+                        {t('screens.liveRoom.retry')}
+                      </Text>
                     </Pressable>
                     {historyCurrentTick !== null || historyLatestTick !== null ? (
                       <Pressable
@@ -926,7 +934,7 @@ export default function LiveRoomScreen() {
                           },
                         ]}>
                         <Text style={[styles.historyActionText, {color: palette.textPrimary}]}>
-                          前一块 (-{historyChunkSize})
+                          {t('screens.liveRoom.prevChunk', {size: historyChunkSize})}
                         </Text>
                       </Pressable>
                     ) : null}
@@ -942,7 +950,7 @@ export default function LiveRoomScreen() {
                           {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
                         ]}>
                         <Text style={[styles.historyActionText, {color: palette.accent}]}>
-                          最新块
+                          {t('screens.liveRoom.latestChunk')}
                         </Text>
                       </Pressable>
                     ) : null}
@@ -957,8 +965,10 @@ export default function LiveRoomScreen() {
                   <ActivityIndicator size="small" color={palette.warning} />
                   <Text style={[styles.loadingText, {color: palette.textSecondary}]}>
                     {historyChunkBase !== null
-                      ? `正在加载历史块 #${formatNumber(historyChunkBase, 'full')}…`
-                      : '正在加载房间历史回放…'}
+                      ? t('screens.liveRoom.loadingHistoryChunk', {
+                          base: formatNumber(historyChunkBase, 'full', locale),
+                        })
+                      : t('screens.liveRoom.loadingHistory')}
                   </Text>
                 </View>
               </FloatingGlass>
@@ -975,7 +985,7 @@ export default function LiveRoomScreen() {
               style={[styles.errorPill, {backgroundColor: palette.danger}]}>
               <RefreshCw size={12} color="#FFFFFF" />
               <Text style={styles.errorPillText} numberOfLines={1}>
-                {error} · 点击重连
+                {t('screens.liveRoom.errorReconnect', {error})}
               </Text>
             </Pressable>
           </View>
@@ -985,7 +995,7 @@ export default function LiveRoomScreen() {
               <View style={styles.loadingInner}>
                 <ActivityIndicator size="small" color={palette.accent} />
                 <Text style={[styles.loadingText, {color: palette.textSecondary}]}>
-                  正在订阅房间实时流…
+                  {t('screens.liveRoom.subscribingLive')}
                 </Text>
               </View>
             </FloatingGlass>
@@ -997,7 +1007,7 @@ export default function LiveRoomScreen() {
           <View style={styles.neighborNorthRow} pointerEvents="box-none">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`前往北邻房 ${neighbors.north}`}
+              accessibilityLabel={t('screens.liveRoom.goNorthA11y', {room: neighbors.north})}
               onPress={() => handleNavigateRoom(neighbors.north!, activeShard)}
               style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.78}]}>
               <ArrowUp size={11} color="#E2E8F0" />
@@ -1012,7 +1022,7 @@ export default function LiveRoomScreen() {
         <View style={styles.neighborWestWrap} pointerEvents="box-none">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`前往西邻房 ${neighbors.west}`}
+            accessibilityLabel={t('screens.liveRoom.goWestA11y', {room: neighbors.west})}
             onPress={() => handleNavigateRoom(neighbors.west!, activeShard)}
             style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.72}]}>
             <ArrowLeft size={11} color="#E2E8F0" />
@@ -1025,7 +1035,7 @@ export default function LiveRoomScreen() {
         <View style={styles.neighborEastWrap} pointerEvents="box-none">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`前往东邻房 ${neighbors.east}`}
+            accessibilityLabel={t('screens.liveRoom.goEastA11y', {room: neighbors.east})}
             onPress={() => handleNavigateRoom(neighbors.east!, activeShard)}
             style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.72}]}>
             <Text style={styles.neighborText}>{neighbors.east}</Text>
@@ -1043,7 +1053,7 @@ export default function LiveRoomScreen() {
           pointerEvents="box-none">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`前往南邻房 ${neighbors.south}`}
+            accessibilityLabel={t('screens.liveRoom.goSouthA11y', {room: neighbors.south})}
             onPress={() => handleNavigateRoom(neighbors.south!, activeShard)}
             style={({pressed}) => [styles.neighborPill, {opacity: pressed ? 0.9 : 0.76}]}>
             <ArrowDown size={11} color="#E2E8F0" />
@@ -1057,7 +1067,7 @@ export default function LiveRoomScreen() {
         <FloatingGlass style={styles.zoomGroup}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="放大房间画面"
+            accessibilityLabel={t('screens.liveRoom.zoomInA11y')}
             onPress={() => {
               void Haptics.selectionAsync();
               canvasRef.current?.zoomBy(1.42);
@@ -1076,7 +1086,7 @@ export default function LiveRoomScreen() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="缩小房间画面"
+            accessibilityLabel={t('screens.liveRoom.zoomOutA11y')}
             onPress={() => {
               void Haptics.selectionAsync();
               canvasRef.current?.zoomBy(0.7);
@@ -1095,7 +1105,7 @@ export default function LiveRoomScreen() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="居中适配 50×50 全房"
+            accessibilityLabel={t('screens.liveRoom.resetFitA11y')}
             onPress={() => {
               void Haptics.selectionAsync();
               canvasRef.current?.resetFit(true);
@@ -1177,7 +1187,7 @@ export default function LiveRoomScreen() {
         extraBottomContent={
           <View style={styles.engineSection}>
             <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
-              渲染引擎
+              {t('screens.liveRoom.renderEngineTitle')}
             </Text>
             <View
               style={[
@@ -1187,7 +1197,7 @@ export default function LiveRoomScreen() {
               ]}>
               <SegmentedControl
                 size="compact"
-                options={RENDER_ENGINE_OPTIONS}
+                options={renderEngineOptions}
                 value={renderEngine}
                 onChange={next => {
                   setRenderEngine(next);
@@ -1196,8 +1206,8 @@ export default function LiveRoomScreen() {
               />
               <Text style={[styles.engineDesc, {color: palette.textSecondary}]}>
                 {renderEngine === 'webgl'
-                  ? '离线运行官方 @screeps/renderer WebGL 引擎与全套精灵素材，支持 60fps 补间位移与官方光束特效'
-                  : '轻量化原生矢量 SVG 渲染，低功耗省电且支持无 WebGL 设备'}
+                  ? t('screens.liveRoom.renderEngineWebglDesc')
+                  : t('screens.liveRoom.renderEngineSvgDesc')}
               </Text>
             </View>
           </View>
@@ -1215,7 +1225,9 @@ export default function LiveRoomScreen() {
             <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
           </View>
           <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>切换实时房间</Text>
+            <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>
+              {t('screens.liveRoom.switchRoomTitle')}
+            </Text>
             <Pressable
               accessibilityRole="button"
               onPress={() => setRoomsModalOpen(false)}
@@ -1234,20 +1246,20 @@ export default function LiveRoomScreen() {
           </View>
           <ScrollView contentContainerStyle={styles.modalBody}>
             <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
-              当前邻房 · {activeShard}
+              {t('screens.liveRoom.currentNeighborsTitle', {shard: activeShard})}
             </Text>
             <View style={styles.neighborGrid}>
               {(
                 [
-                  {dir: '北', room: neighbors.north},
-                  {dir: '南', room: neighbors.south},
-                  {dir: '西', room: neighbors.west},
-                  {dir: '东', room: neighbors.east},
+                  {dirKey: 'north', room: neighbors.north},
+                  {dirKey: 'south', room: neighbors.south},
+                  {dirKey: 'west', room: neighbors.west},
+                  {dirKey: 'east', room: neighbors.east},
                 ] as const
               ).map(item =>
                 item.room ? (
                   <Pressable
-                    key={item.dir}
+                    key={item.dirKey}
                     accessibilityRole="button"
                     onPress={() => handleNavigateRoom(item.room!, activeShard)}
                     style={({pressed}) => [
@@ -1255,7 +1267,7 @@ export default function LiveRoomScreen() {
                       {backgroundColor: cardBg, opacity: pressed ? 0.72 : 1},
                     ]}>
                     <Text style={[styles.neighborDirLabel, {color: palette.textMuted}]}>
-                      {item.dir}邻房
+                      {t(`screens.liveRoom.neighborDir.${item.dirKey}`)}
                     </Text>
                     <Text style={[styles.neighborRoomLabel, {color: palette.textPrimary}]}>
                       {item.room}
@@ -1266,12 +1278,12 @@ export default function LiveRoomScreen() {
             </View>
 
             <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
-              我的房间 ({myRooms.length})
+              {t('screens.liveRoom.myRoomsTitle', {count: myRooms.length})}
             </Text>
             {myRooms.length === 0 ? (
               <View style={[styles.emptyRoomsCard, {backgroundColor: cardBg}]}>
                 <Text style={[styles.emptyRoomsText, {color: palette.textSecondary}]}>
-                  当前账号暂无已加载的自有房间列表
+                  {t('screens.liveRoom.emptyMyRooms')}
                 </Text>
               </View>
             ) : (
@@ -1304,13 +1316,17 @@ export default function LiveRoomScreen() {
                         {isCurrent ? (
                           <View style={[styles.myRoomShardPill, {backgroundColor: palette.successSoft}]}>
                             <Text style={[styles.myRoomShardText, {color: palette.success}]}>
-                              当前
+                              {t('screens.liveRoom.currentBadge')}
                             </Text>
                           </View>
                         ) : null}
                       </View>
                       <Text style={[styles.myRoomMeta, {color: palette.textSecondary}]}>
-                        RCL {room.rcl} · 能量源 {room.sources} · 储能 {formatNumber(room.storedEnergy)}
+                        {t('screens.liveRoom.myRoomMeta', {
+                          rcl: room.rcl,
+                          sources: room.sources,
+                          energy: formatNumber(room.storedEnergy, 'compact', locale),
+                        })}
                       </Text>
                     </View>
                   </Pressable>

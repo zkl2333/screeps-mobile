@@ -28,6 +28,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -61,12 +62,6 @@ interface LiveRoomInspectorSheetProps {
   onClose: () => void;
 }
 
-function getTerrainLabel(ch: string | null): string {
-  if (ch === '1' || ch === '3') return '天然墙壁';
-  if (ch === '2') return '沼泽地形（移动消耗 5 倍）';
-  return '平地地形';
-}
-
 function getTerrainSwatch(ch: string | null): string {
   if (ch === '1' || ch === '3') return '#111317';
   if (ch === '2') return '#2E4722';
@@ -89,6 +84,7 @@ export function LiveRoomInspectorSheet({
   onOpenPlayerProfile,
   onClose,
 }: LiveRoomInspectorSheetProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const fallbackBg = isDark ? 'rgba(20, 22, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)';
@@ -97,10 +93,24 @@ export function LiveRoomInspectorSheet({
   const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.09)';
   const cardBorderCol = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)';
 
+  const terrainLabel =
+    terrainChar === '1' || terrainChar === '3'
+      ? t('components.inspectorSheet.terrainWall')
+      : terrainChar === '2'
+        ? t('components.inspectorSheet.terrainSwamp')
+        : t('components.inspectorSheet.terrainPlain');
+
   const report = useMemo(() => {
     if (!activeObject) return null;
-    return buildObjectInspectSections(activeObject, users, gameTime, currentUserId);
-  }, [activeObject, currentUserId, gameTime, users]);
+    return buildObjectInspectSections(
+      activeObject,
+      users,
+      gameTime,
+      currentUserId,
+      Date.now(),
+      locale,
+    );
+  }, [activeObject, currentUserId, gameTime, locale, users]);
 
   const bottomOffset = Math.max(0, bottomInset);
 
@@ -130,16 +140,19 @@ export function LiveRoomInspectorSheet({
             />
             <View style={styles.headerTitleCol}>
               <Text style={[styles.objectTitle, {color: palette.textPrimary}]}>
-                {getTerrainLabel(terrainChar)}
+                {terrainLabel}
               </Text>
               <Text style={[styles.coordSubtitle, {color: palette.textSecondary}]}>
-                坐标 ({selectedTile.x}, {selectedTile.y}) · 该格无建筑或 creep
+                {t('components.inspectorSheet.emptyTileSubtitle', {
+                  x: selectedTile.x,
+                  y: selectedTile.y,
+                })}
               </Text>
             </View>
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭检查面板"
+            accessibilityLabel={t('components.inspectorSheet.closeInspectorA11y')}
             onPress={onClose}
             hitSlop={7}
             style={({pressed}) => [
@@ -195,8 +208,8 @@ export function LiveRoomInspectorSheet({
           {tileObjects.map(item => {
             const active = item._id === activeObject._id;
             const shortLabel = item.name
-              ? `${getObjectTypeLabel(item.type)} · ${item.name}`
-              : getObjectTypeLabel(item.type);
+              ? `${getObjectTypeLabel(item.type, locale)} · ${item.name}`
+              : getObjectTypeLabel(item.type, locale);
             return (
               <Pressable
                 key={item._id}
@@ -242,19 +255,23 @@ export function LiveRoomInspectorSheet({
           </View>
           {showHeaderTtl ? (
             <Text style={[styles.coordSubtitle, {color: palette.textSecondary}]}>
-              TTL {formatTicks(report.ttl)}
-              {report.say ? ` · 「${report.say}」` : ''}
+              {report.say
+                ? t('components.inspectorSheet.ttlWithSpeech', {
+                    ticks: formatTicks(report.ttl, locale),
+                    text: report.say,
+                  })
+                : `TTL ${formatTicks(report.ttl, locale)}`}
             </Text>
           ) : report.say ? (
             <Text style={[styles.coordSubtitle, {color: palette.accent}]}>
-              发言：「{report.say}」
+              {t('components.inspectorSheet.speechPrefix', {text: report.say})}
             </Text>
           ) : null}
         </View>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="关闭对象检查"
+          accessibilityLabel={t('components.inspectorSheet.closeObjectInspectA11y')}
           onPress={onClose}
           hitSlop={7}
           style={({pressed}) => [
@@ -291,8 +308,8 @@ export function LiveRoomInspectorSheet({
                   </Text>
                   <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
                     {report.hits.max
-                      ? `${formatHits(report.hits.current)} / ${formatHits(report.hits.max)}`
-                      : formatHits(report.hits.current)}
+                      ? `${formatHits(report.hits.current, locale)} / ${formatHits(report.hits.max, locale)}`
+                      : formatHits(report.hits.current, locale)}
                   </Text>
                 </View>
                 {report.hits.percent !== null ? (
@@ -312,11 +329,13 @@ export function LiveRoomInspectorSheet({
                   },
                 ]}>
                 <View style={styles.vitalCell}>
-                  <Text style={[styles.vitalLabel, {color: palette.textSecondary}]}>疲劳</Text>
+                  <Text style={[styles.vitalLabel, {color: palette.textSecondary}]}>
+                    {t('components.inspectorSheet.fatigue')}
+                  </Text>
                   {report.fatigue! > 0 ? (
                     <View style={[styles.fatigueWarnPill, {backgroundColor: palette.warningSoft}]}>
                       <Text style={[styles.vitalMonoVal, {color: palette.warning}]}>
-                        {formatNumber(report.fatigue, 'full')}
+                        {formatNumber(report.fatigue, 'full', locale)}
                       </Text>
                     </View>
                   ) : (
@@ -329,14 +348,14 @@ export function LiveRoomInspectorSheet({
                     <View style={[styles.vitalDivider, {backgroundColor: cardBorderCol}]} />
                     <View style={styles.vitalCell}>
                       <Text style={[styles.vitalLabel, {color: palette.textSecondary}]}>
-                        剩余寿命
+                        {t('components.inspectorSheet.ttlLabel')}
                       </Text>
                       <Text
                         style={[
                           styles.vitalMonoVal,
                           {color: report.ttl < 150 ? palette.warning : palette.textPrimary},
                         ]}>
-                        {formatTicks(report.ttl)}
+                        {formatTicks(report.ttl, locale)}
                       </Text>
                     </View>
                   </>
@@ -355,12 +374,12 @@ export function LiveRoomInspectorSheet({
             ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.accent}]}>
-                正在孵化 · {report.spawning.name}
+                {t('components.inspectorSheet.spawningNow', {name: report.spawning.name})}
               </Text>
               <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
                 {report.spawning.remainingTicks !== null
-                  ? formatTicks(report.spawning.remainingTicks)
-                  : '孵化中'}
+                  ? formatTicks(report.spawning.remainingTicks, locale)
+                  : t('components.inspectorSheet.spawningActive')}
                 {report.spawning.progressPercent !== null
                   ? ` · ${formatPercent(report.spawning.progressPercent)}`
                   : ''}
@@ -443,7 +462,9 @@ export function LiveRoomInspectorSheet({
                 </Text>
                 {report.owner.isMe ? (
                   <View style={[styles.roleTag, {backgroundColor: palette.successSoft}]}>
-                    <Text style={[styles.roleTagText, {color: palette.success}]}>己方</Text>
+                    <Text style={[styles.roleTagText, {color: palette.success}]}>
+                      {t('components.inspectorSheet.ownerMe')}
+                    </Text>
                   </View>
                 ) : report.owner.isNpc ? (
                   <View style={[styles.roleTag, {backgroundColor: palette.warningSoft}]}>
@@ -451,12 +472,16 @@ export function LiveRoomInspectorSheet({
                   </View>
                 ) : (
                   <View style={[styles.roleTag, {backgroundColor: palette.dangerSoft}]}>
-                    <Text style={[styles.roleTagText, {color: palette.danger}]}>其他玩家</Text>
+                    <Text style={[styles.roleTagText, {color: palette.danger}]}>
+                      {t('components.inspectorSheet.ownerOther')}
+                    </Text>
                   </View>
                 )}
               </View>
               <Text style={[styles.ownerHint, {color: palette.textMuted}]}>
-                {report.owner.isNpc ? '系统 NPC 单位' : '点击查看玩家档案'}
+                {report.owner.isNpc
+                  ? t('components.inspectorSheet.ownerNpcHint')
+                  : t('components.inspectorSheet.ownerPlayerHint')}
               </Text>
             </View>
             {!report.owner.isNpc ? (
@@ -480,20 +505,27 @@ export function LiveRoomInspectorSheet({
             ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
-                身体部件 (存活 {report.body.activeParts}/{report.body.totalParts})
+                {t('components.inspectorSheet.bodyPartsHeader', {
+                  active: report.body.activeParts,
+                  total: report.body.totalParts,
+                })}
               </Text>
               <View style={styles.bodyHeaderBadges}>
                 {report.body.woundedParts > 0 ? (
                   <View style={[styles.bodyStatusPill, {backgroundColor: palette.warningSoft}]}>
                     <Text style={[styles.bodyStatusText, {color: palette.warning}]}>
-                      受损 {report.body.woundedParts}
+                      {t('components.inspectorSheet.bodyWounded', {
+                        count: report.body.woundedParts,
+                      })}
                     </Text>
                   </View>
                 ) : null}
                 {report.body.destroyedParts > 0 ? (
                   <View style={[styles.bodyStatusPill, {backgroundColor: palette.dangerSoft}]}>
                     <Text style={[styles.bodyStatusText, {color: palette.danger}]}>
-                      损毁 {report.body.destroyedParts}
+                      {t('components.inspectorSheet.bodyDestroyed', {
+                        count: report.body.destroyedParts,
+                      })}
                     </Text>
                   </View>
                 ) : null}
@@ -501,7 +533,9 @@ export function LiveRoomInspectorSheet({
                   <View style={styles.boostHeaderBadge}>
                     <Sparkles size={11} color={palette.warning} />
                     <Text style={[styles.boostHeaderText, {color: palette.warning}]}>
-                      已强化 {report.body.boostedParts}
+                      {t('components.inspectorSheet.bodyBoosted', {
+                        count: report.body.boostedParts,
+                      })}
                     </Text>
                   </View>
                 ) : null}
@@ -531,7 +565,17 @@ export function LiveRoomInspectorSheet({
                     return (
                       <View
                         key={`part_${slot.index}`}
-                        accessibilityLabel={`第 ${slot.index + 1} 部件 ${slot.label} 血量 ${slot.hits}/${slot.maxHits}${slot.boost ? ` 强化 ${slot.boost}` : ''}`}
+                        accessibilityLabel={t('components.inspectorSheet.bodySlotA11y', {
+                          index: slot.index + 1,
+                          label: slot.label,
+                          hits: slot.hits,
+                          maxHits: slot.maxHits,
+                          boost: slot.boost
+                            ? t('components.inspectorSheet.bodySlotBoostSuffix', {
+                                boost: slot.boost,
+                              })
+                            : '',
+                        })}
                         style={[
                           styles.bodySlot,
                           {
@@ -647,7 +691,7 @@ export function LiveRoomInspectorSheet({
                       ))}
                       {hiddenCount > 0 ? (
                         <Text style={[styles.damagedMoreText, {color: palette.textSecondary}]}>
-                          +{hiddenCount} 块受损
+                          {t('components.inspectorSheet.bodyDamagedMore', {count: hiddenCount})}
                         </Text>
                       ) : null}
                     </View>
@@ -709,13 +753,17 @@ export function LiveRoomInspectorSheet({
               {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
             ]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>库存资源</Text>
+              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
+                {t('components.inspectorSheet.inventoryTitle')}
+              </Text>
               <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
                 {report.store.capacity === 0 && report.store.used > 0
-                  ? `${formatNumber(report.store.used, 'full')} · 只取不存`
-                  : `${formatNumber(report.store.used, 'full')}${
+                  ? t('components.inspectorSheet.inventoryWithdrawOnly', {
+                      used: formatNumber(report.store.used, 'full', locale),
+                    })
+                  : `${formatNumber(report.store.used, 'full', locale)}${
                       report.store.capacity !== null
-                        ? ` / ${formatNumber(report.store.capacity, 'full')}`
+                        ? ` / ${formatNumber(report.store.capacity, 'full', locale)}`
                         : ''
                     }`}
               </Text>
@@ -724,7 +772,9 @@ export function LiveRoomInspectorSheet({
               <ProgressBar percent={storeCapacityPercent} color={palette.accent} height={4} />
             ) : null}
             {report.store.resources.length === 0 ? (
-              <Text style={[styles.emptyResText, {color: palette.textMuted}]}>当前为空</Text>
+              <Text style={[styles.emptyResText, {color: palette.textMuted}]}>
+                {t('components.inspectorSheet.inventoryEmpty')}
+              </Text>
             ) : (
               <ResourceInventoryGrid
                 resources={report.store.resources}

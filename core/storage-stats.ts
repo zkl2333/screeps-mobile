@@ -1,3 +1,5 @@
+import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
+
 export type StorageCategoryId = 'terrain' | 'tiles' | 'badges' | 'profiles' | 'snapshots';
 
 export interface StorageCategorySummary {
@@ -176,21 +178,15 @@ export function computeStorageSegments(
   }));
 }
 
-const SUMMARY_UNIT_BY_CATEGORY: Record<StorageCategoryId, string> = {
-  terrain: '个房间地形',
-  tiles: '张地图缩略图',
-  badges: '枚徽章',
-  profiles: '份玩家资料',
-  snapshots: '份快照与回放',
-};
-
 /**
  * Builds the concise subtitle below the hero storage figure, e.g.
  * '128 个房间地形 · 45 枚徽章 · 12 份玩家资料'.
  */
 export function buildStorageOverviewSummary(
   categories: readonly Pick<StorageCategorySummary, 'id' | 'bytes' | 'entryCount' | 'measured'>[],
+  locale?: SupportedLocale,
 ): string {
+  const opts = locale ? {lng: locale} : undefined;
   const parts: string[] = [];
   let hasMeasuredBytes = false;
 
@@ -200,8 +196,7 @@ export function buildStorageOverviewSummary(
     }
     const count = Number.isFinite(cat.entryCount) ? Math.max(0, Math.floor(cat.entryCount)) : 0;
     if (count > 0) {
-      const unit = SUMMARY_UNIT_BY_CATEGORY[cat.id];
-      parts.push(`${count} ${unit}`);
+      parts.push(tDynamic(`tools.storage.units.${cat.id}`, {count, ...opts}));
     }
   }
 
@@ -210,8 +205,8 @@ export function buildStorageOverviewSummary(
   }
 
   if (hasMeasuredBytes) {
-    return '已缓存离线加速数据';
+    return t('tools.storage.cachedOfflineData', opts);
   }
 
-  return '本机暂无缓存数据';
+  return t('tools.storage.noLocalCache', opts);
 }

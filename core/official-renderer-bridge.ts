@@ -5,6 +5,7 @@ import {
   isSourceKeeperUser,
   sanitizeSvgXml,
 } from './badge.ts';
+import {t} from './i18n/index.ts';
 import {
   parseRoomFlags,
   type LiveRoomFlag,
@@ -1033,7 +1034,7 @@ export function parseOfficialRendererMessage(
       const message =
         typeof parsed.message === 'string' && parsed.message.trim()
           ? parsed.message.trim()
-          : 'WebGL 渲染器异常';
+          : t('room.renderer.webglError');
       return {type: 'rendererError', message};
     }
 

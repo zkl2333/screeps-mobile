@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import vm from 'node:vm';
 
 import {buildInvaderFallbackBadgeSvg} from '../badge.ts';
@@ -290,10 +292,21 @@ test('parseOfficialRendererMessage validates ready, tileTap bounds, cameraChange
     parseOfficialRendererMessage('{"type":"rendererError","message":"WebGL context lost"}'),
     {type: 'rendererError', message: 'WebGL context lost'},
   );
-  assert.deepEqual(parseOfficialRendererMessage('{"type":"rendererError","message":""}'), {
-    type: 'rendererError',
-    message: 'WebGL 渲染器异常',
-  });
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.deepEqual(parseOfficialRendererMessage('{"type":"rendererError","message":""}'), {
+      type: 'rendererError',
+      message: 'WebGL 渲染器异常',
+    });
+    setActiveLocale('en');
+    assert.deepEqual(parseOfficialRendererMessage('{"type":"rendererError","message":""}'), {
+      type: 'rendererError',
+      message: 'WebGL renderer error',
+    });
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 
   // Malformed or unknown
   assert.equal(parseOfficialRendererMessage(''), null);

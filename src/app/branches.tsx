@@ -44,6 +44,7 @@ import {
 import {formatBytes} from '@core/format';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useCodeBranchesStore} from '@/stores/useCodeBranchesStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -55,6 +56,7 @@ const VISIBLE_LINES_STEP = 400;
 
 export default function CodeBranchesScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
 
   const mode = useAuthStore(s => s.mode);
@@ -103,7 +105,8 @@ export default function CodeBranchesScreen() {
 
   const cloneValidation = useMemo(
     () => validateBranchName(cloneNewName, branches),
-    [branches, cloneNewName],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [branches, cloneNewName, locale],
   );
 
   const filteredCode = useMemo(() => {
@@ -123,7 +126,7 @@ export default function CodeBranchesScreen() {
   const handleOpenCloneModal = (sourceBranch?: string) => {
     const fallback = sourceBranch ?? selectedBranch ?? branches[0]?.branch ?? null;
     if (!fallback) {
-      Alert.alert('暂无可克隆分支', '当前没有任何代码分支可供克隆。');
+      Alert.alert(t('screens.branches.noCloneSourceTitle'), t('screens.branches.noCloneSourceBody'));
       return;
     }
     void Haptics.selectionAsync();
@@ -136,12 +139,12 @@ export default function CodeBranchesScreen() {
     const targetName = cloneValidation.value;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(
-      '确认克隆分支',
-      `将从分支「${cloneSourceBranch}」完整复制代码并新建分支「${targetName}」？${mode === 'demo' ? '\n\n演示模式下仅在本地内存模拟生效。' : ''}`,
+      t('screens.branches.confirmCloneTitle'),
+      `${t('screens.branches.confirmCloneBody', {source: cloneSourceBranch, target: targetName})}${mode === 'demo' ? t('screens.branches.confirmCloneDemoNote') : ''}`,
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认克隆',
+          text: t('screens.branches.confirmCloneAction'),
           onPress: () => {
             void (async () => {
               const res = await cloneBranch(clientParams, cloneSourceBranch, targetName);
@@ -150,7 +153,7 @@ export default function CodeBranchesScreen() {
                 setCloneSourceBranch(null);
                 setCloneNewName('');
               } else if (res.error) {
-                Alert.alert('克隆失败', res.error);
+                Alert.alert(t('screens.branches.cloneFailed'), res.error);
               }
             })();
           },
@@ -166,21 +169,25 @@ export default function CodeBranchesScreen() {
     const isWorld = activeName === 'activeWorld';
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
-      isWorld ? `切换 World 运行分支为「${item.branch}」` : `切换 Sim 运行分支为「${item.branch}」`,
       isWorld
-        ? `切换 World 活跃分支将立即改变线上所有 shard 运行的 Bot 脚本。\n\n确认将线上运行分支切换为「${item.branch}」吗？`
-        : `确认将模拟器（Sim）运行分支切换为「${item.branch}」吗？`,
+        ? t('screens.branches.switchWorldTitle', {branch: item.branch})
+        : t('screens.branches.switchSimTitle', {branch: item.branch}),
+      isWorld
+        ? t('screens.branches.switchWorldBody', {branch: item.branch})
+        : t('screens.branches.switchSimBody', {branch: item.branch}),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: isWorld ? '确认切换 World 分支' : '确认切换 Sim 分支',
+          text: isWorld
+            ? t('screens.branches.switchWorldAction')
+            : t('screens.branches.switchSimAction'),
           onPress: () => {
             void (async () => {
               const res = await setActiveBranch(clientParams, item.branch, activeName);
               if (res.ok) {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               } else if (res.error) {
-                Alert.alert('切换失败', res.error);
+                Alert.alert(t('screens.branches.switchFailed'), res.error);
               }
             })();
           },
@@ -192,17 +199,20 @@ export default function CodeBranchesScreen() {
   const handleConfirmDeleteBranch = (item: BranchSummary) => {
     const guard = canDeleteBranch(item);
     if (!guard.ok) {
-      Alert.alert('无法删除活跃分支', guard.reason ?? '请先切换活跃分支后再删除');
+      Alert.alert(
+        t('screens.branches.cannotDeleteActiveTitle'),
+        guard.reason ?? t('screens.branches.cannotDeleteActiveFallback'),
+      );
       return;
     }
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
-      `删除分支「${item.branch}」`,
-      `确认永久删除代码分支「${item.branch}」及其全部模块源码吗？此操作不可撤销。`,
+      t('screens.branches.deleteTitle', {branch: item.branch}),
+      t('screens.branches.deleteBody', {branch: item.branch}),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认删除',
+          text: t('screens.branches.deleteAction'),
           style: 'destructive',
           onPress: () => {
             void (async () => {
@@ -210,7 +220,7 @@ export default function CodeBranchesScreen() {
               if (res.ok) {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               } else if (res.error) {
-                Alert.alert('删除失败', res.error);
+                Alert.alert(t('screens.branches.deleteFailed'), res.error);
               }
             })();
           },
@@ -233,9 +243,9 @@ export default function CodeBranchesScreen() {
     void Haptics.selectionAsync();
     if (mod.kind === 'wasm') {
       Alert.alert(
-        `${mod.name}（WASM 二进制模块）`,
-        `该模块为已编译的 WebAssembly 二进制文件（约 ${formatBytes(mod.bytes)}），不支持以纯文本方式阅读。`,
-        [{text: '知道了'}],
+        t('screens.branches.wasmAlertTitle', {name: mod.name}),
+        t('screens.branches.wasmAlertBody', {size: formatBytes(mod.bytes)}),
+        [{text: t('screens.branches.gotIt')}],
       );
       return;
     }
@@ -271,7 +281,7 @@ export default function CodeBranchesScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.branches.back')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -281,15 +291,19 @@ export default function CodeBranchesScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>返回</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.branches.back')}
+          </Text>
         </Pressable>
 
-        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>代码分支</Text>
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
+          {t('screens.branches.title')}
+        </Text>
 
         <View style={styles.navRightGroup}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="克隆新建分支"
+            accessibilityLabel={t('screens.branches.cloneNewA11y')}
             disabled={branches.length === 0 || mutating}
             onPress={() => handleOpenCloneModal()}
             style={({pressed}) => [
@@ -310,7 +324,7 @@ export default function CodeBranchesScreen() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新分支列表"
+            accessibilityLabel={t('screens.branches.refreshA11y')}
             onPress={() => handleRefresh(false)}
             style={({pressed}) => [
               styles.navIconBtn,
@@ -344,7 +358,7 @@ export default function CodeBranchesScreen() {
         {mode === 'demo' ? (
           <View style={[styles.infoBanner, {backgroundColor: palette.accentSoft}]}>
             <Text style={[styles.infoBannerText, {color: palette.accent}]}>
-              演示模式：可浏览多模块只读源码、搜索关键字、切换活跃分支、克隆与删除非活跃分支（本地模拟）。
+              {t('screens.branches.demoBanner')}
             </Text>
           </View>
         ) : null}
@@ -359,21 +373,25 @@ export default function CodeBranchesScreen() {
         {branchesLoading && branches.length === 0 ? (
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <ActivityIndicator size="small" color={palette.accent} />
-            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>正在加载代码分支…</Text>
+            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
+              {t('screens.branches.loadingBranches')}
+            </Text>
           </View>
         ) : branches.length === 0 ? (
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <GitBranch size={28} color={palette.textMuted} />
-            <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>暂无代码分支</Text>
+            <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
+              {t('screens.branches.emptyTitle')}
+            </Text>
             <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-              请先通过官方客户端或部署工具上传脚本后在此查看与管理分支。
+              {t('screens.branches.emptyDesc')}
             </Text>
           </View>
         ) : (
           <GroupedSection
-            title="代码分支列表"
-            rightTitle={`${branches.length} 个分支`}
-            footer="点击分支可浏览只读模块源码；点击右侧「···」可切换 World/Sim 运行分支、克隆或删除非活跃分支。">
+            title={t('screens.branches.branchListTitle')}
+            rightTitle={t('screens.branches.branchCount', {count: branches.length})}
+            footer={t('screens.branches.branchListFooter')}>
             {branches.map((item, idx) => {
               const isSelected = item.branch === selectedBranch;
               const isLast = idx === branches.length - 1;
@@ -382,7 +400,7 @@ export default function CodeBranchesScreen() {
                 <View key={item.branch}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`查看分支 ${item.branch}`}
+                    accessibilityLabel={t('screens.branches.viewBranchA11y', {branch: item.branch})}
                     onPress={() => {
                       void Haptics.selectionAsync();
                       void selectBranch(clientParams, item.branch);
@@ -414,14 +432,14 @@ export default function CodeBranchesScreen() {
                         {item.activeWorld ? (
                           <View style={[styles.activePill, {backgroundColor: palette.successSoft}]}>
                             <Text style={[styles.activePillText, {color: palette.success}]}>
-                              World 运行中
+                              {t('screens.branches.worldActive')}
                             </Text>
                           </View>
                         ) : null}
                         {item.activeSim ? (
                           <View style={[styles.activePill, {backgroundColor: palette.accentSoft}]}>
                             <Text style={[styles.activePillText, {color: palette.accent}]}>
-                              Sim 运行中
+                              {t('screens.branches.simActive')}
                             </Text>
                           </View>
                         ) : null}
@@ -429,7 +447,9 @@ export default function CodeBranchesScreen() {
 
                       <Text style={[styles.branchSub, {color: palette.textMuted}]}>
                         {formatBranchTimestamp(item.timestamp)}
-                        {item.moduleCount !== null ? ` · ${item.moduleCount} 个模块` : ''}
+                        {item.moduleCount !== null
+                          ? t('screens.branches.moduleCountSuffix', {count: item.moduleCount})
+                          : ''}
                       </Text>
                     </View>
 
@@ -437,7 +457,9 @@ export default function CodeBranchesScreen() {
                       {isSelected ? <Check size={16} color={palette.accent} /> : null}
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={`操作分支 ${item.branch}`}
+                        accessibilityLabel={t('screens.branches.branchActionsA11y', {
+                          branch: item.branch,
+                        })}
                         hitSlop={10}
                         onPress={e => {
                           e.stopPropagation();
@@ -460,22 +482,30 @@ export default function CodeBranchesScreen() {
         {/* Modules of Selected Branch */}
         {selectedBranch ? (
           <GroupedSection
-            title={`模块清单 · ${selectedBranch}`}
+            title={t('screens.branches.modulesTitle', {branch: selectedBranch})}
             rightTitle={
               currentBranchCode
-                ? `${currentBranchCode.modules.length} 个 · ${formatBytes(currentBranchCode.totalBytes)}`
+                ? t('screens.branches.modulesRight', {
+                    count: currentBranchCode.modules.length,
+                    size: formatBytes(currentBranchCode.totalBytes),
+                  })
                 : undefined
             }
             footer={
               currentBranchCode
-                ? `共 ${currentBranchCode.jsCount} 个 JS 模块${currentBranchCode.wasmCount > 0 ? `，${currentBranchCode.wasmCount} 个 WASM 二进制模块` : ''}。点击 JS 模块可只读查看与搜索源码。`
+                ? currentBranchCode.wasmCount > 0
+                  ? t('screens.branches.modulesFooterWithWasm', {
+                      js: currentBranchCode.jsCount,
+                      wasm: currentBranchCode.wasmCount,
+                    })
+                  : t('screens.branches.modulesFooterJsOnly', {js: currentBranchCode.jsCount})
                 : undefined
             }>
             {codeLoading && !currentBranchCode ? (
               <View style={styles.modulesLoadingWrap}>
                 <ActivityIndicator size="small" color={palette.accent} />
                 <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-                  正在加载 {selectedBranch} 模块源码…
+                  {t('screens.branches.loadingModules', {branch: selectedBranch})}
                 </Text>
               </View>
             ) : codeError && !currentBranchCode ? (
@@ -485,7 +515,7 @@ export default function CodeBranchesScreen() {
             ) : currentBranchCode && currentBranchCode.modules.length === 0 ? (
               <View style={styles.modulesLoadingWrap}>
                 <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-                  该分支下没有任何代码模块
+                  {t('screens.branches.emptyModules')}
                 </Text>
               </View>
             ) : currentBranchCode ? (
@@ -496,7 +526,7 @@ export default function CodeBranchesScreen() {
                   <View key={mod.name}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`查看模块 ${mod.name}`}
+                      accessibilityLabel={t('screens.branches.viewModuleA11y', {name: mod.name})}
                       onPress={() => handleOpenModule(mod)}
                       style={({pressed}) => [
                         styles.moduleRow,
@@ -522,8 +552,11 @@ export default function CodeBranchesScreen() {
                         </Text>
                         <Text style={[styles.moduleMeta, {color: palette.textMuted}]}>
                           {isWasm
-                            ? `二进制模块 · ${formatBytes(mod.bytes)}`
-                            : `${mod.lineCount} 行 · ${formatBytes(mod.bytes)}`}
+                            ? t('screens.branches.wasmModuleMeta', {size: formatBytes(mod.bytes)})
+                            : t('screens.branches.jsModuleMeta', {
+                                lines: mod.lineCount,
+                                size: formatBytes(mod.bytes),
+                              })}
                         </Text>
                       </View>
 
@@ -557,14 +590,18 @@ export default function CodeBranchesScreen() {
                   </Text>
                 </View>
                 <Text style={[styles.viewerSub, {color: palette.textMuted}]} numberOfLines={1}>
-                  {selectedBranch} · {viewingModule.lineCount} 行 · {formatBytes(viewingModule.bytes)}
+                  {t('screens.branches.viewerMeta', {
+                    branch: selectedBranch ?? '',
+                    lines: viewingModule.lineCount,
+                    size: formatBytes(viewingModule.bytes),
+                  })}
                 </Text>
               </View>
 
               <View style={styles.viewerActions}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="复制代码"
+                  accessibilityLabel={t('screens.branches.copyCodeA11y')}
                   onPress={() => void handleCopyCode()}
                   style={({pressed}) => [
                     styles.viewerIconBtn,
@@ -579,7 +616,7 @@ export default function CodeBranchesScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="分享代码"
+                  accessibilityLabel={t('screens.branches.shareCodeA11y')}
                   onPress={() => void handleShareCode()}
                   style={({pressed}) => [
                     styles.viewerIconBtn,
@@ -590,7 +627,7 @@ export default function CodeBranchesScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="关闭源码查看"
+                  accessibilityLabel={t('screens.branches.closeViewerA11y')}
                   onPress={() => setViewingModule(null)}
                   style={({pressed}) => [
                     styles.viewerIconBtn,
@@ -611,7 +648,7 @@ export default function CodeBranchesScreen() {
                     setCodeQuery(text);
                     setVisibleLinesCap(INITIAL_VISIBLE_LINES);
                   }}
-                  placeholder="在当前模块中搜索关键字…"
+                  placeholder={t('screens.branches.searchCodePlaceholder')}
                   placeholderTextColor={palette.textMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -620,7 +657,7 @@ export default function CodeBranchesScreen() {
                 {codeQuery.length > 0 ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="清空搜索"
+                    accessibilityLabel={t('screens.branches.clearSearchA11y')}
                     onPress={() => {
                       setCodeQuery('');
                       setVisibleLinesCap(INITIAL_VISIBLE_LINES);
@@ -634,7 +671,7 @@ export default function CodeBranchesScreen() {
               {codeQuery.trim().length > 0 ? (
                 <View style={[styles.matchPill, {backgroundColor: palette.accentSoft}]}>
                   <Text style={[styles.matchPillText, {color: palette.accent}]}>
-                    命中 {filteredCode.totalMatches} 行
+                    {t('screens.branches.matchedLines', {count: filteredCode.totalMatches})}
                   </Text>
                 </View>
               ) : null}
@@ -643,7 +680,7 @@ export default function CodeBranchesScreen() {
             {copiedBanner ? (
               <View style={[styles.viewerNotice, {backgroundColor: palette.successSoft}]}>
                 <Text style={[styles.viewerNoticeText, {color: palette.success}]}>
-                  已复制完整模块源码到剪贴板
+                  {t('screens.branches.copiedNotice')}
                 </Text>
               </View>
             ) : null}
@@ -651,7 +688,7 @@ export default function CodeBranchesScreen() {
             {filteredCode.isMinifiedBundle || filteredCode.truncatedLongLines > 0 ? (
               <View style={[styles.viewerNotice, {backgroundColor: palette.warningSoft}]}>
                 <Text style={[styles.viewerNoticeText, {color: palette.warning}]}>
-                  检测到超长压缩代码行，已启用安全截断预览（每行上限 500 字符）以保持流畅；可用上方关键字检索或右上角复制/分享全文。
+                  {t('screens.branches.minifiedNotice')}
                 </Text>
               </View>
             ) : null}
@@ -663,7 +700,9 @@ export default function CodeBranchesScreen() {
               {filteredCode.lines.length === 0 ? (
                 <View style={styles.codeEmptyWrap}>
                   <Text style={[styles.emptyText, {color: palette.textMuted}]}>
-                    {codeQuery.trim() ? '未找到匹配的代码行' : '该模块内容为空'}
+                    {codeQuery.trim()
+                      ? t('screens.branches.noMatchingLines')
+                      : t('screens.branches.emptyModuleContent')}
                   </Text>
                 </View>
               ) : (
@@ -693,7 +732,10 @@ export default function CodeBranchesScreen() {
                     {backgroundColor: palette.bgCard, opacity: pressed ? 0.75 : 1},
                   ]}>
                   <Text style={[styles.loadMoreText, {color: palette.accent}]}>
-                    展开更多（当前显示 {filteredCode.lines.length} / {filteredCode.totalMatches} 行）
+                    {t('screens.branches.loadMoreLines', {
+                      shown: filteredCode.lines.length,
+                      total: filteredCode.totalMatches,
+                    })}
                   </Text>
                 </Pressable>
               ) : null}
@@ -712,15 +754,17 @@ export default function CodeBranchesScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.dialogBackdrop}>
           <View style={[styles.dialogCard, {backgroundColor: palette.bgElevated}]}>
-            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>克隆新建分支</Text>
+            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>
+              {t('screens.branches.cloneDialogTitle')}
+            </Text>
             <Text style={[styles.dialogSubtitle, {color: palette.textSecondary}]}>
-              源分支：{cloneSourceBranch} · 新分支名需为 1~30 字符且不含空白。
+              {t('screens.branches.cloneDialogSubtitle', {source: cloneSourceBranch ?? ''})}
             </Text>
 
             <TextInput
               value={cloneNewName}
               onChangeText={setCloneNewName}
-              placeholder="例如 release-v4"
+              placeholder={t('screens.branches.cloneNamePlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoFocus
               autoCapitalize="none"
@@ -751,7 +795,9 @@ export default function CodeBranchesScreen() {
                   styles.dialogBtn,
                   {backgroundColor: palette.bgMuted, opacity: pressed ? 0.72 : 1},
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>取消</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>
+                  {t('common.actions.cancel')}
+                </Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -764,7 +810,9 @@ export default function CodeBranchesScreen() {
                     opacity: !cloneValidation.ok || mutating ? 0.45 : pressed ? 0.8 : 1,
                   },
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>下一步</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>
+                  {t('screens.branches.nextStep')}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -783,12 +831,12 @@ export default function CodeBranchesScreen() {
                 <View style={[styles.sheetCard, {backgroundColor: palette.bgElevated}]}>
                   <View style={styles.sheetHeader}>
                     <Text style={[styles.sheetTitle, {color: palette.textPrimary}]} numberOfLines={1}>
-                      分支：{actionBranch.branch}
+                      {t('screens.branches.actionSheetTitle', {branch: actionBranch.branch})}
                     </Text>
                     <Text style={[styles.sheetSubtitle, {color: palette.textSecondary}]} numberOfLines={1}>
                       {[
-                        actionBranch.activeWorld ? 'World 运行中' : null,
-                        actionBranch.activeSim ? 'Sim 运行中' : null,
+                        actionBranch.activeWorld ? t('screens.branches.worldActive') : null,
+                        actionBranch.activeSim ? t('screens.branches.simActive') : null,
                         formatBranchTimestamp(actionBranch.timestamp),
                       ]
                         .filter(Boolean)
@@ -810,7 +858,7 @@ export default function CodeBranchesScreen() {
                           {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
                         ]}>
                         <Text style={[styles.sheetOptionText, {color: palette.accent}]}>
-                          设为 World 运行分支
+                          {t('screens.branches.setWorldBranch')}
                         </Text>
                       </Pressable>
                     </>
@@ -830,7 +878,7 @@ export default function CodeBranchesScreen() {
                           {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
                         ]}>
                         <Text style={[styles.sheetOptionText, {color: palette.accent}]}>
-                          设为 Sim 运行分支
+                          {t('screens.branches.setSimBranch')}
                         </Text>
                       </Pressable>
                     </>
@@ -848,7 +896,7 @@ export default function CodeBranchesScreen() {
                       {opacity: mutating ? 0.45 : pressed ? 0.65 : 1},
                     ]}>
                     <Text style={[styles.sheetOptionText, {color: palette.textPrimary}]}>
-                      克隆此分支
+                      {t('screens.branches.cloneThisBranch')}
                     </Text>
                   </Pressable>
 
@@ -871,7 +919,9 @@ export default function CodeBranchesScreen() {
                             styles.sheetOptionText,
                             {color: delGuard.ok ? palette.danger : palette.textMuted},
                           ]}>
-                          {delGuard.ok ? '删除分支' : '删除分支（活跃分支不可删）'}
+                          {delGuard.ok
+                            ? t('screens.branches.deleteBranch')
+                            : t('screens.branches.deleteBranchDisabled')}
                         </Text>
                       </Pressable>
                     );
@@ -885,7 +935,9 @@ export default function CodeBranchesScreen() {
                     styles.sheetCancelBtn,
                     {backgroundColor: palette.bgElevated, opacity: pressed ? 0.72 : 1},
                   ]}>
-                  <Text style={[styles.sheetCancelText, {color: palette.accent}]}>取消</Text>
+                  <Text style={[styles.sheetCancelText, {color: palette.accent}]}>
+                    {t('common.actions.cancel')}
+                  </Text>
                 </Pressable>
               </Pressable>
             ) : null}

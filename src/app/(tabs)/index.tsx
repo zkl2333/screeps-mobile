@@ -25,7 +25,7 @@ import {
   formatUpdated,
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
-import {SERVER_PRESETS} from '@core/screeps-routing';
+import {getServerPresets} from '@core/screeps-routing';
 import {AppIcon} from '@/components/AppIcon';
 import {OverviewStatsChart} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
@@ -33,6 +33,7 @@ import {ProgressBar} from '@/components/ProgressBar';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
@@ -41,6 +42,7 @@ import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
   const pathname = usePathname();
   const isFocused = pathname === '/' || pathname === '/index';
@@ -87,16 +89,21 @@ export default function OverviewScreen() {
   const gridColumns = screenWidth >= 700 ? 3 : 2;
 
   const serverLabel = useMemo(() => {
-    if (serverPreset === 'custom') return '私服';
-    return SERVER_PRESETS.find(p => p.id === serverPreset)?.shortLabel ?? '正式服';
-  }, [serverPreset]);
+    if (serverPreset === 'custom') return t('screens.overview.serverCustom');
+    return (
+      getServerPresets(locale).find(p => p.id === serverPreset)?.shortLabel ??
+      t('screens.overview.serverOfficial')
+    );
+  }, [locale, serverPreset, t]);
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
-    if (mode === 'demo') return {tone: 'demo', label: '演示模式'};
-    if (wsStatus.authenticated) return {tone: 'live', label: '已连接'};
-    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: '重连中'};
-    return {tone: 'offline', label: '未连接'};
-  }, [mode, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
+    if (mode === 'demo') return {tone: 'demo', label: t('screens.overview.statusDemo')};
+    if (wsStatus.authenticated) return {tone: 'live', label: t('screens.overview.statusLive')};
+    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) {
+      return {tone: 'connecting', label: t('screens.overview.statusReconnecting')};
+    }
+    return {tone: 'offline', label: t('screens.overview.statusOffline')};
+  }, [mode, t, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
 
   const gcl = useMemo(() => computeGclProgress(overview?.account.gcl ?? 0), [overview?.account.gcl]);
   const gpl = useMemo(() => computeGplProgress(overview?.account.power ?? 0), [overview?.account.power]);
@@ -229,12 +236,12 @@ export default function OverviewScreen() {
     for (const r of rooms) {
       counts.set(r.shard, (counts.get(r.shard) || 0) + 1);
     }
-    const items = [{shard: 'all', label: `全部 · ${rooms.length}`}];
+    const items = [{shard: 'all', label: t('screens.overview.allFilterLabel', {count: rooms.length})}];
     for (const [shard, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       items.push({shard, label: `${shard} · ${count}`});
     }
     return items;
-  }, [overview?.rooms]);
+  }, [overview?.rooms, t]);
 
   const filteredRooms = useMemo(() => {
     const rooms = overview?.rooms ?? [];
@@ -294,7 +301,7 @@ export default function OverviewScreen() {
           />
           <View style={styles.largeHeaderLeft}>
             <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
-              {overview?.account.username ?? username ?? '总览'}
+              {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
             </Text>
             <View style={styles.topSubRow}>
               <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
@@ -307,7 +314,7 @@ export default function OverviewScreen() {
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新总览"
+          accessibilityLabel={t('screens.overview.refreshA11y')}
           onPress={() => void handleRefresh(false)}
           style={({pressed}) => [
             styles.refreshBtn,
@@ -331,7 +338,7 @@ export default function OverviewScreen() {
         <View style={[styles.demoStrip, {backgroundColor: palette.bgCard}]}>
           <View style={[styles.demoDot, {backgroundColor: palette.accent}]} />
           <Text style={[styles.demoText, {color: palette.textSecondary}]} numberOfLines={1}>
-            演示模式 · 正在展示本地多 shard 模拟数据
+            {t('screens.overview.demoBanner')}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -340,7 +347,9 @@ export default function OverviewScreen() {
               switchServerOrAccount();
             }}
             style={({pressed}) => [styles.demoActionBtn, {opacity: pressed ? 0.6 : 1}]}>
-            <Text style={[styles.demoActionText, {color: palette.accent}]}>登录</Text>
+            <Text style={[styles.demoActionText, {color: palette.accent}]}>
+              {t('screens.overview.signIn')}
+            </Text>
           </Pressable>
         </View>
       ) : null}
@@ -352,7 +361,9 @@ export default function OverviewScreen() {
       ) : null}
 
       <View style={styles.sectionBlock}>
-        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>账号概况</Text>
+        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
+          {t('screens.overview.accountSummary')}
+        </Text>
         <View style={styles.kpiGrid}>
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL / GPL</Text>
@@ -387,7 +398,12 @@ export default function OverviewScreen() {
                   />
                 ) : null}
                 <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                  最小桶 {cpuSummary.minBucket !== null ? formatNumber(cpuSummary.minBucket, 'full') : '等待同步'}
+                  {t('screens.overview.minBucket', {
+                    value:
+                      cpuSummary.minBucket !== null
+                        ? formatNumber(cpuSummary.minBucket, 'full', locale)
+                        : t('screens.overview.waitingSync'),
+                  })}
                 </Text>
               </>
             ) : (
@@ -395,7 +411,7 @@ export default function OverviewScreen() {
                 <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
                   {cpuSummary.hasLive
                     ? cpuSummary.totalCpu.toFixed(1)
-                    : formatNumber(cpuSummary.accountQuota, 'full')}
+                    : formatNumber(cpuSummary.accountQuota, 'full', locale)}
                   <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
                     {cpuSummary.hasLive ? ` / ${cpuSummary.accountQuota}` : ' CPU'}
                   </Text>
@@ -408,8 +424,13 @@ export default function OverviewScreen() {
                   />
                 ) : null}
                 <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                  总配额 {formatNumber(cpuSummary.accountQuota, 'full')} · Mem{' '}
-                  {cpuSummary.accountMemory !== null ? formatBytes(cpuSummary.accountMemory) : '等待推送'}
+                  {t('screens.overview.totalQuotaMem', {
+                    quota: formatNumber(cpuSummary.accountQuota, 'full', locale),
+                    mem:
+                      cpuSummary.accountMemory !== null
+                        ? formatBytes(cpuSummary.accountMemory)
+                        : t('screens.overview.waitingPush'),
+                  })}
                 </Text>
               </>
             )}
@@ -418,21 +439,32 @@ export default function OverviewScreen() {
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>Credits</Text>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-              {formatNumber(overview?.account.money ?? 0)}
+              {formatNumber(overview?.account.money ?? 0, 'compact', locale)}
             </Text>
             <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              采集 {formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0)}
+              {t('screens.overview.harvested', {
+                value: formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0, 'compact', locale),
+              })}
             </Text>
           </View>
 
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>控制房间</Text>
+            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>
+              {t('screens.overview.controlledRooms')}
+            </Text>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
               {roomTotals.count}
-              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> 座</Text>
+              {t('screens.overview.roomsUnit') ? (
+                <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
+                  {t('screens.overview.roomsUnit')}
+                </Text>
+              ) : null}
             </Text>
             <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              {roomTotals.shardCount} 分片 · {roomTotals.totalCreeps} creep
+              {t('screens.overview.shardsAndCreeps', {
+                shards: roomTotals.shardCount,
+                creeps: roomTotals.totalCreeps,
+              })}
             </Text>
           </View>
         </View>
@@ -440,21 +472,25 @@ export default function OverviewScreen() {
 
       <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>分片实时状态</Text>
+          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
+            {t('screens.overview.shardLiveStatus')}
+          </Text>
           <View style={styles.shardHeaderRight}>
             <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
-              更新：{formatUpdated(overview?.collectedAt)}
+              {t('screens.overview.updatedAt', {value: formatUpdated(overview?.collectedAt, locale)})}
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="分配跨镜面 CPU"
+              accessibilityLabel={t('screens.overview.allocateCpuA11y')}
               hitSlop={8}
               onPress={() => {
                 void Haptics.selectionAsync();
                 router.push('/cpu-shards');
               }}
               style={({pressed}) => [{opacity: pressed ? 0.6 : 1}]}>
-              <Text style={[styles.sectionActionLink, {color: palette.accent}]}>分配 CPU ›</Text>
+              <Text style={[styles.sectionActionLink, {color: palette.accent}]}>
+                {t('screens.overview.allocateCpuLink')}
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -487,7 +523,7 @@ export default function OverviewScreen() {
               <Pressable
                 key={card.shard}
                 accessibilityRole="button"
-                accessibilityLabel={`筛选 ${card.shard} 房间`}
+                accessibilityLabel={t('screens.overview.filterShardRoomsA11y', {shard: card.shard})}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setSelectedShard(isSelected ? 'all' : card.shard);
@@ -503,13 +539,13 @@ export default function OverviewScreen() {
                 <View style={styles.shardCardHead}>
                   <Text style={[styles.shardName, {color: palette.textPrimary}]}>{card.shard}</Text>
                   <Text style={[styles.shardTick, {color: palette.textMuted}]} numberOfLines={1}>
-                    {card.gameTick !== null ? `#${formatNumber(card.gameTick, 'full')}` : '—'}
+                    {card.gameTick !== null ? `#${formatNumber(card.gameTick, 'full', locale)}` : '—'}
                   </Text>
                 </View>
 
                 <View style={styles.shardMetricRow}>
                   <Text style={[styles.shardMetricLabel, {color: palette.textSecondary}]}>
-                    {hasLiveCpu ? 'CPU' : '配额'}
+                    {hasLiveCpu ? 'CPU' : t('screens.overview.quotaLabel')}
                   </Text>
                   <Text style={[styles.shardMetricVal, {color: palette.textPrimary}]} numberOfLines={1}>
                     {hasLiveCpu
@@ -527,7 +563,12 @@ export default function OverviewScreen() {
                     {color: card.roomCount > 0 ? palette.textSecondary : palette.textMuted},
                   ]}
                   numberOfLines={1}>
-                  {card.roomCount > 0 ? `${card.roomCount} 房 · ${card.creepCount} creep` : '暂无房间'}
+                  {card.roomCount > 0
+                    ? t('screens.overview.shardRoomsSummary', {
+                        rooms: card.roomCount,
+                        creeps: card.creepCount,
+                      })
+                    : t('screens.overview.noRooms')}
                 </Text>
 
                 <View style={styles.shardFootRow}>
@@ -536,9 +577,13 @@ export default function OverviewScreen() {
                   </Text>
                   <Text style={[styles.shardFootText, {color: palette.textMuted}]} numberOfLines={1}>
                     {card.liveBucket !== null
-                      ? `桶 ${formatNumber(card.liveBucket, 'full')}`
+                      ? t('screens.overview.bucketLabel', {
+                          value: formatNumber(card.liveBucket, 'full', locale),
+                        })
                       : card.users !== null
-                        ? `${formatNumber(card.users, 'full')} 玩家`
+                        ? t('screens.overview.playersLabel', {
+                            value: formatNumber(card.users, 'full', locale),
+                          })
                         : '—'}
                   </Text>
                 </View>
@@ -549,7 +594,9 @@ export default function OverviewScreen() {
       </View>
 
       <View style={styles.sectionBlock}>
-        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>分时段统计</Text>
+        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
+          {t('screens.overview.intervalStats')}
+        </Text>
         <OverviewStatsChart
           series={statsSeries}
           statName={statsStatName}
@@ -579,12 +626,14 @@ export default function OverviewScreen() {
 
       <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>我的房间</Text>
+          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
+            {t('screens.overview.myRooms')}
+          </Text>
 
           <View style={[styles.viewSwitcher, {backgroundColor: palette.segmentedBg}]}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="网格视图"
+              accessibilityLabel={t('screens.overview.gridViewA11y')}
               accessibilityState={{selected: roomViewMode === 'grid'}}
               onPress={() => handleToggleViewMode('grid')}
               style={[
@@ -605,7 +654,7 @@ export default function OverviewScreen() {
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="列表视图"
+              accessibilityLabel={t('screens.overview.listViewA11y')}
               accessibilityState={{selected: roomViewMode === 'list'}}
               onPress={() => handleToggleViewMode('list')}
               style={[
@@ -708,7 +757,10 @@ export default function OverviewScreen() {
               <Text style={[styles.gridShard, {color: palette.textMuted}]}>{item.shard}</Text>
             </View>
             <Text style={[styles.gridSub, {color: palette.textSecondary}]} numberOfLines={1}>
-              仓库 {formatNumber(item.storageEnergy)} · creep {item.creeps}
+              {t('screens.overview.gridSubSummary', {
+                energy: formatNumber(item.storageEnergy, 'compact', locale),
+                creeps: item.creeps,
+              })}
             </Text>
           </View>
         </Pressable>
@@ -767,8 +819,8 @@ export default function OverviewScreen() {
                   <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
                     <Text style={[styles.metaChipText, {color: palette.danger}]}>
                       {item.incomingNukes.count > 0
-                        ? `核弹 ×${item.incomingNukes.count}`
-                        : `敌情 ×${item.hostileCreeps}`}
+                        ? t('screens.overview.nukeBadge', {count: item.incomingNukes.count})
+                        : t('screens.overview.hostileBadge', {count: item.hostileCreeps})}
                     </Text>
                   </View>
                 ) : null}
@@ -776,7 +828,7 @@ export default function OverviewScreen() {
 
               <View style={styles.roomTrailing}>
                 <Text style={[styles.roomPct, {color: item.rcl >= 8 ? palette.success : palette.textSecondary}]}>
-                  {item.rcl >= 8 ? '满级' : formatPercent(item.progressPercent)}
+                  {item.rcl >= 8 ? t('screens.overview.maxLevel') : formatPercent(item.progressPercent)}
                 </Text>
                 <AppIcon
                   sf="chevron.right"
@@ -796,15 +848,23 @@ export default function OverviewScreen() {
 
             <View style={styles.roomSummaryLine}>
               <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-                母巢 {formatNumber(item.energyAvailable, 'full')}/{formatNumber(item.energyCapacity, 'full')}
+                {t('screens.overview.spawnSummary', {
+                  available: formatNumber(item.energyAvailable, 'full', locale),
+                  capacity: formatNumber(item.energyCapacity, 'full', locale),
+                })}
               </Text>
               <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
               <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-                仓库 {formatNumber(item.storageEnergy)}
+                {t('screens.overview.storageSummary', {
+                  energy: formatNumber(item.storageEnergy, 'compact', locale),
+                })}
               </Text>
               <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
               <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
-                creep {item.creeps} / 塔 {item.towerCount}
+                {t('screens.overview.creepsAndTowers', {
+                  creeps: item.creeps,
+                  towers: item.towerCount,
+                })}
               </Text>
             </View>
           </View>
@@ -823,17 +883,17 @@ export default function OverviewScreen() {
         key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
-              {loading ? '正在同步官方服务器数据…' : '当前筛选下暂无控制房间'}
+              {loading ? t('screens.overview.emptyLoadingTitle') : t('screens.overview.emptyTitle')}
             </Text>
             <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
-              {loading ? '正在拉取账号概况、shard 时间与房间摘要' : '下拉刷新或切换其他 shard 查看房间'}
+              {loading ? t('screens.overview.emptyLoadingDesc') : t('screens.overview.emptyDesc')}
             </Text>
           </View>
         }

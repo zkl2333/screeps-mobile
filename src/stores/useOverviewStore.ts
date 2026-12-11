@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   createDemoOverviewSnapshot,
   createDemoOverviewStatsSeries,
@@ -247,7 +248,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       set({
         loading: false,
         refreshing: false,
-        error: err?.message ? String(err.message) : '刷新总览失败',
+        error: err?.message ? String(err.message) : t('stores.overview.refreshFailed'),
       });
     }
   },
@@ -297,7 +298,9 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     } catch (err: any) {
       set({
         roomDetailLoading: false,
-        roomDetailError: err?.message ? String(err.message) : '刷新房间详情失败',
+        roomDetailError: err?.message
+          ? String(err.message)
+          : t('stores.overview.roomDetailRefreshFailed'),
       });
     }
   },
@@ -305,7 +308,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   lookupAndOpenRoom: async (params, rawRoomName, shard) => {
     const roomName = rawRoomName.trim().toUpperCase();
     if (!isValidRoomName(roomName)) {
-      set({roomDetailError: '房间名格式无效，例如 W14N23 或 E23S11'});
+      set({roomDetailError: t('stores.overview.invalidRoomName')});
       return false;
     }
 
@@ -365,7 +368,9 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     } catch (err: any) {
       set({
         roomDetailLoading: false,
-        roomDetailError: err?.message ? String(err.message) : '查询房间详情失败',
+        roomDetailError: err?.message
+          ? String(err.message)
+          : t('stores.overview.roomDetailFetchFailed'),
       });
       return false;
     }
@@ -438,7 +443,7 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       if (seq !== statsRequestSeq) return;
       set({
         statsLoading: false,
-        statsError: err?.message ? String(err.message) : '统计曲线拉取失败',
+        statsError: err?.message ? String(err.message) : t('stores.overview.statsFetchFailed'),
       });
     }
   },

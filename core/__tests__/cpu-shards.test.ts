@@ -9,6 +9,7 @@ import {
   normalizeShardCpuAllocation,
   validateShardCpuDraft,
 } from '../cpu-shards.ts';
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 
 test('normalizeShardCpuAllocation merges me and shardsInfo and computes cooldown', () => {
   const now = 1_700_000_000_000;
@@ -112,9 +113,21 @@ test('diffShardCpuAllocation returns only modified shards with deltas', () => {
 });
 
 test('formatCpuCooldown formats remaining duration accurately', () => {
-  assert.equal(formatCpuCooldown(0), '当前可立即调整');
-  assert.equal(formatCpuCooldown(-500), '当前可立即调整');
-  assert.equal(formatCpuCooldown(45 * 60 * 1000), '45 分钟后可再次调整');
-  assert.equal(formatCpuCooldown(3 * 60 * 60 * 1000), '3 小时后可再次调整');
-  assert.equal(formatCpuCooldown((5 * 60 + 23) * 60 * 1000), '5 小时 23 分钟后可再次调整');
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.equal(formatCpuCooldown(0), '当前可立即调整');
+    assert.equal(formatCpuCooldown(-500), '当前可立即调整');
+    assert.equal(formatCpuCooldown(45 * 60 * 1000), '45 分钟后可再次调整');
+    assert.equal(formatCpuCooldown(3 * 60 * 60 * 1000), '3 小时后可再次调整');
+    assert.equal(formatCpuCooldown((5 * 60 + 23) * 60 * 1000), '5 小时 23 分钟后可再次调整');
+
+    setActiveLocale('en');
+    assert.equal(formatCpuCooldown(0), 'Ready to adjust now');
+    assert.equal(formatCpuCooldown(45 * 60 * 1000), 'Available again in 45m');
+    assert.equal(formatCpuCooldown(3 * 60 * 60 * 1000), 'Available again in 3h');
+    assert.equal(formatCpuCooldown((5 * 60 + 23) * 60 * 1000), 'Available again in 5h 23m');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

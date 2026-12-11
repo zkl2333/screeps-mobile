@@ -29,6 +29,7 @@ import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
 import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -57,6 +58,7 @@ export function RoomDetailModal({
   onEnterLiveRoom,
   onEnterRoomHistory,
 }: RoomDetailModalProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
   const serverUrl = useAuthStore(s => s.serverUrl);
@@ -98,15 +100,23 @@ export function RoomDetailModal({
               </View>
             </View>
             <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-              {room.mineral?.type ? `矿物 ${room.mineral.type} · ${formatNumber(room.mineral.amount)} · ` : ''}
-              {room.sources} 个能量源 · {room.creeps} 个自有 creep
+              {room.mineral?.type
+                ? t('components.roomDetail.mineralSummary', {
+                    type: room.mineral.type,
+                    amount: formatNumber(room.mineral.amount, 'compact', locale),
+                  })
+                : ''}
+              {t('components.roomDetail.sourcesCreepsSummary', {
+                sources: room.sources,
+                creeps: room.creeps,
+              })}
             </Text>
           </View>
 
           <View style={styles.headerActions}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="刷新房间详情"
+              accessibilityLabel={t('components.roomDetail.refreshA11y')}
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 onRefresh();
@@ -129,7 +139,7 @@ export function RoomDetailModal({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭"
+              accessibilityLabel={t('components.roomDetail.closeA11y')}
               onPress={onClose}
               style={({pressed}) => [
                 styles.iconBtn,
@@ -157,7 +167,7 @@ export function RoomDetailModal({
             <View style={styles.ctaRow}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`进入 ${room.name} 50×50 实时视图`}
+                accessibilityLabel={t('components.roomDetail.enterLiveA11y', {roomName: room.name})}
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   onClose();
@@ -184,13 +194,15 @@ export function RoomDetailModal({
                   fallback={<Eye size={17} color={palette.accentText} />}
                 />
                 <Text style={[styles.liveRoomCtaText, {color: palette.accentText}]}>
-                  实时房间
+                  {t('components.roomDetail.liveRoomBtn')}
                 </Text>
               </Pressable>
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`查看 ${room.name} 历史回放`}
+                accessibilityLabel={t('components.roomDetail.viewHistoryA11y', {
+                  roomName: room.name,
+                })}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   onClose();
@@ -215,7 +227,7 @@ export function RoomDetailModal({
                   fallback={<History size={16} color={palette.textPrimary} />}
                 />
                 <Text style={[styles.historyRoomCtaText, {color: palette.textPrimary}]}>
-                  历史回放
+                  {t('components.roomDetail.historyBtn')}
                 </Text>
               </Pressable>
             </View>
@@ -236,10 +248,17 @@ export function RoomDetailModal({
               />
             </View>
             <View style={styles.terrainLegendCol}>
-              <Text style={[styles.terrainTitle, {color: palette.textPrimary}]}>50×50 房间地形</Text>
+              <Text style={[styles.terrainTitle, {color: palette.textPrimary}]}>
+                {t('components.roomDetail.terrainTitle')}
+              </Text>
               <Text style={[styles.terrainSub, {color: palette.textSecondary}]}>
-                {room.owned ? '己方控制房间' : '公共/观察房间'} · {room.sources} 能量源
-                {room.mineral?.type ? ` · ${room.mineral.type} 矿` : ''}
+                {room.owned
+                  ? t('components.roomDetail.ownedRoom')
+                  : t('components.roomDetail.publicRoom')}{' '}
+                · {t('components.roomDetail.terrainSources', {count: room.sources})}
+                {room.mineral?.type
+                  ? ` · ${t('components.roomDetail.terrainMineral', {type: room.mineral.type})}`
+                  : ''}
               </Text>
               <View style={styles.legendPills}>
                 <View style={styles.legendItem}>
@@ -249,7 +268,9 @@ export function RoomDetailModal({
                       {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.plain},
                     ]}
                   />
-                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>平地</Text>
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>
+                    {t('components.roomDetail.legendPlain')}
+                  </Text>
                 </View>
                 <View style={styles.legendItem}>
                   <View
@@ -258,7 +279,9 @@ export function RoomDetailModal({
                       {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.wall},
                     ]}
                   />
-                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>墙壁</Text>
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>
+                    {t('components.roomDetail.legendWall')}
+                  </Text>
                 </View>
                 <View style={styles.legendItem}>
                   <View
@@ -267,7 +290,9 @@ export function RoomDetailModal({
                       {backgroundColor: ROOM_THUMB_TERRAIN_COLORS.swamp},
                     ]}
                   />
-                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>沼泽</Text>
+                  <Text style={[styles.legendLabel, {color: palette.textMuted}]}>
+                    {t('components.roomDetail.legendSwamp')}
+                  </Text>
                 </View>
                 {room.miniMap ? (
                   <>
@@ -278,7 +303,9 @@ export function RoomDetailModal({
                           {backgroundColor: ROOM_THUMB_OVERLAY_COLORS.structure},
                         ]}
                       />
-                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>己方</Text>
+                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>
+                        {t('components.roomDetail.legendMine')}
+                      </Text>
                     </View>
                     <View style={styles.legendItem}>
                       <View
@@ -287,7 +314,9 @@ export function RoomDetailModal({
                           {backgroundColor: ROOM_THUMB_OVERLAY_COLORS.source},
                         ]}
                       />
-                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>能量源</Text>
+                      <Text style={[styles.legendLabel, {color: palette.textMuted}]}>
+                        {t('components.roomDetail.legendSource')}
+                      </Text>
                     </View>
                   </>
                 ) : null}
@@ -295,14 +324,16 @@ export function RoomDetailModal({
             </View>
           </View>
 
-          <GroupedSection title="控制器与能量" surface="tertiary">
+          <GroupedSection title={t('components.roomDetail.sectionControllerEnergy')} surface="tertiary">
             <View style={styles.progressCell}>
               <View style={styles.rowBetween}>
-                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>控制器升级</Text>
+                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>
+                  {t('components.roomDetail.controllerUpgrade')}
+                </Text>
                 <Text style={[styles.cellValue, {color: palette.textSecondary}]}>
                   {room.rcl >= 8
-                    ? '已满级 · RCL 8'
-                    : `${formatNumber(room.progress)} / ${formatNumber(room.progressTotal)} · ${formatPercent(room.progressPercent)}`}
+                    ? t('components.roomDetail.maxRcl')
+                    : `${formatNumber(room.progress, 'compact', locale)} / ${formatNumber(room.progressTotal, 'compact', locale)} · ${formatPercent(room.progressPercent)}`}
                 </Text>
               </View>
               <ProgressBar
@@ -311,7 +342,10 @@ export function RoomDetailModal({
                 height={5}
               />
               <Text style={[styles.cellCaption, {color: palette.textMuted}]}>
-                降级倒计时 {formatTicks(room.ticksToDowngrade)} · 可用安全模式 {room.safeModeAvailable} 次
+                {t('components.roomDetail.controllerCaption', {
+                  downgrade: formatTicks(room.ticksToDowngrade, locale),
+                  safeMode: room.safeModeAvailable,
+                })}
               </Text>
             </View>
 
@@ -319,9 +353,12 @@ export function RoomDetailModal({
 
             <View style={styles.progressCell}>
               <View style={styles.rowBetween}>
-                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>母巢与扩展能量</Text>
+                <Text style={[styles.cellLabel, {color: palette.textPrimary}]}>
+                  {t('components.roomDetail.spawnExtEnergy')}
+                </Text>
                 <Text style={[styles.cellValue, {color: palette.textSecondary}]}>
-                  {formatNumber(room.energyAvailable, 'full')} / {formatNumber(room.energyCapacity, 'full')}
+                  {formatNumber(room.energyAvailable, 'full', locale)} /{' '}
+                  {formatNumber(room.energyCapacity, 'full', locale)}
                 </Text>
               </View>
               <ProgressBar percent={energyPct} color={palette.warning} height={5} />
@@ -329,39 +366,61 @@ export function RoomDetailModal({
 
             <View style={[styles.insetDivider, {backgroundColor: palette.separator}]} />
 
-            <GroupedRow label="仓库能量" value={formatNumber(room.storageEnergy)} />
-            <GroupedRow label="终端能量" value={formatNumber(room.terminalEnergy)} />
-            <GroupedRow label="建筑工地" value={String(room.constructionSites)} isLast />
+            <GroupedRow
+              label={t('components.roomDetail.storageEnergy')}
+              value={formatNumber(room.storageEnergy, 'compact', locale)}
+            />
+            <GroupedRow
+              label={t('components.roomDetail.terminalEnergy')}
+              value={formatNumber(room.terminalEnergy, 'compact', locale)}
+            />
+            <GroupedRow
+              label={t('components.roomDetail.constructionSites')}
+              value={String(room.constructionSites)}
+              isLast
+            />
           </GroupedSection>
 
-          <GroupedSection title="建筑与孵化" surface="tertiary">
+          <GroupedSection
+            title={t('components.roomDetail.sectionStructuresSpawning')}
+            surface="tertiary">
             <GroupedRow
-              label="塔数量与最低能量"
-              value={`${room.towerCount} 座 · ${room.towerMinEnergy ?? '—'}`}
+              label={t('components.roomDetail.towersAndMinEnergy')}
+              value={t('components.roomDetail.towersValue', {
+                count: room.towerCount,
+                minEnergy: room.towerMinEnergy ?? '—',
+              })}
             />
-            <GroupedRow label="城墙最低耐久" value={formatHits(room.minRampartHits)} />
             <GroupedRow
-              label="建筑墙壁最低耐久"
-              value={formatHits(room.minWallHits)}
+              label={t('components.roomDetail.minRampartHits')}
+              value={formatHits(room.minRampartHits, locale)}
+            />
+            <GroupedRow
+              label={t('components.roomDetail.minWallHits')}
+              value={formatHits(room.minWallHits, locale)}
               isLast={room.spawns.length === 0}
             />
             {room.spawns.map((sp, idx) => (
               <GroupedRow
                 key={sp.name}
-                label={`母巢 · ${sp.name}`}
-                value={sp.spawning ? `${sp.spawning} · ${sp.remainingTicks} tick` : '空闲待命'}
+                label={t('components.roomDetail.spawnPrefix', {name: sp.name})}
+                value={
+                  sp.spawning
+                    ? `${sp.spawning} · ${formatTicks(sp.remainingTicks, locale)}`
+                    : t('components.roomDetail.spawnIdle')
+                }
                 isLast={idx === room.spawns.length - 1}
               />
             ))}
           </GroupedSection>
 
           {statEntries.length > 0 ? (
-            <GroupedSection title="官方统计摘要" surface="tertiary">
+            <GroupedSection title={t('components.roomDetail.sectionOfficialStats')} surface="tertiary">
               {statEntries.map(([key, val], idx) => (
                 <GroupedRow
                   key={key}
-                  label={formatOfficialStatLabel(key)}
-                  value={formatNumber(val)}
+                  label={formatOfficialStatLabel(key, locale)}
+                  value={formatNumber(val, 'compact', locale)}
                   isLast={idx === statEntries.length - 1}
                 />
               ))}
@@ -369,15 +428,19 @@ export function RoomDetailModal({
           ) : null}
 
           {structureEntries.length > 0 || resourceEntries.length > 0 ? (
-            <GroupedSection title="建筑与库存分布" surface="tertiary">
+            <GroupedSection
+              title={t('components.roomDetail.sectionStructuresInventory')}
+              surface="tertiary">
               {structureEntries.length > 0 ? (
                 <View style={styles.tagSection}>
-                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>建筑数量</Text>
+                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>
+                    {t('components.roomDetail.structureCounts')}
+                  </Text>
                   <View style={styles.tagWrap}>
                     {structureEntries.map(([key, count]) => (
                       <View key={key} style={[styles.tag, {backgroundColor: palette.bgMuted}]}>
                         <Text style={[styles.tagText, {color: palette.textPrimary}]}>
-                          {formatStructureLabel(key)} × {count}
+                          {formatStructureLabel(key, locale)} × {count}
                         </Text>
                       </View>
                     ))}
@@ -391,7 +454,9 @@ export function RoomDetailModal({
 
               {resourceEntries.length > 0 ? (
                 <View style={styles.tagSection}>
-                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>主要库存</Text>
+                  <Text style={[styles.tagSectionLabel, {color: palette.textMuted}]}>
+                    {t('components.roomDetail.primaryInventory')}
+                  </Text>
                   <ResourceInventoryGrid
                     resources={resourceEntries.map(([type, amount]) => ({
                       type,

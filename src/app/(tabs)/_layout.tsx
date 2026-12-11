@@ -5,10 +5,12 @@ import React from 'react';
 import {Platform, StyleSheet} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useTheme} from '@/theme/useTheme';
 
 export default function TabsLayout() {
+  const {t} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const unreadCount = useMessagesStore(s => s.unreadCount);
   const insets = useSafeAreaInsets();
@@ -28,7 +30,7 @@ export default function TabsLayout() {
         }}
         blurEffect={isDark ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight'}>
         <NativeTabs.Trigger name="index">
-          <NativeTabs.Trigger.Label>总览</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{t('common.tabs.overview')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
             sf={{default: 'square.grid.2x2', selected: 'square.grid.2x2.fill'}}
             md="dashboard"
@@ -36,7 +38,7 @@ export default function TabsLayout() {
         </NativeTabs.Trigger>
 
         <NativeTabs.Trigger name="world">
-          <NativeTabs.Trigger.Label>世界</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{t('common.tabs.world')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
             sf={{default: 'globe.asia.australia', selected: 'globe.asia.australia.fill'}}
             md="public"
@@ -44,7 +46,7 @@ export default function TabsLayout() {
         </NativeTabs.Trigger>
 
         <NativeTabs.Trigger name="console">
-          <NativeTabs.Trigger.Label>终端</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{t('common.tabs.console')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
             sf={{default: 'terminal', selected: 'terminal.fill'}}
             md="terminal"
@@ -52,7 +54,7 @@ export default function TabsLayout() {
         </NativeTabs.Trigger>
 
         <NativeTabs.Trigger name="market">
-          <NativeTabs.Trigger.Label>市场</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{t('common.tabs.market')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
             sf={{default: 'chart.line.uptrend.xyaxis', selected: 'chart.line.uptrend.xyaxis'}}
             md="trending_up"
@@ -60,7 +62,7 @@ export default function TabsLayout() {
         </NativeTabs.Trigger>
 
         <NativeTabs.Trigger name="account">
-          <NativeTabs.Trigger.Label>账户</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{t('common.tabs.account')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
             sf={{default: 'person.crop.circle', selected: 'person.crop.circle.fill'}}
             md="account_circle"
@@ -104,35 +106,35 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: '总览',
+          title: t('common.tabs.overview'),
           tabBarIcon: ({color}) => <LayoutGrid size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="world"
         options={{
-          title: '世界',
+          title: t('common.tabs.world'),
           tabBarIcon: ({color}) => <Globe size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="console"
         options={{
-          title: '终端',
+          title: t('common.tabs.console'),
           tabBarIcon: ({color}) => <Terminal size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="market"
         options={{
-          title: '市场',
+          title: t('common.tabs.market'),
           tabBarIcon: ({color}) => <TrendingUp size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="account"
         options={{
-          title: '账户',
+          title: t('common.tabs.account'),
           tabBarIcon: ({color}) => <UserCircle size={20} color={color} />,
           tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? '99+' : unreadCount) : undefined,
           tabBarBadgeStyle: {

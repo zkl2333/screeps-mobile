@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   BASE_TILE_PX,
   chunkRoomNames,
@@ -270,10 +272,18 @@ test('buildOfficialMapTileUrl resolves official CloudFront, dynamic season S3, a
 
 test('normalizeMapStatsResponse and mergeMapRoomStat normalize official payloads cleanly', () => {
   assert.equal(WORLD_MAP_DISPLAY_MODES.length, 7);
-  const noneMeta = getDisplayModeMeta('none');
-  assert.equal(noneMeta.id, 'none');
-  assert.equal(noneMeta.label, '纯地形与建筑（无着色）');
-  assert.equal(noneMeta.statName, 'owner0');
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const noneMeta = getDisplayModeMeta('none');
+    assert.equal(noneMeta.id, 'none');
+    assert.equal(noneMeta.label, '纯地形与建筑（无着色）');
+    assert.equal(noneMeta.statName, 'owner0');
+
+    assert.equal(getDisplayModeMeta('none', 'en').label, 'Terrain & Structures (No Overlay)');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 
   const ownerPayload = {
     ok: 1,

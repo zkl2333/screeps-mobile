@@ -1,7 +1,14 @@
 import type {OfficialBadgeParams} from './badge.ts';
 import {formatNumber, formatPercent, formatTicks} from './format.ts';
+import {
+  en,
+  getActiveLocale,
+  t,
+  tDynamic,
+  type SupportedLocale,
+} from './i18n/index.ts';
 import type {LiveRoomObject, LiveRoomUser} from './live-room-state.ts';
-import {OPERATOR_POWER_BY_ID} from './power-creeps.ts';
+import {getOperatorPowerById} from './power-creeps.ts';
 
 export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> = {
   1: 200,
@@ -13,21 +20,17 @@ export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> =
   7: 10_935_000,
 };
 
-const MINERAL_DENSITY_LABELS: Readonly<Record<number, string>> = {
-  1: '低密度 (15,000)',
-  2: '中密度 (35,000)',
-  3: '高密度 (70,000)',
-  4: '极高密度 (100,000)',
-};
-
 const NON_STORE_RESOURCE_TYPES = new Set(['source', 'mineral', 'powerBank']);
 
 const DISRUPTION_EFFECT_IDS = new Set([9, 10, 11, 15, 1002]);
 
-const SPECIAL_EFFECT_LABELS: Readonly<Record<number, string>> = {
-  1001: '无敌护盾 (Invulnerability)',
-  1002: '要塞坍缩计时 (Collapse Timer)',
-};
+function getMineralDensityDisplay(density: number, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (density >= 1 && density <= 4) {
+    return tDynamic(`inspector.mineralDensity.d${density}`, opts);
+  }
+  return t('inspector.mineralDensity.fallback', {density, ...opts});
+}
 
 export const CREEP_BODY_PART_COLORS: Record<string, string> = {
   work: '#FFE56D',
@@ -62,42 +65,36 @@ export const CREEP_BODY_PART_ORDER: readonly string[] = [
   'move',
 ];
 
-export const OBJECT_TYPE_LABELS: Record<string, string> = {
-  spawn: '母巢',
-  extension: '扩展',
-  road: '道路',
-  container: '容器',
-  storage: '仓库',
-  tower: '塔',
-  rampart: '城墙',
-  constructedWall: '建筑墙壁',
-  link: 'Link',
-  extractor: '矿机',
-  lab: '实验室',
-  terminal: '终端',
-  terminalNode: '终端节点',
-  observer: '观察者',
-  factory: '工厂',
-  powerSpawn: '超能母巢',
-  nuker: '核弹发射井',
-  nuke: '核弹',
-  constructionSite: '建筑工地',
-  controller: '控制器',
-  source: '能量源',
-  mineral: '矿物',
-  deposit: '沉积物',
-  keeperLair: '守卫巢穴',
-  invaderCore: '入侵核心',
-  powerBank: '超能宝库',
-  tombstone: '墓碑',
-  ruin: '废墟',
-  flag: '旗帜',
-  portal: '传送门',
-  creep: 'creep',
-  powerCreep: 'power creep',
-  energy: '掉落能量',
-  resource: '掉落资源',
-};
+const OBJECT_TYPE_KEYS = Object.keys(en.inspector.objectTypes).filter(k => k !== 'unknown');
+const OBJECT_TYPE_KEY_SET = new Set<string>(OBJECT_TYPE_KEYS);
+
+export const OBJECT_TYPE_LABELS: Record<string, string> = new Proxy<Record<string, string>>(
+  {},
+  {
+    get(_target, prop) {
+      if (typeof prop === 'string' && OBJECT_TYPE_KEY_SET.has(prop)) {
+        return tDynamic(`inspector.objectTypes.${prop}`);
+      }
+      return undefined;
+    },
+    has(_target, prop) {
+      return typeof prop === 'string' && OBJECT_TYPE_KEY_SET.has(prop);
+    },
+    ownKeys() {
+      return [...OBJECT_TYPE_KEYS];
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop === 'string' && OBJECT_TYPE_KEY_SET.has(prop)) {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: tDynamic(`inspector.objectTypes.${prop}`),
+        };
+      }
+      return undefined;
+    },
+  },
+);
 
 export interface ObjectStoreResourceEntry {
   type: string;
@@ -158,7 +155,7 @@ export interface InspectMetricRow {
 }
 
 export interface ObjectInspectHits {
-  label: '血量' | '耐久';
+  label: string;
   current: number;
   max: number | null;
   percent: number | null;
@@ -223,21 +220,28 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatFallbackTypeLabel(rawType: string): string {
+function formatFallbackTypeLabel(rawType: string, locale?: SupportedLocale): string {
   const spaced = rawType
     .replace(/[_-]+/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .trim();
-  if (!spaced) return '未知对象';
+  if (!spaced) return t('inspector.objectTypes.unknown', locale ? {lng: locale} : undefined);
   return spaced
     .split(/\s+/)
     .map(word => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
 }
 
-export function getObjectTypeLabel(type: string | null | undefined): string {
-  if (!type) return '未知对象';
-  return OBJECT_TYPE_LABELS[type] ?? formatFallbackTypeLabel(type);
+export function getObjectTypeLabel(
+  type: string | null | undefined,
+  locale?: SupportedLocale,
+): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (!type) return t('inspector.objectTypes.unknown', opts);
+  if (OBJECT_TYPE_KEY_SET.has(type)) {
+    return tDynamic(`inspector.objectTypes.${type}`, opts);
+  }
+  return formatFallbackTypeLabel(type, locale);
 }
 
 function formatPowerCodeEnglish(code: string): string {
@@ -250,33 +254,47 @@ function formatPowerCodeEnglish(code: string): string {
     .join(' ');
 }
 
-function resolveEffectDisplayName(effectId: number): string {
-  if (SPECIAL_EFFECT_LABELS[effectId]) {
-    return SPECIAL_EFFECT_LABELS[effectId];
+function resolveEffectDisplayName(effectId: number, locale?: SupportedLocale): string {
+  const activeLocale = locale ?? getActiveLocale();
+  const opts = {lng: activeLocale};
+  if (effectId === 1001) {
+    return t('inspector.specialEffects.invulnerability', opts);
   }
-  const powerMeta = OPERATOR_POWER_BY_ID[effectId];
+  if (effectId === 1002) {
+    return t('inspector.specialEffects.collapseTimer', opts);
+  }
+  const powerMeta = getOperatorPowerById(effectId, activeLocale);
   if (powerMeta) {
-    return `${powerMeta.nameZh} (${formatPowerCodeEnglish(powerMeta.code)})`;
+    const englishName = formatPowerCodeEnglish(powerMeta.code);
+    if (activeLocale === 'zh-Hans') {
+      return `${powerMeta.name} (${englishName})`;
+    }
+    return powerMeta.name;
   }
-  return `效果 #${effectId}`;
+  return t('inspector.specialEffects.unknownEffect', {id: effectId, ...opts});
 }
 
-function formatRemainingDurationMs(ms: number): string {
+function formatRemainingDurationMs(ms: number, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
   const totalMinutes = Math.floor(ms / 60_000);
-  if (totalMinutes < 1) return '< 1 分钟';
+  if (totalMinutes < 1) return t('inspector.duration.underOneMinute', opts);
   const days = Math.floor(totalMinutes / (60 * 24));
   const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
   const minutes = totalMinutes % 60;
   if (days > 0) {
-    return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+    return hours > 0
+      ? t('inspector.duration.daysHours', {days, hours, ...opts})
+      : t('inspector.duration.days', {days, ...opts});
   }
   if (hours > 0) {
-    return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
+    return minutes > 0
+      ? t('inspector.duration.hoursMinutes', {hours, minutes, ...opts})
+      : t('inspector.duration.hours', {hours, ...opts});
   }
-  return `${minutes} 分钟`;
+  return t('inspector.duration.minutes', {minutes, ...opts});
 }
 
-function summarizeTombstoneCreepBody(body: unknown): string | null {
+function summarizeTombstoneCreepBody(body: unknown, locale?: SupportedLocale): string | null {
   if (!Array.isArray(body) || body.length === 0) return null;
   const counts = new Map<string, number>();
   let total = 0;
@@ -303,7 +321,11 @@ function summarizeTombstoneCreepBody(body: unknown): string | null {
     })
     .map(([type, count]) => `${CREEP_BODY_PART_LABELS[type] ?? type.toUpperCase()}×${count}`)
     .join(' ');
-  return `${total} 部件 · ${partsText}`;
+  return t('inspector.bodyPartsSummary', {
+    total,
+    parts: partsText,
+    ...(locale ? {lng: locale} : {}),
+  });
 }
 
 function findPrimaryLabMineral(obj: LiveRoomObject): string | null {
@@ -320,8 +342,8 @@ function findPrimaryLabMineral(obj: LiveRoomObject): string | null {
   return null;
 }
 
-export function getObjectDisplayTitle(obj: LiveRoomObject): string {
-  const typeLabel = getObjectTypeLabel(obj.type);
+export function getObjectDisplayTitle(obj: LiveRoomObject, locale?: SupportedLocale): string {
+  const typeLabel = getObjectTypeLabel(obj.type, locale);
 
   if (obj.name && typeof obj.name === 'string') {
     return `${typeLabel} · ${obj.name}`;
@@ -341,7 +363,7 @@ export function getObjectDisplayTitle(obj: LiveRoomObject): string {
     return `${typeLabel} · ${obj.depositType}`;
   }
   if (obj.type === 'constructionSite' && typeof obj.structureType === 'string' && obj.structureType) {
-    return `${typeLabel} · ${getObjectTypeLabel(obj.structureType)}`;
+    return `${typeLabel} · ${getObjectTypeLabel(obj.structureType, locale)}`;
   }
   if ((obj.type === 'energy' || obj.type === 'resource') && typeof obj.resourceType === 'string') {
     return `${typeLabel} · ${obj.resourceType}`;
@@ -361,7 +383,7 @@ export function getObjectDisplayTitle(obj: LiveRoomObject): string {
       (typeof obj.structureType === 'string' && obj.structureType) ||
       null;
     if (ruinStructType) {
-      return `${typeLabel} · ${getObjectTypeLabel(ruinStructType)}`;
+      return `${typeLabel} · ${getObjectTypeLabel(ruinStructType, locale)}`;
     }
   }
   if (obj.type === 'factory' && finiteNumber(obj.level) !== null) {
@@ -633,10 +655,13 @@ export function buildObjectInspectSections(
   gameTime: number | null = null,
   currentUserId: string | null = null,
   nowMs: number = Date.now(),
+  locale?: SupportedLocale,
 ): ObjectInspectReport {
+  const activeLocale = locale ?? getActiveLocale();
+  const opts = {lng: activeLocale};
   const nowTick = finiteNumber(gameTime);
-  const typeLabel = getObjectTypeLabel(obj.type);
-  const title = getObjectDisplayTitle(obj);
+  const typeLabel = getObjectTypeLabel(obj.type, activeLocale);
+  const title = getObjectDisplayTitle(obj, activeLocale);
   const owner = resolveOwner(obj, users, currentUserId);
   const store = summarizeObjectStore(obj);
   const body = summarizeCreepBody(obj.body);
@@ -663,8 +688,10 @@ export function buildObjectInspectSections(
     return 'accent';
   };
 
-  const hitsLabel: '血量' | '耐久' =
-    obj.type === 'creep' || obj.type === 'powerCreep' ? '血量' : '耐久';
+  const hitsLabel =
+    obj.type === 'creep' || obj.type === 'powerCreep'
+      ? t('inspector.hits.hp', opts)
+      : t('inspector.hits.integrity', opts);
 
   const hits: ObjectInspectHits | null =
     hitsCurrent !== null
@@ -713,29 +740,45 @@ export function buildObjectInspectSections(
 
   if (obj.type === 'rampart') {
     baseRows.push({
-      label: '通行权限',
-      value: obj.isPublic ? '公开通行' : '仅己方通行',
+      label: t('inspector.fields.access', opts),
+      value: obj.isPublic
+        ? t('inspector.fields.publicAccess', opts)
+        : t('inspector.fields.privateAccess', opts),
       tone: obj.isPublic ? 'accent' : 'default',
     });
   }
 
   const decayRemain = resolveTickDelta(obj.decayTime ?? obj.nextDecayTime, nowTick);
   if (decayRemain !== null && obj.type !== 'portal') {
-    baseRows.push({label: '衰减倒计时', value: formatTicks(decayRemain)});
+    baseRows.push({
+      label: t('inspector.fields.decayTimer', opts),
+      value: formatTicks(decayRemain, activeLocale),
+    });
   }
 
   const regenRemain =
     resolveTickDelta(obj.nextRegenerationTime, nowTick) ?? finiteNumber(obj.ticksToRegeneration);
   if (regenRemain !== null && obj.type !== 'source') {
-    baseRows.push({label: '再生倒计时', value: formatTicks(regenRemain)});
+    baseRows.push({
+      label: t('inspector.fields.regenTimer', opts),
+      value: formatTicks(regenRemain, activeLocale),
+    });
   }
 
   const cooldownDirect = finiteNumber(obj.cooldown);
   const cooldownRemain = resolveTickDelta(obj.cooldownTime, nowTick);
   if (cooldownDirect !== null && cooldownDirect > 0) {
-    baseRows.push({label: '冷却剩余', value: formatTicks(cooldownDirect), tone: 'warning'});
+    baseRows.push({
+      label: t('inspector.fields.cooldownLeft', opts),
+      value: formatTicks(cooldownDirect, activeLocale),
+      tone: 'warning',
+    });
   } else if (cooldownRemain !== null && cooldownRemain > 0) {
-    baseRows.push({label: '冷却剩余', value: formatTicks(cooldownRemain), tone: 'warning'});
+    baseRows.push({
+      label: t('inspector.fields.cooldownLeft', opts),
+      value: formatTicks(cooldownRemain, activeLocale),
+      tone: 'warning',
+    });
   }
 
   if (obj.type === 'constructionSite') {
@@ -744,7 +787,7 @@ export function buildObjectInspectSections(
     const pct = total > 0 ? (buildProgress / total) * 100 : 0;
     if (total > 0) {
       progress = {
-        label: '建造进度',
+        label: t('inspector.fields.buildProgress', opts),
         current: buildProgress,
         total,
         percent: Math.max(0, Math.min(100, pct)),
@@ -752,35 +795,40 @@ export function buildObjectInspectSections(
       };
     }
     baseRows.push({
-      label: '目标建筑',
-      value: getObjectTypeLabel(typeof obj.structureType === 'string' ? obj.structureType : ''),
+      label: t('inspector.fields.targetStructure', opts),
+      value: getObjectTypeLabel(
+        typeof obj.structureType === 'string' ? obj.structureType : '',
+        activeLocale,
+      ),
     });
     baseRows.push({
-      label: '建造进度',
-      value: `${formatNumber(buildProgress, 'full')} / ${formatNumber(total, 'full')} (${formatPercent(pct)})`,
+      label: t('inspector.fields.buildProgress', opts),
+      value: `${formatNumber(buildProgress, 'full', activeLocale)} / ${formatNumber(total, 'full', activeLocale)} (${formatPercent(pct)})`,
       tone: 'accent',
     });
   }
 
   if (baseRows.length > 0) {
-    sections.push({id: 'base', title: '基础状态', rows: baseRows});
+    sections.push({id: 'base', title: t('inspector.sections.base', opts), rows: baseRows});
   }
 
   // 2. Spawning queue section (Spawn)
   if (obj.type === 'spawn') {
     const spawnRows: InspectMetricRow[] = spawning
       ? [
-          {label: '正在孵化', value: spawning.name, tone: 'accent'},
+          {label: t('inspector.fields.spawningNow', opts), value: spawning.name, tone: 'accent'},
           {
-            label: '剩余时间',
+            label: t('inspector.fields.timeRemaining', opts),
             value:
-              spawning.remainingTicks !== null ? formatTicks(spawning.remainingTicks) : '进行中',
+              spawning.remainingTicks !== null
+                ? formatTicks(spawning.remainingTicks, activeLocale)
+                : t('inspector.fields.inProgress', opts),
           },
           ...(spawning.needTime !== null
             ? [
                 {
-                  label: '总孵化耗时',
-                  value: `${formatTicks(spawning.needTime)}${
+                  label: t('inspector.fields.totalSpawnTime', opts),
+                  value: `${formatTicks(spawning.needTime, activeLocale)}${
                     spawning.progressPercent !== null
                       ? ` · ${formatPercent(spawning.progressPercent)}`
                       : ''
@@ -789,15 +837,25 @@ export function buildObjectInspectSections(
               ]
             : []),
         ]
-      : [{label: '孵化队列', value: '空闲待命', tone: 'success'}];
-    sections.push({id: 'spawning', title: '孵化状态', rows: spawnRows});
+      : [
+          {
+            label: t('inspector.fields.spawnQueue', opts),
+            value: t('inspector.fields.spawnIdle', opts),
+            tone: 'success',
+          },
+        ];
+    sections.push({id: 'spawning', title: t('inspector.sections.spawning', opts), rows: spawnRows});
   }
 
   // 3. Controller section
   if (obj.type === 'controller') {
     const ctrlRows: InspectMetricRow[] = [];
     const level = finiteNumber(obj.level) ?? 0;
-    ctrlRows.push({label: 'RCL 等级', value: `RCL ${level}`, tone: level >= 8 ? 'success' : 'accent'});
+    ctrlRows.push({
+      label: t('inspector.fields.rclLevel', opts),
+      value: `RCL ${level}`,
+      tone: level >= 8 ? 'success' : 'accent',
+    });
 
     const ctrlProgress = finiteNumber(obj.progress) ?? 0;
     const progressTotal =
@@ -805,27 +863,33 @@ export function buildObjectInspectSections(
       (level >= 1 && level <= 7 ? CONTROLLER_LEVEL_PROGRESS_TOTAL[level] : 0) ??
       0;
     if (level >= 8) {
-      ctrlRows.push({label: '升级进度', value: '已满级 (RCL 8)', tone: 'success'});
+      ctrlRows.push({
+        label: t('inspector.fields.upgradeProgress', opts),
+        value: t('inspector.fields.maxRcl', opts),
+        tone: 'success',
+      });
     } else if (level >= 1 && progressTotal > 0) {
       const pct = (ctrlProgress / progressTotal) * 100;
       progress = {
-        label: '升级进度',
+        label: t('inspector.fields.upgradeProgress', opts),
         current: ctrlProgress,
         total: progressTotal,
         percent: Math.max(0, Math.min(100, pct)),
         tone: 'accent',
       };
       ctrlRows.push({
-        label: '升级进度',
-        value: `${formatNumber(ctrlProgress, 'full')} / ${formatNumber(progressTotal, 'full')} (${formatPercent(pct)})`,
+        label: t('inspector.fields.upgradeProgress', opts),
+        value: `${formatNumber(ctrlProgress, 'full', activeLocale)} / ${formatNumber(progressTotal, 'full', activeLocale)} (${formatPercent(pct)})`,
         tone: 'accent',
       });
     }
 
     if (level > 0 || (typeof obj.user === 'string' && obj.user)) {
       ctrlRows.push({
-        label: '超能状态',
-        value: obj.isPowerEnabled ? '已启用' : '未启用',
+        label: t('inspector.fields.powerStatus', opts),
+        value: obj.isPowerEnabled
+          ? t('inspector.fields.enabled', opts)
+          : t('inspector.fields.disabled', opts),
         tone: obj.isPowerEnabled ? 'success' : 'default',
       });
     }
@@ -833,8 +897,8 @@ export function buildObjectInspectSections(
     const upgradeBlockedRemain = resolveTickDelta(obj.upgradeBlocked, nowTick);
     if (upgradeBlockedRemain !== null && upgradeBlockedRemain > 0) {
       ctrlRows.push({
-        label: '升级封锁',
-        value: formatTicks(upgradeBlockedRemain),
+        label: t('inspector.fields.upgradeBlocked', opts),
+        value: formatTicks(upgradeBlockedRemain, activeLocale),
         tone: 'danger',
       });
     }
@@ -842,23 +906,34 @@ export function buildObjectInspectSections(
     const downgradeRemain = resolveTickDelta(obj.downgradeTime, nowTick);
     if (downgradeRemain !== null) {
       ctrlRows.push({
-        label: '降级倒计时',
-        value: formatTicks(downgradeRemain),
+        label: t('inspector.fields.downgradeTimer', opts),
+        value: formatTicks(downgradeRemain, activeLocale),
         tone: downgradeRemain < 10_000 ? 'danger' : 'default',
       });
     }
 
     const safeModeRemain = resolveTickDelta(obj.safeMode, nowTick);
     if (safeModeRemain !== null && safeModeRemain > 0) {
-      ctrlRows.push({label: '安全模式激活中', value: formatTicks(safeModeRemain), tone: 'success'});
+      ctrlRows.push({
+        label: t('inspector.fields.safeModeActive', opts),
+        value: formatTicks(safeModeRemain, activeLocale),
+        tone: 'success',
+      });
     }
     const safeModeAvail = finiteNumber(obj.safeModeAvailable);
     if (safeModeAvail !== null) {
-      ctrlRows.push({label: '可用安全模式', value: `${safeModeAvail} 次`});
+      ctrlRows.push({
+        label: t('inspector.fields.safeModeAvailable', opts),
+        value: t('inspector.fields.safeModeCount', {count: safeModeAvail, ...opts}),
+      });
     }
     const safeModeCd = resolveTickDelta(obj.safeModeCooldown, nowTick);
     if (safeModeCd !== null && safeModeCd > 0) {
-      ctrlRows.push({label: '安全模式冷却', value: formatTicks(safeModeCd), tone: 'warning'});
+      ctrlRows.push({
+        label: t('inspector.fields.safeModeCooldown', opts),
+        value: formatTicks(safeModeCd, activeLocale),
+        tone: 'warning',
+      });
     }
 
     if (obj.reservation) {
@@ -866,13 +941,13 @@ export function buildObjectInspectSections(
         obj.reservation.username ||
         (obj.reservation.user && users[obj.reservation.user]?.username) ||
         obj.reservation.user ||
-        '未知玩家';
+        t('inspector.fields.unknownPlayer', opts);
       const resRemain =
         resolveTickDelta(obj.reservation.endTime, nowTick) ??
         finiteNumber(obj.reservation.ticksToEnd);
       ctrlRows.push({
-        label: '预订状态',
-        value: `${resUser}${resRemain !== null ? ` · ${formatTicks(resRemain)}` : ''}`,
+        label: t('inspector.fields.reservation', opts),
+        value: `${resUser}${resRemain !== null ? ` · ${formatTicks(resRemain, activeLocale)}` : ''}`,
         tone: 'warning',
       });
     }
@@ -883,12 +958,16 @@ export function buildObjectInspectSections(
         (obj.sign.user && users[obj.sign.user]?.username) ||
         '';
       ctrlRows.push({
-        label: '控制器签名',
+        label: t('inspector.fields.controllerSign', opts),
         value: signer ? `${obj.sign.text} — ${signer}` : obj.sign.text,
       });
     }
 
-    sections.push({id: 'controller', title: '控制器详情', rows: ctrlRows});
+    sections.push({
+      id: 'controller',
+      title: t('inspector.sections.controller', opts),
+      rows: ctrlRows,
+    });
   }
 
   // 4. Specialized structure / object sections
@@ -897,14 +976,17 @@ export function buildObjectInspectSections(
     const cap = store.capacity ?? 1000;
     sections.push({
       id: 'tower',
-      title: '塔状态',
+      title: t('inspector.sections.tower', opts),
       rows: [
         {
-          label: '当前能量',
-          value: `${formatNumber(energy, 'full')} / ${formatNumber(cap, 'full')}`,
+          label: t('inspector.fields.currentEnergy', opts),
+          value: `${formatNumber(energy, 'full', activeLocale)} / ${formatNumber(cap, 'full', activeLocale)}`,
           tone: energy < 200 ? 'danger' : energy < 500 ? 'warning' : 'success',
         },
-        {label: '最佳效能射程', value: '5 格内满额（最远 20 格线性衰减）'},
+        {
+          label: t('inspector.fields.towerRange', opts),
+          value: t('inspector.fields.towerRangeValue', opts),
+        },
       ],
     });
   } else if (obj.type === 'lab') {
@@ -915,20 +997,35 @@ export function buildObjectInspectSections(
     const energyAmt = store.resources.find(r => r.type === 'energy')?.amount ?? 0;
     sections.push({
       id: 'lab',
-      title: '实验室状态',
+      title: t('inspector.sections.lab', opts),
       rows: [
-        {label: '当前化合物', value: mineral ? `${mineral} · ${formatNumber(mineralAmt, 'full')}` : '空槽'},
-        {label: '强化能量', value: `${formatNumber(energyAmt, 'full')} / 2,000`},
+        {
+          label: t('inspector.fields.currentCompound', opts),
+          value: mineral
+            ? `${mineral} · ${formatNumber(mineralAmt, 'full', activeLocale)}`
+            : t('inspector.fields.emptySlot', opts),
+        },
+        {
+          label: t('inspector.fields.boostEnergy', opts),
+          value: `${formatNumber(energyAmt, 'full', activeLocale)} / 2,000`,
+        },
       ],
     });
   } else if (obj.type === 'factory') {
     const level = finiteNumber(obj.level);
     sections.push({
       id: 'factory',
-      title: '工厂状态',
+      title: t('inspector.sections.factory', opts),
       rows: [
-        {label: '工厂等级', value: level !== null ? `Lv.${level}` : 'Lv.0（未强化）', tone: level ? 'accent' : 'default'},
-        {label: '已存资源种数', value: `${store.resources.length} 种`},
+        {
+          label: t('inspector.fields.factoryLevel', opts),
+          value: level !== null ? `Lv.${level}` : t('inspector.fields.factoryUnpowered', opts),
+          tone: level ? 'accent' : 'default',
+        },
+        {
+          label: t('inspector.fields.storedResourceTypes', opts),
+          value: t('inspector.fields.resourceTypeCount', {count: store.resources.length, ...opts}),
+        },
       ],
     });
   } else if (obj.type === 'nuker') {
@@ -937,11 +1034,23 @@ export function buildObjectInspectSections(
     const ready = energy >= 300_000 && ghodium >= 5_000 && (cooldownRemain ?? 0) <= 0;
     sections.push({
       id: 'nuker',
-      title: '核弹发射井状态',
+      title: t('inspector.sections.nuker', opts),
       rows: [
-        {label: '发射就绪', value: ready ? '已就绪' : '充能/冷却中', tone: ready ? 'success' : 'warning'},
-        {label: '能量装填', value: `${formatNumber(energy, 'full')} / 300,000`},
-        {label: 'Ghodium (G)', value: `${formatNumber(ghodium, 'full')} / 5,000`},
+        {
+          label: t('inspector.fields.launchReady', opts),
+          value: ready
+            ? t('inspector.fields.ready', opts)
+            : t('inspector.fields.chargingOrCooldown', opts),
+          tone: ready ? 'success' : 'warning',
+        },
+        {
+          label: t('inspector.fields.energyLoaded', opts),
+          value: `${formatNumber(energy, 'full', activeLocale)} / 300,000`,
+        },
+        {
+          label: 'Ghodium (G)',
+          value: `${formatNumber(ghodium, 'full', activeLocale)} / 5,000`,
+        },
       ],
     });
   } else if (obj.type === 'powerSpawn') {
@@ -949,22 +1058,37 @@ export function buildObjectInspectSections(
     const energy = store.resources.find(r => r.type === 'energy')?.amount ?? 0;
     sections.push({
       id: 'powerSpawn',
-      title: '超能母巢状态',
+      title: t('inspector.sections.powerSpawn', opts),
       rows: [
-        {label: 'Power 储量', value: `${formatNumber(power, 'full')} / 100`},
-        {label: '能量储量', value: `${formatNumber(energy, 'full')} / 5,000`},
+        {
+          label: t('inspector.fields.powerStore', opts),
+          value: `${formatNumber(power, 'full', activeLocale)} / 100`,
+        },
+        {
+          label: t('inspector.fields.energyStore', opts),
+          value: `${formatNumber(energy, 'full', activeLocale)} / 5,000`,
+        },
       ],
     });
   } else if (obj.type === 'nuke') {
     const landRemain = resolveTickDelta(obj.landTime, nowTick);
     sections.push({
       id: 'nuke',
-      title: '核弹落点',
+      title: t('inspector.sections.nuke', opts),
       rows: [
-        {label: '来源房间', value: typeof obj.launchRoomName === 'string' ? obj.launchRoomName : '未知'},
         {
-          label: '预计着陆',
-          value: landRemain !== null ? formatTicks(landRemain) : '未知',
+          label: t('inspector.fields.launchRoom', opts),
+          value:
+            typeof obj.launchRoomName === 'string'
+              ? obj.launchRoomName
+              : t('inspector.fields.unknown', opts),
+        },
+        {
+          label: t('inspector.fields.estimatedImpact', opts),
+          value:
+            landRemain !== null
+              ? formatTicks(landRemain, activeLocale)
+              : t('inspector.fields.unknown', opts),
           tone: 'danger',
         },
       ],
@@ -975,62 +1099,77 @@ export function buildObjectInspectSections(
     const srcCap = rawCap !== null && rawCap > 0 ? rawCap : 3000;
     const sourceRows: InspectMetricRow[] = [
       {
-        label: '当前能量',
-        value: `${formatNumber(srcEnergy, 'full')} / ${formatNumber(srcCap, 'full')}`,
+        label: t('inspector.fields.currentEnergy', opts),
+        value: `${formatNumber(srcEnergy, 'full', activeLocale)} / ${formatNumber(srcCap, 'full', activeLocale)}`,
         tone: srcEnergy <= 0 ? 'warning' : 'success',
       },
     ];
     if (regenRemain !== null) {
-      sourceRows.push({label: '再生倒计时', value: formatTicks(regenRemain)});
+      sourceRows.push({
+        label: t('inspector.fields.regenTimer', opts),
+        value: formatTicks(regenRemain, activeLocale),
+      });
     }
     sections.push({
       id: 'source',
-      title: '能量源状态',
+      title: t('inspector.sections.source', opts),
       rows: sourceRows,
     });
   } else if (obj.type === 'mineral') {
     const mineralRows: InspectMetricRow[] = [
-      {label: '元素类型', value: typeof obj.mineralType === 'string' ? obj.mineralType : '未知'},
       {
-        label: '剩余储量',
-        value: formatNumber(finiteNumber(obj.mineralAmount) ?? 0, 'full'),
+        label: t('inspector.fields.mineralType', opts),
+        value:
+          typeof obj.mineralType === 'string'
+            ? obj.mineralType
+            : t('inspector.fields.unknown', opts),
+      },
+      {
+        label: t('inspector.fields.remainingAmount', opts),
+        value: formatNumber(finiteNumber(obj.mineralAmount) ?? 0, 'full', activeLocale),
       },
     ];
     const density = finiteNumber(obj.density);
     if (density !== null && density > 0) {
       mineralRows.push({
-        label: '矿脉密度',
-        value: MINERAL_DENSITY_LABELS[density] ?? `密度 ${density}`,
+        label: t('inspector.fields.mineralDensity', opts),
+        value: getMineralDensityDisplay(density, activeLocale),
       });
     }
     sections.push({
       id: 'mineral',
-      title: '矿物储量',
+      title: t('inspector.sections.mineral', opts),
       rows: mineralRows,
     });
   } else if (obj.type === 'deposit') {
     const depositRows: InspectMetricRow[] = [
       {
-        label: '商品原矿',
-        value: typeof obj.depositType === 'string' && obj.depositType ? obj.depositType : '未知',
+        label: t('inspector.fields.depositType', opts),
+        value:
+          typeof obj.depositType === 'string' && obj.depositType
+            ? obj.depositType
+            : t('inspector.fields.unknown', opts),
         tone: 'accent',
       },
     ];
     const harvested = finiteNumber(obj.harvested);
     if (harvested !== null) {
-      depositRows.push({label: '累计已开采', value: formatNumber(harvested, 'full')});
+      depositRows.push({
+        label: t('inspector.fields.totalHarvested', opts),
+        value: formatNumber(harvested, 'full', activeLocale),
+      });
     }
     const lastCooldown = finiteNumber(obj.lastCooldown);
     if (lastCooldown !== null) {
       depositRows.push({
-        label: '上次开采冷却',
-        value: formatTicks(lastCooldown),
+        label: t('inspector.fields.lastCooldown', opts),
+        value: formatTicks(lastCooldown, activeLocale),
         tone: lastCooldown >= 100 ? 'warning' : 'default',
       });
     }
     sections.push({
       id: 'deposit',
-      title: '沉积物状态',
+      title: t('inspector.sections.deposit', opts),
       rows: depositRows,
     });
   } else if (obj.type === 'keeperLair') {
@@ -1038,11 +1177,14 @@ export function buildObjectInspectSections(
       resolveTickDelta(obj.nextSpawnTime, nowTick) ?? finiteNumber(obj.ticksToSpawn);
     sections.push({
       id: 'keeperLair',
-      title: '守卫巢穴状态',
+      title: t('inspector.sections.keeperLair', opts),
       rows: [
         {
-          label: '下一只刷新',
-          value: nextSpawn !== null ? formatTicks(nextSpawn) : '已刷新/待机',
+          label: t('inspector.fields.nextSpawn', opts),
+          value:
+            nextSpawn !== null
+              ? formatTicks(nextSpawn, activeLocale)
+              : t('inspector.fields.spawnedOrIdle', opts),
           tone: nextSpawn !== null && nextSpawn <= 30 ? 'warning' : 'default',
         },
       ],
@@ -1051,29 +1193,32 @@ export function buildObjectInspectSections(
     const coreLevel = finiteNumber(obj.level) ?? 0;
     const coreRows: InspectMetricRow[] = [
       {
-        label: '核心类型',
-        value: coreLevel === 0 ? 'Lv.0 占领核心' : `Lv.${coreLevel} 要塞核心`,
+        label: t('inspector.fields.coreType', opts),
+        value:
+          coreLevel === 0
+            ? t('inspector.fields.claimCore', opts)
+            : t('inspector.fields.strongholdCore', {level: coreLevel, ...opts}),
         tone: coreLevel > 0 ? 'danger' : 'warning',
       },
     ];
     const deployRemain = resolveTickDelta(obj.deployTime, nowTick);
     if (deployRemain !== null && deployRemain > 0) {
       coreRows.push({
-        label: '部署护盾剩余',
-        value: formatTicks(deployRemain),
+        label: t('inspector.fields.deployShield', opts),
+        value: formatTicks(deployRemain, activeLocale),
         tone: 'warning',
       });
     }
     if (spawning) {
       coreRows.push({
-        label: '正在孵化',
-        value: `${spawning.name}${spawning.remainingTicks !== null ? ` · ${formatTicks(spawning.remainingTicks)}` : ''}`,
+        label: t('inspector.fields.spawningNow', opts),
+        value: `${spawning.name}${spawning.remainingTicks !== null ? ` · ${formatTicks(spawning.remainingTicks, activeLocale)}` : ''}`,
         tone: 'accent',
       });
     }
     sections.push({
       id: 'invaderCore',
-      title: '入侵核心状态',
+      title: t('inspector.sections.invaderCore', opts),
       rows: coreRows,
     });
   } else if (obj.type === 'powerBank') {
@@ -1083,11 +1228,11 @@ export function buildObjectInspectSections(
       0;
     sections.push({
       id: 'powerBank',
-      title: '超能宝库状态',
+      title: t('inspector.sections.powerBank', opts),
       rows: [
         {
-          label: '超能储量',
-          value: `${formatNumber(powerAmt, 'full')} Power`,
+          label: t('inspector.fields.powerReserve', opts),
+          value: `${formatNumber(powerAmt, 'full', activeLocale)} Power`,
           tone: 'accent',
         },
       ],
@@ -1100,28 +1245,35 @@ export function buildObjectInspectSections(
       const coordSuffix = destX !== null && destY !== null ? ` (${destX}, ${destY})` : '';
       const destText = obj.destination.shard
         ? `${obj.destination.shard} / ${obj.destination.room ?? ''}${coordSuffix}`.trim()
-        : `${obj.destination.room ?? '未知目的地'}${coordSuffix}`;
-      portalRows.push({label: '目标位置', value: destText, tone: 'accent'});
+        : `${obj.destination.room ?? t('inspector.fields.unknownDestination', opts)}${coordSuffix}`;
+      portalRows.push({
+        label: t('inspector.fields.destination', opts),
+        value: destText,
+        tone: 'accent',
+      });
     }
     const unstableTs = finiteNumber(obj.unstableDate);
     if (unstableTs !== null && unstableTs > nowMs) {
       portalRows.push({
-        label: '不稳定倒计时',
-        value: `约 ${formatRemainingDurationMs(unstableTs - nowMs)} 后坍缩`,
+        label: t('inspector.fields.unstableTimer', opts),
+        value: t('inspector.fields.collapseApprox', {
+          duration: formatRemainingDurationMs(unstableTs - nowMs, activeLocale),
+          ...opts,
+        }),
         tone: 'warning',
       });
     }
     if (decayRemain !== null) {
       portalRows.push({
-        label: '坍缩剩余',
-        value: formatTicks(decayRemain),
+        label: t('inspector.fields.collapseLeft', opts),
+        value: formatTicks(decayRemain, activeLocale),
         tone: 'danger',
       });
     }
     if (portalRows.length > 0) {
       sections.push({
         id: 'portal',
-        title: '传送门目的地',
+        title: t('inspector.sections.portal', opts),
         rows: portalRows,
       });
     }
@@ -1132,24 +1284,31 @@ export function buildObjectInspectSections(
       (typeof obj.creep?.name === 'string' && obj.creep.name.trim()) ||
       null;
     if (tombCreepName) {
-      tombRows.push({label: '原 creep', value: tombCreepName});
+      tombRows.push({label: t('inspector.fields.originalCreep', opts), value: tombCreepName});
     }
     const creepTtl = finiteNumber(obj.creepTicksToLive);
     if (creepTtl !== null) {
-      tombRows.push({label: '阵亡前剩余寿命', value: formatTicks(creepTtl)});
+      tombRows.push({
+        label: t('inspector.fields.ttlBeforeDeath', opts),
+        value: formatTicks(creepTtl, activeLocale),
+      });
     }
-    const bodySpec = summarizeTombstoneCreepBody(obj.creepBody);
+    const bodySpec = summarizeTombstoneCreepBody(obj.creepBody, activeLocale);
     if (bodySpec) {
-      tombRows.push({label: '身体规格', value: bodySpec});
+      tombRows.push({label: t('inspector.fields.bodySpec', opts), value: bodySpec});
     }
     const saying = typeof obj.creepSaying === 'string' ? obj.creepSaying.trim() : '';
     if (saying) {
-      tombRows.push({label: '遗言', value: `「${saying}」`, tone: 'accent'});
+      tombRows.push({
+        label: t('inspector.fields.lastWords', opts),
+        value: t('inspector.fields.lastWordsQuoted', {text: saying, ...opts}),
+        tone: 'accent',
+      });
     }
     if (tombRows.length > 0) {
       sections.push({
         id: 'tombstone',
-        title: '墓碑信息',
+        title: t('inspector.sections.tombstone', opts),
         rows: tombRows,
       });
     }
@@ -1160,17 +1319,23 @@ export function buildObjectInspectSections(
       (typeof obj.structureType === 'string' && obj.structureType) ||
       null;
     if (ruinStructType) {
-      ruinRows.push({label: '原建筑类型', value: getObjectTypeLabel(ruinStructType)});
+      ruinRows.push({
+        label: t('inspector.fields.originalStructure', opts),
+        value: getObjectTypeLabel(ruinStructType, activeLocale),
+      });
     }
     const destroyTime = finiteNumber(obj.destroyTime);
     if (destroyTime !== null && nowTick !== null) {
       const elapsed = Math.max(0, Math.round(nowTick - destroyTime));
-      ruinRows.push({label: '已摧毁时长', value: formatTicks(elapsed)});
+      ruinRows.push({
+        label: t('inspector.fields.destroyedElapsed', opts),
+        value: formatTicks(elapsed, activeLocale),
+      });
     }
     if (ruinRows.length > 0) {
       sections.push({
         id: 'ruin',
-        title: '废墟信息',
+        title: t('inspector.sections.ruin', opts),
         rows: ruinRows,
       });
     }
@@ -1179,7 +1344,11 @@ export function buildObjectInspectSections(
     const classLabel = rawClass.charAt(0).toUpperCase() + rawClass.slice(1);
     const pcLevel = finiteNumber(obj.level) ?? 0;
     const pcRows: InspectMetricRow[] = [
-      {label: '职业与等级', value: `${classLabel} · Lv.${pcLevel}`, tone: 'accent'},
+      {
+        label: t('inspector.fields.classAndLevel', opts),
+        value: `${classLabel} · Lv.${pcLevel}`,
+        tone: 'accent',
+      },
     ];
     if (isPlainObject(obj.powers)) {
       const powerEntries = Object.entries(obj.powers)
@@ -1200,29 +1369,39 @@ export function buildObjectInspectSections(
         .sort((a, b) => a.id - b.id);
 
       for (const skill of powerEntries) {
-        const meta = OPERATOR_POWER_BY_ID[skill.id];
-        const skillName = meta ? meta.nameZh : `技能 #${skill.id}`;
+        const meta = getOperatorPowerById(skill.id, activeLocale);
+        const skillName = meta
+          ? meta.name
+          : t('inspector.fields.skillFallback', {id: skill.id, ...opts});
         const hasCd = skill.cdRemain !== null && skill.cdRemain > 0;
         pcRows.push({
           label: skillName,
-          value: `Lv.${skill.skillLevel}${hasCd ? ` · 冷却 ${formatTicks(skill.cdRemain)}` : ' · 就绪'}`,
+          value: hasCd
+            ? t('inspector.fields.skillCooldown', {
+                level: skill.skillLevel,
+                ticks: formatTicks(skill.cdRemain, activeLocale),
+                ...opts,
+              })
+            : t('inspector.fields.skillReady', {level: skill.skillLevel, ...opts}),
           tone: hasCd ? 'warning' : 'success',
         });
       }
     }
     sections.push({
       id: 'powerCreep',
-      title: '超能 creep 状态',
+      title: t('inspector.sections.powerCreep', opts),
       rows: pcRows,
     });
   } else if (obj.type === 'terminalNode') {
     sections.push({
       id: 'terminalNode',
-      title: '终端节点状态',
+      title: t('inspector.sections.terminalNode', opts),
       rows: [
         {
-          label: '节点状态',
-          value: obj.active ? '已激活' : '未激活',
+          label: t('inspector.fields.nodeStatus', opts),
+          value: obj.active
+            ? t('inspector.fields.active', opts)
+            : t('inspector.fields.inactive', opts),
           tone: obj.active ? 'success' : 'default',
         },
       ],
@@ -1231,34 +1410,40 @@ export function buildObjectInspectSections(
     const extraRows: InspectMetricRow[] = [];
     if (typeof obj.active === 'boolean') {
       extraRows.push({
-        label: '状态',
-        value: obj.active ? '已激活' : '未激活',
+        label: t('inspector.fields.status', opts),
+        value: obj.active
+          ? t('inspector.fields.active', opts)
+          : t('inspector.fields.inactive', opts),
         tone: obj.active ? 'success' : 'default',
       });
     }
     const extraLevel = finiteNumber(obj.level);
     if (extraLevel !== null) {
-      extraRows.push({label: '等级', value: `Lv.${extraLevel}`, tone: 'accent'});
+      extraRows.push({label: t('inspector.fields.level', opts), value: `Lv.${extraLevel}`, tone: 'accent'});
     }
     const extraScore = finiteNumber(obj.score);
     if (extraScore !== null) {
-      extraRows.push({label: '积分', value: formatNumber(extraScore, 'full'), tone: 'accent'});
+      extraRows.push({
+        label: t('inspector.fields.score', opts),
+        value: formatNumber(extraScore, 'full', activeLocale),
+        tone: 'accent',
+      });
     }
     if (typeof obj.resourceType === 'string' && obj.resourceType) {
-      extraRows.push({label: '资源类型', value: obj.resourceType});
+      extraRows.push({label: t('inspector.fields.resourceType', opts), value: obj.resourceType});
     }
     const extraProgress = finiteNumber(obj.progress);
     const extraTotal = finiteNumber(obj.progressTotal);
     if (extraProgress !== null && extraTotal !== null && extraTotal > 0) {
       extraRows.push({
-        label: '进度',
-        value: `${formatNumber(extraProgress, 'full')} / ${formatNumber(extraTotal, 'full')}`,
+        label: t('inspector.fields.progress', opts),
+        value: `${formatNumber(extraProgress, 'full', activeLocale)} / ${formatNumber(extraTotal, 'full', activeLocale)}`,
       });
     }
     if (extraRows.length > 0) {
       sections.push({
         id: 'extra',
-        title: '对象属性',
+        title: t('inspector.sections.extra', opts),
         rows: extraRows,
       });
     }
@@ -1300,12 +1485,15 @@ export function buildObjectInspectSections(
       }
 
       const effLevel = finiteNumber(item.level);
-      const effLabel = `${resolveEffectDisplayName(effectId)}${
+      const effLabel = `${resolveEffectDisplayName(effectId, activeLocale)}${
         effLevel !== null && effLevel > 0 ? ` Lv.${effLevel}` : ''
       }`;
       effectRows.push({
         label: effLabel,
-        value: remainTicks !== null ? formatTicks(remainTicks) : '生效中',
+        value:
+          remainTicks !== null
+            ? formatTicks(remainTicks, activeLocale)
+            : t('inspector.fields.effectActive', opts),
         tone: DISRUPTION_EFFECT_IDS.has(effectId) ? 'warning' : 'accent',
       });
     }
@@ -1313,7 +1501,7 @@ export function buildObjectInspectSections(
     if (effectRows.length > 0) {
       sections.push({
         id: 'effects',
-        title: '激活效果',
+        title: t('inspector.sections.effects', opts),
         rows: effectRows,
       });
     }

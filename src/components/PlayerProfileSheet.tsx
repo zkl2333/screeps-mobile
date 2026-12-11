@@ -26,6 +26,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
@@ -61,6 +62,7 @@ export function PlayerProfileSheet({
   onClose,
   onMessagePlayer,
 }: PlayerProfileSheetProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
   const ownerIdRef = useRef<string | null>(null);
@@ -176,12 +178,16 @@ export function PlayerProfileSheet({
         </View>
 
         <View style={styles.topBar}>
-          <Text style={[styles.topBarTitle, {color: palette.textSecondary}]}>玩家主页</Text>
+          <Text style={[styles.topBarTitle, {color: palette.textSecondary}]}>
+            {t('components.playerProfile.title')}
+          </Text>
           <View style={styles.topBarActions}>
             {canMessage && profile ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`向 ${profile.username} 发站内信`}
+                accessibilityLabel={t('components.playerProfile.sendMessageA11y', {
+                  username: profile.username,
+                })}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   onMessagePlayer?.(profile);
@@ -196,14 +202,16 @@ export function PlayerProfileSheet({
                   color={palette.accent}
                   fallback={<MessageSquare size={14} color={palette.accent} />}
                 />
-                <Text style={[styles.messageBtnText, {color: palette.accent}]}>发站内信</Text>
+                <Text style={[styles.messageBtnText, {color: palette.accent}]}>
+                  {t('components.playerProfile.sendMessage')}
+                </Text>
               </Pressable>
             ) : null}
 
             {mode === 'live' && profile ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="刷新玩家主页"
+                accessibilityLabel={t('components.playerProfile.refreshA11y')}
                 disabled={loading}
                 onPress={handleRefreshProfile}
                 style={({pressed}) => [
@@ -226,7 +234,7 @@ export function PlayerProfileSheet({
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭玩家主页"
+              accessibilityLabel={t('components.playerProfile.closeA11y')}
               onPress={handleCloseSheet}
               style={({pressed}) => [
                 styles.iconBtn,
@@ -247,7 +255,9 @@ export function PlayerProfileSheet({
           {loading && !profile ? (
             <View style={[styles.centerCard, {backgroundColor: cardBg}]}>
               <ActivityIndicator size="small" color={palette.accent} />
-              <Text style={[styles.centerTitle, {color: palette.textPrimary}]}>正在检索玩家档案…</Text>
+              <Text style={[styles.centerTitle, {color: palette.textPrimary}]}>
+                {t('components.playerProfile.loading')}
+              </Text>
             </View>
           ) : error && !profile ? (
             <View style={[styles.centerCard, {backgroundColor: palette.dangerSoft}]}>
@@ -255,7 +265,9 @@ export function PlayerProfileSheet({
             </View>
           ) : !profile ? (
             <View style={[styles.centerCard, {backgroundColor: cardBg}]}>
-              <Text style={[styles.centerTitle, {color: palette.textSecondary}]}>暂无玩家档案信息</Text>
+              <Text style={[styles.centerTitle, {color: palette.textSecondary}]}>
+                {t('components.playerProfile.empty')}
+              </Text>
             </View>
           ) : (
             <>
@@ -289,7 +301,7 @@ export function PlayerProfileSheet({
                       </View>
                       <View style={[styles.tagPill, {backgroundColor: actionBtnBg}]}>
                         <Text style={[styles.tagPillText, {color: palette.textSecondary}]}>
-                          {profile.totalRooms} 房间
+                          {t('components.playerProfile.roomsTag', {count: profile.totalRooms})}
                         </Text>
                       </View>
                     </View>
@@ -301,10 +313,11 @@ export function PlayerProfileSheet({
                 <View style={styles.progressBlock}>
                   <View style={styles.progressHead}>
                     <Text style={[styles.progressLabel, {color: palette.textPrimary}]}>
-                      全局控制等级 (GCL {profile.gclLevel})
+                      {t('components.playerProfile.gclTitle', {level: profile.gclLevel})}
                     </Text>
                     <Text style={[styles.progressMeta, {color: palette.textSecondary}]}>
-                      {formatNumber(profile.gcl)} · {formatPercent(profile.gclProgressPercent)}
+                      {formatNumber(profile.gcl, 'compact', locale)} ·{' '}
+                      {formatPercent(profile.gclProgressPercent)}
                     </Text>
                   </View>
                   <ProgressBar percent={profile.gclProgressPercent} color={palette.accent} height={5} />
@@ -313,10 +326,11 @@ export function PlayerProfileSheet({
                 <View style={styles.progressBlock}>
                   <View style={styles.progressHead}>
                     <Text style={[styles.progressLabel, {color: palette.textPrimary}]}>
-                      超能等级 (GPL {profile.gplLevel})
+                      {t('components.playerProfile.gplTitle', {level: profile.gplLevel})}
                     </Text>
                     <Text style={[styles.progressMeta, {color: palette.textSecondary}]}>
-                      {formatNumber(profile.power)} · {formatPercent(profile.gplProgressPercent)}
+                      {formatNumber(profile.power, 'compact', locale)} ·{' '}
+                      {formatPercent(profile.gplProgressPercent)}
                     </Text>
                   </View>
                   <ProgressBar percent={profile.gplProgressPercent} color={palette.success} height={5} />
@@ -326,25 +340,41 @@ export function PlayerProfileSheet({
               <View style={styles.rankGrid}>
                 <View style={[styles.rankCard, {backgroundColor: cardBg}]}>
                   <Text style={[styles.rankLabel, {color: palette.textMuted}]}>
-                    世界榜 ({profile.season ?? '当月'})
+                    {t('components.playerProfile.worldRankTitle', {
+                      season: profile.season ?? t('components.playerProfile.currentMonth'),
+                    })}
                   </Text>
                   <Text style={[styles.rankValue, {color: palette.textPrimary}]}>
-                    {profile.worldRank !== null ? `#${profile.worldRank}` : '未上榜'}
+                    {profile.worldRank !== null
+                      ? `#${profile.worldRank}`
+                      : t('components.playerProfile.unranked')}
                   </Text>
                   <Text style={[styles.rankScore, {color: palette.textSecondary}]}>
-                    {profile.worldScore !== null ? `积分 ${formatNumber(profile.worldScore)}` : '—'}
+                    {profile.worldScore !== null
+                      ? t('components.playerProfile.scoreLabel', {
+                          score: formatNumber(profile.worldScore, 'compact', locale),
+                        })
+                      : '—'}
                   </Text>
                 </View>
 
                 <View style={[styles.rankCard, {backgroundColor: cardBg}]}>
                   <Text style={[styles.rankLabel, {color: palette.textMuted}]}>
-                    Power 榜 ({profile.season ?? '当月'})
+                    {t('components.playerProfile.powerRankTitle', {
+                      season: profile.season ?? t('components.playerProfile.currentMonth'),
+                    })}
                   </Text>
                   <Text style={[styles.rankValue, {color: palette.textPrimary}]}>
-                    {profile.powerRank !== null ? `#${profile.powerRank}` : '未上榜'}
+                    {profile.powerRank !== null
+                      ? `#${profile.powerRank}`
+                      : t('components.playerProfile.unranked')}
                   </Text>
                   <Text style={[styles.rankScore, {color: palette.textSecondary}]}>
-                    {profile.powerScore !== null ? `积分 ${formatNumber(profile.powerScore)}` : '—'}
+                    {profile.powerScore !== null
+                      ? t('components.playerProfile.scoreLabel', {
+                          score: formatNumber(profile.powerScore, 'compact', locale),
+                        })
+                      : '—'}
                   </Text>
                 </View>
               </View>
@@ -352,17 +382,17 @@ export function PlayerProfileSheet({
               <View style={styles.roomsSection}>
                 <View style={styles.sectionHeader}>
                   <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-                    领地与控制房间
+                    {t('components.playerProfile.territorySectionTitle')}
                   </Text>
                   <Text style={[styles.sectionHint, {color: palette.textMuted}]}>
-                    点击房间直达实时视角
+                    {t('components.playerProfile.territoryHint')}
                   </Text>
                 </View>
 
                 {shardEntries.length === 0 ? (
                   <View style={[styles.centerCard, {backgroundColor: cardBg}]}>
                     <Text style={[styles.centerTitle, {color: palette.textMuted}]}>
-                      该玩家当前名下暂无公开房间
+                      {t('components.playerProfile.noPublicRooms')}
                     </Text>
                   </View>
                 ) : (
@@ -371,7 +401,7 @@ export function PlayerProfileSheet({
                       <View style={styles.shardTitleRow}>
                         <Text style={[styles.shardTitle, {color: palette.textPrimary}]}>{shard}</Text>
                         <Text style={[styles.shardCount, {color: palette.textMuted}]}>
-                          {rooms.length} 座
+                          {t('components.playerProfile.shardRoomCount', {count: rooms.length})}
                         </Text>
                       </View>
 
@@ -387,7 +417,9 @@ export function PlayerProfileSheet({
                             <Pressable
                               key={room.key}
                               accessibilityRole="button"
-                              accessibilityLabel={`进入房间 ${room.roomName}`}
+                              accessibilityLabel={t('components.playerProfile.enterRoomA11y', {
+                                roomName: room.roomName,
+                              })}
                               onPress={() => handleEnterLiveRoom(room.roomName, room.shard)}
                               style={({pressed}) => [
                                 styles.thumbCard,

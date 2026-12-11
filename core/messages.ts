@@ -1,4 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
+import {t, type SupportedLocale} from './i18n/index.ts';
 import type {
   ScreepsMessageIndexResponse,
   ScreepsMessageListResponse,
@@ -131,10 +132,15 @@ export function normalizeConversationMessages(
   return items.sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id));
 }
 
-export function formatMessageTimestampLabel(timestampOrIso: number | string, nowMs = Date.now()): string {
+export function formatMessageTimestampLabel(
+  timestampOrIso: number | string,
+  nowMs = Date.now(),
+  locale?: SupportedLocale,
+): string {
   const ts = typeof timestampOrIso === 'number' ? timestampOrIso : parseTimestamp(timestampOrIso);
   if (!ts) return '';
 
+  const opts = locale ? {lng: locale} : undefined;
   const target = new Date(ts);
   const now = new Date(nowMs);
   const hhmm = `${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`;
@@ -150,22 +156,32 @@ export function formatMessageTimestampLabel(timestampOrIso: number | string, now
     target.getFullYear() === yesterday.getFullYear() &&
     target.getMonth() === yesterday.getMonth() &&
     target.getDate() === yesterday.getDate();
-  if (isYesterday) return `昨天 ${hhmm}`;
+  if (isYesterday) return t('tools.messages.yesterdayWithTime', {time: hhmm, ...opts});
 
   if (target.getFullYear() === now.getFullYear()) {
-    return `${target.getMonth() + 1}月${target.getDate()}日 ${hhmm}`;
+    return t('tools.messages.monthDayWithTime', {
+      month: target.getMonth() + 1,
+      day: target.getDate(),
+      time: hhmm,
+      ...opts,
+    });
   }
 
   return `${target.getFullYear()}/${target.getMonth() + 1}/${target.getDate()} ${hhmm}`;
 }
 
-export function formatRelativeMessageTime(timestampOrIso: number | string, nowMs = Date.now()): string {
+export function formatRelativeMessageTime(
+  timestampOrIso: number | string,
+  nowMs = Date.now(),
+  locale?: SupportedLocale,
+): string {
   const ts = typeof timestampOrIso === 'number' ? timestampOrIso : parseTimestamp(timestampOrIso);
   if (!ts) return '—';
 
+  const opts = locale ? {lng: locale} : undefined;
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 60) return t('tools.messages.justNow', opts);
+  if (diffSec < 3600) return t('tools.messages.minutesAgo', {count: Math.floor(diffSec / 60), ...opts});
 
   const target = new Date(ts);
   const now = new Date(nowMs);
@@ -182,7 +198,7 @@ export function formatRelativeMessageTime(timestampOrIso: number | string, nowMs
     target.getFullYear() === yesterday.getFullYear() &&
     target.getMonth() === yesterday.getMonth() &&
     target.getDate() === yesterday.getDate();
-  if (isYesterday) return '昨天';
+  if (isYesterday) return t('tools.messages.yesterday', opts);
 
   return `${target.getMonth() + 1}/${target.getDate()}`;
 }
@@ -191,13 +207,14 @@ export function buildMessageTimeline(
   messages: ChatMessageItem[],
   gapMs = 10 * 60_000,
   nowMs = Date.now(),
+  locale?: SupportedLocale,
 ): ChatTimelineItem[] {
   const timeline: ChatTimelineItem[] = [];
   let prevTimestamp: number | null = null;
 
   for (const msg of messages) {
     if (prevTimestamp === null || msg.timestamp - prevTimestamp > gapMs) {
-      const label = formatMessageTimestampLabel(msg.timestamp, nowMs);
+      const label = formatMessageTimestampLabel(msg.timestamp, nowMs, locale);
       if (label) {
         timeline.push({
           kind: 'divider',

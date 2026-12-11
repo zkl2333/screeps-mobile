@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import {Alert, Linking, Platform} from 'react-native';
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   GITHUB_RELEASES_LATEST_PAGE_URL,
   GITHUB_RELEASE_MANIFEST_URL,
@@ -119,16 +120,18 @@ function formatDownloadFailureMessage(error: unknown): string {
   const {code, message} = extractNativeErrorInfo(error);
   const combined = `${code} ${message}`;
   if (combined.includes('SHA256_MISMATCH')) {
-    return '安装包 SHA-256 校验未通过，已自动删除损坏文件，请重试或通过浏览器下载。';
+    return t('stores.appUpdate.sha256Failed');
   }
   if (combined.includes('HTTP_404')) {
-    return '安装包文件暂不可用（HTTP 404），请稍后重试或通过浏览器查看 GitHub Release。';
+    return t('stores.appUpdate.http404');
   }
   if (combined.includes('HTTP_')) {
     const match = /HTTP_\d+/.exec(combined);
-    return `下载服务器返回异常（${match ? match[0] : 'HTTP 错误'}），请重试或通过浏览器下载。`;
+    return t('stores.appUpdate.httpError', {
+      status: match ? match[0] : t('stores.appUpdate.httpErrorFallback'),
+    });
   }
-  return '安装包下载失败，请检查网络连接后重试，或点击下方通过浏览器打开 GitHub Release 下载。';
+  return t('stores.appUpdate.downloadFailed');
 }
 
 export interface AppUpdateState {
@@ -238,12 +241,12 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
         set({checkPhase: 'idle', lastCheckedAt: Date.now()});
         if (manual) {
           Alert.alert(
-            '暂未发布线上版本',
-            'GitHub Releases 尚未发布 Android 安装包清单，你可以前往发布页查看最新动态。',
+            t('stores.appUpdate.noReleaseTitle'),
+            t('stores.appUpdate.noReleaseMessage'),
             [
-              {text: '知道了', style: 'cancel'},
+              {text: t('stores.appUpdate.gotIt'), style: 'cancel'},
               {
-                text: '打开 GitHub Releases',
+                text: t('stores.appUpdate.openGithubReleases'),
                 onPress: () => {
                   void Linking.openURL(GITHUB_RELEASES_LATEST_PAGE_URL);
                 },
@@ -310,8 +313,10 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
         });
         if (manual) {
           Alert.alert(
-            '已是最新版本',
-            `当前已是最新版本 ${formatAppVersion(installedVersionName, installedVersionCode)}`,
+            t('stores.appUpdate.upToDateTitle'),
+            t('stores.appUpdate.upToDateMessage', {
+              version: formatAppVersion(installedVersionName, installedVersionCode),
+            }),
           );
         }
       }
@@ -319,12 +324,12 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       set({checkPhase: 'error', lastCheckedAt: Date.now()});
       if (manual) {
         Alert.alert(
-          '检查更新失败',
-          '无法连接 GitHub Releases 获取版本清单，请检查网络连接后重试，或直接通过浏览器打开发布页。',
+          t('stores.appUpdate.checkFailedTitle'),
+          t('stores.appUpdate.checkFailedMessage'),
           [
-            {text: '知道了', style: 'cancel'},
+            {text: t('stores.appUpdate.gotIt'), style: 'cancel'},
             {
-              text: '打开 GitHub Releases',
+              text: t('stores.appUpdate.openGithubReleases'),
               onPress: () => {
                 void Linking.openURL(GITHUB_RELEASES_LATEST_PAGE_URL);
               },
@@ -378,7 +383,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
     if (!nativeModule) {
       set({
         downloadPhase: 'error',
-        errorMessage: '当前运行环境未加载原生更新模块，请点击下方通过浏览器打开 GitHub Release 下载。',
+        errorMessage: t('stores.appUpdate.noNativeModule'),
       });
       return;
     }
@@ -465,7 +470,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       } else {
         set({
           downloadPhase: 'error',
-          errorMessage: '无法拉起系统安装界面，请点击重试或通过浏览器下载安装。',
+          errorMessage: t('stores.appUpdate.installerFailed'),
         });
       }
     } catch (error) {
@@ -523,7 +528,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
     if (!nativeModule) {
       set({
         downloadPhase: 'error',
-        errorMessage: '原生更新模块不可用，请通过浏览器打开 GitHub Release 下载。',
+        errorMessage: t('stores.appUpdate.noNativeModuleShort'),
       });
       return;
     }
@@ -560,7 +565,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
         } else if (outcome === 'FAILED') {
           set({
             downloadPhase: 'error',
-            errorMessage: '自动拉起系统安装界面失败，请点击下方「重新拉起安装」。',
+            errorMessage: t('stores.appUpdate.autoInstallFailed'),
           });
         }
       }
@@ -577,7 +582,10 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
     try {
       await Linking.openURL(targetUrl);
     } catch {
-      Alert.alert('无法打开浏览器', `请手动访问：\n${targetUrl}`);
+      Alert.alert(
+        t('stores.appUpdate.cannotOpenBrowserTitle'),
+        t('stores.appUpdate.cannotOpenBrowserMessage', {url: targetUrl}),
+      );
     }
   },
 }));

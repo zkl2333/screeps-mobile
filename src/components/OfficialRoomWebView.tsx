@@ -17,6 +17,7 @@ import {
   shouldFetchOfficialBadge,
 } from '@core/badge';
 import {resolveWebViewBadgeUri} from '@core/badge-cache';
+import {t as tCore} from '@core/i18n';
 import type {LiveRoomState, NormalizedLiveRoom} from '@core/live-room-state';
 import {
   buildInjectBridgeScript,
@@ -30,6 +31,7 @@ import {
   resolveShardBaselineTickSeconds,
 } from '@core/room-tick-duration';
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {
@@ -84,6 +86,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     },
     ref,
   ) {
+    const {t} = useAppTranslation();
     const webViewRef = useRef<WebView<object> | null>(null);
     const fallbackCanvasRef = useRef<LiveRoomCanvasHandle | null>(null);
 
@@ -91,7 +94,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const [webViewReady, setWebViewReady] = useState(false);
     const [maskVisible, setMaskVisible] = useState(true);
     const [fallbackReason, setFallbackReason] = useState<string | null>(
-      Platform.OS === 'web' ? 'Web 端使用内置矢量渲染器' : null,
+      Platform.OS === 'web' ? tCore('components.webviews.roomWebFallback') : null,
     );
     const [badgeRevision, setBadgeRevision] = useState(0);
 
@@ -150,7 +153,8 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         })
         .catch(err => {
           if (!cancelled) {
-            const msg = err instanceof Error ? err.message : '离线渲染器加载失败';
+            const msg =
+              err instanceof Error ? err.message : tCore('components.webviews.roomOfflineLoadFailed');
             triggerFallback(msg);
           }
         });
@@ -163,7 +167,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     useEffect(() => {
       if (fallbackReason || webViewReady || !htmlContent) return;
       const timer = setTimeout(() => {
-        triggerFallback('WebGL 渲染器初始化超时，已自动切换为极速 SVG');
+        triggerFallback(tCore('components.webviews.roomInitTimeout'));
       }, INIT_TIMEOUT_MS);
       return () => clearTimeout(timer);
     }, [fallbackReason, htmlContent, triggerFallback, webViewReady]);
@@ -463,7 +467,9 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
             onSelectTile({x: parsed.x, y: parsed.y});
             break;
           case 'rendererError':
-            triggerFallback(`WebGL 渲染异常（${parsed.message}），已自动切换为极速 SVG`);
+            triggerFallback(
+              tCore('components.webviews.roomRendererError', {message: parsed.message}),
+            );
             break;
           case 'cameraChanged':
             break;
@@ -510,14 +516,15 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
             mixedContentMode="never"
             onMessage={handleWebViewMessage}
             onError={evt => {
-              const desc = evt.nativeEvent?.description || 'WebView 加载失败';
-              triggerFallback(`WebGL 容器错误（${desc}），已自动切换为极速 SVG`);
+              const desc =
+                evt.nativeEvent?.description || tCore('components.webviews.roomWebViewLoadFailed');
+              triggerFallback(tCore('components.webviews.roomContainerError', {desc}));
             }}
             onRenderProcessGone={() => {
-              triggerFallback('WebView 渲染进程终止，已自动切换为极速 SVG');
+              triggerFallback(tCore('components.webviews.roomRenderProcessGone'));
             }}
             onContentProcessDidTerminate={() => {
-              triggerFallback('WebView 内容进程终止，已自动切换为极速 SVG');
+              triggerFallback(tCore('components.webviews.roomContentTerminated'));
             }}
           />
         ) : null}
@@ -528,7 +535,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
             pointerEvents="none">
             <View style={styles.loadingBadge}>
               <ActivityIndicator size="small" color="#38BDF8" />
-              <Text style={styles.loadingText}>正在启动官方 WebGL 渲染器…</Text>
+              <Text style={styles.loadingText}>{t('components.webviews.roomBooting')}</Text>
             </View>
           </Animated.View>
         ) : null}

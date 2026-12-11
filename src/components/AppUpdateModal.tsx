@@ -21,11 +21,13 @@ import {
 import {formatAppVersion, formatDownloadProgress} from '@core/app-update';
 import {formatByteSize} from '@core/storage-stats';
 import {ProgressBar} from '@/components/ProgressBar';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 export function AppUpdateModal() {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const modalVisible = useAppUpdateStore(s => s.modalVisible);
   const manifest = useAppUpdateStore(s => s.manifest);
@@ -73,16 +75,16 @@ export function AppUpdateModal() {
   };
 
   const primaryButtonLabel = !abiCompatible
-    ? '打开 GitHub Release 页面'
+    ? t('components.appUpdate.actionOpenRelease')
     : downloadPhase === 'downloading'
-      ? '取消下载'
+      ? t('components.appUpdate.actionCancelDownload')
       : downloadPhase === 'verifying'
-        ? '校验签名摘要中…'
+        ? t('components.appUpdate.actionVerifying')
         : downloadPhase === 'needs-permission' || downloadPhase === 'ready'
-          ? '重新拉起安装'
+          ? t('components.appUpdate.actionReopenInstaller')
           : downloadPhase === 'error'
-            ? '重新下载更新'
-            : '立即更新';
+            ? t('components.appUpdate.actionRetryDownload')
+            : t('components.appUpdate.actionUpdateNow');
 
   const primaryButtonBg =
     downloadPhase === 'downloading'
@@ -125,9 +127,11 @@ export function AppUpdateModal() {
               <ArrowDownToLine size={20} color={palette.accent} />
             </View>
             <View style={styles.headerTextWrap}>
-              <Text style={[styles.title, {color: palette.textPrimary}]}>发现新版本</Text>
+              <Text style={[styles.title, {color: palette.textPrimary}]}>
+                {t('components.appUpdate.title')}
+              </Text>
               <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-                GitHub Releases · SHA-256 校验安装
+                {t('components.appUpdate.subtitle')}
               </Text>
             </View>
           </View>
@@ -155,7 +159,9 @@ export function AppUpdateModal() {
                 borderColor: palette.border,
               },
             ]}>
-            <Text style={[styles.notesHeading, {color: palette.textSecondary}]}>更新内容</Text>
+            <Text style={[styles.notesHeading, {color: palette.textSecondary}]}>
+              {t('components.appUpdate.notesHeading')}
+            </Text>
             <ScrollView
               style={styles.notesScroll}
               contentContainerStyle={styles.notesContent}
@@ -173,9 +179,10 @@ export function AppUpdateModal() {
             <View style={[styles.banner, {backgroundColor: palette.warningSoft}]}>
               <AlertTriangle size={16} color={palette.warning} style={styles.bannerIcon} />
               <Text style={[styles.bannerText, {color: palette.warning}]}>
-                当前安装包为 {manifest.abi} 真机架构，与本机架构
-                {supportedAbis.length > 0 ? `（${supportedAbis.join(', ')}）` : ''}不匹配，请前往
-                GitHub Release 页面下载适配版本。
+                {t('components.appUpdate.abiIncompatible', {
+                  abi: manifest.abi,
+                  deviceAbis: supportedAbis.length > 0 ? ` (${supportedAbis.join(', ')})` : '',
+                })}
               </Text>
             </View>
           ) : null}
@@ -184,7 +191,7 @@ export function AppUpdateModal() {
             <View style={styles.progressSection}>
               <View style={styles.progressHeader}>
                 <Text style={[styles.progressLabel, {color: palette.textPrimary}]}>
-                  正在下载安装包…
+                  {t('components.appUpdate.downloading')}
                 </Text>
                 <Text style={[styles.progressPercent, {color: palette.accent}]}>
                   {percent}%
@@ -192,7 +199,7 @@ export function AppUpdateModal() {
               </View>
               <ProgressBar percent={percent} color={palette.accent} height={6} />
               <Text style={[styles.progressBytes, {color: palette.textSecondary}]}>
-                {formatDownloadProgress(downloadedBytes, totalBytes || manifest.sizeBytes)}
+                {formatDownloadProgress(downloadedBytes, totalBytes || manifest.sizeBytes, locale)}
               </Text>
             </View>
           ) : null}
@@ -202,7 +209,7 @@ export function AppUpdateModal() {
               <ActivityIndicator size="small" color={palette.accent} />
               <View style={styles.bannerBody}>
                 <Text style={[styles.bannerText, {color: palette.accent}]}>
-                  正在校验 SHA-256 签名摘要…
+                  {t('components.appUpdate.verifying')}
                 </Text>
               </View>
             </View>
@@ -212,7 +219,7 @@ export function AppUpdateModal() {
             <View style={[styles.banner, {backgroundColor: palette.warningSoft}]}>
               <ShieldCheck size={16} color={palette.warning} style={styles.bannerIcon} />
               <Text style={[styles.bannerText, {color: palette.warning}]}>
-                请在系统设置中允许安装未知应用，返回后将自动继续安装；也可手动点击下方「重新拉起安装」。
+                {t('components.appUpdate.needsPermission')}
               </Text>
             </View>
           ) : null}
@@ -221,7 +228,7 @@ export function AppUpdateModal() {
             <View style={[styles.banner, {backgroundColor: palette.successSoft}]}>
               <CheckCircle2 size={16} color={palette.success} style={styles.bannerIcon} />
               <Text style={[styles.bannerText, {color: palette.success}]}>
-                安装包已完成 SHA-256 校验，如未弹出系统安装器可点击「重新拉起安装」。
+                {t('components.appUpdate.ready')}
               </Text>
             </View>
           ) : null}
@@ -265,7 +272,7 @@ export function AppUpdateModal() {
                   },
                 ]}>
                 <Text style={[styles.secondaryButtonText, {color: palette.textSecondary}]}>
-                  稍后提醒
+                  {t('components.appUpdate.remindLater')}
                 </Text>
               </Pressable>
             ) : null}
@@ -279,7 +286,7 @@ export function AppUpdateModal() {
               style={({pressed}) => [styles.fallbackLink, {opacity: pressed ? 0.6 : 1}]}>
               <ExternalLink size={13} color={palette.textMuted} />
               <Text style={[styles.fallbackLinkText, {color: palette.textMuted}]}>
-                浏览器打开 GitHub Release 下载
+                {t('components.appUpdate.openInBrowser')}
               </Text>
             </Pressable>
           </View>

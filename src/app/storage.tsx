@@ -20,6 +20,7 @@ import {
   type StorageCategorySummary,
 } from '@core/storage-stats';
 import {AppIcon} from '@/components/AppIcon';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 import {
@@ -32,6 +33,7 @@ import {
 
 export default function StorageScreen() {
   const {palette, isDark} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
 
   const [report, setReport] = useState<StorageOverviewReport | null>(null);
@@ -67,7 +69,7 @@ export default function StorageScreen() {
   useEffect(() => {
     void refreshMeasurement({showSpinner: report === null});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDark]);
+  }, [isDark, locale]);
 
   const handleManualRefresh = () => {
     if (clearingCategory !== null) return;
@@ -82,12 +84,14 @@ export default function StorageScreen() {
 
     void Haptics.selectionAsync();
     const meta = getStorageCategoryMeta(item.id);
-    const sizeHint = item.measured ? `（当前约 ${formatByteSize(item.bytes)}）` : '';
+    const sizeHint = item.measured
+      ? t('screens.storage.sizeHint', {size: formatByteSize(item.bytes)})
+      : '';
 
     Alert.alert(meta.clearConfirmTitle, `${meta.clearConfirmMessage}${sizeHint}`, [
-      {text: '取消', style: 'cancel'},
+      {text: t('common.actions.cancel'), style: 'cancel'},
       {
-        text: '确认清理',
+        text: t('screens.storage.confirmClearAction'),
         style: 'destructive',
         onPress: () => {
           void (async () => {
@@ -110,12 +114,12 @@ export default function StorageScreen() {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
 
     Alert.alert(
-      '清理全部缓存',
-      '将清空本机房间地形、地图缩略图、玩家徽章、玩家资料与快照回放缓存。不会退出登录，不会删除已保存的服务器档案、Auth Token 与外观设置。',
+      t('screens.storage.clearAllTitle'),
+      t('screens.storage.clearAllMessage'),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '全部清理',
+          text: t('screens.storage.clearAllAction'),
           style: 'destructive',
           onPress: () => {
             void (async () => {
@@ -142,7 +146,7 @@ export default function StorageScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.storage.back')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -152,14 +156,18 @@ export default function StorageScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>返回</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.storage.back')}
+          </Text>
         </Pressable>
 
-        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>存储空间</Text>
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
+          {t('screens.storage.title')}
+        </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="重新计算缓存占用"
+          accessibilityLabel={t('screens.storage.recalculateA11y')}
           disabled={loading || isBusy}
           onPress={handleManualRefresh}
           style={({pressed}) => [
@@ -200,12 +208,14 @@ export default function StorageScreen() {
               borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
             },
           ]}>
-          <Text style={[styles.heroLabel, {color: palette.textSecondary}]}>本机已用缓存</Text>
+          <Text style={[styles.heroLabel, {color: palette.textSecondary}]}>
+            {t('screens.storage.usedCacheLabel')}
+          </Text>
           <Text style={[styles.heroSize, {color: palette.textPrimary}]} numberOfLines={1}>
-            {report ? formatByteSize(report.totalBytes) : '计算中…'}
+            {report ? formatByteSize(report.totalBytes) : t('screens.storage.calculating')}
           </Text>
           <Text style={[styles.heroSummary, {color: palette.textSecondary}]}>
-            {report ? report.summaryText : '正在统计各模块缓存占用…'}
+            {report ? report.summaryText : t('screens.storage.calculatingSummary')}
           </Text>
 
           {/* Multi-color Segmented Progress Capsule */}
@@ -266,14 +276,16 @@ export default function StorageScreen() {
                 const isClearable = item.bytes > 0 || item.entryCount > 0 || !item.measured;
                 const isClearingThis =
                   clearingCategory === item.id || clearingCategory === 'all';
-                const rightLabel = item.measured ? formatByteSize(item.bytes) : '系统管理';
+                const rightLabel = item.measured
+                  ? formatByteSize(item.bytes)
+                  : t('screens.storage.systemManaged');
 
                 return (
                   <View key={item.id}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`${item.label} ${rightLabel}`}
-                      accessibilityHint={isClearable ? '点击可清理该项缓存' : undefined}
+                      accessibilityHint={isClearable ? t('screens.storage.tapToClearHint') : undefined}
                       disabled={!isClearable || isBusy}
                       onPress={() => handlePressCategory(item)}
                       style={({pressed}) => [
@@ -325,7 +337,7 @@ export default function StorageScreen() {
               <View style={styles.loadingPlaceholder}>
                 <ActivityIndicator size="small" color={palette.accent} />
                 <Text style={[styles.loadingPlaceholderText, {color: palette.textSecondary}]}>
-                  正在读取缓存明细…
+                  {t('screens.storage.readingBreakdown')}
                 </Text>
               </View>
             )}
@@ -333,10 +345,8 @@ export default function StorageScreen() {
 
           {/* Subtle Footer Explanation */}
           <Text style={[styles.footnoteText, {color: palette.textMuted}]}>
-            仅统计本机缓存数据，不含应用本体、登录凭据与外观设置
-            {report?.hasUnmeasuredCategory
-              ? '。当前平台部分系统图片缓存目录不可直接读取体积，仍可点击清理。'
-              : ''}
+            {t('screens.storage.footnoteBase')}
+            {report?.hasUnmeasuredCategory ? t('screens.storage.footnoteUnmeasured') : ''}
           </Text>
         </View>
 
@@ -344,7 +354,7 @@ export default function StorageScreen() {
         <View style={styles.clearAllSection}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="清理全部缓存"
+            accessibilityLabel={t('screens.storage.clearAllLabel')}
             accessibilityState={{disabled: !canClearAll}}
             disabled={!canClearAll}
             onPress={handleClearAll}
@@ -361,7 +371,7 @@ export default function StorageScreen() {
               <View style={styles.clearAllInner}>
                 <ActivityIndicator size="small" color={palette.danger} />
                 <Text style={[styles.clearAllText, {color: palette.danger}]}>
-                  正在清理全部缓存…
+                  {t('screens.storage.clearingAll')}
                 </Text>
               </View>
             ) : (
@@ -370,7 +380,7 @@ export default function StorageScreen() {
                   styles.clearAllText,
                   {color: canClearAll ? palette.danger : palette.textMuted},
                 ]}>
-                清理全部缓存
+                {t('screens.storage.clearAllLabel')}
               </Text>
             )}
           </Pressable>

@@ -27,6 +27,7 @@ import {
 import {formatNumber} from '@core/format';
 import {estimateHistoryFrameTimestamp, HISTORY_CHUNK_SIZE} from '@core/room-history';
 import {AppIcon} from '@/components/AppIcon';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {HistoryPlaybackSpeed} from '@/stores/useRoomHistoryStore';
 import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -80,6 +81,7 @@ export function RoomHistoryScrubber({
   onTogglePlay,
   onCycleSpeed,
 }: RoomHistoryScrubberProps) {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const fallbackBg = isDark ? 'rgba(22, 24, 29, 0.94)' : 'rgba(255, 255, 255, 0.96)';
@@ -161,19 +163,19 @@ export function RoomHistoryScrubber({
   const handleConfirmJump = useCallback(() => {
     const cleaned = jumpInput.trim().replace(/,/g, '');
     if (!/^\d+$/.test(cleaned)) {
-      setJumpError('请输入有效的非负整数 tick');
+      setJumpError(t('components.historyScrubber.invalidTickInput'));
       return;
     }
     const parsed = Number(cleaned);
     if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      setJumpError('tick 数值超出有效范围');
+      setJumpError(t('components.historyScrubber.tickOutOfRange'));
       return;
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setJumpModalOpen(false);
     setJumpError(null);
     onSeekTick(parsed);
-  }, [jumpInput, onSeekTick]);
+  }, [jumpInput, onSeekTick, t]);
 
   const handleQuickJump = useCallback(
     (targetTick: number) => {
@@ -207,7 +209,7 @@ export function RoomHistoryScrubber({
     <View style={styles.compactRow}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="回退 1 tick"
+        accessibilityLabel={t('components.historyScrubber.stepBack1A11y')}
         onPress={() => {
           void Haptics.selectionAsync();
           onStepTick(-1);
@@ -218,7 +220,11 @@ export function RoomHistoryScrubber({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={playing ? '暂停历史回放' : '播放历史回放'}
+        accessibilityLabel={
+          playing
+            ? t('components.historyScrubber.pauseHistoryA11y')
+            : t('components.historyScrubber.playHistoryA11y')
+        }
         onPress={() => {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           onTogglePlay();
@@ -232,7 +238,7 @@ export function RoomHistoryScrubber({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="前进 1 tick"
+        accessibilityLabel={t('components.historyScrubber.stepForward1A11y')}
         onPress={() => {
           void Haptics.selectionAsync();
           onStepTick(1);
@@ -243,7 +249,7 @@ export function RoomHistoryScrubber({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="跳转到指定 tick"
+        accessibilityLabel={t('components.historyScrubber.jumpToTickA11y')}
         onPress={handleOpenJumpModal}
         style={({pressed}) => [styles.compactTickPill, {backgroundColor: subtleBg, opacity: pressed ? 0.72 : 1}]}>
         <Text
@@ -251,13 +257,13 @@ export function RoomHistoryScrubber({
           numberOfLines={1}
           adjustsFontSizeToFit
           minimumFontScale={0.85}>
-          {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
+          {currentTick !== null ? `#${formatNumber(currentTick, 'full', locale)}` : '#—'}
         </Text>
       </Pressable>
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`切换倍速，当前 ${speed}x`}
+        accessibilityLabel={t('components.historyScrubber.cycleSpeedA11y', {speed})}
         onPress={() => {
           void Haptics.selectionAsync();
           onCycleSpeed();
@@ -272,7 +278,7 @@ export function RoomHistoryScrubber({
       <View style={styles.metaRow}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="点击跳转到指定 tick"
+          accessibilityLabel={t('components.historyScrubber.jumpToTickA11y')}
           onPress={handleOpenJumpModal}
           style={({pressed}) => [
             styles.tickJumpPill,
@@ -280,7 +286,7 @@ export function RoomHistoryScrubber({
           ]}>
           <Clock size={12} color={activeAccent} />
           <Text style={[styles.tickJumpText, {color: palette.textPrimary}]} numberOfLines={1}>
-            {currentTick !== null ? `#${formatNumber(currentTick, 'full')}` : '#—'}
+            {currentTick !== null ? `#${formatNumber(currentTick, 'full', locale)}` : '#—'}
           </Text>
           {loading ? <ActivityIndicator size="small" color={activeAccent} style={styles.miniSpinner} /> : null}
         </Pressable>
@@ -288,7 +294,9 @@ export function RoomHistoryScrubber({
         <View style={styles.chunkInfoGroup}>
           {isDemo ? (
             <View style={[styles.demoTag, {backgroundColor: palette.accentSoft}]}>
-              <Text style={[styles.demoTagText, {color: palette.accent}]}>演示回放</Text>
+              <Text style={[styles.demoTagText, {color: palette.accent}]}>
+                {t('components.historyScrubber.demoReplayTag')}
+              </Text>
             </View>
           ) : estimatedTimeLabel ? (
             <Text style={[styles.timeText, {color: palette.textSecondary}]} numberOfLines={1}>
@@ -300,7 +308,7 @@ export function RoomHistoryScrubber({
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.8}>
-            {formatNumber(rangeStart, 'full')} ~ {formatNumber(rangeEnd, 'full')}
+            {formatNumber(rangeStart, 'full', locale)} ~ {formatNumber(rangeEnd, 'full', locale)}
           </Text>
         </View>
       </View>
@@ -325,7 +333,7 @@ export function RoomHistoryScrubber({
         onResponderGrant={handleTrackGrant}
         onResponderMove={handleTrackMove}
         accessibilityRole="adjustable"
-        accessibilityLabel="历史回放进度条"
+        accessibilityLabel={t('components.historyScrubber.scrubberA11y')}
         style={styles.scrubberHitArea}>
         <View style={[styles.scrubberTrack, {backgroundColor: subtleBg}]}>
           <View
@@ -362,7 +370,9 @@ export function RoomHistoryScrubber({
         <View style={styles.transportCenter}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`后退 ${safeChunkSize} tick`}
+            accessibilityLabel={t('components.historyScrubber.stepBackChunkA11y', {
+              size: safeChunkSize,
+            })}
             onPress={() => {
               void Haptics.selectionAsync();
               onStepTick(-safeChunkSize);
@@ -377,7 +387,7 @@ export function RoomHistoryScrubber({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="逐帧后退 1 tick"
+            accessibilityLabel={t('components.historyScrubber.stepBack1A11y')}
             onPress={() => {
               void Haptics.selectionAsync();
               onStepTick(-1);
@@ -391,7 +401,11 @@ export function RoomHistoryScrubber({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={playing ? '暂停回放' : '播放回放'}
+            accessibilityLabel={
+              playing
+                ? t('components.historyScrubber.pauseHistoryA11y')
+                : t('components.historyScrubber.playHistoryA11y')
+            }
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               onTogglePlay();
@@ -416,7 +430,7 @@ export function RoomHistoryScrubber({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="逐帧前进 1 tick"
+            accessibilityLabel={t('components.historyScrubber.stepForward1A11y')}
             onPress={() => {
               void Haptics.selectionAsync();
               onStepTick(1);
@@ -430,7 +444,9 @@ export function RoomHistoryScrubber({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`前进 ${safeChunkSize} tick`}
+            accessibilityLabel={t('components.historyScrubber.stepForwardChunkA11y', {
+              size: safeChunkSize,
+            })}
             onPress={() => {
               void Haptics.selectionAsync();
               onStepTick(safeChunkSize);
@@ -447,7 +463,7 @@ export function RoomHistoryScrubber({
         <View style={[styles.sideSlot, styles.sideSlotRight]}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`切换播放倍速，当前 ${speed}x`}
+            accessibilityLabel={t('components.historyScrubber.cycleSpeedA11y', {speed})}
             onPress={() => {
               void Haptics.selectionAsync();
               onCycleSpeed();
@@ -491,10 +507,12 @@ export function RoomHistoryScrubber({
               },
             ]}>
             <View style={styles.jumpHeader}>
-              <Text style={[styles.jumpTitle, {color: palette.textPrimary}]}>跳转到指定 Tick</Text>
+              <Text style={[styles.jumpTitle, {color: palette.textPrimary}]}>
+                {t('components.historyScrubber.jumpModalTitle')}
+              </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="关闭跳转弹窗"
+                accessibilityLabel={t('components.historyScrubber.closeJumpModalA11y')}
                 onPress={() => setJumpModalOpen(false)}
                 style={[styles.jumpCloseBtn, {backgroundColor: inputBg}]}>
                 <X size={15} color={palette.textSecondary} />
@@ -503,10 +521,12 @@ export function RoomHistoryScrubber({
 
             <Text style={[styles.jumpSubtitle, {color: palette.textSecondary}]}>
               {isDemo
-                ? '演示回放范围：#10,000 ~ #10,299（#10,120 起触发入侵战斗）'
+                ? t('components.historyScrubber.jumpDemoHint')
                 : latestTick !== null
-                  ? `最新完整可回放 tick：#${formatNumber(latestTick, 'full')}（约保留近 19 天）`
-                  : '输入目标 tick 编号即可加载对应 100-tick 历史块'}
+                  ? t('components.historyScrubber.jumpLatestHint', {
+                      tick: formatNumber(latestTick, 'full', locale),
+                    })
+                  : t('components.historyScrubber.jumpDefaultHint')}
             </Text>
 
             <View style={styles.jumpInputRow}>
@@ -519,7 +539,7 @@ export function RoomHistoryScrubber({
                 keyboardType="number-pad"
                 returnKeyType="go"
                 onSubmitEditing={handleConfirmJump}
-                placeholder="例如 5012300"
+                placeholder={t('components.historyScrubber.jumpPlaceholder')}
                 placeholderTextColor={palette.textMuted}
                 autoFocus
                 style={[
@@ -538,7 +558,9 @@ export function RoomHistoryScrubber({
                   styles.jumpGoBtn,
                   {backgroundColor: palette.accent, opacity: pressed ? 0.8 : 1},
                 ]}>
-                <Text style={[styles.jumpGoBtnText, {color: palette.accentText}]}>跳转</Text>
+                <Text style={[styles.jumpGoBtnText, {color: palette.accentText}]}>
+                  {t('components.historyScrubber.jumpAction')}
+                </Text>
               </Pressable>
             </View>
 
@@ -575,7 +597,9 @@ export function RoomHistoryScrubber({
                     styles.quickChip,
                     {backgroundColor: palette.dangerSoft, opacity: pressed ? 0.75 : 1},
                   ]}>
-                  <Text style={[styles.quickChipText, {color: palette.danger}]}>入侵战 #10145</Text>
+                  <Text style={[styles.quickChipText, {color: palette.danger}]}>
+                    {t('components.historyScrubber.demoRaidChip')}
+                  </Text>
                 </Pressable>
               ) : null}
 
@@ -587,7 +611,9 @@ export function RoomHistoryScrubber({
                     styles.quickChip,
                     {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
                   ]}>
-                  <Text style={[styles.quickChipText, {color: palette.accent}]}>最新完整块</Text>
+                  <Text style={[styles.quickChipText, {color: palette.accent}]}>
+                    {t('components.historyScrubber.latestChunkChip')}
+                  </Text>
                 </Pressable>
               ) : null}
             </View>

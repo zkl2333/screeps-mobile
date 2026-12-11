@@ -33,9 +33,6 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {computeGplProgress, formatNumber, formatPercent} from '@core/format';
 import {
-  OPERATOR_POWERS,
-  OPERATOR_POWER_BY_ID,
-  POWER_CATEGORY_META,
   POWER_CREEP_MAX_LEVEL,
   POWER_SKILL_MAX_LEVEL,
   calcFreePowerLevels,
@@ -43,6 +40,9 @@ import {
   canUpgradePowerSkill,
   formatPowerCountdown,
   formatPowerSkillDuration,
+  getOperatorPowerById,
+  getOperatorPowers,
+  getPowerCategoryMeta,
   validatePowerCreepName,
   type OperatorPowerMeta,
   type PowerCreepItem,
@@ -51,6 +51,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
 import {ProgressBar} from '@/components/ProgressBar';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
@@ -85,7 +86,11 @@ function renderSkillDots(level: number, activeColor: string, mutedColor: string)
 
 export default function PowerCreepsScreen() {
   const {palette} = useTheme();
+  const {t, locale} = useAppTranslation();
   const router = useRouter();
+
+  const operatorPowers = useMemo(() => getOperatorPowers(locale), [locale]);
+  const powerCategories = useMemo(() => getPowerCategoryMeta(locale), [locale]);
 
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
@@ -140,12 +145,14 @@ export default function PowerCreepsScreen() {
 
   const createValidation = useMemo(
     () => validatePowerCreepName(createName, creeps),
-    [createName, creeps],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [createName, creeps, locale],
   );
 
   const renameValidation = useMemo(
     () => validatePowerCreepName(renameValue, creeps, renameTargetId ?? undefined),
-    [creeps, renameTargetId, renameValue],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [creeps, locale, renameTargetId, renameValue],
   );
 
   const handleRefresh = (isPullToRefresh = false) => {
@@ -168,18 +175,24 @@ export default function PowerCreepsScreen() {
   const handleSubmitCreate = () => {
     if (!createValidation.ok || !createValidation.value) return;
     if (freePowerLevels < 1) {
-      Alert.alert('GPL 点数不足', '当前没有剩余可分配的 GPL 点数，需先通过超能母巢处理 power 提升 GPL 等级。');
+      Alert.alert(
+        t('screens.powerCreeps.insufficientGplTitle'),
+        t('screens.powerCreeps.insufficientGplBody'),
+      );
       return;
     }
     const targetName = createValidation.value;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(
-      '确认创建超能 creep',
-      `将创建新的 Operator（操控者）「${targetName}」，消耗 1 点 GPL 可分配点数（剩余 ${freePowerLevels - 1} 点）。${mode === 'demo' ? '\n\n演示模式下仅在本地模拟生效。' : ''}`,
+      t('screens.powerCreeps.confirmCreateTitle'),
+      `${t('screens.powerCreeps.confirmCreateBody', {
+        name: targetName,
+        remaining: freePowerLevels - 1,
+      })}${mode === 'demo' ? t('screens.powerCreeps.confirmCreateDemoNote') : ''}`,
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认创建',
+          text: t('screens.powerCreeps.confirmCreateAction'),
           onPress: () => {
             void (async () => {
               const res = await createPowerCreep(clientParams, targetName, 'operator');
@@ -188,7 +201,7 @@ export default function PowerCreepsScreen() {
                 setCreateModalOpen(false);
                 setCreateName('');
               } else if (res.error) {
-                Alert.alert('创建失败', res.error);
+                Alert.alert(t('screens.powerCreeps.createFailed'), res.error);
               }
             })();
           },
@@ -214,12 +227,12 @@ export default function PowerCreepsScreen() {
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(
-      '确认修改名称',
-      `将超能 creep 名称由「${current.name}」修改为「${nextName}」？\n\n注意：游戏脚本中若通过名称索引 Game.powerCreeps["${current.name}"]，请同步更新代码。`,
+      t('screens.powerCreeps.confirmRenameTitle'),
+      t('screens.powerCreeps.confirmRenameBody', {current: current.name, next: nextName}),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认改名',
+          text: t('screens.powerCreeps.confirmRenameAction'),
           onPress: () => {
             void (async () => {
               const res = await renamePowerCreep(clientParams, renameTargetId, nextName);
@@ -227,7 +240,7 @@ export default function PowerCreepsScreen() {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 setRenameTargetId(null);
               } else if (res.error) {
-                Alert.alert('改名失败', res.error);
+                Alert.alert(t('screens.powerCreeps.renameFailed'), res.error);
               }
             })();
           },
@@ -239,25 +252,34 @@ export default function PowerCreepsScreen() {
   const handleConfirmUpgrade = (creep: PowerCreepItem, meta: OperatorPowerMeta) => {
     const check = canUpgradePowerSkill(creep, meta.id, freePowerLevels);
     if (!check.ok) {
-      Alert.alert('暂不可升级', check.reason ?? '不满足升级条件');
+      Alert.alert(
+        t('screens.powerCreeps.cannotUpgradeTitle'),
+        check.reason ?? t('screens.powerCreeps.cannotUpgradeFallback'),
+      );
       return;
     }
     const nextEffect = meta.effects[check.nextLevel - 1];
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(
-      `升级「${meta.nameZh}」至 Lv.${check.nextLevel}`,
-      `将为「${creep.name}」升级 ${meta.code}（${nextEffect}），并使其总等级提升至 Lv.${creep.level + 1}。\n\n此操作不可逆，将消耗 1 点 GPL 点数（操作后剩余 ${freePowerLevels - 1} 点）。`,
+      t('screens.powerCreeps.confirmUpgradeTitle', {name: meta.name, level: check.nextLevel}),
+      t('screens.powerCreeps.confirmUpgradeBody', {
+        creepName: creep.name,
+        code: meta.code,
+        effect: nextEffect,
+        nextCreepLevel: creep.level + 1,
+        remaining: freePowerLevels - 1,
+      }),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认升级',
+          text: t('screens.powerCreeps.confirmUpgradeAction'),
           onPress: () => {
             void (async () => {
               const res = await upgradePowerSkill(clientParams, creep.id, meta.id);
               if (res.ok) {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               } else if (res.error) {
-                Alert.alert('升级失败', res.error);
+                Alert.alert(t('screens.powerCreeps.upgradeFailed'), res.error);
               }
             })();
           },
@@ -269,12 +291,16 @@ export default function PowerCreepsScreen() {
   const handleConfirmDelete = (creep: PowerCreepItem) => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
-      `删除超能 creep「${creep.name}」`,
-      `确认发起删除「${creep.name}」(Lv.${creep.level}) 吗？\n\n官方将进入 24 小时删除倒计时，期间可随时取消删除；倒计时结束后该超能 creep 将被永久删除，其占用的 ${1 + creep.level} 点 GPL 点数将返还至账户。`,
+      t('screens.powerCreeps.confirmDeleteTitle', {name: creep.name}),
+      t('screens.powerCreeps.confirmDeleteBody', {
+        name: creep.name,
+        level: creep.level,
+        refund: 1 + creep.level,
+      }),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('common.actions.cancel'), style: 'cancel'},
         {
-          text: '确认删除',
+          text: t('screens.powerCreeps.confirmDeleteAction'),
           style: 'destructive',
           onPress: () => {
             void (async () => {
@@ -282,7 +308,7 @@ export default function PowerCreepsScreen() {
               if (res.ok) {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               } else if (res.error) {
-                Alert.alert('删除失败', res.error);
+                Alert.alert(t('screens.powerCreeps.deleteFailed'), res.error);
               }
             })();
           },
@@ -294,19 +320,19 @@ export default function PowerCreepsScreen() {
   const handleConfirmCancelDelete = (creep: PowerCreepItem) => {
     void Haptics.selectionAsync();
     Alert.alert(
-      '取消删除倒计时',
-      `确认取消删除「${creep.name}」并保留该超能 creep 吗？`,
+      t('screens.powerCreeps.confirmCancelDeleteTitle'),
+      t('screens.powerCreeps.confirmCancelDeleteBody', {name: creep.name}),
       [
-        {text: '继续删除', style: 'cancel'},
+        {text: t('screens.powerCreeps.keepDeletingAction'), style: 'cancel'},
         {
-          text: '取消删除',
+          text: t('screens.powerCreeps.cancelDeleteAction'),
           onPress: () => {
             void (async () => {
               const res = await cancelDeletePowerCreep(clientParams, creep.id);
               if (res.ok) {
                 void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               } else if (res.error) {
-                Alert.alert('操作失败', res.error);
+                Alert.alert(t('screens.powerCreeps.actionFailed'), res.error);
               }
             })();
           },
@@ -319,25 +345,34 @@ export default function PowerCreepsScreen() {
     switch (creep.status) {
       case 'spawned':
         return {
-          label: creep.room ? `运行中 · ${creep.shard} · ${creep.room}` : `运行中 · ${creep.shard}`,
+          label: creep.room
+            ? t('screens.powerCreeps.statusSpawnedRoom', {
+                shard: creep.shard ?? '',
+                room: creep.room,
+              })
+            : t('screens.powerCreeps.statusSpawnedShard', {shard: creep.shard ?? ''}),
           color: palette.success,
           bg: palette.successSoft,
         };
       case 'deleting':
         return {
-          label: `删除倒计时 · 剩 ${formatPowerCountdown(creep.deleteTime)}`,
+          label: t('screens.powerCreeps.statusDeleting', {
+            remaining: formatPowerCountdown(creep.deleteTime),
+          }),
           color: palette.danger,
           bg: palette.dangerSoft,
         };
       case 'cooldown':
         return {
-          label: `孵化冷却 · 剩 ${formatPowerCountdown(creep.spawnCooldownTime)}`,
+          label: t('screens.powerCreeps.statusCooldown', {
+            remaining: formatPowerCountdown(creep.spawnCooldownTime),
+          }),
           color: palette.warning,
           bg: palette.warningSoft,
         };
       default:
         return {
-          label: '未孵化待命',
+          label: t('screens.powerCreeps.statusIdle'),
           color: palette.textSecondary,
           bg: palette.bgMuted,
         };
@@ -347,10 +382,10 @@ export default function PowerCreepsScreen() {
   const skillFilterOptions = useMemo<ReadonlyArray<SegmentOption<SkillFilterMode>>>(() => {
     const learnedCount = selectedCreep ? Object.keys(selectedCreep.powers).length : 0;
     return [
-      {value: 'learned', label: `已学习 (${learnedCount})`},
-      {value: 'all', label: `全部技能 (${OPERATOR_POWERS.length})`},
+      {value: 'learned', label: t('screens.powerCreeps.filterLearned', {count: learnedCount})},
+      {value: 'all', label: t('screens.powerCreeps.filterAll', {count: operatorPowers.length})},
     ];
-  }, [selectedCreep]);
+  }, [operatorPowers.length, selectedCreep, t]);
 
   const renderSkillRow = (creep: PowerCreepItem, meta: OperatorPowerMeta, isLast: boolean) => {
     const skillState = creep.powers[String(meta.id)];
@@ -360,7 +395,7 @@ export default function PowerCreepsScreen() {
     const effectText = currentLvl > 0 ? meta.effects[currentLvl - 1] : `Lv.1: ${meta.effects[0]}`;
     const nextEffectText =
       currentLvl > 0 && currentLvl < POWER_SKILL_MAX_LEVEL
-        ? `下一级: ${meta.effects[currentLvl]}`
+        ? t('screens.powerCreeps.nextLevelEffect', {effect: meta.effects[currentLvl]})
         : null;
 
     return (
@@ -368,7 +403,7 @@ export default function PowerCreepsScreen() {
         <View style={styles.skillRow}>
           <View style={styles.skillMain}>
             <View style={styles.skillTitleLine}>
-              <Text style={[styles.skillName, {color: palette.textPrimary}]}>{meta.nameZh}</Text>
+              <Text style={[styles.skillName, {color: palette.textPrimary}]}>{meta.name}</Text>
               <Text style={[styles.skillCode, {color: palette.textMuted}]} numberOfLines={1}>
                 {meta.code}
               </Text>
@@ -377,7 +412,7 @@ export default function PowerCreepsScreen() {
             <View style={styles.skillDotsLine}>
               {renderSkillDots(currentLvl, palette.accent, palette.borderStrong)}
               <Text style={[styles.skillLevelLabel, {color: currentLvl > 0 ? palette.accent : palette.textMuted}]}>
-                {currentLvl > 0 ? `Lv.${currentLvl}` : '未学习'}
+                {currentLvl > 0 ? `Lv.${currentLvl}` : t('screens.powerCreeps.unlearned')}
               </Text>
             </View>
 
@@ -388,14 +423,14 @@ export default function PowerCreepsScreen() {
 
             <View style={styles.skillMetaRow}>
               <Text style={[styles.skillMetaChip, {color: palette.textMuted, backgroundColor: palette.bgMuted}]}>
-                冷却 {meta.cooldown} tick
+                {t('screens.powerCreeps.cooldownChip', {ticks: meta.cooldown})}
               </Text>
               <Text style={[styles.skillMetaChip, {color: palette.textMuted, backgroundColor: palette.bgMuted}]}>
-                消耗 {meta.ops} ops
+                {t('screens.powerCreeps.opsChip', {ops: meta.ops})}
               </Text>
               {durationText ? (
                 <Text style={[styles.skillMetaChip, {color: palette.textMuted, backgroundColor: palette.bgMuted}]}>
-                  持续 {durationText}
+                  {t('screens.powerCreeps.durationChip', {duration: durationText})}
                 </Text>
               ) : null}
             </View>
@@ -408,12 +443,14 @@ export default function PowerCreepsScreen() {
           <View style={styles.skillActionCol}>
             {currentLvl >= POWER_SKILL_MAX_LEVEL ? (
               <View style={[styles.maxPill, {backgroundColor: palette.successSoft}]}>
-                <Text style={[styles.maxPillText, {color: palette.success}]}>已满级</Text>
+                <Text style={[styles.maxPillText, {color: palette.success}]}>
+                  {t('screens.powerCreeps.maxLevelPill')}
+                </Text>
               </View>
             ) : (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`升级 ${meta.nameZh}`}
+                accessibilityLabel={t('screens.powerCreeps.upgradeA11y', {name: meta.name})}
                 disabled={!check.ok || mutating}
                 onPress={() => handleConfirmUpgrade(creep, meta)}
                 style={({pressed}) => [
@@ -428,7 +465,7 @@ export default function PowerCreepsScreen() {
                     styles.upgradeBtnText,
                     {color: check.ok ? palette.accentText : palette.textMuted},
                   ]}>
-                  +1 升级
+                  {t('screens.powerCreeps.upgradeBtn')}
                 </Text>
               </Pressable>
             )}
@@ -444,7 +481,7 @@ export default function PowerCreepsScreen() {
       <View style={styles.navBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回"
+          accessibilityLabel={t('screens.powerCreeps.back')}
           onPress={() => router.back()}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
@@ -454,14 +491,18 @@ export default function PowerCreepsScreen() {
             color={palette.accent}
             fallback={<ChevronLeft size={22} color={palette.accent} />}
           />
-          <Text style={[styles.navBackText, {color: palette.accent}]}>返回</Text>
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.powerCreeps.back')}
+          </Text>
         </Pressable>
 
-        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>超能系统</Text>
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]}>
+          {t('screens.powerCreeps.title')}
+        </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新超能列表"
+          accessibilityLabel={t('screens.powerCreeps.refreshA11y')}
           onPress={() => handleRefresh(false)}
           style={({pressed}) => [
             styles.navIconBtn,
@@ -494,7 +535,7 @@ export default function PowerCreepsScreen() {
         {mode === 'demo' ? (
           <View style={[styles.demoBanner, {backgroundColor: palette.accentSoft}]}>
             <Text style={[styles.demoBannerText, {color: palette.accent}]}>
-              演示模式：创建、改名、升级技能与删除操作仅在本地内存模拟，不会发送真实请求。
+              {t('screens.powerCreeps.demoBanner')}
             </Text>
           </View>
         ) : null}
@@ -517,7 +558,7 @@ export default function PowerCreepsScreen() {
                   Lv.{gpl.level}
                 </Text>
                 <Text style={[styles.gplPointsText, {color: palette.textMuted}]}>
-                  {formatNumber(gpl.points)} power · {formatPercent(gpl.progressPercent)}
+                  {formatNumber(gpl.points, 'compact', locale)} power · {formatPercent(gpl.progressPercent)}
                 </Text>
               </View>
             </View>
@@ -537,32 +578,38 @@ export default function PowerCreepsScreen() {
 
           <View style={styles.gplStatsRow}>
             <View style={styles.gplStatCol}>
-              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>已用点数</Text>
+              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>
+                {t('screens.powerCreeps.usedLevels')}
+              </Text>
               <Text style={[styles.gplStatValue, {color: palette.textPrimary}]}>
                 {usedPowerLevels} / {gpl.level}
               </Text>
             </View>
             <View style={styles.gplStatCol}>
-              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>剩余可分配</Text>
+              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>
+                {t('screens.powerCreeps.freeLevels')}
+              </Text>
               <Text
                 style={[
                   styles.gplStatValue,
                   {color: freePowerLevels > 0 ? palette.success : palette.textSecondary},
                 ]}>
-                {freePowerLevels} 点
+                {t('screens.powerCreeps.freeLevelsValue', {count: freePowerLevels})}
               </Text>
             </View>
             <View style={styles.gplStatCol}>
-              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>超能数量</Text>
+              <Text style={[styles.gplStatLabel, {color: palette.textMuted}]}>
+                {t('screens.powerCreeps.creepCount')}
+              </Text>
               <Text style={[styles.gplStatValue, {color: palette.textPrimary}]}>
-                {creeps.length} 台
+                {t('screens.powerCreeps.creepCountValue', {count: creeps.length})}
               </Text>
             </View>
           </View>
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="新建超能 creep"
+            accessibilityLabel={t('screens.powerCreeps.createBtnA11y')}
             disabled={freePowerLevels < 1 || mutating}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -594,8 +641,8 @@ export default function PowerCreepsScreen() {
                 {color: freePowerLevels > 0 ? palette.accentText : palette.textMuted},
               ]}>
               {freePowerLevels > 0
-                ? '新建超能 creep（消耗 1 点 GPL）'
-                : '新建超能 creep（暂无剩余 GPL 点数）'}
+                ? t('screens.powerCreeps.createBtnAvailable')
+                : t('screens.powerCreeps.createBtnUnavailable')}
             </Text>
           </Pressable>
         </View>
@@ -603,17 +650,19 @@ export default function PowerCreepsScreen() {
         {/* Power Creeps List */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
-            我的超能 creep
+            {t('screens.powerCreeps.myCreepsTitle')}
           </Text>
           <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
-            点击卡片查看 19 项技能树与管理
+            {t('screens.powerCreeps.myCreepsHint')}
           </Text>
         </View>
 
         {loading && creeps.length === 0 ? (
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             <ActivityIndicator size="small" color={palette.accent} />
-            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>正在加载超能 creep…</Text>
+            <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
+              {t('screens.powerCreeps.loading')}
+            </Text>
           </View>
         ) : creeps.length === 0 ? (
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
@@ -623,9 +672,11 @@ export default function PowerCreepsScreen() {
               color={palette.textMuted}
               fallback={<Zap size={28} color={palette.textMuted} />}
             />
-            <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>尚未创建超能 creep</Text>
+            <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
+              {t('screens.powerCreeps.emptyTitle')}
+            </Text>
             <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-              当 GPL 等级达到 Lv.1 及以上时，可消耗 1 点 GPL 创建 Operator 并分配技能。
+              {t('screens.powerCreeps.emptyDesc')}
             </Text>
           </View>
         ) : (
@@ -635,7 +686,7 @@ export default function PowerCreepsScreen() {
               const hitsPercent = creep.hitsMax > 0 ? (creep.hits / creep.hitsMax) * 100 : 100;
               const learnedPowers = Object.entries(creep.powers)
                 .map(([pid, st]) => ({
-                  meta: OPERATOR_POWER_BY_ID[Number(pid)],
+                  meta: getOperatorPowerById(Number(pid), locale),
                   level: st.level,
                 }))
                 .filter((x): x is {meta: OperatorPowerMeta; level: number} => Boolean(x.meta))
@@ -645,7 +696,7 @@ export default function PowerCreepsScreen() {
                 <Pressable
                   key={creep.id}
                   accessibilityRole="button"
-                  accessibilityLabel={`打开 ${creep.name} 技能树`}
+                  accessibilityLabel={t('screens.powerCreeps.openSkillTreeA11y', {name: creep.name})}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setSkillFilter(learnedPowers.length > 0 ? 'learned' : 'all');
@@ -687,7 +738,7 @@ export default function PowerCreepsScreen() {
                       <View style={styles.ttlRow}>
                         <Clock size={12} color={palette.textMuted} />
                         <Text style={[styles.ttlText, {color: palette.textMuted}]}>
-                          TTL {formatNumber(creep.ticksToLive, 'full')}
+                          TTL {formatNumber(creep.ticksToLive, 'full', locale)}
                         </Text>
                       </View>
                     ) : null}
@@ -696,9 +747,12 @@ export default function PowerCreepsScreen() {
                   <View style={styles.metricsRow}>
                     <View style={styles.metricBlock}>
                       <View style={styles.metricHead}>
-                        <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>生命值</Text>
+                        <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>
+                          {t('screens.powerCreeps.hitsLabel')}
+                        </Text>
                         <Text style={[styles.metricVal, {color: palette.textPrimary}]}>
-                          {formatNumber(creep.hits, 'full')} / {formatNumber(creep.hitsMax, 'full')}
+                          {formatNumber(creep.hits, 'full', locale)} /{' '}
+                          {formatNumber(creep.hitsMax, 'full', locale)}
                         </Text>
                       </View>
                       <ProgressBar
@@ -710,9 +764,12 @@ export default function PowerCreepsScreen() {
 
                     <View style={styles.metricBlock}>
                       <View style={styles.metricHead}>
-                        <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>ops 库存</Text>
+                        <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>
+                          {t('screens.powerCreeps.opsStoreLabel')}
+                        </Text>
                         <Text style={[styles.metricVal, {color: palette.textPrimary}]}>
-                          {formatNumber(creep.ops, 'full')} / {formatNumber(creep.storeCapacity, 'full')}
+                          {formatNumber(creep.ops, 'full', locale)} /{' '}
+                          {formatNumber(creep.storeCapacity, 'full', locale)}
                         </Text>
                       </View>
                       <ProgressBar
@@ -730,21 +787,21 @@ export default function PowerCreepsScreen() {
                           key={meta.id}
                           style={[styles.learnedChip, {backgroundColor: palette.bgMuted}]}>
                           <Text style={[styles.learnedChipText, {color: palette.textSecondary}]}>
-                            {meta.nameZh} Lv.{level}
+                            {meta.name} Lv.{level}
                           </Text>
                         </View>
                       ))}
                       {learnedPowers.length > 4 ? (
                         <View style={[styles.learnedChip, {backgroundColor: palette.bgMuted}]}>
                           <Text style={[styles.learnedChipText, {color: palette.textMuted}]}>
-                            +{learnedPowers.length - 4} 项
+                            {t('screens.powerCreeps.morePowers', {count: learnedPowers.length - 4})}
                           </Text>
                         </View>
                       ) : null}
                     </View>
                   ) : (
                     <Text style={[styles.noSkillHint, {color: palette.textMuted}]}>
-                      尚未分配技能，点击进入技能树升级
+                      {t('screens.powerCreeps.noPowersHint')}
                     </Text>
                   )}
 
@@ -753,7 +810,7 @@ export default function PowerCreepsScreen() {
                   <View style={styles.creepFooterRow}>
                     <View style={styles.creepFooterLeft}>
                       <Text style={[styles.creepFooterHint, {color: palette.textSecondary}]}>
-                        技能树与管理
+                        {t('screens.powerCreeps.skillTreeAndManage')}
                       </Text>
                       <ChevronRight size={15} color={palette.textMuted} />
                     </View>
@@ -761,7 +818,9 @@ export default function PowerCreepsScreen() {
                     {creep.status === 'spawned' && creep.room && creep.shard ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={`进入房间 ${creep.room}`}
+                        accessibilityLabel={t('screens.powerCreeps.enterRoomA11y', {
+                          room: creep.room,
+                        })}
                         onPress={e => {
                           e.stopPropagation();
                           handleOpenRoom(creep);
@@ -772,7 +831,7 @@ export default function PowerCreepsScreen() {
                         ]}>
                         <MapPin size={13} color={palette.accent} />
                         <Text style={[styles.enterRoomText, {color: palette.accent}]}>
-                          进入房间 ›
+                          {t('screens.powerCreeps.enterRoomBtn')}
                         </Text>
                       </Pressable>
                     ) : null}
@@ -798,12 +857,16 @@ export default function PowerCreepsScreen() {
                   {selectedCreep.name}
                 </Text>
                 <Text style={[styles.modalSub, {color: palette.textSecondary}]}>
-                  Operator · Lv.{selectedCreep.level} / {POWER_CREEP_MAX_LEVEL} · 剩余 GPL {freePowerLevels} 点
+                  {t('screens.powerCreeps.detailSubtitle', {
+                    level: selectedCreep.level,
+                    max: POWER_CREEP_MAX_LEVEL,
+                    free: freePowerLevels,
+                  })}
                 </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="关闭详情"
+                accessibilityLabel={t('screens.powerCreeps.closeDetailA11y')}
                 onPress={() => setSelectedCreepId(null)}
                 style={({pressed}) => [
                   styles.closeBtn,
@@ -843,7 +906,7 @@ export default function PowerCreepsScreen() {
                       ]}>
                       <MapPin size={13} color={palette.accent} />
                       <Text style={[styles.enterRoomText, {color: palette.accent}]}>
-                        进入房间 ›
+                        {t('screens.powerCreeps.enterRoomBtn')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -867,7 +930,9 @@ export default function PowerCreepsScreen() {
                       },
                     ]}>
                     <Edit3 size={15} color={palette.textPrimary} />
-                    <Text style={[styles.manageActionText, {color: palette.textPrimary}]}>改名</Text>
+                    <Text style={[styles.manageActionText, {color: palette.textPrimary}]}>
+                      {t('screens.powerCreeps.renameBtn')}
+                    </Text>
                   </Pressable>
 
                   {selectedCreep.status === 'deleting' ? (
@@ -884,7 +949,7 @@ export default function PowerCreepsScreen() {
                       ]}>
                       <RotateCcw size={15} color={palette.accent} />
                       <Text style={[styles.manageActionText, {color: palette.accent}]}>
-                        取消删除
+                        {t('screens.powerCreeps.cancelDeleteBtn')}
                       </Text>
                     </Pressable>
                   ) : (
@@ -906,7 +971,7 @@ export default function PowerCreepsScreen() {
                       ]}>
                       <Trash2 size={15} color={palette.danger} />
                       <Text style={[styles.manageActionText, {color: palette.danger}]}>
-                        删除 (24h)
+                        {t('screens.powerCreeps.delete24hBtn')}
                       </Text>
                     </Pressable>
                   )}
@@ -914,7 +979,7 @@ export default function PowerCreepsScreen() {
 
                 {selectedCreep.status === 'spawned' ? (
                   <Text style={[styles.spawnedLockNote, {color: palette.textMuted}]}>
-                    已孵化运行中的超能 creep 无法改名或删除，需先在游戏内自杀/下线才可操作。
+                    {t('screens.powerCreeps.spawnedLockNote')}
                   </Text>
                 ) : null}
               </View>
@@ -929,20 +994,22 @@ export default function PowerCreepsScreen() {
               {/* Skill Tree */}
               {skillFilter === 'learned' ? (
                 (() => {
-                  const learned = OPERATOR_POWERS.filter(
+                  const learned = operatorPowers.filter(
                     meta => (selectedCreep.powers[String(meta.id)]?.level ?? 0) > 0,
                   );
                   if (learned.length === 0) {
                     return (
                       <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
                         <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-                          当前尚未学习任何技能，切换至「全部技能」可消耗 GPL 点数学习。
+                          {t('screens.powerCreeps.emptyLearned')}
                         </Text>
                       </View>
                     );
                   }
                   return (
-                    <GroupedSection title="已学习技能" rightTitle={`${learned.length} 项`}>
+                    <GroupedSection
+                      title={t('screens.powerCreeps.learnedSectionTitle')}
+                      rightTitle={t('screens.powerCreeps.itemsCount', {count: learned.length})}>
                       {learned.map((meta, idx) =>
                         renderSkillRow(selectedCreep, meta, idx === learned.length - 1),
                       )}
@@ -951,13 +1018,13 @@ export default function PowerCreepsScreen() {
                 })()
               ) : (
                 <View style={styles.categoryStack}>
-                  {POWER_CATEGORY_META.map(cat => {
-                    const items = OPERATOR_POWERS.filter(m => m.category === cat.id);
+                  {powerCategories.map(cat => {
+                    const items = operatorPowers.filter(m => m.category === cat.id);
                     return (
                       <GroupedSection
                         key={cat.id}
                         title={cat.label}
-                        rightTitle={`${items.length} 项`}>
+                        rightTitle={t('screens.powerCreeps.itemsCount', {count: items.length})}>
                         {items.map((meta, idx) =>
                           renderSkillRow(selectedCreep, meta, idx === items.length - 1),
                         )}
@@ -981,15 +1048,17 @@ export default function PowerCreepsScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.dialogBackdrop}>
           <View style={[styles.dialogCard, {backgroundColor: palette.bgElevated}]}>
-            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>新建超能 creep</Text>
+            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>
+              {t('screens.powerCreeps.createDialogTitle')}
+            </Text>
             <Text style={[styles.dialogSubtitle, {color: palette.textSecondary}]}>
-              职业固定为官方 Operator（操控者），创建将消耗 1 点 GPL 可分配点数。
+              {t('screens.powerCreeps.createDialogSubtitle')}
             </Text>
 
             <TextInput
               value={createName}
               onChangeText={setCreateName}
-              placeholder="例如 Op_Economy_01"
+              placeholder={t('screens.powerCreeps.createPlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoFocus
               autoCapitalize="none"
@@ -1020,7 +1089,9 @@ export default function PowerCreepsScreen() {
                   styles.dialogBtn,
                   {backgroundColor: palette.bgMuted, opacity: pressed ? 0.72 : 1},
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>取消</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>
+                  {t('common.actions.cancel')}
+                </Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -1033,7 +1104,9 @@ export default function PowerCreepsScreen() {
                     opacity: !createValidation.ok || mutating ? 0.45 : pressed ? 0.8 : 1,
                   },
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>下一步</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>
+                  {t('screens.powerCreeps.nextStep')}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -1050,15 +1123,17 @@ export default function PowerCreepsScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.dialogBackdrop}>
           <View style={[styles.dialogCard, {backgroundColor: palette.bgElevated}]}>
-            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>修改超能 creep 名称</Text>
+            <Text style={[styles.dialogTitle, {color: palette.textPrimary}]}>
+              {t('screens.powerCreeps.renameDialogTitle')}
+            </Text>
             <Text style={[styles.dialogSubtitle, {color: palette.textSecondary}]}>
-              请输入 1~50 个字符的新名称，不可与现有超能 creep 重名。
+              {t('screens.powerCreeps.renameDialogSubtitle')}
             </Text>
 
             <TextInput
               value={renameValue}
               onChangeText={setRenameValue}
-              placeholder="输入新名称"
+              placeholder={t('screens.powerCreeps.renamePlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoFocus
               autoCapitalize="none"
@@ -1089,7 +1164,9 @@ export default function PowerCreepsScreen() {
                   styles.dialogBtn,
                   {backgroundColor: palette.bgMuted, opacity: pressed ? 0.72 : 1},
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>取消</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.textPrimary}]}>
+                  {t('common.actions.cancel')}
+                </Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -1102,7 +1179,9 @@ export default function PowerCreepsScreen() {
                     opacity: !renameValidation.ok || mutating ? 0.45 : pressed ? 0.8 : 1,
                   },
                 ]}>
-                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>确认改名</Text>
+                <Text style={[styles.dialogBtnText, {color: palette.accentText}]}>
+                  {t('screens.powerCreeps.confirmRenameAction')}
+                </Text>
               </Pressable>
             </View>
           </View>

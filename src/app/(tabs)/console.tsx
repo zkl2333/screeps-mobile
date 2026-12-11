@@ -39,6 +39,7 @@ import {computeFloatingBottomOffset} from '@core/layout';
 import {AppIcon} from '@/components/AppIcon';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
@@ -75,6 +76,7 @@ const CHANNEL_TONE_COLORS: Record<'dark' | 'light', Record<ChannelTone, string>>
 
 export default function ConsoleScreen() {
   const {palette, isDark, appearance} = useTheme();
+  const {t, locale} = useAppTranslation();
   const pathname = usePathname();
   const isFocused = pathname === '/console';
   const insets = useSafeAreaInsets();
@@ -182,16 +184,18 @@ export default function ConsoleScreen() {
   }, [autoScroll, displayLogs.length]);
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
-    if (mode === 'demo') return {tone: 'demo', label: '演示流'};
-    if (wsStatus.authenticated) return {tone: 'live', label: '实时推送'};
-    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: '重连中'};
-    return {tone: 'offline', label: '未连接'};
-  }, [mode, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
+    if (mode === 'demo') return {tone: 'demo', label: t('screens.console.statusDemo')};
+    if (wsStatus.authenticated) return {tone: 'live', label: t('screens.console.statusLive')};
+    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) {
+      return {tone: 'connecting', label: t('screens.console.statusReconnecting')};
+    }
+    return {tone: 'offline', label: t('screens.console.statusOffline')};
+  }, [mode, t, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
 
   const handleCopyLine = async (plainText: string) => {
     await Clipboard.setStringAsync(plainText);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    showToast('已复制日志文本');
+    showToast(t('screens.console.copiedLine'));
   };
 
   const handleRoomPress = (roomName: string, shardHint: string | null, fallbackShard: string) => {
@@ -205,7 +209,7 @@ export default function ConsoleScreen() {
       openRoomDetail(match.name, match.shard);
       return;
     }
-    showToast(`${roomName} 暂不在自有房间列表`);
+    showToast(t('screens.console.roomNotOwned', {roomName}));
   };
 
   const handleSend = async () => {
@@ -349,7 +353,7 @@ export default function ConsoleScreen() {
 
             {showTickHint && entry.gameTick !== null ? (
               <Text style={[styles.tickInline, {color: palette.textMuted}]}>
-                {`  #${formatNumber(entry.gameTick, 'full')}`}
+                {`  #${formatNumber(entry.gameTick, 'full', locale)}`}
               </Text>
             ) : null}
           </Text>
@@ -362,7 +366,9 @@ export default function ConsoleScreen() {
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <View style={styles.topHeader}>
         <View style={styles.titleCluster}>
-          <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>终端</Text>
+          <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>
+            {t('screens.console.title')}
+          </Text>
           <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
           {!showShardRow && availableShards.length === 1 ? (
             <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
@@ -376,7 +382,9 @@ export default function ConsoleScreen() {
         <View style={styles.topActions}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={autoScroll ? '暂停自动滚底' : '恢复自动滚底'}
+            accessibilityLabel={
+              autoScroll ? t('screens.console.pauseAutoScroll') : t('screens.console.resumeAutoScroll')
+            }
             onPress={() => {
               void Haptics.selectionAsync();
               setAutoScroll(!autoScroll);
@@ -408,7 +416,7 @@ export default function ConsoleScreen() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="清空日志"
+            accessibilityLabel={t('screens.console.clearLogs')}
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               clearLogs();
@@ -458,7 +466,7 @@ export default function ConsoleScreen() {
                       styles.shardChipText,
                       {color: active ? palette.accentText : palette.textPrimary},
                     ]}>
-                    {sh === 'all' ? '全部' : sh}
+                    {sh === 'all' ? t('screens.console.allShards') : sh}
                   </Text>
                 </Pressable>
               );
@@ -477,7 +485,7 @@ export default function ConsoleScreen() {
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="搜索日志、房间或报错"
+              placeholder={t('screens.console.searchPlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -486,7 +494,7 @@ export default function ConsoleScreen() {
             {searchQuery ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="清除搜索"
+                accessibilityLabel={t('screens.console.clearSearch')}
                 onPress={() => setSearchQuery('')}
                 hitSlop={10}>
                 <AppIcon
@@ -523,7 +531,7 @@ export default function ConsoleScreen() {
               }
             />
             <Text style={[styles.errorToggleText, {color: errorOnly ? palette.danger : palette.textPrimary}]}>
-              报错
+              {t('screens.console.errorsOnly')}
             </Text>
           </Pressable>
         </View>
@@ -537,14 +545,17 @@ export default function ConsoleScreen() {
           <FlashList
             ref={listRef}
             data={displayLogs}
+            extraData={locale}
             keyExtractor={item => String(item.entry.id)}
             renderItem={renderLogItem}
             keyboardDismissMode="interactive"
             ListEmptyComponent={
               <View style={styles.emptyWrap}>
-                <Text style={[styles.emptyTitle, {color: palette.textSecondary}]}>暂无匹配日志</Text>
+                <Text style={[styles.emptyTitle, {color: palette.textSecondary}]}>
+                  {t('screens.console.emptyTitle')}
+                </Text>
                 <Text style={[styles.emptySub, {color: palette.textMuted}]}>
-                  长按任意日志行可复制 · 环缓冲上限 500 条
+                  {t('screens.console.emptySubtitle')}
                 </Text>
               </View>
             }
@@ -597,7 +608,7 @@ export default function ConsoleScreen() {
           <View style={styles.inputBar}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`切换发送目标分片，当前 ${targetShard}`}
+              accessibilityLabel={t('screens.console.switchTargetShardA11y', {shard: targetShard})}
               onPress={cycleTargetShard}
               hitSlop={{top: 4, bottom: 4, left: 2, right: 2}}
               style={({pressed}) => [
@@ -610,7 +621,7 @@ export default function ConsoleScreen() {
             <TextInput
               value={expression}
               onChangeText={setExpression}
-              placeholder="输入 JS 表达式，如 Game.time"
+              placeholder={t('screens.console.commandPlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -627,7 +638,7 @@ export default function ConsoleScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="发送控制台指令"
+              accessibilityLabel={t('screens.console.sendCommandA11y')}
               disabled={!expression.trim() || sending}
               onPress={() => void handleSend()}
               hitSlop={4}

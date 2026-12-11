@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+
 import {
   applyHistoryFrameDiff,
   buildChunkFrameCache,
@@ -179,31 +181,43 @@ test('applyHistoryFrameDiff and replayChunkToTick handle add, delete, nested sto
 });
 
 test('replayChunkToTick throws descriptive Chinese errors for missing base frame or mid-chunk gap', () => {
-  const missingBaseChunk: ScreepsHistoryChunk = {
-    room: 'W1N1',
-    base: 6000,
-    ticks: {
-      '6001': {c1: {_id: 'c1', type: 'creep', x: 5, y: 5}},
-    },
-  };
-  assert.throws(
-    () => replayChunkToTick(missingBaseChunk, 6001),
-    err => err instanceof Error && /基准起始帧/.test(err.message),
-  );
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const missingBaseChunk: ScreepsHistoryChunk = {
+      room: 'W1N1',
+      base: 6000,
+      ticks: {
+        '6001': {c1: {_id: 'c1', type: 'creep', x: 5, y: 5}},
+      },
+    };
+    assert.throws(
+      () => replayChunkToTick(missingBaseChunk, 6001),
+      err => err instanceof Error && /基准起始帧/.test(err.message),
+    );
 
-  const gapChunk: ScreepsHistoryChunk = {
-    room: 'W1N1',
-    base: 6000,
-    ticks: {
-      '6000': {c1: {_id: 'c1', type: 'creep', x: 5, y: 5}},
-      '6001': null,
-      '6002': {c1: {x: 6}},
-    },
-  };
-  assert.throws(
-    () => replayChunkToTick(gapChunk, 6002),
-    err => err instanceof Error && /缺帧/.test(err.message) && /6001/.test(err.message),
-  );
+    const gapChunk: ScreepsHistoryChunk = {
+      room: 'W1N1',
+      base: 6000,
+      ticks: {
+        '6000': {c1: {_id: 'c1', type: 'creep', x: 5, y: 5}},
+        '6001': null,
+        '6002': {c1: {x: 6}},
+      },
+    };
+    assert.throws(
+      () => replayChunkToTick(gapChunk, 6002),
+      err => err instanceof Error && /缺帧/.test(err.message) && /6001/.test(err.message),
+    );
+
+    setActiveLocale('en');
+    assert.throws(
+      () => replayChunkToTick(missingBaseChunk, 6001),
+      err => err instanceof Error && /base frame/i.test(err.message),
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('buildChunkFrameCache skips null placeholder frames, filters special users 2/3, and converts to LiveRoomState', () => {
@@ -259,21 +273,30 @@ test('buildChunkFrameCache skips null placeholder frames, filters special users 
 });
 
 test('explainHistory404 produces distinct helpful Chinese hints for 4 scenarios', () => {
-  const futureMsg = explainHistory404('W14N23', 50100, 50120, 50050);
-  assert.match(futureMsg, /尚未到达/);
-  assert.match(futureMsg, /49999/);
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const futureMsg = explainHistory404('W14N23', 50100, 50120, 50050);
+    assert.match(futureMsg, /尚未到达/);
+    assert.match(futureMsg, /49999/);
 
-  const currentChunkMsg = explainHistory404('W14N23', 50000, 50020, 50050);
-  assert.match(currentChunkMsg, /尚未落盘/);
-  assert.match(currentChunkMsg, /49999/);
+    const currentChunkMsg = explainHistory404('W14N23', 50000, 50020, 50050);
+    assert.match(currentChunkMsg, /尚未落盘/);
+    assert.match(currentChunkMsg, /49999/);
 
-  const expiredMsg = explainHistory404('W14N23', 10000, 10050, 450000);
-  assert.match(expiredMsg, /保留期/);
-  assert.match(expiredMsg, /19/);
+    const expiredMsg = explainHistory404('W14N23', 10000, 10050, 450000);
+    assert.match(expiredMsg, /保留期/);
+    assert.match(expiredMsg, /19/);
 
-  const inactiveMsg = explainHistory404('W14N23', 40000, 40050, 50050);
-  assert.match(inactiveMsg, /不活跃|缺失/);
-  assert.match(inactiveMsg, /±100/);
+    const inactiveMsg = explainHistory404('W14N23', 40000, 40050, 50050);
+    assert.match(inactiveMsg, /不活跃|缺失/);
+    assert.match(inactiveMsg, /±100/);
+
+    setActiveLocale('en');
+    assert.match(explainHistory404('W14N23', 50100, 50120, 50050), /has not reached|49999/i);
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
 
 test('createDemoHistorySession generates 3 contiguous chunks (300 ticks) with invader attack and tombstone lifecycle', () => {

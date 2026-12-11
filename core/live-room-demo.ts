@@ -1,3 +1,4 @@
+import {t, type TranslationKey} from './i18n/index.ts';
 import {
   applyRoomDelta,
   type LiveRoomCreepBodyPart,
@@ -19,7 +20,7 @@ export interface DemoLiveRoomSession {
 interface CreepRouteSpec {
   id: string;
   path: Array<[number, number]>;
-  sayCycle?: string[];
+  sayCycle?: Array<TranslationKey | string>;
   actionKind?:
     | 'harvest'
     | 'upgradeController'
@@ -29,6 +30,14 @@ interface CreepRouteSpec {
     | 'rangedAttack'
     | 'heal';
   actionTarget?: [number, number];
+}
+
+function resolveSayToken(token: TranslationKey | string): string {
+  if (!token) return '';
+  if (token.startsWith('demo.roomDemo.')) {
+    return t(token as TranslationKey);
+  }
+  return token;
 }
 
 const SPAWN_QUEUE_NAMES = [
@@ -43,14 +52,14 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
   {
     id: 'demo_creep_harv_1',
     path: [[11, 14]],
-    sayCycle: ['⛏ 采能', '', '', '⚡ +10', '', ''],
+    sayCycle: ['demo.roomDemo.sayHarvest', '', '', 'demo.roomDemo.sayEnergyPlus10', '', ''],
     actionKind: 'harvest',
     actionTarget: [10, 14],
   },
   {
     id: 'demo_creep_harv_2',
     path: [[37, 35]],
-    sayCycle: ['', '⛏ 采能', '', '', '⚡ +10', ''],
+    sayCycle: ['', 'demo.roomDemo.sayHarvest', '', '', 'demo.roomDemo.sayEnergyPlus10', ''],
     actionKind: 'harvest',
     actionTarget: [38, 36],
   },
@@ -80,7 +89,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [14, 17],
       [13, 16],
     ],
-    sayCycle: ['📦 运能', '', '', '', '🔋 补仓', '', '', ''],
+    sayCycle: ['demo.roomDemo.sayHaul', '', '', '', 'demo.roomDemo.sayRefill', '', '', ''],
     actionKind: 'transferEnergy',
     actionTarget: [24, 25],
   },
@@ -106,7 +115,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [34, 32],
       [35, 33],
     ],
-    sayCycle: ['', '', '🚚 转运', '', '', '⚡ 充能', '', ''],
+    sayCycle: ['', '', 'demo.roomDemo.sayTransfer', '', '', 'demo.roomDemo.sayCharge', '', ''],
     actionKind: 'transferEnergy',
     actionTarget: [26, 25],
   },
@@ -122,7 +131,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [25, 24],
       [24, 24],
     ],
-    sayCycle: ['⚡ 补塔', '', '', '', '🔋 满电', '', '', ''],
+    sayCycle: ['demo.roomDemo.sayRefillTower', '', '', '', 'demo.roomDemo.sayFullPower', '', '', ''],
     actionKind: 'transferEnergy',
     actionTarget: [26, 22],
   },
@@ -133,7 +142,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [15, 37],
       [15, 36],
     ],
-    sayCycle: ['✨ 升级', '', 'RCL 8', '', '', ''],
+    sayCycle: ['demo.roomDemo.sayUpgrade', '', 'RCL 8', '', '', ''],
     actionKind: 'upgradeController',
     actionTarget: [14, 37],
   },
@@ -144,7 +153,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [13, 36],
       [14, 35],
     ],
-    sayCycle: ['', '', '⚡ +15', '', '✨ 稳态', ''],
+    sayCycle: ['', '', 'demo.roomDemo.sayEnergyPlus15', '', 'demo.roomDemo.saySteady', ''],
     actionKind: 'upgradeController',
     actionTarget: [14, 37],
   },
@@ -155,7 +164,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [28, 27],
       [27, 27],
     ],
-    sayCycle: ['🔨 建造', '', '', '68%', '', ''],
+    sayCycle: ['demo.roomDemo.sayBuild', '', '', '68%', '', ''],
     actionKind: 'build',
     actionTarget: [28, 26],
   },
@@ -169,14 +178,14 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [30, 22],
       [30, 21],
     ],
-    sayCycle: ['🛡 修墙', '', '', '', '🔧 +800', ''],
+    sayCycle: ['demo.roomDemo.sayRepairWall', '', '', '', '🔧 +800', ''],
     actionKind: 'repair',
     actionTarget: [31, 21],
   },
   {
     id: 'demo_creep_miner_1',
     path: [[38, 14]],
-    sayCycle: ['💎 采 X', '', '', '', '🧪 运矿', ''],
+    sayCycle: ['demo.roomDemo.sayMineX', '', '', '', 'demo.roomDemo.sayHaulMineral', ''],
     actionKind: 'harvest',
     actionTarget: [39, 13],
   },
@@ -190,7 +199,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [32, 21],
       [32, 20],
     ],
-    sayCycle: ['⚔ 拦截', '', '🎯 锁定', '', '', ''],
+    sayCycle: ['demo.roomDemo.sayIntercept', '', 'demo.roomDemo.sayLock', '', '', ''],
     actionKind: 'rangedAttack',
   },
   {
@@ -203,7 +212,7 @@ const CREEP_ROUTES: CreepRouteSpec[] = [
       [31, 21],
       [31, 20],
     ],
-    sayCycle: ['💚 治疗', '', '', '+480', '', ''],
+    sayCycle: ['demo.roomDemo.sayHeal', '', '', '+480', '', ''],
     actionKind: 'heal',
   },
 ];
@@ -289,14 +298,14 @@ function buildDemoVisualString(
       t: 't',
       x: 24,
       y: 15.2,
-      text: `${roomName} · RCL 8 核心`,
+      text: t('demo.roomDemo.coreLabel', {roomName}),
       s: {color: '#60A5FA', font: 0.65, align: 'center', opacity: 0.9},
     }),
     JSON.stringify({
       t: 't',
       x: 23,
       y: 20.1,
-      text: `孵化 ${spawn1Remaining}t`,
+      text: t('demo.roomDemo.spawningLabel', {remaining: spawn1Remaining}),
       s: {color: '#FBBF24', font: 0.52, align: 'center', opacity: 0.92},
     }),
     JSON.stringify({
@@ -316,7 +325,7 @@ function buildDemoVisualString(
       t: 't',
       x: invaderPos[0],
       y: invaderPos[1] - 0.95,
-      text: `塔锁定 #${tick % 100}`,
+      text: t('demo.roomDemo.towerLock', {num: tick % 100}),
       s: {color: '#FF6961', font: 0.48, align: 'center', opacity: 0.9},
     }),
     JSON.stringify({
@@ -395,7 +404,7 @@ export function createDemoLiveRoomSession(
     sign: {
       user: DEMO_USER_ID,
       username: DEMO_USERNAME,
-      text: 'StarForge · Screeps 移动端实时视图',
+      text: t('demo.roomDemo.signText'),
       time: baseTick - 42_000,
     },
   });
@@ -855,7 +864,7 @@ export function createDemoLiveRoomSession(
       storeCapacity: 100,
       body: makeBody([['work', 6], ['carry', 2], ['move', 3]]),
       actionLog: {harvest: {x: 10, y: 14}},
-      say: {message: '⛏ 采能', isPublic: true},
+      say: {message: t('demo.roomDemo.sayHarvest'), isPublic: true},
     },
     {
       _id: 'demo_creep_harv_2',
@@ -885,7 +894,7 @@ export function createDemoLiveRoomSession(
       store: {energy: 800},
       storeCapacity: 800,
       body: makeBody([['carry', 16], ['move', 8]]),
-      say: {message: '📦 运能', isPublic: true},
+      say: {message: t('demo.roomDemo.sayHaul'), isPublic: true},
     },
     {
       _id: 'demo_creep_haul_2',
@@ -915,7 +924,7 @@ export function createDemoLiveRoomSession(
       storeCapacity: 600,
       body: makeBody([['carry', 12], ['move', 6]]),
       actionLog: {transferEnergy: {x: 26, y: 22}},
-      say: {message: '⚡ 补塔', isPublic: true},
+      say: {message: t('demo.roomDemo.sayRefillTower'), isPublic: true},
     },
     {
       _id: 'demo_creep_upg_1',
@@ -931,7 +940,7 @@ export function createDemoLiveRoomSession(
       storeCapacity: 200,
       body: makeBody([['work', 15, 'XGH2O'], ['carry', 4], ['move', 4]]),
       actionLog: {upgradeController: {x: 14, y: 37}},
-      say: {message: '✨ 升级', isPublic: true},
+      say: {message: t('demo.roomDemo.sayUpgrade'), isPublic: true},
     },
     {
       _id: 'demo_creep_upg_2',
@@ -962,7 +971,7 @@ export function createDemoLiveRoomSession(
       storeCapacity: 400,
       body: makeBody([['work', 8, 'XLH2O'], ['carry', 8], ['move', 8]]),
       actionLog: {build: {x: 28, y: 26}},
-      say: {message: '🔨 建造', isPublic: true},
+      say: {message: t('demo.roomDemo.sayBuild'), isPublic: true},
     },
     {
       _id: 'demo_creep_repair_1',
@@ -978,7 +987,7 @@ export function createDemoLiveRoomSession(
       storeCapacity: 400,
       body: makeBody([['work', 10, 'XLH2O'], ['carry', 8], ['move', 6]]),
       actionLog: {repair: {x: 31, y: 21}},
-      say: {message: '🛡 修墙', isPublic: true},
+      say: {message: t('demo.roomDemo.sayRepairWall'), isPublic: true},
     },
     {
       _id: 'demo_creep_miner_1',
@@ -1016,7 +1025,7 @@ export function createDemoLiveRoomSession(
         ]),
       ],
       actionLog: {rangedAttack: {x: 35, y: 21}},
-      say: {message: '⚔ 拦截', isPublic: true},
+      say: {message: t('demo.roomDemo.sayIntercept'), isPublic: true},
     },
     {
       _id: 'demo_creep_heal_1',
@@ -1034,7 +1043,7 @@ export function createDemoLiveRoomSession(
         ['move', 8, 'XZHO2'],
       ]),
       actionLog: {heal: {x: 32, y: 21}},
-      say: {message: '💚 治疗', isPublic: true},
+      say: {message: t('demo.roomDemo.sayHeal'), isPublic: true},
     },
   ];
   for (const creep of friendlyCreeps) {
@@ -1134,7 +1143,7 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
     };
 
     if (spec.sayCycle && spec.sayCycle.length > 0) {
-      const msg = spec.sayCycle[step % spec.sayCycle.length];
+      const msg = resolveSayToken(spec.sayCycle[step % spec.sayCycle.length]);
       patch.say = msg ? {message: msg, isPublic: true} : null;
     }
 

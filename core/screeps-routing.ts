@@ -1,3 +1,5 @@
+import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
+
 export const SUPPORTED_SHARDS = [
   'shard0',
   'shard1',
@@ -18,32 +20,54 @@ export interface ServerPreset {
   description: string;
 }
 
-export const SERVER_PRESETS: readonly ServerPreset[] = [
+interface ServerPresetBase {
+  id: Exclude<ServerPresetId, 'custom'>;
+  serverUrl: string;
+  defaultShard: string;
+}
+
+const SERVER_PRESET_BASES: readonly ServerPresetBase[] = [
   {
     id: 'official',
-    label: '正式服',
-    shortLabel: '正式服',
     serverUrl: 'https://screeps.com',
     defaultShard: 'shard0',
-    description: 'screeps.com · shard0 ~ shard3 / shardX',
   },
   {
     id: 'season',
-    label: '赛季服',
-    shortLabel: '赛季服',
     serverUrl: 'https://screeps.com/season',
     defaultShard: 'shardSeason',
-    description: 'screeps.com/season · shardSeason',
   },
   {
     id: 'ptr',
-    label: 'PTR 测试服',
-    shortLabel: 'PTR',
     serverUrl: 'https://screeps.com/ptr',
     defaultShard: 'shard0',
-    description: 'screeps.com/ptr · 公开测试',
   },
 ] as const;
+
+export function getServerPresets(locale?: SupportedLocale): ServerPreset[] {
+  const opts = locale ? {lng: locale} : undefined;
+  return SERVER_PRESET_BASES.map(base => ({
+    ...base,
+    label: tDynamic(`account.presets.${base.id}.label`, opts),
+    shortLabel: tDynamic(`account.presets.${base.id}.shortLabel`, opts),
+    description: tDynamic(`account.presets.${base.id}.description`, opts),
+  }));
+}
+
+export const SERVER_PRESETS: readonly ServerPreset[] = SERVER_PRESET_BASES.map(base => ({
+  id: base.id,
+  serverUrl: base.serverUrl,
+  defaultShard: base.defaultShard,
+  get label() {
+    return tDynamic(`account.presets.${base.id}.label`);
+  },
+  get shortLabel() {
+    return tDynamic(`account.presets.${base.id}.shortLabel`);
+  },
+  get description() {
+    return tDynamic(`account.presets.${base.id}.description`);
+  },
+}));
 
 export const VALID_SHARD_RE = /^shard(?:[0-3]|X|Season)$/;
 export const VALID_ROOM_NAME_RE = /^([EW])(\d+)([NS])(\d+)$/;
@@ -82,7 +106,7 @@ function isPrivateOrLanHost(rawHost: string): boolean {
 export function normalizeServerUrl(rawUrl: string): string {
   const trimmed = String(rawUrl ?? '').trim();
   if (!trimmed) {
-    throw new Error('请输入服务器地址');
+    throw new Error(t('account.routingErrors.emptyUrl'));
   }
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
   const defaultScheme = isPrivateOrLanHost(trimmed) ? 'http://' : 'https://';
@@ -91,10 +115,10 @@ export function normalizeServerUrl(rawUrl: string): string {
   try {
     parsed = new URL(withProtocol);
   } catch {
-    throw new Error('服务器地址格式无效');
+    throw new Error(t('account.routingErrors.invalidUrl'));
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('仅支持 http:// 或 https:// 服务器地址');
+    throw new Error(t('account.routingErrors.unsupportedProtocol'));
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${cleanPath}`;

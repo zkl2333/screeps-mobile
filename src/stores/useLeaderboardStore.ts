@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 
+import {t} from '@core/i18n';
 import {
   buildPlayerProfileSummary,
   normalizeLeaderboardEntries,
@@ -323,7 +324,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       if (reqSeq !== initReqSeq) return;
       set({
         seasonsLoading: false,
-        listError: err?.message ? String(err.message) : '初始化排行榜失败',
+        listError: err?.message ? String(err.message) : t('stores.leaderboard.initFailed'),
       });
     }
   },
@@ -444,7 +445,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       set({
         listLoading: false,
         loadingMore: false,
-        listError: err?.message ? String(err.message) : '拉取排行榜失败',
+        listError: err?.message ? String(err.message) : t('stores.leaderboard.fetchFailed'),
       });
     }
   },
@@ -517,7 +518,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
         set({
           playerProfile: null,
           playerProfileLoading: false,
-          playerProfileError: '未找到该玩家档案',
+          playerProfileError: t('stores.leaderboard.profileNotFound'),
         });
         return;
       }
@@ -586,7 +587,9 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
         set({
           playerProfile: null,
           playerProfileLoading: false,
-          playerProfileError: `未找到玩家「${cleanUsername || cleanUserId}」`,
+          playerProfileError: t('stores.leaderboard.playerNotFound', {
+            query: cleanUsername || cleanUserId,
+          }),
         });
         return;
       }
@@ -620,7 +623,9 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       set({
         playerProfile: force ? get().playerProfile : null,
         playerProfileLoading: false,
-        playerProfileError: err?.message ? String(err.message) : '查询玩家档案失败',
+        playerProfileError: err?.message
+          ? String(err.message)
+          : t('stores.leaderboard.profileFetchFailed'),
       });
     }
   },

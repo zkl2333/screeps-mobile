@@ -27,6 +27,7 @@ import {
   shouldFetchOfficialBadge,
 } from '@core/badge';
 import {resolveWebViewBadgeUri} from '@core/badge-cache';
+import {t as tCore, type SupportedLocale} from '@core/i18n';
 import {
   createEmptyLiveRoomState,
   selectActiveRoomFrameData,
@@ -58,6 +59,7 @@ import {
 } from '@core/seamless-world-sync';
 import type {VisibleRoomWindow, WorldBounds} from '@core/world-coords';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
@@ -105,15 +107,25 @@ interface SeamlessEngineError {
   stage: SeamlessBootStage;
 }
 
-const BOOT_STAGE_LABEL: Record<SeamlessBootStage, string> = {
-  loading_html: '读取离线引擎 HTML',
-  waiting_focus: '等待进入世界页前台',
-  mounting_webview: '挂载 WebView（等待系统窗口就绪）',
-  loading_document: '加载离线引擎文档',
-  waiting_ready: '等待引擎脚手架就绪',
-  waiting_world_ready: '初始化世界地图',
-  ready: '运行中',
-};
+function getBootStageLabel(stage: SeamlessBootStage, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
+  switch (stage) {
+    case 'loading_html':
+      return tCore('components.webviews.worldStageLoadingHtml', opts);
+    case 'waiting_focus':
+      return tCore('components.webviews.worldStageWaitingFocus', opts);
+    case 'mounting_webview':
+      return tCore('components.webviews.worldStageMounting', opts);
+    case 'loading_document':
+      return tCore('components.webviews.worldStageLoadingDoc', opts);
+    case 'waiting_ready':
+      return tCore('components.webviews.worldStageWaitingReady', opts);
+    case 'waiting_world_ready':
+      return tCore('components.webviews.worldStageWaitingWorld', opts);
+    case 'ready':
+      return tCore('components.webviews.worldStageReady', opts);
+  }
+}
 
 export interface SeamlessWorldWebViewHandle {
   focusRoom: (roomName: string, cellPx?: number, animate?: boolean) => void;
@@ -208,6 +220,7 @@ export const SeamlessWorldWebView = forwardRef<
   },
   ref,
 ) {
+  const {t, locale} = useAppTranslation();
   const webViewRef = useRef<WebView<object> | null>(null);
 
   const [htmlContent, setHtmlContent] = useState<string | null>(null);
@@ -221,7 +234,7 @@ export const SeamlessWorldWebView = forwardRef<
     Platform.OS === 'web'
       ? {
           source: 'platform',
-          message: '当前 Web 端不支持 react-native-webview 无缝引擎，请在 iOS / Android 真机或模拟器运行。',
+          message: tCore('components.webviews.worldWebUnsupported'),
           stage: 'loading_html',
         }
       : null,
@@ -408,7 +421,7 @@ export const SeamlessWorldWebView = forwardRef<
           const msg =
             err instanceof Error
               ? `${err.message}${err.stack ? `\n${err.stack}` : ''}`
-              : String(err || '世界地图离线渲染器加载失败');
+              : String(err || tCore('components.webviews.worldOfflineLoadFailed'));
           reportEngineError('asset_load', msg);
         }
       });
@@ -433,11 +446,17 @@ export const SeamlessWorldWebView = forwardRef<
     if (!bootState.shouldRunTimeoutGuard) return;
     const timer = setTimeout(() => {
       const stage = bootStageRef.current;
-      const lastEvt = lastBridgeEventRef.current ?? '无';
+      const lastEvt = lastBridgeEventRef.current ?? tCore('components.webviews.worldNone');
       const kb = htmlContent ? `${Math.round(htmlContent.length / 1024)} KB` : '0 KB';
       reportEngineError(
         'boot_timeout',
-        `无缝世界引擎启动超时 (${INIT_TIMEOUT_MS / 1000}s)\n阶段：${BOOT_STAGE_LABEL[stage]} (${stage})\nHTML 大小：${kb}\n最近桥接事件：${lastEvt}`,
+        tCore('components.webviews.worldBootTimeout', {
+          seconds: INIT_TIMEOUT_MS / 1000,
+          stageLabel: getBootStageLabel(stage),
+          stage,
+          kb,
+          lastEvt,
+        }),
       );
     }, INIT_TIMEOUT_MS);
     return () => clearTimeout(timer);
@@ -1046,7 +1065,8 @@ export const SeamlessWorldWebView = forwardRef<
           onMessage={handleWebViewMessage}
           onError={evt => {
             const code = evt.nativeEvent?.code;
-            const desc = evt.nativeEvent?.description || 'WebView 加载失败';
+            const desc =
+              evt.nativeEvent?.description || tCore('components.webviews.roomWebViewLoadFailed');
             const domain = evt.nativeEvent?.domain;
             reportEngineError(
               'webview_error',
@@ -1062,11 +1082,14 @@ export const SeamlessWorldWebView = forwardRef<
             const didCrash = evt.nativeEvent?.didCrash;
             reportEngineError(
               'render_process_gone',
-              `WebView 渲染进程终止 (didCrash=${String(didCrash)})`,
+              tCore('components.webviews.worldRenderProcessGone', {didCrash: String(didCrash)}),
             );
           }}
           onContentProcessDidTerminate={() => {
-            reportEngineError('content_process_terminated', 'iOS WKWebView 内容进程终止');
+            reportEngineError(
+              'content_process_terminated',
+              tCore('components.webviews.worldContentTerminated'),
+            );
           }}
         />
       ) : null}
@@ -1078,7 +1101,9 @@ export const SeamlessWorldWebView = forwardRef<
           <View style={styles.loadingBadge}>
             <ActivityIndicator size="small" color="#38BDF8" />
             <Text style={styles.loadingText}>
-              正在启动无缝世界引擎（{BOOT_STAGE_LABEL[bootStage]}）…
+              {t('components.webviews.worldBooting', {
+                stage: getBootStageLabel(bootStage, locale),
+              })}
             </Text>
           </View>
         </Animated.View>
@@ -1093,11 +1118,17 @@ export const SeamlessWorldWebView = forwardRef<
               </View>
               <Text style={styles.errorSourceText}>{engineError.source}</Text>
             </View>
-            <Text style={styles.errorTitle}>无缝世界引擎异常</Text>
+            <Text style={styles.errorTitle}>{t('components.webviews.worldErrorTitle')}</Text>
             <Text style={styles.errorMeta}>
-              OS: {Platform.OS} · 阶段: {BOOT_STAGE_LABEL[engineError.stage]} ({engineError.stage})
-              {'\n'}HTML: {htmlContent ? `${Math.round(htmlContent.length / 1024)} KB` : '未加载'} ·
-              最近事件: {lastBridgeEvent ?? '无'}
+              {t('components.webviews.worldErrorMeta', {
+                os: Platform.OS,
+                stageLabel: getBootStageLabel(engineError.stage, locale),
+                stage: engineError.stage,
+                html: htmlContent
+                  ? `${Math.round(htmlContent.length / 1024)} KB`
+                  : t('components.webviews.worldNotLoaded'),
+                lastEvt: lastBridgeEvent ?? t('components.webviews.worldNone'),
+              })}
             </Text>
             <ScrollView style={styles.errorDetailScroll} contentContainerStyle={styles.errorDetailContent}>
               <Text selectable style={styles.errorMessageText}>
@@ -1107,10 +1138,10 @@ export const SeamlessWorldWebView = forwardRef<
             {Platform.OS !== 'web' ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="重试加载无缝世界引擎"
+                accessibilityLabel={t('components.webviews.worldRetryA11y')}
                 onPress={handleRetryEngine}
                 style={({pressed}) => [styles.retryBtn, {opacity: pressed ? 0.78 : 1}]}>
-                <Text style={styles.retryBtnText}>重试加载引擎</Text>
+                <Text style={styles.retryBtnText}>{t('components.webviews.worldRetryBtn')}</Text>
               </Pressable>
             ) : null}
           </View>

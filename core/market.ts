@@ -1,3 +1,11 @@
+import {
+  en,
+  getActiveLocale,
+  getIntlLocale,
+  t,
+  tDynamic,
+  type SupportedLocale,
+} from './i18n/index.ts';
 import type {
   ScreepsMarketOrderIndexItem,
   ScreepsMarketOrderRaw,
@@ -112,13 +120,31 @@ export interface MoneyHistoryEntry {
   detail: string | null;
 }
 
-export const MARKET_CATEGORY_OPTIONS: ReadonlyArray<{value: MarketResourceCategory; label: string}> = [
-  {value: 'all', label: '全部'},
-  {value: 'base', label: '常用'},
-  {value: 'compound', label: '化合物'},
-  {value: 'commodity', label: '商品'},
-  {value: 'account', label: '账号'},
-];
+const MARKET_CATEGORY_VALUES: readonly MarketResourceCategory[] = [
+  'all',
+  'base',
+  'compound',
+  'commodity',
+  'account',
+] as const;
+
+export function getMarketCategoryOptions(
+  locale?: SupportedLocale,
+): Array<{value: MarketResourceCategory; label: string}> {
+  const opts = locale ? {lng: locale} : undefined;
+  return MARKET_CATEGORY_VALUES.map(value => ({
+    value,
+    label: tDynamic(`market.categories.${value}`, opts),
+  }));
+}
+
+export const MARKET_CATEGORY_OPTIONS: ReadonlyArray<{value: MarketResourceCategory; label: string}> =
+  MARKET_CATEGORY_VALUES.map(value => ({
+    value,
+    get label() {
+      return tDynamic(`market.categories.${value}`);
+    },
+  }));
 
 export const OFFICIAL_ACCOUNT_CATALOG: readonly string[] = [
   'cpuUnlock',
@@ -232,96 +258,20 @@ const ACCOUNT_RESOURCES = new Set([...OFFICIAL_ACCOUNT_CATALOG, 'token']);
 
 const BASE_RESOURCES = new Set(OFFICIAL_BASE_CATALOG);
 
-const RESOURCE_LABELS: Record<string, {name: string; shortName?: string}> = {
-  energy: {name: '能量', shortName: '能量'},
-  power: {name: '超能 (Power)', shortName: 'Power'},
-  ops: {name: 'Ops', shortName: 'Ops'},
-  H: {name: '氢 (Hydrogen)', shortName: '氢'},
-  O: {name: '氧 (Oxygen)', shortName: '氧'},
-  U: {name: '铀 (Utrium)', shortName: '铀'},
-  L: {name: '莱姆 (Lemergium)', shortName: '莱姆'},
-  K: {name: '钾 (Keanium)', shortName: '钾'},
-  Z: {name: '锌 (Zynthium)', shortName: '锌'},
-  X: {name: '催化剂 (Catalyst)', shortName: '催化剂'},
-  G: {name: '幽灵矿 (Ghodium)', shortName: 'Ghodium'},
-  token: {name: '订阅令牌 (Token)', shortName: 'Token'},
-  pixel: {name: '像素 (Pixel)', shortName: 'Pixel'},
-  cpuUnlock: {name: 'CPU 解锁卡', shortName: 'CPU 解锁'},
-  accessKey: {name: '通行密钥', shortName: 'Access Key'},
-  OH: {name: '氢氧根 (OH)', shortName: 'OH'},
-  ZK: {name: '锌钾合剂 (ZK)', shortName: 'ZK'},
-  UL: {name: '铀莱合剂 (UL)', shortName: 'UL'},
-  UH: {name: 'T1 攻击强化', shortName: 'T1 攻击'},
-  UO: {name: 'T1 采集强化', shortName: 'T1 采集'},
-  KH: {name: 'T1 运载强化', shortName: 'T1 运载'},
-  KO: {name: 'T1 远程强化', shortName: 'T1 远程'},
-  LH: {name: 'T1 建造/维修强化', shortName: 'T1 建造'},
-  LO: {name: 'T1 治疗强化', shortName: 'T1 治疗'},
-  ZH: {name: 'T1 拆除强化', shortName: 'T1 拆除'},
-  ZO: {name: 'T1 移动强化', shortName: 'T1 移动'},
-  GH: {name: 'T1 升级强化', shortName: 'T1 升级'},
-  GO: {name: 'T1 减伤强化', shortName: 'T1 减伤'},
-  UH2O: {name: 'T2 攻击强化', shortName: 'T2 攻击'},
-  UHO2: {name: 'T2 采集强化', shortName: 'T2 采集'},
-  KH2O: {name: 'T2 运载强化', shortName: 'T2 运载'},
-  KHO2: {name: 'T2 远程强化', shortName: 'T2 远程'},
-  LH2O: {name: 'T2 建造/维修强化', shortName: 'T2 建造'},
-  LHO2: {name: 'T2 治疗强化', shortName: 'T2 治疗'},
-  ZH2O: {name: 'T2 拆除强化', shortName: 'T2 拆除'},
-  ZHO2: {name: 'T2 移动强化', shortName: 'T2 移动'},
-  GH2O: {name: 'T2 升级强化', shortName: 'T2 升级'},
-  GHO2: {name: 'T2 减伤强化', shortName: 'T2 减伤'},
-  XUH2O: {name: 'T3 攻击强化', shortName: 'T3 攻击'},
-  XUHO2: {name: 'T3 采集强化', shortName: 'T3 采集'},
-  XKH2O: {name: 'T3 运载强化', shortName: 'T3 运载'},
-  XKHO2: {name: 'T3 远程强化', shortName: 'T3 远程'},
-  XLH2O: {name: 'T3 建造/维修强化', shortName: 'T3 建造'},
-  XLHO2: {name: 'T3 治疗强化', shortName: 'T3 治疗'},
-  XZH2O: {name: 'T3 拆除强化', shortName: 'T3 拆除'},
-  XZHO2: {name: 'T3 移动强化', shortName: 'T3 移动'},
-  XGH2O: {name: 'T3 升级强化', shortName: 'T3 升级'},
-  XGHO2: {name: 'T3 减伤强化', shortName: 'T3 减伤'},
-  utrium_bar: {name: '压缩铀棒', shortName: '压缩铀'},
-  lemergium_bar: {name: '压缩莱姆棒', shortName: '压缩莱姆'},
-  zynthium_bar: {name: '压缩锌棒', shortName: '压缩锌'},
-  keanium_bar: {name: '压缩钾棒', shortName: '压缩钾'},
-  ghodium_melt: {name: '熔融幽灵矿', shortName: '熔融 G'},
-  oxidant: {name: '氧化剂', shortName: '氧化剂'},
-  reductant: {name: '还原剂', shortName: '还原剂'},
-  purifier: {name: '提纯剂', shortName: '提纯剂'},
-  battery: {name: '电池', shortName: '电池'},
-  metal: {name: '金属 (Metal)', shortName: 'Metal'},
-  biomass: {name: '生物质 (Biomass)', shortName: 'Biomass'},
-  silicon: {name: '硅 (Silicon)', shortName: 'Silicon'},
-  mist: {name: '薄雾 (Mist)', shortName: 'Mist'},
-  composite: {name: '复合材料', shortName: '复合材料'},
-  crystal: {name: '晶体', shortName: '晶体'},
-  liquid: {name: '液态核心', shortName: '液态核心'},
-  wire: {name: '导线 (Wire)', shortName: 'Wire'},
-  switch: {name: '开关 (Switch)', shortName: 'Switch'},
-  transistor: {name: '晶体管', shortName: '晶体管'},
-  microchip: {name: '微芯片', shortName: '微芯片'},
-  circuit: {name: '电路板', shortName: '电路板'},
-  device: {name: '精密设备', shortName: '精密设备'},
-  alloy: {name: '合金 (Alloy)', shortName: '合金'},
-  tube: {name: '导管 (Tube)', shortName: '导管'},
-  fixtures: {name: '固定件 (Fixtures)', shortName: '固定件'},
-  frame: {name: '框架 (Frame)', shortName: '框架'},
-  hydraulics: {name: '液压件', shortName: '液压件'},
-  machine: {name: '机械装置', shortName: '机械装置'},
-  cell: {name: '细胞 (Cell)', shortName: '细胞'},
-  phlegm: {name: '黏液 (Phlegm)', shortName: '黏液'},
-  tissue: {name: '组织 (Tissue)', shortName: '组织'},
-  muscle: {name: '肌肉 (Muscle)', shortName: '肌肉'},
-  organoid: {name: '类器官', shortName: '类器官'},
-  organism: {name: '有机体', shortName: '有机体'},
-  condensate: {name: '冷凝液', shortName: '冷凝液'},
-  concentrate: {name: '浓缩液', shortName: '浓缩液'},
-  extract: {name: '萃取液', shortName: '萃取液'},
-  spirit: {name: '精粹 (Spirit)', shortName: '精粹'},
-  emanation: {name: '流溢 (Emanation)', shortName: '流溢'},
-  essence: {name: '本源 (Essence)', shortName: '本源'},
-};
+const KNOWN_RESOURCE_LABEL_CODES = new Set<string>(Object.keys(en.market.resources));
+const KNOWN_MONEY_TYPE_KEYS = new Set<string>(Object.keys(en.market.moneyTypes));
+
+const marketNumberFormatters = new Map<SupportedLocale, Intl.NumberFormat>();
+
+function getMarketNumberFormatter(locale?: SupportedLocale): Intl.NumberFormat {
+  const active = locale ?? getActiveLocale();
+  let fmt = marketNumberFormatters.get(active);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(getIntlLocale(active));
+    marketNumberFormatters.set(active, fmt);
+  }
+  return fmt;
+}
 
 const POPULAR_PRIORITY = [
   'energy',
@@ -375,17 +325,6 @@ export function isNpcMarketRoom(roomName: string | null | undefined): boolean {
   return NPC_MARKET_ROOM_RE.test(normalized);
 }
 
-const MONEY_TYPE_LABELS: Record<string, string> = {
-  'market.sell': '市场卖出',
-  'market.buy': '市场买入',
-  'market.fee': '挂单手续费',
-  market: '市场交易',
-  'pixel.generate': '像素生成',
-  'cpu.unlock': 'CPU 解锁',
-};
-
-const numberFormatter = new Intl.NumberFormat('zh-CN');
-
 export function classifyMarketResource(resourceType: string): MarketResourceGroup {
   if (ACCOUNT_RESOURCES.has(resourceType)) return 'account';
   if (BASE_RESOURCES.has(resourceType)) return 'base';
@@ -394,14 +333,18 @@ export function classifyMarketResource(resourceType: string): MarketResourceGrou
   return 'commodity';
 }
 
-export function getMarketResourceInfo(resourceType: string): MarketResourceInfo {
+export function getMarketResourceInfo(
+  resourceType: string,
+  locale?: SupportedLocale,
+): MarketResourceInfo {
   const code = String(resourceType || '').trim();
-  const mapped = RESOURCE_LABELS[code];
   const category = classifyMarketResource(code);
+  const opts = locale ? {lng: locale} : undefined;
+  const hasLabel = KNOWN_RESOURCE_LABEL_CODES.has(code);
   return {
     code,
-    name: mapped?.name ?? code,
-    shortName: mapped?.shortName ?? code,
+    name: hasLabel ? tDynamic(`market.resources.${code}.name`, opts) : code,
+    shortName: hasLabel ? tDynamic(`market.resources.${code}.shortName`, opts) : code,
     category,
     isAccountItem: ACCOUNT_RESOURCES.has(code),
   };
@@ -486,31 +429,37 @@ function resolveBadgeSymbol(code: string): string {
   return (compact || code).slice(0, 3).toUpperCase();
 }
 
-function resolveTierLabel(code: string, category: MarketResourceGroup): string {
-  if (category === 'account') return '账号';
-  if (code === 'energy') return '基础';
-  if (code === 'power' || code === 'ops') return '超能';
-  if (BASE_RESOURCES.has(code)) return '原矿';
+function resolveTierLabel(
+  code: string,
+  category: MarketResourceGroup,
+  locale?: SupportedLocale,
+): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (category === 'account') return t('market.tiers.account', opts);
+  if (code === 'energy') return t('market.tiers.base', opts);
+  if (code === 'power' || code === 'ops') return t('market.tiers.power', opts);
+  if (BASE_RESOURCES.has(code)) return t('market.tiers.mineral', opts);
   if (category === 'compound') {
-    if (code === 'OH' || code === 'ZK' || code === 'UL') return '合剂';
+    if (code === 'OH' || code === 'ZK' || code === 'UL') return t('market.tiers.intermediary', opts);
     if (code.startsWith('X') && code.length >= 5) return 'T3';
     if (code.length === 4) return 'T2';
     if (code.length === 2) return 'T1';
-    return '化合物';
+    return t('market.tiers.compound', opts);
   }
-  if (COMPRESSED_COMMODITIES.has(code)) return '压缩';
-  if (DEPOSIT_COMMODITIES.has(code)) return '沉积';
-  return '商品';
+  if (COMPRESSED_COMMODITIES.has(code)) return t('market.tiers.compressed', opts);
+  if (DEPOSIT_COMMODITIES.has(code)) return t('market.tiers.deposit', opts);
+  return t('market.tiers.commodity', opts);
 }
 
 export function getResourceVisualBadge(
   resourceType: string,
   appearance: 'dark' | 'light' = 'dark',
+  locale?: SupportedLocale,
 ): MarketResourceVisualBadge {
   const code = String(resourceType || '').trim();
   const category = classifyMarketResource(code);
   const symbol = resolveBadgeSymbol(code);
-  const tierLabel = resolveTierLabel(code, category);
+  const tierLabel = resolveTierLabel(code, category, locale);
   const isLight = appearance === 'light';
 
   if (code === 'energy') {
@@ -651,6 +600,7 @@ function createEmptyIndexRecord(): MergedIndexRecord {
 export function normalizeMarketOrdersIndex(
   payload: ScreepsMarketOrdersIndexResponse | ScreepsMarketOrderIndexItem[] | null | undefined,
   shard: string,
+  locale?: SupportedLocale,
 ): MarketResourceIndexItem[] {
   const rawList = Array.isArray(payload) ? payload : payload?.list ?? [];
   const baseCatalog = getOfficialMarketCatalog(shard);
@@ -749,7 +699,7 @@ export function normalizeMarketOrdersIndex(
 
   return [...merged.entries()]
     .map(([code, record]) => {
-      const info = getMarketResourceInfo(code);
+      const info = getMarketResourceInfo(code, locale);
       return {
         ...info,
         orderCount: record.orderCount,
@@ -1019,14 +969,17 @@ export function buildMarketPricePaths(
   );
 }
 
-export function formatCreditPrice(price: number | null | undefined): string {
+export function formatCreditPrice(
+  price: number | null | undefined,
+  locale?: SupportedLocale,
+): string {
   if (price === null || price === undefined || !Number.isFinite(price)) return '—';
   if (price === 0) return '0';
   if (price >= 1_000_000) {
     return `${(price / 1_000_000).toFixed(2)}M`;
   }
   if (price >= 1_000) {
-    return numberFormatter.format(Math.round(price * 100) / 100);
+    return getMarketNumberFormatter(locale).format(Math.round(price * 100) / 100);
   }
   if (price >= 10) {
     return price.toFixed(2).replace(/\.?0+$/, '');
@@ -1037,7 +990,10 @@ export function formatCreditPrice(price: number | null | undefined): string {
   return price.toFixed(4).replace(/\.?0+$/, '');
 }
 
-export function formatCompactCredits(amount: number | null | undefined): string {
+export function formatCompactCredits(
+  amount: number | null | undefined,
+  locale?: SupportedLocale,
+): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '0';
   const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
@@ -1050,41 +1006,60 @@ export function formatCompactCredits(amount: number | null | undefined): string 
   if (abs >= 10_000) {
     return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
   }
-  return `${sign}${numberFormatter.format(Math.round(abs))}`;
+  return `${sign}${getMarketNumberFormatter(locale).format(Math.round(abs))}`;
 }
 
-export function formatCreditsDelta(change: number): string {
+export function formatCreditsDelta(change: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(change) || change === 0) return '0';
   const sign = change > 0 ? '+' : '-';
   const abs = Math.abs(change);
   const formatted =
     abs >= 100
-      ? numberFormatter.format(Math.round(abs * 100) / 100)
+      ? getMarketNumberFormatter(locale).format(Math.round(abs * 100) / 100)
       : abs.toFixed(2).replace(/\.?0+$/, '');
   return `${sign}${formatted}`;
 }
 
-function formatMoneyItemDetail(item: ScreepsMoneyHistoryItemRaw): string | null {
+export function getMoneyHistoryTypeLabel(type: string, locale?: SupportedLocale): string {
+  const normalizedKey = type.replace(/\./g, '_');
+  if (KNOWN_MONEY_TYPE_KEYS.has(normalizedKey)) {
+    return tDynamic(`market.moneyTypes.${normalizedKey}`, locale ? {lng: locale} : undefined);
+  }
+  return type;
+}
+
+function formatMoneyItemDetail(
+  item: ScreepsMoneyHistoryItemRaw,
+  locale?: SupportedLocale,
+): string | null {
   const m = item.market;
   if (!m || typeof m !== 'object') return null;
   const parts: string[] = [];
   if (m.resourceType) {
     const amountStr = Number.isFinite(Number(m.amount))
-      ? ` × ${numberFormatter.format(Number(m.amount))}`
+      ? ` × ${getMarketNumberFormatter(locale).format(Number(m.amount))}`
       : '';
     parts.push(`${String(m.resourceType)}${amountStr}`);
   }
   if (Number.isFinite(Number(m.price))) {
-    parts.push(`@ ${formatCreditPrice(Number(m.price))}`);
+    parts.push(`@ ${formatCreditPrice(Number(m.price), locale)}`);
   }
   const route = [m.roomName, m.targetRoomName].filter(Boolean).join(' → ');
   if (route) parts.push(route);
-  if (m.dealer) parts.push(`对手 ${String(m.dealer)}`);
+  if (m.dealer) {
+    parts.push(
+      t('market.dealerPrefix', {
+        dealer: String(m.dealer),
+        ...(locale ? {lng: locale} : {}),
+      }),
+    );
+  }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 export function normalizeMoneyHistory(
   payload: ScreepsMoneyHistoryResponse | ScreepsMoneyHistoryItemRaw[] | null | undefined,
+  locale?: SupportedLocale,
 ): MoneyHistoryEntry[] {
   const rawList = Array.isArray(payload) ? payload : payload?.list ?? [];
   const items: MoneyHistoryEntry[] = [];
@@ -1105,13 +1080,13 @@ export function normalizeMoneyHistory(
       timestamp,
       tick: Number.isFinite(Number(raw?.tick)) ? Number(raw.tick) : null,
       type,
-      typeLabel: MONEY_TYPE_LABELS[type] ?? type,
+      typeLabel: getMoneyHistoryTypeLabel(type, locale),
       change,
       balance,
       direction: change > 0 ? 'in' : change < 0 ? 'out' : 'neutral',
-      formattedChange: formatCreditsDelta(change),
-      formattedBalance: numberFormatter.format(Math.round(balance * 100) / 100),
-      detail: formatMoneyItemDetail(raw),
+      formattedChange: formatCreditsDelta(change, locale),
+      formattedBalance: getMarketNumberFormatter(locale).format(Math.round(balance * 100) / 100),
+      detail: formatMoneyItemDetail(raw, locale),
     });
   }
 

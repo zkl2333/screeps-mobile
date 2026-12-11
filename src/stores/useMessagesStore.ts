@@ -1,6 +1,7 @@
 import {create} from 'zustand';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {t} from '@core/i18n';
 import {
   normalizeConversationMessages,
   normalizeMessageIndex,
@@ -172,7 +173,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     } catch (err: any) {
       set({
         threadsLoading: false,
-        threadsError: err?.message ? String(err.message) : '拉取站内信列表失败',
+        threadsError: err?.message ? String(err.message) : t('stores.messages.fetchThreadsFailed'),
       });
     }
   },
@@ -180,7 +181,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   openConversationByUsername: async (params, rawUsername) => {
     const cleanName = rawUsername.trim();
     if (!cleanName) {
-      set({openRecipientError: '请输入对方玩家用户名'});
+      set({openRecipientError: t('stores.messages.emptyRecipient')});
       return null;
     }
 
@@ -204,7 +205,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
 
       const profile = createDemoPlayerProfile(cleanName);
       if (!profile) {
-        set({openRecipientError: '未找到该玩家'});
+        set({openRecipientError: t('stores.messages.playerNotFoundShort')});
         return null;
       }
       const meta: RespondentMeta = {
@@ -230,7 +231,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       if (!res?.user?._id) {
         set({
           openingRecipient: false,
-          openRecipientError: `未找到玩家「${cleanName}」`,
+          openRecipientError: t('stores.messages.playerNotFoundNamed', {name: cleanName}),
         });
         return null;
       }
@@ -248,7 +249,9 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     } catch (err: any) {
       set({
         openingRecipient: false,
-        openRecipientError: err?.message ? String(err.message) : '查找玩家失败',
+        openRecipientError: err?.message
+          ? String(err.message)
+          : t('stores.messages.searchPlayerFailed'),
       });
       return null;
     }
@@ -334,7 +337,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     } catch (err: any) {
       set({
         activeChatLoading: false,
-        activeChatError: err?.message ? String(err.message) : '拉取对话记录失败',
+        activeChatError: err?.message ? String(err.message) : t('stores.messages.fetchChatFailed'),
       });
     }
   },
@@ -357,7 +360,10 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       const replyIso = new Date(Date.now() + 900).toISOString();
       const autoReply: ChatMessageItem = {
         id: `demo_reply_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        text: `[演示自动回复] 收到「${text.slice(0, 28)}」，已同步记录到 ${meta?.username ?? respondentId} 会话中。`,
+        text: t('stores.messages.demoAutoReply', {
+          preview: text.slice(0, 28),
+          target: meta?.username ?? respondentId,
+        }),
         date: replyIso,
         timestamp: Date.parse(replyIso),
         direction: 'in',
@@ -415,7 +421,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     } catch (err: any) {
       set({
         sending: false,
-        activeChatError: err?.message ? String(err.message) : '发送站内信失败',
+        activeChatError: err?.message ? String(err.message) : t('stores.messages.sendFailed'),
       });
       return false;
     }

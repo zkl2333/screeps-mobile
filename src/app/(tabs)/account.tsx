@@ -21,8 +21,9 @@ import {
   formatNumber,
   formatUpdated,
 } from '@core/format';
+import {getIntlLocale, type LanguagePreference} from '@core/i18n';
 import {
-  SERVER_PRESETS,
+  getServerPresets,
   formatServerDisplayHost,
   resolveApiRoot,
   resolveWsUrl,
@@ -35,6 +36,7 @@ import {GroupedSection} from '@/components/GroupedSection';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {AccountProfile} from '@/storage/secure-storage';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
@@ -47,20 +49,37 @@ import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens'
 import {useTheme} from '@/theme/useTheme';
 import {measureStorageOverview} from '@/utils/cache-manager';
 
-const THEME_OPTIONS: Array<{value: ThemePreference; label: string}> = [
-  {value: 'system', label: '跟随系统'},
-  {value: 'dark', label: '深色'},
-  {value: 'light', label: '浅色'},
-];
-
-function getPresetTagLabel(preset: ServerPresetId): string {
-  if (preset === 'custom') return '私服';
-  return SERVER_PRESETS.find(p => p.id === preset)?.shortLabel ?? '正式服';
-}
-
 export default function AccountScreen() {
+  const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
+
+  const themeOptions = useMemo<Array<{value: ThemePreference; label: string}>>(
+    () => [
+      {value: 'system', label: t('account.screen.themeSystem')},
+      {value: 'dark', label: t('account.screen.themeDark')},
+      {value: 'light', label: t('account.screen.themeLight')},
+    ],
+    [t],
+  );
+
+  const languageOptions = useMemo<Array<{value: LanguagePreference; label: string}>>(
+    () => [
+      {value: 'system', label: t('common.language.system')},
+      {value: 'zh-Hans', label: t('common.language.zhHans')},
+      {value: 'en', label: t('common.language.en')},
+    ],
+    [t],
+  );
+
+  const serverPresets = useMemo(() => getServerPresets(locale), [locale]);
+  const getPresetTagLabel = useCallback(
+    (preset: ServerPresetId): string => {
+      if (preset === 'custom') return t('account.screen.presetCustom');
+      return serverPresets.find(p => p.id === preset)?.shortLabel ?? t('account.presets.official.shortLabel');
+    },
+    [serverPresets, t],
+  );
 
   const mode = useAuthStore(s => s.mode);
   const profiles = useAuthStore(s => s.profiles);
@@ -81,6 +100,8 @@ export default function AccountScreen() {
   const overview = useOverviewStore(s => s.overview);
   const themePreference = useSettingsStore(s => s.themePreference);
   const setThemePreference = useSettingsStore(s => s.setThemePreference);
+  const languagePreference = useSettingsStore(s => s.languagePreference);
+  const setLanguagePreference = useSettingsStore(s => s.setLanguagePreference);
 
   const wsStatus = useConsoleStore(s => s.wsStatus);
   const lastServerTime = useConsoleStore(s => s.lastServerTime);
@@ -128,11 +149,13 @@ export default function AccountScreen() {
   const gpl = useMemo(() => computeGplProgress(overview?.account.power ?? 0), [overview?.account.power]);
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
-    if (mode === 'demo') return {tone: 'demo', label: '演示模式'};
-    if (wsStatus.authenticated) return {tone: 'live', label: '已连接'};
-    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) return {tone: 'connecting', label: '重连中'};
-    return {tone: 'offline', label: '未连接'};
-  }, [mode, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
+    if (mode === 'demo') return {tone: 'demo', label: t('account.screen.statusDemo')};
+    if (wsStatus.authenticated) return {tone: 'live', label: t('account.screen.statusConnected')};
+    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) {
+      return {tone: 'connecting', label: t('account.screen.statusReconnecting')};
+    }
+    return {tone: 'offline', label: t('account.screen.statusDisconnected')};
+  }, [mode, t, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
 
   const handleOpenAddProfile = (editId: string | null = null) => {
     void Haptics.selectionAsync();
@@ -166,7 +189,7 @@ export default function AccountScreen() {
 
     if (!isCurrent) {
       buttons.push({
-        text: '切换到此档案',
+        text: t('account.screen.actionSwitchProfile'),
         onPress: () => {
           void handleSwitchToProfile(profile);
         },
@@ -174,21 +197,24 @@ export default function AccountScreen() {
     }
 
     buttons.push({
-      text: '编辑或重新鉴权',
+      text: t('account.screen.actionEditReauth'),
       onPress: () => handleOpenAddProfile(profile.id),
     });
 
     buttons.push({
-      text: '删除档案',
+      text: t('account.screen.actionDeleteProfile'),
       style: 'destructive',
       onPress: () => {
         Alert.alert(
-          '删除服务器档案',
-          `确认删除「${profile.username} (${formatServerDisplayHost(profile.serverUrl)})」并清除对应 Keychain 凭据吗？`,
+          t('account.screen.deleteProfileTitle'),
+          t('account.screen.deleteProfileMessage', {
+            username: profile.username,
+            host: formatServerDisplayHost(profile.serverUrl),
+          }),
           [
-            {text: '取消', style: 'cancel'},
+            {text: t('account.screen.cancel'), style: 'cancel'},
             {
-              text: '删除',
+              text: t('account.screen.delete'),
               style: 'destructive',
               onPress: () => {
                 void removeProfile(profile.id);
@@ -199,7 +225,7 @@ export default function AccountScreen() {
       },
     });
 
-    buttons.push({text: '取消', style: 'cancel'});
+    buttons.push({text: t('account.screen.cancel'), style: 'cancel'});
 
     Alert.alert(
       profile.username,
@@ -211,14 +237,15 @@ export default function AccountScreen() {
   const handleConfirmLogout = () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
-      mode === 'demo' ? '退出演示模式' : '退出当前登录',
-      mode === 'demo'
-        ? '将返回登录与服务器档案配置页面，确认继续吗？'
-        : '将断开当前实时连接并清除当前档案在钥匙串中的 Auth Token（其余已保存档案不受影响），确认继续吗？',
+      mode === 'demo' ? t('account.screen.exitDemoTitle') : t('account.screen.logoutTitle'),
+      mode === 'demo' ? t('account.screen.exitDemoMessage') : t('account.screen.logoutMessage'),
       [
-        {text: '取消', style: 'cancel'},
+        {text: t('account.screen.cancel'), style: 'cancel'},
         {
-          text: mode === 'demo' ? '退出' : '确认退出',
+          text:
+            mode === 'demo'
+              ? t('account.screen.exitDemoConfirm')
+              : t('account.screen.logoutConfirm'),
           style: 'destructive',
           onPress: () => {
             void logout();
@@ -235,7 +262,9 @@ export default function AccountScreen() {
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}>
         <View style={styles.largeHeader}>
-          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>账户</Text>
+          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>
+            {t('account.screen.title')}
+          </Text>
           <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
         </View>
 
@@ -251,7 +280,7 @@ export default function AccountScreen() {
             />
             <View style={styles.profileHeroInfo}>
               <Text style={[styles.profileHeroName, {color: palette.textPrimary}]} numberOfLines={1}>
-                {overview?.account.username ?? username ?? '未登录'}
+                {overview?.account.username ?? username ?? t('account.screen.notSignedIn')}
               </Text>
               <Text style={[styles.profileHeroSub, {color: palette.textSecondary}]} numberOfLines={1}>
                 {getPresetTagLabel(serverPreset)} · {formatServerDisplayHost(serverUrl)}
@@ -292,23 +321,23 @@ export default function AccountScreen() {
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.75}>
-                {formatNumber(overview?.account.money ?? 0)}
+                {formatNumber(overview?.account.money ?? 0, 'compact', locale)}
               </Text>
             </View>
           </View>
         </View>
 
         <GroupedSection
-          title="服务器与账号档案"
-          rightTitle={`${profiles.length} 个已保存`}
-          footer="每个档案的 Auth Token 均独立保存在本机系统钥匙串中，可随时无缝切换官方服、赛季服与局域网私服。">
+          title={t('account.screen.profilesSectionTitle')}
+          rightTitle={t('account.screen.profilesSavedCount', {count: profiles.length})}
+          footer={t('account.screen.profilesFooter')}>
           {profiles.map(profile => {
             const isActive = mode === 'live' && activeProfileId === profile.id;
             const isSwitching = switchingId === profile.id;
             return (
               <GroupedRow
                 key={profile.id}
-                accessibilityLabel={`切换到档案 ${profile.username}`}
+                accessibilityLabel={t('account.screen.switchToProfileA11y', {username: profile.username})}
                 onPress={() => void handleSwitchToProfile(profile)}>
                 <View style={styles.profileRowInner}>
                   <PlayerBadge
@@ -348,7 +377,7 @@ export default function AccountScreen() {
                     ) : null}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`管理档案 ${profile.username}`}
+                      accessibilityLabel={t('account.screen.manageProfileA11y', {username: profile.username})}
                       hitSlop={10}
                       onPress={() => handleManageProfile(profile)}
                       style={({pressed}) => [styles.moreBtn, {opacity: pressed ? 0.5 : 1}]}>
@@ -366,7 +395,7 @@ export default function AccountScreen() {
           })}
 
           <GroupedRow
-            label="添加服务器或账号"
+            label={t('account.screen.addProfile')}
             accent
             left={
               <AppIcon
@@ -383,8 +412,8 @@ export default function AccountScreen() {
 
           {mode !== 'demo' ? (
             <GroupedRow
-              label="切换到演示模式"
-              subtitle="离线预览多 shard 房间、统计与终端"
+              label={t('account.screen.switchToDemo')}
+              subtitle={t('account.screen.switchToDemoSub')}
               showChevron
               isLast
               onPress={() => {
@@ -395,10 +424,10 @@ export default function AccountScreen() {
           ) : null}
         </GroupedSection>
 
-        <GroupedSection title="社区与功能">
+        <GroupedSection title={t('account.screen.communitySectionTitle')}>
           <GroupedRow
-            label="站内信（Messages）"
-            value={unreadCount > 0 ? undefined : '查看对话'}
+            label={t('account.screen.messagesLabel')}
+            value={unreadCount > 0 ? undefined : t('account.screen.messagesValue')}
             right={
               unreadCount > 0 ? (
                 <View style={[styles.unreadBadge, {backgroundColor: palette.danger}]}>
@@ -415,7 +444,7 @@ export default function AccountScreen() {
             }}
           />
           <GroupedRow
-            label="全球排行榜与玩家搜索"
+            label={t('account.screen.leaderboardLabel')}
             value="GCL · Power"
             showChevron
             onPress={() => {
@@ -424,11 +453,14 @@ export default function AccountScreen() {
             }}
           />
           <GroupedRow
-            label="超能系统（Power Creeps）"
+            label={t('account.screen.powerCreepsLabel')}
             value={
               powerCreepsLoaded
-                ? `${powerCreepsCount} 台 · GPL Lv.${gpl.level}`
-                : `GPL Lv.${gpl.level}`
+                ? t('account.screen.powerCreepsValueCount', {
+                    count: powerCreepsCount,
+                    level: gpl.level,
+                  })
+                : t('account.screen.powerCreepsValueGpl', {level: gpl.level})
             }
             showChevron
             onPress={() => {
@@ -437,8 +469,12 @@ export default function AccountScreen() {
             }}
           />
           <GroupedRow
-            label="跨镜面 CPU 分配"
-            value={overview?.account.cpu ? `${overview.account.cpu} CPU` : '额度分配'}
+            label={t('account.screen.cpuShardsLabel')}
+            value={
+              overview?.account.cpu
+                ? `${overview.account.cpu} CPU`
+                : t('account.screen.cpuShardsValueFallback')
+            }
             showChevron
             onPress={() => {
               void Haptics.selectionAsync();
@@ -446,8 +482,8 @@ export default function AccountScreen() {
             }}
           />
           <GroupedRow
-            label="代码分支与源码"
-            value="分支管理"
+            label={t('account.screen.branchesLabel')}
+            value={t('account.screen.branchesValue')}
             showChevron
             isLast
             onPress={() => {
@@ -457,10 +493,10 @@ export default function AccountScreen() {
           />
         </GroupedSection>
 
-        <GroupedSection title="外观">
+        <GroupedSection title={t('account.screen.themeTitle')}>
           <View style={styles.themeSegWrap}>
             <SegmentedControl
-              options={THEME_OPTIONS}
+              options={themeOptions}
               value={themePreference}
               onChange={pref => {
                 void setThemePreference(pref);
@@ -469,10 +505,26 @@ export default function AccountScreen() {
           </View>
         </GroupedSection>
 
-        <GroupedSection title="数据与存储">
+        <GroupedSection title={t('account.screen.languageTitle')}>
+          <View style={styles.themeSegWrap}>
+            <SegmentedControl
+              options={languageOptions}
+              value={languagePreference}
+              onChange={pref => {
+                void setLanguagePreference(pref);
+              }}
+            />
+          </View>
+        </GroupedSection>
+
+        <GroupedSection title={t('account.screen.storageSectionTitle')}>
           <GroupedRow
-            label="存储空间"
-            value={storageTotalBytes === null ? '计算中…' : formatByteSize(storageTotalBytes)}
+            label={t('account.screen.storageLabel')}
+            value={
+              storageTotalBytes === null
+                ? t('account.screen.calculating')
+                : formatByteSize(storageTotalBytes)
+            }
             showChevron
             isLast
             onPress={() => {
@@ -483,15 +535,17 @@ export default function AccountScreen() {
         </GroupedSection>
 
         {Platform.OS === 'android' ? (
-          <GroupedSection title="应用版本与更新">
+          <GroupedSection title={t('account.screen.versionSectionTitle')}>
             <GroupedRow
-              label="当前版本"
+              label={t('account.screen.currentVersionLabel')}
               value={formatAppVersion(installedVersionName, installedVersionCode)}
               right={
                 hasAvailableAndroidUpdate && updateManifest ? (
                   <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
                     <Text style={[styles.updateBadgeText, {color: palette.success}]}>
-                      可更新 v{updateManifest.versionName}
+                      {t('account.screen.updateAvailableBadge', {
+                        version: updateManifest.versionName,
+                      })}
                     </Text>
                   </View>
                 ) : undefined
@@ -507,8 +561,8 @@ export default function AccountScreen() {
               }
             />
             <GroupedRow
-              label="检查更新"
-              subtitle="更新源：GitHub Releases（SHA-256 校验）"
+              label={t('account.screen.checkUpdateLabel')}
+              subtitle={t('account.screen.checkUpdateSub')}
               right={
                 updateCheckPhase === 'checking' ? (
                   <ActivityIndicator size="small" color={palette.accent} />
@@ -528,27 +582,33 @@ export default function AccountScreen() {
         ) : null}
 
         <GroupedSection
-          title="连接诊断"
-          footer="纯官方通用客户端：直连 official/season/PTR 或自定义服务器，绝不调用 /api/user/memory，零消耗 Memory 额度。">
+          title={t('account.screen.diagnosticsSectionTitle')}
+          footer={t('account.screen.diagnosticsFooter')}>
           <GroupedRow label="API Root" value={apiRoot} monoValue />
-          <GroupedRow label="WS 地址" value={wsUrl} monoValue />
-          <GroupedRow label="最近消息帧" value={formatUpdated(wsStatus.lastMessageAt)} />
+          <GroupedRow label={t('account.screen.wsUrlLabel')} value={wsUrl} monoValue />
           <GroupedRow
-            label="重连与缓存"
-            value={`${wsStatus.reconnectAttempts} 次 · ${logs.length}/500 条`}
+            label={t('account.screen.lastMessageLabel')}
+            value={formatUpdated(wsStatus.lastMessageAt, locale)}
+          />
+          <GroupedRow
+            label={t('account.screen.reconnectAndBufferLabel')}
+            value={t('account.screen.reconnectAndBufferValue', {
+              attempts: wsStatus.reconnectAttempts,
+              count: logs.length,
+            })}
             isLast={!lastServerTime && !wsStatus.lastError && mode !== 'live'}
           />
           {lastServerTime ? (
             <GroupedRow
-              label="服务器时钟"
-              value={new Date(lastServerTime).toLocaleTimeString('zh-CN')}
+              label={t('account.screen.serverClockLabel')}
+              value={new Date(lastServerTime).toLocaleTimeString(getIntlLocale(locale))}
               monoValue
               isLast={!wsStatus.lastError && mode !== 'live'}
             />
           ) : null}
           {wsStatus.lastError ? (
             <GroupedRow
-              label="最近异常"
+              label={t('account.screen.lastErrorLabel')}
               subtitle={wsStatus.lastError}
               destructive
               isLast={mode !== 'live'}
@@ -556,7 +616,7 @@ export default function AccountScreen() {
           ) : null}
           {mode === 'live' ? (
             <GroupedRow
-              label="手动重连 WebSocket"
+              label={t('account.screen.manualReconnectLabel')}
               accent
               isLast
               onPress={() => {
@@ -569,7 +629,11 @@ export default function AccountScreen() {
 
         <GroupedSection>
           <GroupedRow
-            label={mode === 'demo' ? '退出演示模式' : '退出当前登录'}
+            label={
+              mode === 'demo'
+                ? t('account.screen.exitDemoTitle')
+                : t('account.screen.logoutTitle')
+            }
             destructive
             centered
             isLast

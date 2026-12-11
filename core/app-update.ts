@@ -1,3 +1,4 @@
+import {t, type SupportedLocale} from './i18n/index.ts';
 import {formatByteSize} from './storage-stats.ts';
 
 export const GITHUB_RELEASE_MANIFEST_URL =
@@ -132,7 +133,7 @@ export function parseAndroidUpdateManifest(input: unknown): AndroidUpdateManifes
     }
   }
   if (notes.length === 0) {
-    notes.push(`Android v${versionName} (b${versionCode}) 常规更新与体验优化`);
+    notes.push(t('tools.update.defaultNote', {versionName, versionCode}));
   }
 
   return {
@@ -240,7 +241,11 @@ export function formatAppVersion(versionName: string, versionCode: number): stri
 /**
  * Format downloaded/total bytes for progress captions, e.g. `12.4 MB / 27.0 MB`.
  */
-export function formatDownloadProgress(downloadedBytes: number, totalBytes: number): string {
+export function formatDownloadProgress(
+  downloadedBytes: number,
+  totalBytes: number,
+  locale?: SupportedLocale,
+): string {
   const safeDownloaded =
     Number.isFinite(downloadedBytes) && downloadedBytes > 0 ? downloadedBytes : 0;
   const safeTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
@@ -250,5 +255,8 @@ export function formatDownloadProgress(downloadedBytes: number, totalBytes: numb
     return `${formatByteSize(clampedDownloaded)} / ${formatByteSize(safeTotal)}`;
   }
 
-  return `已下载 ${formatByteSize(safeDownloaded)}`;
+  return t('tools.update.downloadedProgress', {
+    size: formatByteSize(safeDownloaded),
+    ...(locale ? {lng: locale} : {}),
+  });
 }
