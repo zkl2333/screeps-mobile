@@ -71,12 +71,20 @@ class MockSprite {
   public height = 5000;
   public visible = true;
   public renderable = true;
-  public mask: any = null;
+  protected _mask: any = null;
   public _generatedSvgTexture = false;
   public destroyed = false;
   public destroyCalls = 0;
   public destroyOptions: unknown[] = [];
   private log?: string[];
+
+  get mask(): any {
+    return this._mask;
+  }
+
+  set mask(value: any) {
+    this._mask = value;
+  }
 
   constructor(
     label: string,
@@ -639,4 +647,114 @@ test('clearDecorationsContainerSafely cancels animations, unlinks masks, preserv
   tracker.clear(renderer, {Texture: {EMPTY: new MockTexture('empty'), WHITE: new MockTexture('white')}}, 5000);
   assert.equal(renderer.app.stage.terrainObjects.decorationFloorLandscape, undefined);
   assert.equal(renderer.app.stage.terrainObjects.decorationWallLandscape, undefined);
+});
+
+test('clearDecorationsContainerSafely and TerrainArtifactTracker.clear keep wallMask.renderable false despite PixiJS mask setter flipping it to true', () => {
+  const PIXI = createMockPixi();
+  const renderer = createMockRenderer(PIXI);
+  const {stage} = renderer.app;
+  const wallMask: any = stage.terrainObjects.wallMask;
+  wallMask.renderable = false;
+  wallMask._maskRefCount = 0;
+  wallMask.isMask = false;
+
+  // Mirror PixiJS DisplayObject.prototype.mask setter behavior:
+  // binding increments _maskRefCount and sets renderable=false; unbinding back to 0 flips renderable=true!
+  class PixiMaskAwareSprite extends MockSprite {
+    override get mask(): any {
+      return this._mask;
+    }
+
+    override set mask(value: any) {
+      if (this._mask !== value) {
+        if (this._mask) {
+          const maskObject = this._mask.isMaskData ? this._mask.maskObject : this._mask;
+          if (maskObject) {
+            maskObject._maskRefCount = (maskObject._maskRefCount ?? 1) - 1;
+            if (maskObject._maskRefCount === 0) {
+              maskObject.renderable = true;
+              maskObject.isMask = false;
+            }
+          }
+        }
+        this._mask = value;
+        if (this._mask) {
+          const maskObject = this._mask.isMaskData ? this._mask.maskObject : this._mask;
+          if (maskObject) {
+            if ((maskObject._maskRefCount ?? 0) === 0) {
+              maskObject.renderable = false;
+              maskObject.isMask = true;
+            }
+            maskObject._maskRefCount = (maskObject._maskRefCount ?? 0) + 1;
+          }
+        }
+      }
+    }
+
+    override destroy(destroyTexture?: boolean): void {
+      this.mask = null;
+      super.destroy(destroyTexture);
+    }
+  }
+
+  const wallLandscapeSprite = new PixiMaskAwareSprite(
+    'wallLandscapeForeground',
+    new MockTexture('wall-fg'),
+  );
+  const graffitiSprite = new PixiMaskAwareSprite('wallGraffiti', new MockTexture('graffiti'));
+  wallLandscapeSprite.mask = wallMask;
+  graffitiSprite.mask = wallMask;
+  assert.equal(wallMask._maskRefCount, 2);
+  assert.equal(wallMask.renderable, false);
+
+  const nestedContainer: any = {
+    children: [graffitiSprite],
+    destroyed: false,
+  };
+  const decorationsContainer: any = {
+    children: [wallLandscapeSprite, nestedContainer],
+    visible: true,
+    renderable: true,
+    destroyed: false,
+    parent: stage,
+    destroy() {
+      wallLandscapeSprite.destroy(false);
+      graffitiSprite.destroy(false);
+      this.destroyed = true;
+    },
+  };
+  (renderer.world as any).decorationsContainer = decorationsContainer;
+
+  clearDecorationsContainerSafely(renderer);
+
+  assert.equal(wallLandscapeSprite.mask, null);
+  assert.equal(graffitiSprite.mask, null);
+  assert.equal(wallMask._maskRefCount, 0);
+  assert.equal(
+    wallMask.renderable,
+    false,
+    'wallMask.renderable must remain false after unlinking decoration masks',
+  );
+
+  // Also verify TerrainArtifactTracker.clear keeps wallMask.renderable false if an orphan sprite held wallMask
+  const orphanWallOverlay = stage.addChild(
+    new PixiMaskAwareSprite('orphanWallOverlay', new MockTexture('orphan-fg'), {
+      parentLayer: renderer.world.layers.terrain,
+      width: 5000,
+      height: 5000,
+    }),
+  );
+  orphanWallOverlay.mask = wallMask;
+  assert.equal(wallMask._maskRefCount, 1);
+
+  const tracker = new TerrainArtifactTracker();
+  tracker.clear(renderer, PIXI, 5000);
+
+  assert.equal(orphanWallOverlay.destroyed, true);
+  assert.equal(wallMask._maskRefCount, 0);
+  assert.equal(
+    wallMask.renderable,
+    false,
+    'wallMask.renderable must remain false after TerrainArtifactTracker.clear',
+  );
 });

@@ -110,6 +110,9 @@ export const components: DeepStringRecord<typeof enComponents> = {
     title: '地图显示模式',
     closeA11y: '关闭图层面板',
     subtitle: '基于官方 /api/game/map-stats 实时统计维度，切换世界地图着色与图例。',
+    liveRoomSectionTitle: '实时房图层',
+    showDecorations: '房间装饰层',
+    showDecorationsDesc: '放大进入实时房间时显示官方皮肤、墙面涂鸦与单位装饰',
   },
   roomDisplayOptions: {
     title: '显示设置',
@@ -131,7 +134,7 @@ export const components: DeepStringRecord<typeof enComponents> = {
     swampAnimatedDesc: '官方动态流动噪声纹理',
     swampStaticDesc: '静态沼泽纹理（省电）',
     swampDisabledDesc: '纯色沼泽（极致性能）',
-    showDecorations: '房间装饰',
+    showDecorations: '房间装饰层',
     showDecorationsDesc: '显示官方房间地形皮肤、墙面涂鸦、creep 与建筑装饰',
     sectionNames: '名称与气泡',
     showMyNames: '显示己方名称',

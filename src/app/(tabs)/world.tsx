@@ -1581,6 +1581,8 @@ export default function WorldScreen() {
         visible={layerSheetOpen}
         displayMode={displayMode}
         onSelectMode={setDisplayMode}
+        showDecorations={liveLayers.showDecorations}
+        onToggleDecorations={() => toggleLiveLayer('showDecorations')}
         onClose={() => setLayerSheetOpen(false)}
       />
 

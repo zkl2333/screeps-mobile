@@ -107,6 +107,9 @@ export const components = {
     title: 'Map Display Mode',
     closeA11y: 'Close layer sheet',
     subtitle: 'Switch world map coloring and legends powered by /api/game/map-stats.',
+    liveRoomSectionTitle: 'Live Room Layers',
+    showDecorations: 'Room Decorations',
+    showDecorationsDesc: 'Show official skins, wall graffiti, and unit decorations in live rooms',
   },
   roomDisplayOptions: {
     title: 'Display Options',

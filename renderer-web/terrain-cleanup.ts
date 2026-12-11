@@ -34,6 +34,33 @@ function destroyTextureSafely(texture: any, PIXI?: any): void {
   }
 }
 
+export function ensureWallMaskHidden(renderer: any): void {
+  const wallMask = renderer?.app?.stage?.terrainObjects?.wallMask;
+  if (!wallMask || wallMask.destroyed) return;
+  try {
+    wallMask.renderable = false;
+  } catch {
+    // ignore
+  }
+}
+
+export function unlinkMaskSafely(node: any): void {
+  if (!node || typeof node !== 'object') return;
+  try {
+    if ('mask' in node && node.mask) {
+      const prevMask = node.mask;
+      const maskObject = prevMask?.isMaskData ? prevMask.maskObject : prevMask;
+      const wasNonRenderable = Boolean(maskObject && maskObject.renderable === false);
+      node.mask = null;
+      if (wasNonRenderable && maskObject && !maskObject.destroyed) {
+        maskObject.renderable = false;
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function detachAndDestroySpriteSafely(
   sprite: any,
   PIXI?: any,
@@ -48,13 +75,7 @@ function detachAndDestroySpriteSafely(
     // ignore
   }
 
-  try {
-    if ('mask' in sprite && sprite.mask) {
-      sprite.mask = null;
-    }
-  } catch {
-    // ignore
-  }
+  unlinkMaskSafely(sprite);
 
   try {
     sprite.parent?.removeChild?.(sprite);
@@ -101,13 +122,7 @@ function detachAndDestroySpriteSafely(
 
 function clearMasksRecursively(node: any): void {
   if (!node || typeof node !== 'object') return;
-  try {
-    if ('mask' in node && node.mask) {
-      node.mask = null;
-    }
-  } catch {
-    // ignore
-  }
+  unlinkMaskSafely(node);
   const children = node.children;
   if (Array.isArray(children)) {
     for (const child of children) {
@@ -122,13 +137,22 @@ function clearMasksRecursively(node: any): void {
  * - Cancels any running `actionManager` animations on wall graffiti sprites;
  * - Clears `mask` references to `terrainObjects.wallMask` before destroying;
  * - Destroys child sprites with `texture: false` so shared cached textures are never
- *   invalidated while other sprites (e.g. lighting sprites / creep skins) still reference them.
+ *   invalidated while other sprites (e.g. lighting sprites / creep skins) still reference them;
+ * - Explicitly keeps `terrainObjects.wallMask.renderable = false` because PixiJS's
+ *   `DisplayObject.prototype.mask` setter flips `maskObject.renderable = true` when
+ *   `_maskRefCount` drops to 0.
  */
 export function clearDecorationsContainerSafely(renderer: any): void {
   const world = renderer?.world;
-  if (!world) return;
+  if (!world) {
+    ensureWallMaskHidden(renderer);
+    return;
+  }
   const container = world.decorationsContainer;
-  if (!container) return;
+  if (!container) {
+    ensureWallMaskHidden(renderer);
+    return;
+  }
 
   try {
     world.cancelActionsForObj?.(container);
@@ -160,6 +184,7 @@ export function clearDecorationsContainerSafely(renderer: any): void {
     // ignore
   }
   world.decorationsContainer = null;
+  ensureWallMaskHidden(renderer);
 }
 
 /**
@@ -359,13 +384,7 @@ export class TerrainArtifactTracker {
       }
     }
     for (const obj of swampObjects) {
-      try {
-        if (obj && 'mask' in obj && obj.mask) {
-          obj.mask = null;
-        }
-      } catch {
-        // ignore
-      }
+      unlinkMaskSafely(obj);
     }
     for (const obj of swampObjects) {
       detachAndDestroySpriteSafely(obj, PIXI);
@@ -420,13 +439,7 @@ export class TerrainArtifactTracker {
       }
 
       for (const sprite of orphanSprites) {
-        try {
-          if ('mask' in sprite && sprite.mask) {
-            sprite.mask = null;
-          }
-        } catch {
-          // ignore
-        }
+        unlinkMaskSafely(sprite);
       }
       for (const sprite of orphanSprites) {
         detachAndDestroySpriteSafely(sprite, PIXI, orphanRenderTextures);
@@ -462,5 +475,7 @@ export class TerrainArtifactTracker {
       terrainObjects.decorationFloorLandscape = undefined;
       terrainObjects.decorationWallLandscape = undefined;
     }
+
+    ensureWallMaskHidden(renderer);
   }
 }

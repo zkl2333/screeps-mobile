@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import {Check, Layers, X} from 'lucide-react-native';
 import React from 'react';
-import {Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
@@ -13,10 +13,12 @@ import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
-interface WorldMapLayerSheetProps {
+export interface WorldMapLayerSheetProps {
   visible: boolean;
   displayMode: WorldMapDisplayMode;
   onSelectMode: (mode: WorldMapDisplayMode) => void;
+  showDecorations?: boolean;
+  onToggleDecorations?: () => void;
   onClose: () => void;
 }
 
@@ -24,6 +26,8 @@ export function WorldMapLayerSheet({
   visible,
   displayMode,
   onSelectMode,
+  showDecorations,
+  onToggleDecorations,
   onClose,
 }: WorldMapLayerSheetProps) {
   const {t, locale} = useAppTranslation();
@@ -144,6 +148,39 @@ export function WorldMapLayerSheet({
               );
             })}
           </View>
+
+          {showDecorations !== undefined && onToggleDecorations ? (
+            <View style={styles.liveLayerSection}>
+              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+                {t('components.worldLayerSheet.liveRoomSectionTitle')}
+              </Text>
+              <View
+                style={[
+                  styles.liveLayerCard,
+                  {backgroundColor: cardBg, borderColor: palette.separator},
+                ]}>
+                <View style={styles.liveLayerRow}>
+                  <View style={styles.liveLayerTextCol}>
+                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                      {t('components.worldLayerSheet.showDecorations')}
+                    </Text>
+                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                      {t('components.worldLayerSheet.showDecorationsDesc')}
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('components.worldLayerSheet.showDecorations')}
+                    value={showDecorations}
+                    onValueChange={() => {
+                      void Haptics.selectionAsync();
+                      onToggleDecorations();
+                    }}
+                    trackColor={{false: palette.bgMuted, true: palette.accent}}
+                  />
+                </View>
+              </View>
+            </View>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -256,5 +293,41 @@ const styles = StyleSheet.create({
   legendText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  liveLayerSection: {
+    gap: 8,
+    paddingTop: 4,
+  },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 4,
+    letterSpacing: 0.2,
+  },
+  liveLayerCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  liveLayerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  liveLayerTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  liveLayerLabel: {
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  liveLayerDesc: {
+    fontSize: 12,
+    lineHeight: 16,
   },
 });

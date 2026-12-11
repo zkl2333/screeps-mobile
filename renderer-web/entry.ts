@@ -63,7 +63,9 @@ import {
 import {
   cancelGameObjectDecorationActions,
   clearDecorationsContainerSafely,
+  ensureWallMaskHidden,
   TerrainArtifactTracker,
+  unlinkMaskSafely,
 } from './terrain-cleanup.ts';
 import {resolveWorldMapDpr, WorldMapRenderer} from './world-map-renderer.ts';
 
@@ -995,13 +997,7 @@ class OfficialRoomHost {
     if (!terrainObjects) return;
     if (Array.isArray(terrainObjects.swampObjects)) {
       for (const obj of terrainObjects.swampObjects) {
-        try {
-          if (obj && 'mask' in obj && obj.mask) {
-            obj.mask = null;
-          }
-        } catch {
-          // ignore
-        }
+        unlinkMaskSafely(obj);
       }
       for (const obj of terrainObjects.swampObjects) {
         if (!obj) continue;
@@ -1021,6 +1017,7 @@ class OfficialRoomHost {
       terrainObjects.swampObjects = [];
     }
     terrainObjects.previousSwampsMd5 = null;
+    ensureWallMaskHidden(this.renderer);
   }
 
   private destroyFloorObjectsOnly(): void {
@@ -1184,6 +1181,7 @@ class OfficialRoomHost {
         this.renderer.world.decorations = [];
       }
     }
+    ensureWallMaskHidden(this.renderer);
 
     this.evictUnusedDecorationTextures(effective);
 
