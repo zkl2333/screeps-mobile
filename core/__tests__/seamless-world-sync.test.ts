@@ -268,6 +268,27 @@ test('computeWorldDataDelta sets resetShardData on shard change and emits only n
   assert.deepEqual(delta.statsMax, {energyHarvested8: 50000});
 });
 
+test('computeWorldDataDelta resets shard data when serverUrl changes even if shard name stays identical', () => {
+  const prev: SeamlessWorldSyncState = {
+    ...makeBaseState(),
+    serverUrl: 'https://screeps.com',
+    shard: 'shard0',
+  };
+  const next: SeamlessWorldSyncState = {
+    ...prev,
+    serverUrl: 'https://screeps.com/ptr',
+    shard: 'shard0',
+    roomsByKey: {},
+    terrainsByKey: {},
+    roomMap2ByKey: {},
+  };
+
+  const delta = computeWorldDataDelta(prev, next);
+  assert.ok(delta);
+  assert.equal(delta.shard, 'shard0');
+  assert.equal(delta.resetShardData, true);
+});
+
 test('computeWorldDataDelta tracks scalar transitions like displayMode, selectedRoomName, isDark, tileBaseUrl', () => {
   const prev = makeBaseState();
   const next: SeamlessWorldSyncState = {

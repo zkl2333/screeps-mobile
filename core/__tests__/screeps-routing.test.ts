@@ -13,6 +13,8 @@ import {
   isValidShard,
   normalizeServerUrl,
   resolveApiRoot,
+  resolveServerDefaultShard,
+  resolveServerPreset,
   resolveWsUrl,
 } from '../screeps-routing.ts';
 
@@ -79,4 +81,92 @@ test('preset inference and shard/room validation work accurately', () => {
   assert.equal(isValidShard('shard99'), false);
   assert.equal(isValidRoomName('W14N23'), true);
   assert.equal(isValidRoomName('invalid'), false);
+});
+
+test('resolveServerPreset and resolveServerDefaultShard normalize legacy season and non-season profiles', () => {
+  // Legacy seasonal profiles with stale shard0 / empty defaultShard or mismatched preset
+  assert.equal(
+    resolveServerPreset({serverPreset: 'custom', serverUrl: 'https://screeps.com/season'}),
+    'season',
+  );
+  assert.equal(
+    resolveServerPreset({serverPreset: 'official', serverUrl: 'https://screeps.com/season/api'}),
+    'season',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: 'shard0',
+    }),
+    'shardSeason',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: '',
+    }),
+    'shardSeason',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'custom',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: undefined,
+    }),
+    'shardSeason',
+  );
+
+  // Non-seasonal servers never retain stale shardSeason
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+      defaultShard: 'shardSeason',
+    }),
+    'shard0',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'ptr',
+      serverUrl: 'https://screeps.com/ptr',
+      defaultShard: 'shardSeason',
+    }),
+    'shard0',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'custom',
+      serverUrl: 'http://localhost:21025',
+      defaultShard: 'shardSeason',
+    }),
+    'shard0',
+  );
+
+  // Valid non-seasonal shards are preserved
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+      defaultShard: 'shard2',
+    }),
+    'shard2',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'custom',
+      serverUrl: 'http://localhost:21025',
+      defaultShard: 'shardCustom',
+    }),
+    'shardCustom',
+  );
+  assert.equal(
+    resolveServerDefaultShard({
+      serverPreset: 'custom',
+      serverUrl: 'http://localhost:21025',
+      defaultShard: '   ',
+    }),
+    'shard0',
+  );
 });

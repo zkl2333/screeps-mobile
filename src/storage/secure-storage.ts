@@ -3,7 +3,11 @@ import {Platform} from 'react-native';
 
 import type {OfficialBadgeParams} from '@core/badge';
 import {isLanguagePreference, type LanguagePreference} from '@core/i18n';
-import type {ServerPresetId} from '@core/screeps-routing';
+import {
+  resolveServerDefaultShard,
+  resolveServerPreset,
+  type ServerPresetId,
+} from '@core/screeps-routing';
 import type {ThemePreference} from '@/theme/tokens';
 
 const LEGACY_TOKEN_KEY = 'screeps_mobile_auth_token_v1';
@@ -109,8 +113,32 @@ export async function deleteProfileToken(profileId: string): Promise<void> {
   await deleteItem(getProfileTokenKey(profileId));
 }
 
+function normalizeAccountProfile(profile: AccountProfile): AccountProfile {
+  const serverPreset = resolveServerPreset({
+    serverPreset: profile.serverPreset,
+    serverUrl: profile.serverUrl,
+  });
+  const defaultShard = resolveServerDefaultShard({
+    serverPreset,
+    serverUrl: profile.serverUrl,
+    defaultShard: profile.defaultShard,
+  });
+  if (profile.serverPreset === serverPreset && profile.defaultShard === defaultShard) {
+    return profile;
+  }
+  return {
+    ...profile,
+    serverPreset,
+    defaultShard,
+  };
+}
+
 export async function saveAccountProfilesStore(payload: AccountProfilesStorePayload): Promise<void> {
-  await writeItem(PROFILES_KEY, JSON.stringify(payload));
+  const normalizedPayload: AccountProfilesStorePayload = {
+    activeProfileId: payload.activeProfileId,
+    profiles: payload.profiles.map(normalizeAccountProfile),
+  };
+  await writeItem(PROFILES_KEY, JSON.stringify(normalizedPayload));
 }
 
 export async function loadAccountProfilesStore(): Promise<AccountProfilesStorePayload> {
@@ -119,9 +147,9 @@ export async function loadAccountProfilesStore(): Promise<AccountProfilesStorePa
     try {
       const parsed = JSON.parse(raw) as Partial<AccountProfilesStorePayload>;
       const profiles = Array.isArray(parsed.profiles)
-        ? parsed.profiles.filter(
-            (p): p is AccountProfile => Boolean(p?.id && p?.serverUrl && p?.userId),
-          )
+        ? parsed.profiles
+            .filter((p): p is AccountProfile => Boolean(p?.id && p?.serverUrl && p?.userId))
+            .map(normalizeAccountProfile)
         : [];
       const activeProfileId =
         typeof parsed.activeProfileId === 'string' &&
@@ -144,12 +172,21 @@ export async function loadAccountProfilesStore(): Promise<AccountProfilesStorePa
       const meta = JSON.parse(rawLegacyMeta) as StoredSessionMeta;
       if (meta?.serverUrl && meta?.userId) {
         const id = createProfileId(meta.serverUrl, meta.userId);
+        const serverPreset = resolveServerPreset({
+          serverPreset: meta.serverPreset,
+          serverUrl: meta.serverUrl,
+        });
+        const defaultShard = resolveServerDefaultShard({
+          serverPreset,
+          serverUrl: meta.serverUrl,
+          defaultShard: meta.defaultShard,
+        });
         const migrated: AccountProfile = {
           id,
           label: meta.username || 'Commander',
-          serverPreset: meta.serverPreset || 'official',
+          serverPreset,
           serverUrl: meta.serverUrl,
-          defaultShard: meta.defaultShard || 'shard0',
+          defaultShard,
           authMode: 'token',
           username: meta.username || 'Commander',
           userId: meta.userId,

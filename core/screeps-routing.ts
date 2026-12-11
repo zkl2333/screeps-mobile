@@ -175,6 +175,50 @@ export function getPresetDefaultShard(preset: ServerPresetId, serverUrl?: string
   return 'shard0';
 }
 
+export function resolveServerPreset({
+  serverPreset,
+  serverUrl,
+}: {
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+} = {}): ServerPresetId {
+  const normalizedUrl = typeof serverUrl === 'string' ? serverUrl.trim() : '';
+  if (isSeasonServerConfig({serverUrl: normalizedUrl})) {
+    return 'season';
+  }
+  if (serverPreset === 'official' || serverPreset === 'season' || serverPreset === 'ptr') {
+    return serverPreset;
+  }
+  if (normalizedUrl) {
+    return inferServerPreset(normalizedUrl);
+  }
+  return 'custom';
+}
+
+export function resolveServerDefaultShard({
+  serverPreset,
+  serverUrl,
+  defaultShard,
+}: {
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+  defaultShard?: string | null;
+} = {}): string {
+  const normalizedUrl = typeof serverUrl === 'string' ? serverUrl.trim() : '';
+  const resolvedPreset = resolveServerPreset({
+    serverPreset,
+    serverUrl: normalizedUrl,
+  });
+  if (resolvedPreset === 'season' || isSeasonServerConfig({serverUrl: normalizedUrl})) {
+    return 'shardSeason';
+  }
+  const cleanShard = typeof defaultShard === 'string' ? defaultShard.trim() : '';
+  if (cleanShard && cleanShard !== 'shardSeason') {
+    return cleanShard;
+  }
+  return getPresetDefaultShard(resolvedPreset, normalizedUrl || undefined);
+}
+
 export function resolveApiRoot(shard?: string, serverUrl = 'https://screeps.com'): string {
   const base = String(serverUrl || 'https://screeps.com').trim().replace(/\/+$/, '');
   if (base.endsWith('/season/api')) return base;

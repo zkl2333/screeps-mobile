@@ -25,6 +25,7 @@ import {
 export type WorldAuthMode = 'live' | 'demo' | 'unauthenticated';
 
 export interface SeamlessWorldSyncState {
+  serverUrl?: string | null;
   shard: string;
   bounds: WorldBounds;
   displayMode: SeamlessDisplayMode;
@@ -359,8 +360,12 @@ export function computeWorldDataDelta(
 ): SeamlessUpdateWorldDataPayload | null {
   const nextShard = normalizeShardName(nextState.shard);
   const prevShard = prevSnapshot ? normalizeShardName(prevSnapshot.shard) : null;
+  const nextServerUrl = typeof nextState.serverUrl === 'string' ? nextState.serverUrl.trim() : '';
+  const prevServerUrl =
+    prevSnapshot && typeof prevSnapshot.serverUrl === 'string' ? prevSnapshot.serverUrl.trim() : '';
   const isInitial = prevSnapshot === null;
-  const shardChanged = !isInitial && prevShard !== nextShard;
+  const serverChanged = !isInitial && Boolean(prevServerUrl || nextServerUrl) && prevServerUrl !== nextServerUrl;
+  const shardChanged = !isInitial && (prevShard !== nextShard || serverChanged);
   const fullShardEmit = isInitial || shardChanged;
 
   const payload: SeamlessUpdateWorldDataPayload = {};

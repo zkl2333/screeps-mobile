@@ -1,3 +1,8 @@
+import {
+  isSeasonServerConfig,
+  resolveServerDefaultShard,
+  type ServerPresetId,
+} from './screeps-routing.ts';
 import {parseRoomName} from './world-coords.ts';
 
 export interface ParsedWorldStartRoom {
@@ -34,14 +39,162 @@ export interface ShouldApplyWorldStartRoomParams {
   expectedShard?: string | null;
 }
 
+export interface ResolveWorldMapAvailableShardsParams {
+  overviewShards?: readonly string[] | null;
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+  defaultShard?: string | null;
+  resolvedStartShard?: string | null;
+}
+
+export interface ResolveSessionInitialShardParams {
+  availableShards?: readonly string[] | null;
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+  defaultShard?: string | null;
+}
+
+export interface ServerShardCompatibilityParams {
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+  defaultShard?: string | null;
+  availableShards?: readonly string[] | null;
+}
+
 const DEFAULT_FALLBACK_SHARD = 'shard0';
 const DEFAULT_FALLBACK_ROOM = 'W0N0';
+const SEASON_SHARD = 'shardSeason';
+const NON_SEASON_FALLBACK_SHARDS = ['shard1', 'shard2', 'shard3', 'shardX'] as const;
 const SHARD_ROOM_RE = /^([^/]+)\/([^/]+)$/;
 
 function normalizeShard(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+function isSeasonServer(params: {
+  serverPreset?: ServerPresetId | string | null;
+  serverUrl?: string | null;
+  defaultShard?: string | null;
+}): boolean {
+  const effectiveDefaultShard = resolveServerDefaultShard(params);
+  return (
+    params.serverPreset === 'season' ||
+    isSeasonServerConfig({
+      serverUrl: typeof params.serverUrl === 'string' ? params.serverUrl : undefined,
+      defaultShard: effectiveDefaultShard,
+    })
+  );
+}
+
+/**
+ * Checks whether a candidate shard name belongs to the target server family
+ * (seasonal server vs. non-seasonal official/PTR/custom servers).
+ */
+export function isShardCompatibleWithServer(
+  shard: unknown,
+  params: ServerShardCompatibilityParams = {},
+): boolean {
+  const cleanShard = normalizeShard(shard);
+  if (!cleanShard) return false;
+
+  const season = isSeasonServer(params);
+  if (season) {
+    if (cleanShard === SEASON_SHARD) return true;
+    if (Array.isArray(params.availableShards) && params.availableShards.includes(cleanShard)) {
+      return cleanShard.toLowerCase().includes('season');
+    }
+    return false;
+  }
+
+  return cleanShard !== SEASON_SHARD;
+}
+
+/**
+ * Computes the deduplicated available shard list for WorldScreen, ensuring seasonal servers
+ * never fall back to official `shard0..shard3` and non-seasonal servers never leak `shardSeason`.
+ */
+export function resolveWorldMapAvailableShards(
+  params: ResolveWorldMapAvailableShardsParams = {},
+): string[] {
+  const effectiveDefaultShard = resolveServerDefaultShard({
+    serverPreset: params.serverPreset,
+    serverUrl: params.serverUrl,
+    defaultShard: params.defaultShard,
+  });
+  const season = isSeasonServer({
+    serverPreset: params.serverPreset,
+    serverUrl: params.serverUrl,
+    defaultShard: effectiveDefaultShard,
+  });
+
+  const compatibleOverviewShards = Array.isArray(params.overviewShards)
+    ? params.overviewShards
+        .map(normalizeShard)
+        .filter(
+          (item): item is string =>
+            item !== null &&
+            (season ? item === SEASON_SHARD || item.toLowerCase().includes('season') : item !== SEASON_SHARD),
+        )
+    : [];
+
+  const baseShards =
+    compatibleOverviewShards.length > 0
+      ? compatibleOverviewShards
+      : season
+        ? [SEASON_SHARD]
+        : [effectiveDefaultShard, ...NON_SEASON_FALLBACK_SHARDS];
+
+  const resolvedStartShard = normalizeShard(params.resolvedStartShard);
+  const merged =
+    resolvedStartShard &&
+    isShardCompatibleWithServer(resolvedStartShard, {
+      serverPreset: params.serverPreset,
+      serverUrl: params.serverUrl,
+      defaultShard: effectiveDefaultShard,
+      availableShards: baseShards,
+    })
+      ? [...baseShards, resolvedStartShard]
+      : baseShards;
+
+  return [...new Set(merged)];
+}
+
+/**
+ * Resolves the initial shard to activate immediately when booting or switching server sessions.
+ */
+export function resolveSessionInitialShard(
+  params: ResolveSessionInitialShardParams = {},
+): string {
+  const effectiveDefaultShard = resolveServerDefaultShard({
+    serverPreset: params.serverPreset,
+    serverUrl: params.serverUrl,
+    defaultShard: params.defaultShard,
+  });
+  const availableShards =
+    Array.isArray(params.availableShards) && params.availableShards.length > 0
+      ? params.availableShards
+          .map(normalizeShard)
+          .filter(
+            (item): item is string =>
+              Boolean(item) &&
+              isShardCompatibleWithServer(item, {
+                serverPreset: params.serverPreset,
+                serverUrl: params.serverUrl,
+                defaultShard: effectiveDefaultShard,
+              }),
+          )
+      : resolveWorldMapAvailableShards({
+          serverPreset: params.serverPreset,
+          serverUrl: params.serverUrl,
+          defaultShard: effectiveDefaultShard,
+        });
+
+  if (availableShards.includes(effectiveDefaultShard)) {
+    return effectiveDefaultShard;
+  }
+  return availableShards[0] ?? effectiveDefaultShard;
 }
 
 /**

@@ -274,7 +274,7 @@ interface WorldMapState {
     shard: string,
     enabled: boolean,
   ) => void;
-  reset: () => void;
+  reset: (initialShard?: string) => void;
 }
 
 export const useWorldMapStore = create<WorldMapState>((set, get) => {
@@ -1070,7 +1070,9 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       void wsClient.start();
     },
 
-    reset: () => {
+    reset: initialShard => {
+      const nextShard =
+        typeof initialShard === 'string' && initialShard.trim() ? initialShard.trim() : 'shard0';
       sessionEpoch += 1;
       fallbackTerrainEpoch += 1;
       statsReqSeq += 1;
@@ -1081,7 +1083,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       teardownRoomMap2Ws();
       teardownMapVisualWs();
       set({
-        shard: 'shard0',
+        shard: nextShard,
         displayMode: 'owner0',
         worldSizeByShard: {},
         roomsByKey: {},

@@ -166,7 +166,7 @@ interface LiveRoomStoreState {
   setSwampTexture: (mode: RoomSwampTextureMode) => void;
   resetLayers: () => void;
   reconnect: () => void;
-  reset: () => void;
+  reset: (initialShard?: string) => void;
 }
 
 export const DEFAULT_LIVE_ROOM_LAYERS: LiveRoomLayerOptions = {
@@ -659,13 +659,15 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       get().openRoom(activeRoomParams, roomName, shard);
     },
 
-    reset: () => {
+    reset: initialShard => {
+      const nextShard =
+        typeof initialShard === 'string' && initialShard.trim() ? initialShard.trim() : 'shard0';
       sessionSeq += 1;
       teardownActiveConnections();
       activeRoomParams = null;
       set({
         roomName: null,
-        shard: 'shard0',
+        shard: nextShard,
         status: 'idle',
         paused: false,
         loading: false,

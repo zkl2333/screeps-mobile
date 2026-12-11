@@ -10,9 +10,9 @@ import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
   formatServerDisplayHost,
-  getPresetDefaultShard,
-  inferServerPreset,
   normalizeServerUrl,
+  resolveServerDefaultShard,
+  resolveServerPreset,
   type ServerPresetId,
 } from '@core/screeps-routing';
 import {
@@ -37,12 +37,12 @@ import {useRateLimitStore} from './useRateLimitStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
 import {useWorldMapStore} from './useWorldMapStore';
 
-function resetSecondaryStores() {
-  useMarketStore.getState().reset();
+function resetSecondaryStores(initialShard?: string) {
+  useMarketStore.getState().reset(initialShard);
   useLeaderboardStore.getState().reset();
   useMessagesStore.getState().reset();
-  useWorldMapStore.getState().reset();
-  useLiveRoomStore.getState().reset();
+  useWorldMapStore.getState().reset(initialShard);
+  useLiveRoomStore.getState().reset(initialShard);
   useRoomHistoryStore.getState().reset();
   usePowerCreepsStore.getState().reset();
   useCodeBranchesStore.getState().reset();
@@ -216,14 +216,26 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return;
     }
 
+    const resolvedPreset = resolveServerPreset({
+      serverPreset: active.serverPreset,
+      serverUrl: active.serverUrl,
+    });
+    const resolvedDefaultShard = resolveServerDefaultShard({
+      serverPreset: resolvedPreset,
+      serverUrl: active.serverUrl,
+      defaultShard: active.defaultShard,
+    });
+
+    resetSecondaryStores(resolvedDefaultShard);
+
     set({
       hydrated: true,
       mode: 'live',
       profiles: store.profiles,
       activeProfileId: active.id,
-      serverPreset: active.serverPreset,
+      serverPreset: resolvedPreset,
       serverUrl: active.serverUrl,
-      defaultShard: active.defaultShard,
+      defaultShard: resolvedDefaultShard,
       token,
       userId: active.userId,
       username: active.username,
@@ -235,7 +247,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       serverUrl: active.serverUrl,
       token,
       userId: active.userId,
-      defaultShard: active.defaultShard,
+      defaultShard: resolvedDefaultShard,
       activeProfileId: active.id,
       onSyncAccount: patch => {
         void get().updateProfile(active.id, patch);
@@ -278,8 +290,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return false;
     }
 
-    const resolvedPreset = preset === 'custom' ? inferServerPreset(normalizedUrl) : preset;
-    const defaultShard = getPresetDefaultShard(resolvedPreset, normalizedUrl);
+    const resolvedPreset = resolveServerPreset({
+      serverPreset: preset,
+      serverUrl: normalizedUrl,
+    });
+    const defaultShard = resolveServerDefaultShard({
+      serverPreset: resolvedPreset,
+      serverUrl: normalizedUrl,
+    });
 
     set({connecting: true, error: null});
 
@@ -322,7 +340,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       useConsoleStore.getState().stopAll();
       useOverviewStore.getState().reset();
-      resetSecondaryStores();
+      resetSecondaryStores(defaultShard);
 
       set({
         hydrated: true,
@@ -385,8 +403,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return false;
     }
 
-    const resolvedPreset = preset === 'custom' ? inferServerPreset(normalizedUrl) : preset;
-    const defaultShard = getPresetDefaultShard(resolvedPreset, normalizedUrl);
+    const resolvedPreset = resolveServerPreset({
+      serverPreset: preset,
+      serverUrl: normalizedUrl,
+    });
+    const defaultShard = resolveServerDefaultShard({
+      serverPreset: resolvedPreset,
+      serverUrl: normalizedUrl,
+    });
 
     set({connecting: true, error: null});
 
@@ -433,7 +457,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       useConsoleStore.getState().stopAll();
       useOverviewStore.getState().reset();
-      resetSecondaryStores();
+      resetSecondaryStores(defaultShard);
 
       set({
         hydrated: true,
@@ -491,15 +515,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return false;
     }
 
-    useConsoleStore.getState().stopAll();
-    useOverviewStore.getState().reset();
-    resetSecondaryStores();
+    const resolvedPreset = resolveServerPreset({
+      serverPreset: target.serverPreset,
+      serverUrl: target.serverUrl,
+    });
+    const resolvedDefaultShard = resolveServerDefaultShard({
+      serverPreset: resolvedPreset,
+      serverUrl: target.serverUrl,
+      defaultShard: target.defaultShard,
+    });
 
     const nowIso = new Date().toISOString();
     const nextProfiles = get().profiles.map(p =>
-      p.id === profileId ? {...p, lastUsedAt: nowIso} : p,
+      p.id === profileId
+        ? {
+            ...p,
+            serverPreset: resolvedPreset,
+            defaultShard: resolvedDefaultShard,
+            lastUsedAt: nowIso,
+          }
+        : p,
     );
     await saveAccountProfilesStore({activeProfileId: profileId, profiles: nextProfiles});
+
+    useConsoleStore.getState().stopAll();
+    useOverviewStore.getState().reset();
+    resetSecondaryStores(resolvedDefaultShard);
 
     set({
       hydrated: true,
@@ -508,9 +549,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       activeProfileId: profileId,
       addingProfile: false,
       editingProfileId: null,
-      serverPreset: target.serverPreset,
+      serverPreset: resolvedPreset,
       serverUrl: target.serverUrl,
-      defaultShard: target.defaultShard,
+      defaultShard: resolvedDefaultShard,
       token,
       userId: target.userId,
       username: target.username,
@@ -523,7 +564,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       serverUrl: target.serverUrl,
       token,
       userId: target.userId,
-      defaultShard: target.defaultShard,
+      defaultShard: resolvedDefaultShard,
       activeProfileId: profileId,
       onSyncAccount: patch => {
         void get().updateProfile(profileId, patch);
@@ -537,9 +578,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const currentProfiles = get().profiles;
     if (!currentProfiles.some(p => p.id === profileId)) return;
 
-    const nextProfiles = currentProfiles.map(p =>
-      p.id === profileId ? {...p, ...patch} : p,
-    );
+    const nextProfiles = currentProfiles.map(p => {
+      if (p.id !== profileId) return p;
+      const merged = {...p, ...patch};
+      const serverPreset = resolveServerPreset({
+        serverPreset: merged.serverPreset,
+        serverUrl: merged.serverUrl,
+      });
+      const defaultShard = resolveServerDefaultShard({
+        serverPreset,
+        serverUrl: merged.serverUrl,
+        defaultShard: merged.defaultShard,
+      });
+      return {
+        ...merged,
+        serverPreset,
+        defaultShard,
+      };
+    });
 
     const activeProfileId = get().activeProfileId;
     const updatedActive =
@@ -549,6 +605,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       profiles: nextProfiles,
       ...(updatedActive
         ? {
+            serverPreset: updatedActive.serverPreset,
+            serverUrl: updatedActive.serverUrl,
+            defaultShard: updatedActive.defaultShard,
             username: updatedActive.username,
             badge: updatedActive.badge,
           }

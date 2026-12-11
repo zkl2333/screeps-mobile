@@ -269,6 +269,8 @@ export const SeamlessWorldWebView = forwardRef<
   const lastVisibleGridSigRef = useRef('');
   const baselineVisibleCameraSigRef = useRef('');
   const ignoreVisibleWindowInteractUntilRef = useRef(0);
+  const isScreenFocusedRef = useRef(isScreenFocused);
+  isScreenFocusedRef.current = isScreenFocused;
 
   const suppressVisibleWindowInteraction = useCallback((durationMs = 800) => {
     baselineVisibleCameraSigRef.current = '';
@@ -285,6 +287,7 @@ export const SeamlessWorldWebView = forwardRef<
     bounds.maxWy,
     bounds.minWx,
     bounds.minWy,
+    serverUrl,
     shard,
     suppressVisibleWindowInteraction,
   ]);
@@ -647,6 +650,7 @@ export const SeamlessWorldWebView = forwardRef<
     if (engineError || !worldReady) return;
 
     const nextSnapshot: SeamlessWorldSyncState = {
+      serverUrl,
       shard,
       bounds,
       displayMode,
@@ -687,6 +691,7 @@ export const SeamlessWorldWebView = forwardRef<
     roomMap2ByKey,
     roomsByKey,
     selectedRoomName,
+    serverUrl,
     shard,
     showMapVisuals,
     showPlayerUnits,
@@ -1158,6 +1163,7 @@ export const SeamlessWorldWebView = forwardRef<
           }
           const cameraSig = `${gridSig}:${Math.round(win.cellPx ?? 0)}`;
           if (
+            !isScreenFocusedRef.current ||
             !baselineVisibleCameraSigRef.current ||
             Date.now() < ignoreVisibleWindowInteractUntilRef.current
           ) {

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  isShardCompatibleWithServer,
   parseWorldStartRoomEntry,
+  resolveSessionInitialShard,
+  resolveWorldMapAvailableShards,
   resolveWorldStartRoomTarget,
   shouldApplyWorldStartRoom,
 } from '../world-start-room.ts';
@@ -218,6 +221,169 @@ test('shouldApplyWorldStartRoom blocks stale requests, explicit navigation, user
     shouldApplyWorldStartRoom({
       currentShard: null,
       expectedShard: 'shard3',
+    }),
+    false,
+  );
+});
+
+test('resolveWorldMapAvailableShards keeps seasonal servers locked to shardSeason even before overview loads', () => {
+  // Before overview arrives, seasonal URL with stale defaultShard still yields only shardSeason
+  assert.deepEqual(
+    resolveWorldMapAvailableShards({
+      overviewShards: null,
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: 'shard0',
+    }),
+    ['shardSeason'],
+  );
+
+  // Even if stale official overview shards linger during transition, seasonal server rejects them
+  assert.deepEqual(
+    resolveWorldMapAvailableShards({
+      overviewShards: ['shard0', 'shard1', 'shard2', 'shard3'],
+      serverPreset: 'custom',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: 'shard0',
+    }),
+    ['shardSeason'],
+  );
+
+  // Non-seasonal servers never leak shardSeason from stale overview or resolvedStartShard
+  assert.deepEqual(
+    resolveWorldMapAvailableShards({
+      overviewShards: null,
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+      defaultShard: 'shardSeason',
+      resolvedStartShard: 'shardSeason',
+    }),
+    ['shard0', 'shard1', 'shard2', 'shard3', 'shardX'],
+  );
+
+  assert.deepEqual(
+    resolveWorldMapAvailableShards({
+      overviewShards: ['shard0', 'shard2', 'shardSeason'],
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+      defaultShard: 'shard0',
+      resolvedStartShard: 'shard3',
+    }),
+    ['shard0', 'shard2', 'shard3'],
+  );
+});
+
+test('resolveSessionInitialShard and isShardCompatibleWithServer align seasonal and non-seasonal switches', () => {
+  assert.equal(
+    resolveSessionInitialShard({
+      availableShards: ['shardSeason'],
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: 'shard0',
+    }),
+    'shardSeason',
+  );
+
+  assert.equal(
+    resolveSessionInitialShard({
+      availableShards: ['shard0', 'shard1'],
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+      defaultShard: 'shard0',
+    }),
+    'shardSeason',
+  );
+
+  assert.equal(
+    resolveSessionInitialShard({
+      availableShards: ['shard1', 'shard2'],
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+      defaultShard: 'shard0',
+    }),
+    'shard1',
+  );
+
+  assert.equal(
+    isShardCompatibleWithServer('shardSeason', {
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+    }),
+    true,
+  );
+  assert.equal(
+    isShardCompatibleWithServer('shard0', {
+      serverPreset: 'season',
+      serverUrl: 'https://screeps.com/season',
+    }),
+    false,
+  );
+  assert.equal(
+    isShardCompatibleWithServer('shardSeason', {
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+    }),
+    false,
+  );
+  assert.equal(
+    isShardCompatibleWithServer('shard2', {
+      serverPreset: 'official',
+      serverUrl: 'https://screeps.com',
+    }),
+    true,
+  );
+  assert.equal(
+    isShardCompatibleWithServer('shardCustom', {
+      serverPreset: 'custom',
+      serverUrl: 'http://localhost:21025',
+    }),
+    true,
+  );
+});
+
+test('resolveWorldStartRoomTarget and shouldApplyWorldStartRoom handle official-to-season switch flow', () => {
+  // Seasonal server returns ["shardSeason/W19N25"]
+  assert.deepEqual(
+    resolveWorldStartRoomTarget({
+      apiRooms: ['shardSeason/W19N25'],
+      defaultShard: 'shardSeason',
+      ownedRooms: [],
+    }),
+    {shard: 'shardSeason', roomName: 'W19N25', source: 'api'},
+  );
+
+  // Seasonal server with empty start room and no owned rooms falls back to shardSeason/W0N0
+  assert.deepEqual(
+    resolveWorldStartRoomTarget({
+      apiRooms: [],
+      defaultShard: 'shardSeason',
+      ownedRooms: [],
+    }),
+    {shard: 'shardSeason', roomName: 'W0N0', source: 'fallback'},
+  );
+
+  // After switching session and clearing previous pendingFocusRoom, new start-room response applies cleanly
+  assert.equal(
+    shouldApplyWorldStartRoom({
+      isStaleRequest: false,
+      hasPendingNavigation: false,
+      hasPendingFocusRoom: false,
+      hasUserInteracted: false,
+      currentShard: 'shardSeason',
+      expectedShard: 'shardSeason',
+    }),
+    true,
+  );
+
+  // Late response from previous official session is blocked by isStaleRequest
+  assert.equal(
+    shouldApplyWorldStartRoom({
+      isStaleRequest: true,
+      hasPendingNavigation: false,
+      hasPendingFocusRoom: false,
+      hasUserInteracted: false,
+      currentShard: 'shardSeason',
+      expectedShard: 'shard0',
     }),
     false,
   );

@@ -82,7 +82,7 @@ interface MarketState {
 
   fetchMyOrders: (params: MarketClientParams, force?: boolean) => Promise<void>;
   fetchMoneyHistory: (params: MarketClientParams, options?: {loadMore?: boolean}) => Promise<void>;
-  reset: () => void;
+  reset: (initialShard?: string) => void;
 }
 
 export const useMarketStore = create<MarketState>((set, get) => ({
@@ -354,14 +354,16 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     }
   },
 
-  reset: () => {
+  reset: initialShard => {
+    const nextShard =
+      typeof initialShard === 'string' && initialShard.trim() ? initialShard.trim() : 'shard0';
     indexReqSeq += 1;
     detailReqSeq += 1;
     myOrdersReqSeq += 1;
     moneyHistoryReqSeq += 1;
     set({
       activeTab: 'all',
-      selectedShard: 'shard0',
+      selectedShard: nextShard,
       searchQuery: '',
       selectedCategory: 'all',
       indexByShard: {},
