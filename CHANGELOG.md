@@ -2,6 +2,13 @@
 
 This file documents user-facing changes for **Terminal for Screeps**. Both Android and iOS release pipelines automatically extract the matching version section to populate GitHub Releases, the Android in-app update manifest (`android-latest.json`), and iOS TestFlight beta notes.
 
+## [0.1.0-b5] - 2026-12-11
+
+#### Full Chinese & English localization and cleaner seamless world map rendering
+- **Full bilingual support (English & Simplified Chinese)**: Migrated all core logic, tabs, secondary screens, modals, room inspector, market catalog, and WebView prompts to `i18next` + `react-i18next` with zero new native dependencies; follows the system language by default and adds an instant-apply Language selector (`System` / `简体中文` / `English`) in Account settings alongside iOS `CFBundleLocalizations`.
+- **Fix partial world-map terrain fallback**: Unified terrain LOD thresholds (`< 18px` or `> 450` rooms for macro overview), added a 14-concurrent viewport-center-priority PNG tile loader with exponential retry and `tileImageError` fallback wiring, and upgraded Season/private-server fallback terrain fetching to batched viewport continuation.
+- **Align world map visuals with official client**: Render Novice/Respawn zone boundaries as clean outer perimeters instead of per-room grids, remove full-cell tinted overlays in `owner0` terrain zoom levels to keep native terrain and player badges crisp, and raise room-label/grid-line thresholds for cleaner mid/far zoom readability.
+
 ## [0.1.0-b4] - 2026-12-11
 
 #### Align market catalog with official client and highlight NPC highway orders
