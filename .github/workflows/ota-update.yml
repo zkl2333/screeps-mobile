@@ -26,12 +26,44 @@ on:
         default: ''
         type: string
       dry_run:
-        description: 'Dry run: run checks, native guard, renderer build, and expo export without publishing to EAS'
+        description: 'Dry run: run checks, official fingerprint guard, renderer build, and expo export without publishing to EAS'
         required: false
         default: false
         type: boolean
       allow_native_changes:
-        description: 'Emergency bypass for native-layer change guard (only use after verifying compatibility)'
+        description: 'Emergency bypass for official fingerprint native guard (only use after verifying compatibility)'
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      channel:
+        description: 'Target EAS Update channel (production or preview)'
+        required: false
+        default: 'production'
+        type: string
+      platform:
+        description: 'Target platform(s) for EAS OTA bundle (all, ios, or android)'
+        required: false
+        default: 'all'
+        type: string
+      message:
+        description: 'Short update message (leave blank to auto-fill from latest commit)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Dry run: run checks, renderer build, and expo export without publishing to EAS'
+        required: false
+        default: false
+        type: boolean
+      allow_native_changes:
+        description: 'Emergency bypass for official fingerprint native guard'
+        required: false
+        default: false
+        type: boolean
+      skip_guard:
+        description: 'Skip official fingerprint guard when already verified by caller workflow (release.yml)'
         required: false
         default: false
         type: boolean
@@ -76,6 +108,13 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Setup Expo & EAS CLI
+        if: ${{ inputs.dry_run != true }}
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
       - name: Install dependencies
         run: npm ci
 
@@ -85,28 +124,19 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Run native change guard
+      - name: Run official Expo fingerprint guard
         id: guard
+        if: ${{ inputs.skip_guard != true || github.event_name != 'workflow_call' }}
         env:
           ALLOW_NATIVE_CHANGES: ${{ inputs.allow_native_changes }}
         run: |
           set -euo pipefail
-          GUARD_ARGS=(scripts/ota-native-guard.mjs)
+          GUARD_ARGS=(scripts/expo-release-check.mjs --mode ota-guard --github-output "${GITHUB_OUTPUT}")
           if [ "${ALLOW_NATIVE_CHANGES}" = "true" ]; then
             GUARD_ARGS+=(--allow-native-changes)
           fi
 
           node "${GUARD_ARGS[@]}"
-
-          GUARD_JSON="$(node "${GUARD_ARGS[@]}" --json)"
-          BASE_REF="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).baseRef || ""));' "${GUARD_JSON}")"
-          BYPASSED="$(node -e 'process.stdout.write(String(Boolean(JSON.parse(process.argv[1]).bypassed)));' "${GUARD_JSON}")"
-          VIOLATION_COUNT="$(node -e 'process.stdout.write(String((JSON.parse(process.argv[1]).violations || []).length));' "${GUARD_JSON}")"
-          {
-            echo "base_ref=${BASE_REF}"
-            echo "bypassed=${BYPASSED}"
-            echo "violation_count=${VIOLATION_COUNT}"
-          } >> "${GITHUB_OUTPUT}"
 
       - name: Rebuild offline renderer asset
         run: npm run build:renderer
@@ -114,21 +144,47 @@ jobs:
       - name: Resolve OTA metadata & update message
         id: meta
         env:
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'production' }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
           INPUT_MESSAGE: ${{ inputs.message }}
         run: |
           set -euo pipefail
+          case "${INPUT_CHANNEL}" in
+            production|preview) ;;
+            *)
+              echo "::error::Invalid channel '${INPUT_CHANNEL}'. Expected 'production' or 'preview'." >&2
+              exit 1
+              ;;
+          esac
+
+          case "${INPUT_PLATFORM}" in
+            all|ios|android) ;;
+            *)
+              echo "::error::Invalid platform '${INPUT_PLATFORM}'. Expected 'all', 'ios', or 'android'." >&2
+              exit 1
+              ;;
+          esac
+
+          IOS_RV_JSON="$(npx --no-install expo-updates runtimeversion:resolve --platform ios)"
+          ANDROID_RV_JSON="$(npx --no-install expo-updates runtimeversion:resolve --platform android)"
+
           RUNTIME_VERSION="$(node -e '
-            const fs = require("node:fs");
-            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
-            const rv = cfg?.expo?.runtimeVersion;
-            if (typeof rv !== "string" || !rv.trim()) {
-              console.error("Missing string expo.runtimeVersion in app.json");
+            const parseRv = raw => {
+              const parsed = JSON.parse(String(raw || "").trim());
+              return typeof parsed?.runtimeVersion === "string" ? parsed.runtimeVersion.trim() : "";
+            };
+            const iosRv = parseRv(process.argv[1]);
+            const androidRv = parseRv(process.argv[2]);
+            if (!iosRv || !androidRv) {
+              console.error(`Failed to resolve official runtimeVersion (ios="${iosRv}", android="${androidRv}")`);
               process.exit(1);
             }
-            process.stdout.write(rv.trim());
-          ')"
+            if (iosRv !== androidRv) {
+              console.error(`Mismatched runtimeVersion across platforms: ios="${iosRv}", android="${androidRv}"`);
+              process.exit(1);
+            }
+            process.stdout.write(iosRv);
+          ' "${IOS_RV_JSON}" "${ANDROID_RV_JSON}")"
 
           NATIVE_CHANNEL="$(node -e '
             const fs = require("node:fs");
@@ -160,6 +216,8 @@ jobs:
           fi
 
           {
+            echo "channel=${INPUT_CHANNEL}"
+            echo "platform=${INPUT_PLATFORM}"
             echo "runtime_version=${RUNTIME_VERSION}"
             echo "native_channel=${NATIVE_CHANNEL}"
             echo "project_id=${PROJECT_ID}"
@@ -233,15 +291,14 @@ jobs:
         id: publish
         if: ${{ inputs.dry_run != true }}
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          CHANNEL: ${{ inputs.channel }}
-          PLATFORM: ${{ inputs.platform }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          PLATFORM: ${{ steps.meta.outputs.platform }}
           UPDATE_MESSAGE: ${{ steps.meta.outputs.message }}
         run: |
           set -euo pipefail
           EAS_JSON_FILE="${RUNNER_TEMP}/eas-update-result.json"
 
-          npx -y eas-cli update \
+          eas update \
             --channel "${CHANNEL}" \
             --environment "${CHANNEL}" \
             --platform "${PLATFORM}" \
@@ -285,14 +342,16 @@ jobs:
       - name: Write EAS OTA summary
         if: always()
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_SKIP_GUARD: ${{ inputs.skip_guard }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'production' }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
           RUNTIME_VERSION: ${{ steps.meta.outputs.runtime_version }}
           UPDATE_MESSAGE: ${{ steps.meta.outputs.message }}
           BASE_REF: ${{ steps.guard.outputs.base_ref }}
           GUARD_BYPASSED: ${{ steps.guard.outputs.bypassed }}
-          GUARD_VIOLATIONS: ${{ steps.guard.outputs.violation_count }}
+          GUARD_REASONS: ${{ steps.guard.outputs.reason_count }}
           GROUP_ID: ${{ steps.publish.outputs.group_id }}
           EAS_BRANCH: ${{ steps.publish.outputs.branch }}
           PLATFORM_IDS: ${{ steps.publish.outputs.platform_ids }}
@@ -303,9 +362,11 @@ jobs:
             MODE_LABEL="Dry Run (Local Export & Asset Verification Only)"
           fi
 
-          GUARD_LABEL="Passed (0 native changes since ${BASE_REF:-unknown})"
-          if [ "${GUARD_BYPASSED}" = "true" ]; then
-            GUARD_LABEL="Bypassed via allow_native_changes (${GUARD_VIOLATIONS:-0} native change(s) since ${BASE_REF:-unknown})"
+          GUARD_LABEL="Passed (official fingerprint unchanged since ${BASE_REF:-unknown})"
+          if [ "${EVENT_NAME}" = "workflow_call" ] && [ "${INPUT_SKIP_GUARD}" = "true" ]; then
+            GUARD_LABEL="Pre-verified by caller workflow (release.yml)"
+          elif [ "${GUARD_BYPASSED}" = "true" ]; then
+            GUARD_LABEL="Bypassed via allow_native_changes (${GUARD_REASONS:-0} official diff reason(s) since ${BASE_REF:-unknown})"
           fi
 
           {
@@ -317,7 +378,7 @@ jobs:
             echo "| Channel | \`${INPUT_CHANNEL}\` |"
             echo "| Platform | \`${INPUT_PLATFORM}\` |"
             echo "| Runtime Version | \`${RUNTIME_VERSION:-unknown}\` |"
-            echo "| Native Guard | ${GUARD_LABEL} |"
+            echo "| Fingerprint Guard | ${GUARD_LABEL} |"
             echo "| Message | ${UPDATE_MESSAGE:-n/a} |"
             echo "| Commit SHA | \`${GITHUB_SHA}\` |"
             if [ "${INPUT_DRY_RUN}" != "true" ]; then

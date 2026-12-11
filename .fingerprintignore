@@ -1,0 +1,11 @@
+# Non-native files excluded from Expo fingerprint hashing.
+# Keep app.json, package.json, plugins/*.js, modules/**, and app icons/splash assets tracked.
+.github/**
+docs/**
+CHANGELOG.md
+README*.md
+LICENSE
+NOTICE
+scripts/**
+core/__tests__/**
+plugins/__tests__/**

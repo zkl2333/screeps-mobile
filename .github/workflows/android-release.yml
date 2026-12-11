@@ -34,6 +34,28 @@ on:
         required: false
         default: false
         type: boolean
+  workflow_call:
+    inputs:
+      version_name:
+        description: 'Optional SemVer versionName (leave blank to use app.json expo.version and bump versionCode only)'
+        required: false
+        default: ''
+        type: string
+      release_notes:
+        description: 'Release notes written into android-latest.json and the GitHub Release body'
+        required: false
+        default: ''
+        type: string
+      archs:
+        description: 'Android ABIs to package (arm64-v8a or all)'
+        required: false
+        default: 'arm64-v8a'
+        type: string
+      dry_run:
+        description: 'Dry run: build, test, and verify APK without tagging or publishing a GitHub Release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -50,7 +72,7 @@ jobs:
 
     steps:
       - name: Validate release branch guard
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && github.ref != 'refs/heads/main' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.dry_run != true && github.ref != 'refs/heads/main' }}
         run: |
           echo "::error::Production Android releases (dry_run=false) are only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to verify builds on non-main branches." >&2
           exit 1
@@ -65,13 +87,23 @@ jobs:
         run: |
           set -euo pipefail
           PUBLISH_RELEASE="false"
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" != "true" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
-            PUBLISH_RELEASE="true"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] || [ "${EVENT_NAME}" = "workflow_call" ]; then
+            if [ "${INPUT_DRY_RUN}" != "true" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
+              PUBLISH_RELEASE="true"
+            fi
           fi
 
           ARCHS="arm64-v8a"
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_ARCHS// /}" ]; then
-            ARCHS="${INPUT_ARCHS}"
+          if { [ "${EVENT_NAME}" = "workflow_dispatch" ] || [ "${EVENT_NAME}" = "workflow_call" ]; } && [ -n "${INPUT_ARCHS// /}" ]; then
+            case "${INPUT_ARCHS}" in
+              arm64-v8a|all)
+                ARCHS="${INPUT_ARCHS}"
+                ;;
+              *)
+                echo "::error::Invalid archs '${INPUT_ARCHS}'. Expected 'arm64-v8a' or 'all'." >&2
+                exit 1
+                ;;
+            esac
           fi
 
           echo "publish_release=${PUBLISH_RELEASE}" >> "${GITHUB_OUTPUT}"
@@ -183,9 +215,28 @@ jobs:
           PREV_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.previousVersionCode));' "${META_JSON}")"
           MAX_REMOTE_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.maxRemoteVersionCode ?? 0));' "${META_JSON}")"
 
+          # Verify official Expo runtimeVersion matches the mutated app.json versionName before prebuild.
+          ANDROID_RV_JSON="$(npx --no-install expo-updates runtimeversion:resolve --platform android)"
+          RUNTIME_VERSION="$(node -e '
+            const parsed = JSON.parse(String(process.argv[1] || "").trim());
+            const rv = typeof parsed?.runtimeVersion === "string" ? parsed.runtimeVersion.trim() : "";
+            const expected = String(process.argv[2] || "").trim();
+            if (!rv) {
+              console.error("Failed to resolve Android runtimeVersion via expo-updates.");
+              process.exit(1);
+            }
+            if (rv !== expected) {
+              console.error(`Android runtimeVersion mismatch: resolved="${rv}", expected versionName="${expected}".`);
+              process.exit(1);
+            }
+            process.stdout.write(rv);
+          ' "${ANDROID_RV_JSON}" "${VER}")"
+          echo "Verified Android runtimeVersion: ${RUNTIME_VERSION}"
+
           {
             echo "version_name=${VER}"
             echo "version_code=${CODE}"
+            echo "runtime_version=${RUNTIME_VERSION}"
             echo "previous_version_name=${PREV_VER}"
             echo "previous_version_code=${PREV_CODE}"
             echo "max_remote_version_code=${MAX_REMOTE_CODE}"
@@ -564,7 +615,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload dry-run APK & manifest artifacts
-        if: ${{ steps.mode.outputs.publish_release != 'true' && github.event_name == 'workflow_dispatch' }}
+        if: ${{ steps.mode.outputs.publish_release != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.verify.outputs.apk_filename }}

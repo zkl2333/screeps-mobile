@@ -1,0 +1,181 @@
+name: Release (Auto OTA / Native)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Release routing mode (auto uses Expo official fingerprint to pick OTA vs native builds)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - ota
+          - native
+      release_notes:
+        description: 'Optional release notes / OTA message override (leave blank to auto-resolve from CHANGELOG.md / commits)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Dry run: validate routing and downstream builds without publishing OTA, GitHub Release, or TestFlight'
+        required: false
+        default: false
+        type: boolean
+      allow_same_version_native:
+        description: 'Emergency override: allow native base build even when app.json expo.version was not bumped'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.dry_run && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect Release Target (Expo Official Fingerprint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      target: ${{ steps.check.outputs.target }}
+      recommended_target: ${{ steps.check.outputs.recommended_target }}
+      runtime_version: ${{ steps.check.outputs.runtime_version }}
+      base_ref: ${{ steps.check.outputs.base_ref }}
+      fingerprint_changed: ${{ steps.check.outputs.fingerprint_changed }}
+      runtime_version_changed: ${{ steps.check.outputs.runtime_version_changed }}
+      version_bumped: ${{ steps.check.outputs.version_bumped }}
+      base_version: ${{ steps.check.outputs.base_version }}
+      head_version: ${{ steps.check.outputs.head_version }}
+
+    steps:
+      - name: Validate release branch guard
+        if: ${{ inputs.dry_run != true && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Production releases (dry_run=false) are only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to validate non-main branches." >&2
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Evaluate official Expo fingerprint & routing target
+        id: check
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          ALLOW_SAME_VERSION_NATIVE: ${{ inputs.allow_same_version_native }}
+        run: |
+          set -euo pipefail
+          CHECK_ARGS=(
+            scripts/expo-release-check.mjs
+            --mode detect
+            --requested-mode "${INPUT_MODE}"
+            --github-output "${GITHUB_OUTPUT}"
+          )
+          if [ "${ALLOW_SAME_VERSION_NATIVE}" = "true" ]; then
+            CHECK_ARGS+=(--allow-same-version-native)
+          fi
+
+          node "${CHECK_ARGS[@]}"
+
+      - name: Write release routing summary
+        if: always()
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          ALLOW_SAME_VERSION_NATIVE: ${{ inputs.allow_same_version_native }}
+          TARGET: ${{ steps.check.outputs.target }}
+          RECOMMENDED_TARGET: ${{ steps.check.outputs.recommended_target }}
+          BASE_REF: ${{ steps.check.outputs.base_ref }}
+          RUNTIME_VERSION: ${{ steps.check.outputs.runtime_version }}
+          BASE_RUNTIME_VERSION: ${{ steps.check.outputs.base_runtime_version }}
+          FINGERPRINT_CHANGED: ${{ steps.check.outputs.fingerprint_changed }}
+          RUNTIME_VERSION_CHANGED: ${{ steps.check.outputs.runtime_version_changed }}
+          IOS_BASE_HASH: ${{ steps.check.outputs.ios_base_hash }}
+          IOS_HEAD_HASH: ${{ steps.check.outputs.ios_head_hash }}
+          ANDROID_BASE_HASH: ${{ steps.check.outputs.android_base_hash }}
+          ANDROID_HEAD_HASH: ${{ steps.check.outputs.android_head_hash }}
+          BASE_VERSION: ${{ steps.check.outputs.base_version }}
+          HEAD_VERSION: ${{ steps.check.outputs.head_version }}
+          VERSION_BUMPED: ${{ steps.check.outputs.version_bumped }}
+          BLOCKED: ${{ steps.check.outputs.blocked }}
+          BLOCK_REASON: ${{ steps.check.outputs.block_reason }}
+          REASONS_SUMMARY: ${{ steps.check.outputs.reasons_summary }}
+        run: |
+          set -euo pipefail
+          ROUTE_LABEL="Pending"
+          if [ "${BLOCKED}" = "true" ]; then
+            ROUTE_LABEL="BLOCKED (\`${BLOCK_REASON:-unknown}\`)"
+          elif [ "${TARGET}" = "ota" ]; then
+            ROUTE_LABEL="EAS OTA Update (\`ota-update.yml\`)"
+          elif [ "${TARGET}" = "native" ]; then
+            ROUTE_LABEL="Dual-Platform Native Base (\`android-release.yml\` + \`ios-testflight.yml\`)"
+          fi
+
+          {
+            echo "## Release Routing Decision (Expo Official Fingerprint)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Requested Mode | \`${INPUT_MODE}\` (dry_run: \`${INPUT_DRY_RUN}\`) |"
+            echo "| Selected Route | ${ROUTE_LABEL} |"
+            echo "| Recommended Target | \`${RECOMMENDED_TARGET:-unknown}\` |"
+            echo "| Baseline Tag | \`${BASE_REF:-unknown}\` |"
+            echo "| App Version | \`${BASE_VERSION:-unknown}\` -> \`${HEAD_VERSION:-unknown}\` (bumped: \`${VERSION_BUMPED:-false}\`, override: \`${ALLOW_SAME_VERSION_NATIVE}\`) |"
+            echo "| Runtime Version | \`${BASE_RUNTIME_VERSION:-unknown}\` -> \`${RUNTIME_VERSION:-unknown}\` (changed: \`${RUNTIME_VERSION_CHANGED:-false}\`) |"
+            echo "| Fingerprint Changed | \`${FINGERPRINT_CHANGED:-unknown}\` |"
+            echo "| iOS Fingerprint | \`${IOS_BASE_HASH:-n/a}\` -> \`${IOS_HEAD_HASH:-n/a}\` |"
+            echo "| Android Fingerprint | \`${ANDROID_BASE_HASH:-n/a}\` -> \`${ANDROID_HEAD_HASH:-n/a}\` |"
+            echo "| Official Diff Reasons | ${REASONS_SUMMARY:-None (identical native fingerprint)} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  ota:
+    name: Publish EAS OTA Update
+    needs: detect
+    if: ${{ needs.detect.outputs.target == 'ota' }}
+    uses: ./.github/workflows/ota-update.yml
+    with:
+      channel: 'production'
+      platform: 'all'
+      message: ${{ inputs.release_notes }}
+      dry_run: ${{ inputs.dry_run }}
+      allow_native_changes: false
+      skip_guard: true
+    secrets: inherit
+
+  android:
+    name: Build & Publish Android Base
+    needs: detect
+    if: ${{ needs.detect.outputs.target == 'native' }}
+    uses: ./.github/workflows/android-release.yml
+    with:
+      version_name: ''
+      release_notes: ${{ inputs.release_notes }}
+      archs: 'arm64-v8a'
+      dry_run: ${{ inputs.dry_run }}
+    secrets: inherit
+
+  ios:
+    name: Build & Upload iOS TestFlight Base
+    needs: detect
+    if: ${{ needs.detect.outputs.target == 'native' }}
+    uses: ./.github/workflows/ios-testflight.yml
+    with:
+      version_name: ''
+      test_notes: ${{ inputs.release_notes }}
+      distribute_external: true
+      dry_run: ${{ inputs.dry_run }}
+    secrets: inherit

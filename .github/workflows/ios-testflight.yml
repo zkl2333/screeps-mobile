@@ -23,6 +23,28 @@ on:
         required: false
         default: false
         type: boolean
+  workflow_call:
+    inputs:
+      version_name:
+        description: 'Optional marketing version X.Y.Z (leave blank to use app.json expo.version)'
+        required: false
+        default: ''
+        type: string
+      test_notes:
+        description: 'Optional TestFlight beta test notes override (supports bilingual ### English / ### 简体中文 blocks or plain text for zh-Hans and en-US)'
+        required: false
+        default: ''
+        type: string
+      distribute_external:
+        description: 'Add VALID build to external TestFlight group and submit for Beta Review when needed'
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: 'Dry run: run static checks, prebuild, and archive/export verification without uploading to TestFlight'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -442,6 +464,38 @@ jobs:
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
         run: |
           set -euo pipefail
+
+          # Sync CI runner workspace app.json expo.version before prebuild so policy: appVersion
+          # writes the exact same runtimeVersion into Expo.plist as CFBundleShortVersionString.
+          # Never commit or push app.json back to main.
+          node -e '
+            const fs = require("node:fs");
+            const expected = String(process.argv[1] || "").trim();
+            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            if (cfg?.expo?.version !== expected) {
+              cfg.expo.version = expected;
+              fs.writeFileSync("app.json", `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+              console.log(`Synced workspace app.json expo.version to ${expected} before iOS prebuild.`);
+            }
+          ' "${MARKETING_VERSION}"
+
+          IOS_RV_JSON="$(npx --no-install expo-updates runtimeversion:resolve --platform ios)"
+          RESOLVED_IOS_RV="$(node -e '
+            const parsed = JSON.parse(String(process.argv[1] || "").trim());
+            const rv = typeof parsed?.runtimeVersion === "string" ? parsed.runtimeVersion.trim() : "";
+            const expected = String(process.argv[2] || "").trim();
+            if (!rv) {
+              console.error("Failed to resolve iOS runtimeVersion via expo-updates.");
+              process.exit(1);
+            }
+            if (rv !== expected) {
+              console.error(`iOS runtimeVersion mismatch: resolved="${rv}", expected marketingVersion="${expected}".`);
+              process.exit(1);
+            }
+            process.stdout.write(rv);
+          ' "${IOS_RV_JSON}" "${MARKETING_VERSION}")"
+          echo "Verified iOS runtimeVersion: ${RESOLVED_IOS_RV}"
+
           npx expo prebuild --platform ios --clean
 
           WORKSPACE_PATH="ios/${APP_SCHEME}.xcworkspace"
@@ -460,6 +514,16 @@ jobs:
           # Expo prebuild writes literal version strings into Info.plist; sync with resolved CI version/build.
           plutil -replace CFBundleShortVersionString -string "${MARKETING_VERSION}" "${INFO_PLIST}"
           plutil -replace CFBundleVersion -string "${BUILD_NUMBER}" "${INFO_PLIST}"
+
+          EXPO_PLIST="ios/${APP_SCHEME}/Supporting/Expo.plist"
+          if [ -f "${EXPO_PLIST}" ]; then
+            ACTUAL_EXPO_RV="$(plutil -extract EXUpdatesRuntimeVersion raw "${EXPO_PLIST}")"
+            if [ "${ACTUAL_EXPO_RV}" != "${MARKETING_VERSION}" ]; then
+              echo "::error::Expo.plist EXUpdatesRuntimeVersion (${ACTUAL_EXPO_RV}) does not match MARKETING_VERSION (${MARKETING_VERSION})." >&2
+              exit 1
+            fi
+            echo "Verified Expo.plist EXUpdatesRuntimeVersion=${ACTUAL_EXPO_RV}"
+          fi
 
           # Verify React Native post_install injected ccache wrappers on the initial pod install.
           node scripts/ios-ccache-helper.mjs verify-pbxproj \
