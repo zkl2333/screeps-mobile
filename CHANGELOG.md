@@ -4,6 +4,22 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [0.1.0-b9] - 2026-12-11
+
+### English
+#### Refreshed app icons, world-map decorations & MapVisual overlay, and smart starting-room navigation
+- **Refreshed app icon suite**: Updated iOS, Android adaptive/monochrome, and splash icons to a unified cosmic indigo-violet terminal theme.
+- **Fix large room-decoration textures**: Fixed Base64 chunk misalignment when decoding large room-decoration assets and bumped the local texture cache version so existing devices auto-refresh cleanly.
+- **World map decorations, MapVisual overlay, and layer toggles**: Added world-map room decoration rendering, real-time `MapVisual` WebSocket overlay support, reverse-mask shading for claimable room highlighting, and persistent toggles in the map layer sheet (room labels, player units, MapVisuals, decorations, and claimable highlighting).
+- **Smart world-map starting shard & room**: Connected `/api/user/world-start-room` on initial load, account switches, and empty-shard switches to center the camera automatically without popping up room cards or overriding manual navigation.
+
+### 简体中文
+#### 全新应用图标套件、大地图装饰与 MapVisual 覆盖层及智能默认定位
+- **全新应用图标套件**：更新 iOS、Android 自适应/单色与启动页图标为全新的宇宙蓝紫终端视觉风格。
+- **修复大图房间装饰贴图错位**：修复较大房间装饰图片 Base64 分块解码导致的画质错位问题，并升级本地贴图缓存版本，旧设备升级后自动刷新生效。
+- **大地图房间装饰、`MapVisual` 覆盖层与图层开关**：支持在大地图查看房间装饰主题与实时 `MapVisual` 矢量覆盖层，可占领房间高亮采用柔和反向遮罩方案，并在图层面板提供持久化开关（房间名、玩家单位、`MapVisual`、房间装饰与可占领高亮）。
+- **大地图智能默认定位**：冷启、切换账号或切至无房镜面（shard）时自动通过 `/api/user/world-start-room` 静默居中到合适起始房间，不自动弹出详情卡，且绝不覆盖手动操作与跨页跳转。
+
 ## [0.1.0-b8] - 2026-12-11
 
 ### English
