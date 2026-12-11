@@ -4,6 +4,20 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [0.1.0-b8] - 2026-12-11
+
+### English
+#### Official room decorations, non-intrusive API rate-limit pill, and official creep body dot styling
+- **Official room skins & decorations rendering**: Added support for all 5 official `/api/game/room-decorations` categories (floor landscape, wall landscape, animated wall graffiti, creep skins, and object decorations) with native disk LRU texture caching (`data:` URI inlining to bypass S3 CORS restrictions and sanitize SVGs), safe teardown without room leakage or `wallMask` wall-tint glitches, and synced **Room Decorations** toggles in both the live room display options and the world map layer sheet.
+- **Non-intrusive API rate-limit indicator & 2-hour unblock**: Added a compact rate-limit status pill in screen headers that appears on quota pressure or cooldown without blocking navigation, opens a detail sheet with remaining quota and cooldown countdown, and supports one-tap official 2-hour rate-limit unblocking alongside a status card in Account settings.
+- **Official client creep body dot styling**: Aligned `CreepBodyPanel` dot proportions (`13px` base / `17px` boosted with crisp solid white border, scaled proportionally in embedded Spawn cards) and damaged-part overlays with the official Screeps client CSS.
+
+### 简体中文
+#### 官方房间皮肤与装饰渲染、API 限额状态徽标与原版身体圆点样式
+- **官方房间皮肤与装饰渲染**：完整接入 `/api/game/room-decorations` 全部 5 类官方皮肤与装饰（地面皮肤、自然墙皮肤、墙面涂鸦与动画、creep 饰品及建筑装饰），内置原生侧贴图磁盘 LRU 缓存（自动转为离线 `data:` URI 绕开跨域限制并清理 SVG），切房与热关开关严格清理不串房、不变色；同步在实时房「显示设置 → 图层与覆盖层」与世界地图「图层」面板新增联动的「房间装饰层」开关。
+- **API 限额状态位小警告与一键解禁**：在顶部栏新增不打断浏览的轻量 API 限额状态徽标，触发配额紧张或冷却时自动提示，点击可查看剩余配额、冷却倒计时并一键申请官方 2 小时限额解禁，同时在「账号」页提供完整限额状态卡片。
+- **身体部件圆点对齐官方原版样式**：将 `CreepBodyPanel` 的圆点尺寸（常规 `13px`、强化 `17px` 配纯白实线边框，母巢内嵌区等比缩放）与受损暗遮罩严格对齐 Screeps 官方客户端视觉规范。
+
 ## [0.1.0-b7] - 2026-12-11
 
 ### English
