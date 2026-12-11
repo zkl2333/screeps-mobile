@@ -3,7 +3,10 @@ import test from 'node:test';
 
 import type {PersistentCacheStorage} from '../persistent-cache.ts';
 import {
+  bytesToBase64,
+  DECORATION_TEXTURE_CACHE_SCHEMA_VERSION,
   DecorationTextureCacheStore,
+  deserializeDecorationTextureCachePayload,
   encodeDecorationImageDataUri,
   extractDecorationTextureUrls,
   isAllowedDecorationTextureUrl,
@@ -565,4 +568,106 @@ test('RoomDecorationMetadataCache TTL & RoomDecorationRequestGuard discard stale
     }).shouldFetch,
     true,
   );
+});
+
+test('bytesToBase64 round-trips arbitrary and multi-chunk binary payloads byte-for-byte without chunk boundary corruption', () => {
+  const sizes = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    24_575,
+    24_576,
+    24_577,
+    32_767,
+    32_768,
+    32_769,
+    65_535,
+    65_536,
+    65_537,
+    158_318, // shardSeason W19N26 floor.png size
+    300_000,
+    1_396_114, // shardSeason W19N26 wall.png size
+  ];
+
+  for (const size of sizes) {
+    const input = new Uint8Array(size);
+    for (let i = 0; i < size; i++) {
+      // Deterministic non-repeating byte pattern to catch any duplicated/dropped/shifted bytes
+      input[i] = (i * 131 + (i >> 8) * 17 + 0x5a) & 0xff;
+    }
+
+    const encoded = bytesToBase64(input);
+    const expectedBase64 = Buffer.from(input).toString('base64');
+    assert.equal(encoded.length, expectedBase64.length, `encoded length mismatch for size=${size}`);
+    assert.equal(encoded, expectedBase64, `base64 output mismatch for size=${size}`);
+
+    const decoded = Buffer.from(encoded, 'base64');
+    assert.equal(decoded.length, input.length, `decoded byte length mismatch for size=${size}`);
+    assert.equal(
+      Buffer.compare(decoded, Buffer.from(input)),
+      0,
+      `decoded bytes mismatch for size=${size}`,
+    );
+  }
+});
+
+test('deserializeDecorationTextureCachePayload discards schema v1 payloads and accepts schema v2 payloads', async () => {
+  assert.equal(DECORATION_TEXTURE_CACHE_SCHEMA_VERSION, 2);
+
+  const floorUrl = 'https://s3.amazonaws.com/static.screeps.com/decorations/floor.png';
+  const validDataUri = encodeDecorationImageDataUri(PNG_HEADER, 'image/png', floorUrl)!;
+  const entry = {
+    dataUri: validDataUri,
+    byteSize: validDataUri.length,
+    fetchedAt: 100_000,
+    accessedAt: 100_000,
+  };
+
+  // Legacy v1 payload must be treated as corrupted and discarded
+  const v1Raw = JSON.stringify({
+    version: 1,
+    entries: {[floorUrl]: entry},
+  });
+  const v1Result = deserializeDecorationTextureCachePayload(v1Raw, {nowMs: 100_500});
+  assert.deepEqual(v1Result.entries, []);
+  assert.equal(v1Result.corrupted, true);
+
+  // Current v2 payload must hydrate cleanly
+  const v2Raw = JSON.stringify({
+    version: 2,
+    entries: {[floorUrl]: entry},
+  });
+  const v2Result = deserializeDecorationTextureCachePayload(v2Raw, {nowMs: 100_500});
+  assert.equal(v2Result.corrupted, false);
+  assert.equal(v2Result.entries.length, 1);
+  assert.equal(v2Result.entries[0][0], floorUrl);
+  assert.equal(v2Result.entries[0][1].dataUri, validDataUri);
+
+  // End-to-end store hydration discards v1 cache, rewrites storage as v2, and refetches texture
+  const mem = createMemoryStorage(v1Raw);
+  let fetches = 0;
+  const store = new DecorationTextureCacheStore({
+    storage: mem.storage,
+    now: () => 100_500,
+    persistDebounceMs: 0,
+    fetcher: async () => {
+      fetches += 1;
+      return {bytes: PNG_HEADER, contentType: 'image/png'};
+    },
+  });
+
+  await store.hydrate();
+  assert.equal(store.getCachedDataUri(floorUrl), null);
+  await store.flushPersistence();
+
+  const overwritten = JSON.parse(mem.getRaw()!);
+  assert.equal(overwritten.version, 2);
+  assert.deepEqual(overwritten.entries, {});
+
+  const refetched = await store.ensureTexture(floorUrl);
+  assert.equal(refetched, validDataUri);
+  assert.equal(fetches, 1);
 });

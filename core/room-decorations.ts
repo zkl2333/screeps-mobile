@@ -1,7 +1,7 @@
 import {estimateUtf8ByteLength, type PersistentCacheStorage} from './persistent-cache.ts';
 import {isValidRoomName} from './screeps-routing.ts';
 
-export const DECORATION_TEXTURE_CACHE_SCHEMA_VERSION = 1;
+export const DECORATION_TEXTURE_CACHE_SCHEMA_VERSION = 2;
 export const DECORATION_TEXTURE_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB per texture
 export const DECORATION_TEXTURE_CACHE_MAX_ENTRIES = 80;
 export const DECORATION_TEXTURE_CACHE_MAX_TOTAL_BYTES = 16 * 1024 * 1024; // 16 MiB total cache budget
@@ -680,14 +680,16 @@ export function rewriteDecorationTextureUrls(
 export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
   const chunks: string[] = [];
-  const chunkSize = 0x8000;
+  // Must be a multiple of 3 so non-final chunks align cleanly on 3-byte Base64 triplets
+  // and never overlap or emit mid-stream padding.
+  const chunkSize = 0x6000; // 24,576 bytes (8,192 triplets -> 32,768 Base64 chars)
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const end = Math.min(offset + chunkSize, bytes.length);
     let out = '';
     for (let i = offset; i < end; i += 3) {
       const b0 = bytes[i];
-      const hasB1 = i + 1 < bytes.length;
-      const hasB2 = i + 2 < bytes.length;
+      const hasB1 = i + 1 < end;
+      const hasB2 = i + 2 < end;
       const b1 = hasB1 ? bytes[i + 1] : 0;
       const b2 = hasB2 ? bytes[i + 2] : 0;
       out += BASE64_ALPHABET[b0 >> 2];
