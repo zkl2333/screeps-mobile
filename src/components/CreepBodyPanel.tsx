@@ -41,10 +41,13 @@ export function CreepBodyPanel({
   const borderCol =
     cardBorderCol ?? (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)');
   const rows = chunkBodySlots(body.orderedParts, BODY_MATRIX_COLS);
-  const dotSize = isEmbedded ? 16 : 18;
-  const dotRadius = dotSize / 2;
-  const boostFillSize = Math.max(6, dotSize - 6);
-  const boostFillRadius = boostFillSize / 2;
+  // Matches official Screeps client CSS (app.css):
+  // base dot 13px, boosted dot 17px (13px inner color + 2px solid white border, no gap).
+  // Embedded spawn panel scales proportionally: 12px base / 15px boosted (1.5px border).
+  const baseDotSize = isEmbedded ? 12 : 13;
+  const boostBorderWidth = isEmbedded ? 1.5 : 2;
+  const boostDotSize = baseDotSize + boostBorderWidth * 2;
+  const deadOverlayRadius = (baseDotSize - 2) / 2;
 
   const content = (
     <>
@@ -96,10 +99,12 @@ export function CreepBodyPanel({
             key={`body_row_${rowIdx}`}
             style={[styles.bodyMatrixRow, isEmbedded && styles.bodyMatrixRowCompact]}>
             {row.map(slot => {
-              const isDestroyed = slot.status === 'destroyed';
-              const isDamaged = slot.status === 'damaged';
               const isBoosted = Boolean(slot.boost);
               const isWhiteTough = slot.type === 'tough';
+              const deadPercent =
+                slot.hits < slot.maxHits
+                  ? Math.max(0, Math.min(100, Math.round(100 - slot.healthPercent)))
+                  : 0;
 
               const a11yLabel = t('components.inspectorSheet.bodySlotA11y', {
                 index: slot.index + 1,
@@ -113,117 +118,60 @@ export function CreepBodyPanel({
                   : '',
               });
 
-              const damagedBorderWidth = isBoosted ? 2 : 1.25;
-              const damagedInnerMax = Math.max(4, dotSize - damagedBorderWidth * 2 - 2);
-              const damagedInnerSize = Math.max(
-                4,
-                Math.round(damagedInnerMax * (0.35 + 0.65 * (slot.healthPercent / 100))),
-              );
+              const outerSize = isBoosted ? boostDotSize : baseDotSize;
+              const outerRadius = outerSize / 2;
+              const needsLightOutline = !isDark && (isBoosted || isWhiteTough);
 
               return (
-                <View key={`part_${slot.index}`} style={styles.bodyDotCell}>
-                  {isDestroyed ? (
-                    <View
-                      accessibilityLabel={a11yLabel}
-                      style={[
-                        styles.bodyDotBase,
-                        {
-                          width: dotSize,
-                          height: dotSize,
-                          borderRadius: dotRadius,
-                          borderWidth: 1.5,
-                          borderColor: isDark
-                            ? 'rgba(148, 163, 184, 0.34)'
-                            : 'rgba(15, 23, 42, 0.24)',
-                          backgroundColor: isDark
-                            ? 'rgba(255, 255, 255, 0.03)'
-                            : 'rgba(15, 23, 42, 0.03)',
-                          opacity: 0.52,
-                        },
-                      ]}
-                    />
-                  ) : isDamaged ? (
-                    <View
-                      accessibilityLabel={a11yLabel}
-                      style={[
-                        styles.bodyDotBase,
-                        styles.bodyDotCenter,
-                        {
-                          width: dotSize,
-                          height: dotSize,
-                          borderRadius: dotRadius,
-                          backgroundColor: isDark
-                            ? 'rgba(255, 255, 255, 0.08)'
-                            : 'rgba(15, 23, 42, 0.10)',
-                          borderWidth: damagedBorderWidth,
-                          borderColor: isBoosted ? '#FBBF24' : palette.warning,
-                        },
-                      ]}>
+                <View
+                  key={`part_${slot.index}`}
+                  style={[styles.bodyDotCell, {height: boostDotSize}]}>
+                  <View
+                    accessibilityLabel={a11yLabel}
+                    style={[
+                      styles.bodyDotBase,
+                      isDark ? styles.bodyDotShadowDark : needsLightOutline && styles.bodyDotShadowLight,
+                      {
+                        width: outerSize,
+                        height: outerSize,
+                        borderRadius: outerRadius,
+                        backgroundColor: slot.color,
+                        borderWidth: isBoosted
+                          ? boostBorderWidth
+                          : isWhiteTough && !isDark
+                            ? 1
+                            : 0,
+                        borderColor: isBoosted
+                          ? '#FFFFFF'
+                          : isWhiteTough && !isDark
+                            ? 'rgba(15, 23, 42, 0.26)'
+                            : 'transparent',
+                      },
+                    ]}>
+                    {deadPercent > 0 ? (
                       <View
-                        style={{
-                          width: damagedInnerSize,
-                          height: damagedInnerSize,
-                          borderRadius: damagedInnerSize / 2,
-                          backgroundColor: slot.color,
-                          borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
-                          borderColor: 'rgba(15, 23, 42, 0.28)',
-                        }}
-                      />
-                    </View>
-                  ) : isBoosted ? (
-                    <View
-                      accessibilityLabel={a11yLabel}
-                      style={[
-                        styles.bodyDotBase,
-                        styles.bodyDotBoostRing,
-                        {
-                          width: dotSize,
-                          height: dotSize,
-                          borderRadius: dotRadius,
-                          backgroundColor: isDark
-                            ? 'rgba(251, 191, 36, 0.16)'
-                            : 'rgba(245, 158, 11, 0.14)',
-                        },
-                      ]}>
-                      <View
-                        style={{
-                          width: boostFillSize,
-                          height: boostFillSize,
-                          borderRadius: boostFillRadius,
-                          backgroundColor: slot.color,
-                          borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
-                          borderColor: 'rgba(15, 23, 42, 0.22)',
-                        }}
-                      />
-                    </View>
-                  ) : (
-                    <View
-                      accessibilityLabel={a11yLabel}
-                      style={[
-                        styles.bodyDotBase,
-                        {
-                          width: dotSize,
-                          height: dotSize,
-                          borderRadius: dotRadius,
-                          backgroundColor: slot.color,
-                          borderWidth:
-                            isWhiteTough && !isDark ? 1 : StyleSheet.hairlineWidth,
-                          borderColor:
-                            isWhiteTough && !isDark
-                              ? 'rgba(15, 23, 42, 0.26)'
-                              : isDark
-                                ? 'rgba(0, 0, 0, 0.34)'
-                                : 'rgba(15, 23, 42, 0.12)',
-                        },
-                      ]}
-                    />
-                  )}
+                        style={[
+                          styles.deadOverlay,
+                          {borderRadius: deadOverlayRadius},
+                        ]}>
+                        <View
+                          style={[
+                            styles.deadOverlayFill,
+                            {height: `${deadPercent}%`},
+                          ]}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
               );
             })}
             {row.length < BODY_MATRIX_COLS
               ? Array.from({length: BODY_MATRIX_COLS - row.length}).map((_, padIdx) => (
-                  <View key={`body_pad_${rowIdx}_${padIdx}`} style={styles.bodyDotCell} />
+                  <View
+                    key={`body_pad_${rowIdx}_${padIdx}`}
+                    style={[styles.bodyDotCell, {height: boostDotSize}]}
+                  />
                 ))
               : null}
           </View>
@@ -433,17 +381,35 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bodyDotBase: {
+    position: 'relative',
+  },
+  bodyDotShadowDark: {
+    shadowColor: '#000000',
+    shadowOffset: {width: 0, height: 1},
+    shadowOpacity: 0.6,
+    shadowRadius: 1,
+  },
+  bodyDotShadowLight: {
+    shadowColor: '#0F172A',
+    shadowOffset: {width: 0, height: 0.5},
+    shadowOpacity: 0.3,
+    shadowRadius: 1.5,
+    elevation: 2,
+  },
+  deadOverlay: {
+    position: 'absolute',
+    top: 1,
+    left: 1,
+    right: 1,
+    bottom: 1,
     overflow: 'hidden',
   },
-  bodyDotCenter: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bodyDotBoostRing: {
-    borderWidth: 2,
-    borderColor: '#FBBF24',
-    alignItems: 'center',
-    justifyContent: 'center',
+  deadOverlayFill: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#000000',
   },
   damagedStrip: {
     borderRadius: RADIUS.sm,
