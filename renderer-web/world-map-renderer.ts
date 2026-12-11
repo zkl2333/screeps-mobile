@@ -32,7 +32,6 @@ import {
   buildOfficialMapTileUrl,
   getMineralColor,
   getPlayerColor,
-  isRoomClaimable,
   isZoneActive,
   type MapRoomSkin,
   type MapRoomWallGraffiti,
@@ -345,6 +344,84 @@ export function computeZoneOuterEdges(
     bottom: getNeighborZone(bottomName, wx, wy + 1) !== zoneKind,
     left: getNeighborZone(leftName, wx - 1, wy) !== zoneKind,
   };
+}
+
+export type ClaimableMaskStatInput = Partial<
+  Pick<
+    SeamlessWorldRoomData,
+    | 'status'
+    | 'openTime'
+    | 'ownerUserId'
+    | 'ownerLevel'
+    | 'isClaimed'
+    | 'isReserved'
+    | 'noviceUntil'
+    | 'respawnUntil'
+  >
+> & {
+  safeMode?: boolean | number | null;
+};
+
+/**
+ * Resolves the official Screeps `StatsLayer` reverse-mask fill color for
+ * "Highlight claimable areas" (and `claim0` display mode):
+ * 1. Closed / out-of-borders / pending `openTime` -> `#4D0F0F` @ 0.50
+ * 2. Unclaimable (owned / reserved / highway / center / SK / non-normal) -> `#FF3232` @ 0.20
+ * 3. Claimable inside active Novice area -> `#57FF59` @ 0.10
+ * 4. Claimable inside active Respawn area -> `#006EFF` @ 0.15
+ * 5. Normal unowned claimable room (or unloaded `stat`) -> `null` (clean terrain)
+ */
+export function resolveOfficialClaimableMaskFill(
+  sectorKind: RoomSectorKind,
+  stat: ClaimableMaskStatInput | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!stat) {
+    return null;
+  }
+
+  const status = typeof stat.status === 'string' && stat.status ? stat.status : 'normal';
+  const hasSafeMode = Boolean(stat.safeMode);
+  const isPendingOpen =
+    typeof stat.openTime === 'number' && Number.isFinite(stat.openTime) && stat.openTime > nowMs;
+
+  if (
+    status === 'closed' ||
+    status === 'out of borders' ||
+    (status !== 'normal' && !hasSafeMode) ||
+    isPendingOpen
+  ) {
+    return 'rgba(77, 15, 15, 0.50)';
+  }
+
+  const isOwnedOrReserved = Boolean(
+    stat.ownerUserId ||
+      stat.isClaimed ||
+      stat.isReserved ||
+      (typeof stat.ownerLevel === 'number' &&
+        Number.isFinite(stat.ownerLevel) &&
+        stat.ownerLevel > 0),
+  );
+
+  if (
+    isOwnedOrReserved ||
+    sectorKind === 'highway' ||
+    sectorKind === 'center' ||
+    sectorKind === 'sk' ||
+    status !== 'normal'
+  ) {
+    return 'rgba(255, 50, 50, 0.20)';
+  }
+
+  if (isZoneActive(stat.noviceUntil, nowMs)) {
+    return 'rgba(87, 255, 89, 0.10)';
+  }
+
+  if (isZoneActive(stat.respawnUntil, nowMs)) {
+    return 'rgba(0, 110, 255, 0.15)';
+  }
+
+  return null;
 }
 
 /**
@@ -1633,18 +1710,20 @@ export class WorldMapRenderer {
           }
         }
 
-        if (
-          this.highlightClaimableRooms &&
-          this.displayMode !== 'claim0' &&
-          !isClosedRoom &&
-          (stat?.claimable ?? isRoomClaimable(cell.roomName, stat, nowMs))
-        ) {
-          this.drawClaimableRoomHighlight(ctx, rx, ry, cellPx, isOverview);
+        if (this.highlightClaimableRooms && this.displayMode !== 'claim0') {
+          const claimableMaskFill = resolveOfficialClaimableMaskFill(
+            cell.sectorKind,
+            stat,
+            nowMs,
+          );
+          if (claimableMaskFill) {
+            ctx.fillStyle = claimableMaskFill;
+            ctx.fillRect(rx, ry, cellPx, cellPx);
+          }
         }
 
         this.drawDisplayModeOverlay(
           ctx,
-          cell.roomName,
           cell.sectorKind,
           stat,
           rx,
@@ -1948,40 +2027,6 @@ export class WorldMapRenderer {
     ctx.restore();
   }
 
-  private drawClaimableRoomHighlight(
-    ctx: CanvasRenderingContext2D,
-    rx: number,
-    ry: number,
-    cellPx: number,
-    isOverview: boolean,
-  ): void {
-    ctx.save();
-    ctx.fillStyle = isOverview ? 'rgba(52, 211, 153, 0.22)' : 'rgba(52, 211, 153, 0.11)';
-    ctx.fillRect(rx, ry, cellPx, cellPx);
-
-    const inset = cellPx >= 48 ? 1.5 : 0.75;
-    if (cellPx > inset * 4) {
-      ctx.strokeStyle = isOverview ? 'rgba(52, 211, 153, 0.50)' : 'rgba(52, 211, 153, 0.42)';
-      ctx.lineWidth = cellPx >= 56 ? 1.4 : 1;
-      ctx.strokeRect(rx + inset, ry + inset, cellPx - inset * 2, cellPx - inset * 2);
-    }
-
-    if (!isOverview && cellPx >= 42) {
-      const r = Math.max(3, Math.min(6, cellPx * 0.065));
-      const pad = Math.max(5, Math.min(10, cellPx * 0.1));
-      const mx = rx + cellPx - pad;
-      const my = ry + cellPx - pad;
-      ctx.beginPath();
-      ctx.arc(mx, my, r, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.30)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(110, 231, 183, 0.88)';
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
   private applyMapVisualStroke(
     ctx: CanvasRenderingContext2D,
     color: string,
@@ -2170,7 +2215,6 @@ export class WorldMapRenderer {
 
   private drawDisplayModeOverlay(
     ctx: CanvasRenderingContext2D,
-    roomName: string,
     sectorKind: RoomSectorKind,
     stat: SeamlessWorldRoomData | undefined,
     rx: number,
@@ -2181,11 +2225,24 @@ export class WorldMapRenderer {
     statConfig: StatModeVisualConfig | null,
     statsMax: number,
   ): void {
+    const mode = this.displayMode;
+    if (mode === 'none') {
+      return;
+    }
+
+    if (mode === 'claim0') {
+      const claimableMaskFill = resolveOfficialClaimableMaskFill(sectorKind, stat, nowMs);
+      if (claimableMaskFill) {
+        ctx.fillStyle = claimableMaskFill;
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      }
+      return;
+    }
+
     if (stat?.status === 'closed' || stat?.status === 'out of borders') {
       return;
     }
 
-    const mode = this.displayMode;
     const isMe = Boolean(
       stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
     );
@@ -2195,10 +2252,6 @@ export class WorldMapRenderer {
     const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
-
-    if (mode === 'none') {
-      return;
-    }
 
     if (mode === 'owner0') {
       const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe);
@@ -2220,45 +2273,6 @@ export class WorldMapRenderer {
           isReserved ? 0.84 : 1,
           null,
         );
-      }
-      return;
-    }
-
-    if (mode === 'claim0') {
-      const isNovice = isZoneActive(stat?.noviceUntil, nowMs);
-      const isRespawn = isZoneActive(stat?.respawnUntil, nowMs);
-      if (sectorKind === 'highway') {
-        ctx.fillStyle = 'rgba(20, 24, 30, 0.35)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (sectorKind === 'center' || sectorKind === 'sk') {
-        ctx.fillStyle = 'rgba(120, 53, 15, 0.24)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (isClaimed) {
-        ctx.fillStyle = isMe ? 'rgba(48, 209, 88, 0.26)' : 'rgba(255, 69, 58, 0.22)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (isReserved) {
-        ctx.fillStyle = 'rgba(255, 159, 10, 0.22)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else {
-        const claimable = stat?.claimable ?? isRoomClaimable(roomName, stat, nowMs);
-        if (claimable) {
-          ctx.fillStyle = isNovice
-            ? 'rgba(52, 199, 89, 0.20)'
-            : isRespawn
-              ? 'rgba(255, 214, 10, 0.20)'
-              : 'rgba(56, 189, 248, 0.18)';
-          ctx.fillRect(rx, ry, cellPx, cellPx);
-          if (cellPx >= 26) {
-            const r = Math.max(3.5, Math.min(9, cellPx * 0.13));
-            ctx.beginPath();
-            ctx.arc(cx, cy, r, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          }
-        }
       }
       return;
     }

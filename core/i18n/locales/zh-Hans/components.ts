@@ -116,7 +116,7 @@ export const components: DeepStringRecord<typeof enComponents> = {
     showMapVisuals: '显示地图视觉效果',
     showMapVisualsDesc: '订阅并渲染脚本通过 Game.map.visual 绘制的跨房覆盖层',
     highlightClaimableRooms: '高亮可占领房间',
-    highlightClaimableRoomsDesc: '以柔和边框高亮当前无主且可占领的普通控制器房间',
+    highlightClaimableRoomsDesc: '为不可占领房间叠加暗红遮罩，让可占领房间自然凸显',
     liveRoomSectionTitle: '皮肤与装饰',
     showDecorations: '装饰层与房间皮肤',
     showDecorationsDesc: '同时控制大地图房间皮肤、涂鸦与实时房间内的官方皮肤和单位装饰',

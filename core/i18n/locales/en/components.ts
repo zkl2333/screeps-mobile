@@ -113,7 +113,7 @@ export const components = {
     showMapVisuals: 'Show Map Visuals',
     showMapVisualsDesc: 'Subscribe to and render Game.map.visual overlays across rooms',
     highlightClaimableRooms: 'Highlight Claimable Rooms',
-    highlightClaimableRoomsDesc: 'Subtly highlight unowned normal controller rooms eligible to claim',
+    highlightClaimableRoomsDesc: 'Tint unclaimable rooms dark red so claimable rooms stand out cleanly',
     liveRoomSectionTitle: 'Skins & Decorations',
     showDecorations: 'Decorations & Room Skins',
     showDecorationsDesc: 'Controls official room skins and graffiti on the world map and in live rooms',

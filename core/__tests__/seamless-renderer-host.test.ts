@@ -18,6 +18,7 @@ import {
   isRoomMap2CacheEntryValid,
   planTileLoadQueue,
   pruneLruCache,
+  resolveOfficialClaimableMaskFill,
   resolveOwnerModeCellTint,
   resolveRoomSkinPalette,
   resolveRoomZoneKind,
@@ -1297,12 +1298,135 @@ test('WorldMapRenderer renders skinned terrain locally when showDecorations is O
   );
 });
 
+test('resolveOfficialClaimableMaskFill matches official StatsLayer reverse-mask rules', () => {
+  const now = 1_750_000_000_000;
+  const normalUnowned = {
+    status: 'normal',
+    ownerUserId: null,
+    ownerLevel: 0,
+    isClaimed: false,
+    isReserved: false,
+    openTime: null,
+    noviceUntil: null,
+    respawnUntil: null,
+  };
+
+  // Unloaded room stat must stay unmasked
+  assert.equal(resolveOfficialClaimableMaskFill('normal', undefined, now), null);
+  assert.equal(resolveOfficialClaimableMaskFill('highway', null, now), null);
+
+  // Normal unowned claimable room stays completely transparent (no mask, border, or ring)
+  assert.equal(resolveOfficialClaimableMaskFill('normal', normalUnowned, now), null);
+
+  // Closed, out-of-borders, non-normal without safeMode, or future openTime -> #4D0F0F @ 0.50
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'closed'}, now),
+    'rgba(77, 15, 15, 0.50)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('highway', {...normalUnowned, status: 'out of borders'}, now),
+    'rgba(77, 15, 15, 0.50)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'locked'}, now),
+    'rgba(77, 15, 15, 0.50)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, openTime: now + 60_000}, now),
+    'rgba(77, 15, 15, 0.50)',
+  );
+  // Past openTime is already open -> claimable (null)
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, openTime: now - 1_000}, now),
+    null,
+  );
+
+  // Claimed, reserved, highway, SK, and center rooms -> #FF3232 @ 0.20
+  assert.equal(
+    resolveOfficialClaimableMaskFill(
+      'normal',
+      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 8, isClaimed: true},
+      now,
+    ),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill(
+      'normal',
+      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 0, isReserved: true},
+      now,
+    ),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, isReserved: true}, now),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('highway', normalUnowned, now),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('sk', normalUnowned, now),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('center', normalUnowned, now),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  // Non-normal status with safeMode falls into unclaimable red mask
+  assert.equal(
+    resolveOfficialClaimableMaskFill(
+      'normal',
+      {...normalUnowned, status: 'restricted', safeMode: true},
+      now,
+    ),
+    'rgba(255, 50, 50, 0.20)',
+  );
+
+  // Active Novice area claimable room -> #57FF59 @ 0.10
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, noviceUntil: now + 60_000}, now),
+    'rgba(87, 255, 89, 0.10)',
+  );
+  // Owned or highway room inside Novice area still takes unclaimable red priority
+  assert.equal(
+    resolveOfficialClaimableMaskFill(
+      'normal',
+      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 3, isClaimed: true, noviceUntil: now + 60_000},
+      now,
+    ),
+    'rgba(255, 50, 50, 0.20)',
+  );
+  assert.equal(
+    resolveOfficialClaimableMaskFill('highway', {...normalUnowned, noviceUntil: now + 60_000}, now),
+    'rgba(255, 50, 50, 0.20)',
+  );
+
+  // Active Respawn area claimable room -> #006EFF @ 0.15
+  assert.equal(
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, respawnUntil: now + 60_000}, now),
+    'rgba(0, 110, 255, 0.15)',
+  );
+
+  // Expired Novice / Respawn timestamps revert to plain claimable (null)
+  assert.equal(
+    resolveOfficialClaimableMaskFill(
+      'normal',
+      {...normalUnowned, noviceUntil: now - 10_000, respawnUntil: now - 5_000},
+      now,
+    ),
+    null,
+  );
+});
+
 test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClaimableRooms preferences', t => {
   installFakeDom(t);
 
   const drawnTexts: string[] = [];
   const strokeColors: string[] = [];
   const fillColors: string[] = [];
+  let arcCalls = 0;
   const ctx = {
     save: () => {},
     restore: () => {},
@@ -1320,7 +1444,9 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
     beginPath: () => {},
     moveTo: () => {},
     lineTo: () => {},
-    arc: () => {},
+    arc: () => {
+      arcCalls += 1;
+    },
     fill: () => {
       fillColors.push(String(ctx.fillStyle));
     },
@@ -1427,10 +1553,12 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
 
   renderer.applyWorldData({
     rooms: {
-      // Unowned normal room -> claimable
+      // Unowned normal room -> claimable (stays transparent)
       E1S1: {roomName: 'E1S1', status: 'normal', ownerUserId: null, ownerLevel: 0},
-      // Owned room -> not claimable
+      // Owned room -> unclaimable (#FF3232 @ 0.20)
       E2S1: {roomName: 'E2S1', status: 'normal', ownerUserId: 'u1', ownerLevel: 8, isClaimed: true},
+      // Closed room -> closed/out-of-borders dark red (#4D0F0F @ 0.50)
+      E3S1: {roomName: 'E3S1', status: 'closed', ownerUserId: null, ownerLevel: 0},
     },
     roomMap2: {
       E1S1: map2UsersOnly,
@@ -1443,6 +1571,7 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   drawnTexts.length = 0;
   strokeColors.length = 0;
   fillColors.length = 0;
+  arcCalls = 0;
   renderer.render({
     viewport: {width: 240, height: 140},
     dpr: 1,
@@ -1456,10 +1585,26 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   assert.equal(drawnTexts.includes('OFFSCREEN_LABEL'), false, 'offscreen MapVisual text should be culled');
   assert.equal(strokeColors.includes('#FF00AA'), true, 'cross-room MapVisual line should render');
   assert.equal(
-    fillColors.includes('rgba(52, 211, 153, 0.11)'),
+    fillColors.includes('rgba(255, 50, 50, 0.20)'),
     true,
-    'claimable normal room should receive highlight overlay',
+    'unclaimable owned room should receive official reverse red mask',
   );
+  assert.equal(
+    fillColors.includes('rgba(77, 15, 15, 0.50)'),
+    true,
+    'closed room should receive official dark red mask when highlightClaimableRooms is ON',
+  );
+  assert.equal(
+    fillColors.some(c => c.includes('52, 211, 153')),
+    false,
+    'claimable room must not draw legacy green fill',
+  );
+  assert.equal(
+    strokeColors.some(c => c.includes('52, 211, 153') || c.includes('110, 231, 183')),
+    false,
+    'claimable room must not draw legacy green border or corner ring',
+  );
+  assert.equal(arcCalls, 0, 'official reverse mask must not draw any corner circles');
 
   // Frame 2: turn OFF showPlayerUnits, showMapVisuals, and highlightClaimableRooms
   renderer.applyWorldData({
@@ -1470,6 +1615,7 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   drawnTexts.length = 0;
   strokeColors.length = 0;
   fillColors.length = 0;
+  arcCalls = 0;
   renderer.render({
     viewport: {width: 240, height: 140},
     dpr: 1,
@@ -1482,5 +1628,26 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   assert.equal(renderer.getCacheSizes().roomMap2, 0);
   assert.equal(drawnTexts.includes('TARGET_ALPHA'), false);
   assert.equal(strokeColors.includes('#FF00AA'), false);
-  assert.equal(fillColors.includes('rgba(52, 211, 153, 0.11)'), false);
+  assert.equal(fillColors.includes('rgba(255, 50, 50, 0.20)'), false);
+  assert.equal(fillColors.includes('rgba(77, 15, 15, 0.50)'), false);
+
+  // Frame 3: switch displayMode to claim0 with highlightClaimableRooms OFF -> uses same official reverse mask with zero circles
+  renderer.applyWorldData({
+    displayMode: 'claim0',
+    highlightClaimableRooms: false,
+  });
+  fillColors.length = 0;
+  strokeColors.length = 0;
+  arcCalls = 0;
+  renderer.render({
+    viewport: {width: 240, height: 140},
+    dpr: 1,
+    camera: {offsetX: -80, offsetY: -80, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  assert.equal(fillColors.includes('rgba(255, 50, 50, 0.20)'), true);
+  assert.equal(fillColors.includes('rgba(77, 15, 15, 0.50)'), true);
+  assert.equal(arcCalls, 0, 'claim0 display mode must not draw center circles');
 });
