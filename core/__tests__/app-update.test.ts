@@ -10,6 +10,7 @@ import {
   isAbiCompatible,
   parseAndroidUpdateManifest,
   resolveAndroidUpdateNotes,
+  resolveInstalledAppMeta,
   type AndroidUpdateManifest,
 } from '../app-update.ts';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
@@ -351,4 +352,149 @@ test('resolveAndroidUpdateNotes selects active locale with fallback chain to en,
   assert.deepEqual(resolveAndroidUpdateNotes(emptyManifest, 'en'), [
     'Android v0.1.0 (b2) routine update and improvements',
   ]);
+});
+
+test('resolveInstalledAppMeta prioritizes native module > expo-application > expo-constants > fallback', () => {
+  // iOS: expo-application overrides static app.json buildNumber "1" even when expo-constants nativeBuildVersion is null
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'ios',
+      applicationInfo: {
+        nativeApplicationVersion: '0.2.0',
+        nativeBuildVersion: '14',
+      },
+      constantsInfo: {
+        nativeAppVersion: null,
+        nativeBuildVersion: null,
+        expoConfig: {
+          version: '0.2.0',
+          ios: {buildNumber: '1'},
+          android: {versionCode: 1},
+        },
+      },
+    }),
+    {
+      versionName: '0.2.0',
+      versionCode: 14,
+      supportedAbis: [],
+    },
+  );
+
+  // Android: custom native module takes precedence over expo-application & expo-constants and preserves supportedAbis
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'android',
+      nativeModuleInfo: {
+        versionName: '0.2.0',
+        versionCode: 18,
+        supportedAbis: ['arm64-v8a', '  ', 'armeabi-v7a'],
+      },
+      applicationInfo: {
+        nativeApplicationVersion: '0.1.9',
+        nativeBuildVersion: '17',
+      },
+      constantsInfo: {
+        nativeAppVersion: '0.1.8',
+        nativeBuildVersion: '16',
+        expoConfig: {
+          version: '0.1.0',
+          android: {versionCode: 1},
+        },
+      },
+    }),
+    {
+      versionName: '0.2.0',
+      versionCode: 18,
+      supportedAbis: ['arm64-v8a', 'armeabi-v7a'],
+    },
+  );
+
+  // Android: falls back to expo-application when native module is unavailable or returns partial data
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'android',
+      nativeModuleInfo: null,
+      applicationInfo: {
+        nativeApplicationVersion: '0.2.0',
+        nativeBuildVersion: '15',
+      },
+      constantsInfo: {
+        nativeAppVersion: '0.1.0',
+        nativeBuildVersion: '10',
+        expoConfig: {
+          version: '0.1.0',
+          android: {versionCode: 1},
+        },
+      },
+    }),
+    {
+      versionName: '0.2.0',
+      versionCode: 15,
+      supportedAbis: [],
+    },
+  );
+
+  // Fallback chain: expo-constants native fields > expoConfig > defaults
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'ios',
+      applicationInfo: {
+        nativeApplicationVersion: '   ',
+        nativeBuildVersion: '0',
+      },
+      constantsInfo: {
+        nativeAppVersion: '0.2.1',
+        nativeBuildVersion: '22',
+        expoConfig: {
+          version: '0.2.0',
+          ios: {buildNumber: '1'},
+        },
+      },
+    }),
+    {
+      versionName: '0.2.1',
+      versionCode: 22,
+      supportedAbis: [],
+    },
+  );
+
+  // Web / test environment: null application & invalid build values degrade cleanly without throwing
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'web',
+      nativeModuleInfo: null,
+      applicationInfo: {
+        nativeApplicationVersion: null,
+        nativeBuildVersion: undefined,
+      },
+      constantsInfo: {
+        nativeAppVersion: undefined,
+        nativeBuildVersion: 'invalid-build',
+        expoConfig: {
+          version: '0.2.0',
+          ios: {buildNumber: '1.2'},
+          android: {versionCode: 7},
+        },
+      },
+    }),
+    {
+      versionName: '0.2.0',
+      versionCode: 7,
+      supportedAbis: [],
+    },
+  );
+
+  assert.deepEqual(
+    resolveInstalledAppMeta({
+      platform: 'ios',
+      nativeModuleInfo: {versionName: '', versionCode: -3, supportedAbis: null},
+      applicationInfo: null,
+      constantsInfo: null,
+    }),
+    {
+      versionName: '0.1.0',
+      versionCode: 1,
+      supportedAbis: [],
+    },
+  );
 });

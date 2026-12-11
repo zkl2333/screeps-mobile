@@ -1,3 +1,4 @@
+import * as Application from 'expo-application';
 import Constants from 'expo-constants';
 import {Alert, Linking, Platform} from 'react-native';
 import {create} from 'zustand';
@@ -9,7 +10,11 @@ import {
   evaluateAndroidUpdate,
   formatAppVersion,
   parseAndroidUpdateManifest,
+  resolveInstalledAppMeta,
   type AndroidUpdateManifest,
+  type ExpoApplicationVersionSource,
+  type InstalledAppMeta,
+  type NativeUpdaterVersionSource,
 } from '@core/app-update';
 import type {NativeUpdateCheckOutcome} from '@core/ota-update';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
@@ -40,65 +45,36 @@ interface PersistedUpdatePrefs {
   ignoredVersionCode: number | null;
 }
 
-interface InstalledMeta {
-  versionName: string;
-  versionCode: number;
-  supportedAbis: string[];
-}
-
-function readFallbackInstalledMeta(): InstalledMeta {
-  const expoConfig = Constants.expoConfig;
-  const nativeAppVersion =
-    typeof Constants.nativeAppVersion === 'string' && Constants.nativeAppVersion.trim()
-      ? Constants.nativeAppVersion.trim()
-      : null;
-  const versionName =
-    nativeAppVersion ??
-    (typeof expoConfig?.version === 'string' && expoConfig.version.trim()
-      ? expoConfig.version.trim()
-      : '0.1.0');
-
-  const nativeBuildParsed =
-    typeof Constants.nativeBuildVersion === 'string'
-      ? Number.parseInt(Constants.nativeBuildVersion.trim(), 10)
-      : Number.NaN;
-  const rawPlatformCode =
-    Platform.OS === 'ios'
-      ? Number.parseInt(String(expoConfig?.ios?.buildNumber ?? ''), 10)
-      : expoConfig?.android?.versionCode;
-  const versionCode =
-    Number.isInteger(nativeBuildParsed) && nativeBuildParsed > 0
-      ? nativeBuildParsed
-      : typeof rawPlatformCode === 'number' && Number.isInteger(rawPlatformCode) && rawPlatformCode > 0
-        ? rawPlatformCode
-        : 1;
-  return {
-    versionName,
-    versionCode,
-    supportedAbis: [],
-  };
-}
-
-function readInstalledMeta(): InstalledMeta {
-  if (Platform.OS !== 'android') {
-    return readFallbackInstalledMeta();
+function readApplicationVersionSource(): ExpoApplicationVersionSource | null {
+  try {
+    return {
+      nativeApplicationVersion: Application?.nativeApplicationVersion ?? null,
+      nativeBuildVersion: Application?.nativeBuildVersion ?? null,
+    };
+  } catch {
+    return null;
   }
-  const nativeModule = getAndroidAppUpdaterModule();
-  if (nativeModule) {
-    try {
-      const info = nativeModule.getInstalledVersionInfo();
-      if (info && typeof info.versionName === 'string' && Number.isInteger(info.versionCode)) {
-        return {
-          versionName: info.versionName.trim() || '0.1.0',
-          versionCode: info.versionCode > 0 ? info.versionCode : 1,
-          supportedAbis: Array.isArray(info.supportedAbis) ? info.supportedAbis : [],
-        };
+}
+
+function readInstalledMeta(): InstalledAppMeta {
+  let nativeModuleInfo: NativeUpdaterVersionSource | null = null;
+  if (Platform.OS === 'android') {
+    const nativeModule = getAndroidAppUpdaterModule();
+    if (nativeModule) {
+      try {
+        nativeModuleInfo = nativeModule.getInstalledVersionInfo();
+      } catch {
+        nativeModuleInfo = null;
       }
-    } catch {
-      // Fall back to expo-constants when native module lookup fails
     }
   }
-  return readFallbackInstalledMeta();
+
+  return resolveInstalledAppMeta({
+    platform: Platform.OS,
+    nativeModuleInfo,
+    applicationInfo: readApplicationVersionSource(),
+    constantsInfo: Constants,
+  });
 }
 
 async function readIgnoredVersionCode(): Promise<number | null> {

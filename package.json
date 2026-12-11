@@ -18,6 +18,7 @@
     "@react-navigation/native": "^7.1.33",
     "@shopify/flash-list": "~2.3.2",
     "expo": "^58.1.2",
+    "expo-application": "~58.1.2",
     "expo-asset": "~58.0.21",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",

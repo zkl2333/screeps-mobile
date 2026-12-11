@@ -39,7 +39,137 @@ export interface AndroidUpdateEvaluation {
   abiCompatible: boolean;
 }
 
+export interface InstalledAppMeta {
+  versionName: string;
+  versionCode: number;
+  supportedAbis: string[];
+}
+
+export interface NativeUpdaterVersionSource {
+  versionName?: unknown;
+  versionCode?: unknown;
+  supportedAbis?: unknown;
+}
+
+export interface ExpoApplicationVersionSource {
+  nativeApplicationVersion?: unknown;
+  nativeBuildVersion?: unknown;
+}
+
+export interface ExpoConstantsVersionSource {
+  nativeAppVersion?: unknown;
+  nativeBuildVersion?: unknown;
+  expoConfig?: {
+    version?: unknown;
+    ios?: {
+      buildNumber?: unknown;
+    } | null;
+    android?: {
+      versionCode?: unknown;
+    } | null;
+  } | null;
+}
+
+export interface ResolveInstalledAppMetaInput {
+  platform: string;
+  nativeModuleInfo?: NativeUpdaterVersionSource | null;
+  applicationInfo?: ExpoApplicationVersionSource | null;
+  constantsInfo?: ExpoConstantsVersionSource | null;
+  fallbackVersionName?: string;
+  fallbackVersionCode?: number;
+}
+
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const POSITIVE_INTEGER_STRING_RE = /^\d+$/;
+
+function parseNonEmptyVersionString(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function parsePositiveVersionCode(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!POSITIVE_INTEGER_STRING_RE.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function parseSupportedAbis(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const abis: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed) {
+      abis.push(trimmed);
+    }
+  }
+  return abis;
+}
+
+/**
+ * Resolve installed app version metadata across platforms with strict fallback priority:
+ * 1. Custom native module info (Android `android-app-updater`, also provides `supportedAbis`)
+ * 2. `expo-application` (`nativeApplicationVersion` / `nativeBuildVersion`)
+ * 3. `expo-constants` (`nativeAppVersion` / `nativeBuildVersion` / `expoConfig`)
+ * 4. Safe fallback defaults
+ */
+export function resolveInstalledAppMeta(
+  input: ResolveInstalledAppMetaInput,
+): InstalledAppMeta {
+  const {
+    platform,
+    nativeModuleInfo = null,
+    applicationInfo = null,
+    constantsInfo = null,
+    fallbackVersionName = '0.1.0',
+    fallbackVersionCode = 1,
+  } = input;
+
+  const expoConfig = constantsInfo?.expoConfig ?? null;
+  const safeFallbackName = parseNonEmptyVersionString(fallbackVersionName) ?? '0.1.0';
+  const safeFallbackCode = parsePositiveVersionCode(fallbackVersionCode) ?? 1;
+
+  const versionName =
+    parseNonEmptyVersionString(nativeModuleInfo?.versionName) ??
+    parseNonEmptyVersionString(applicationInfo?.nativeApplicationVersion) ??
+    parseNonEmptyVersionString(constantsInfo?.nativeAppVersion) ??
+    parseNonEmptyVersionString(expoConfig?.version) ??
+    safeFallbackName;
+
+  const configBuildCandidate =
+    platform === 'ios'
+      ? expoConfig?.ios?.buildNumber
+      : platform === 'android'
+        ? expoConfig?.android?.versionCode
+        : (expoConfig?.android?.versionCode ?? expoConfig?.ios?.buildNumber);
+
+  const versionCode =
+    parsePositiveVersionCode(nativeModuleInfo?.versionCode) ??
+    parsePositiveVersionCode(applicationInfo?.nativeBuildVersion) ??
+    parsePositiveVersionCode(constantsInfo?.nativeBuildVersion) ??
+    parsePositiveVersionCode(configBuildCandidate) ??
+    safeFallbackCode;
+
+  return {
+    versionName,
+    versionCode,
+    supportedAbis: parseSupportedAbis(nativeModuleInfo?.supportedAbis),
+  };
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
