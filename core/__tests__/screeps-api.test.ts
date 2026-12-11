@@ -585,3 +585,58 @@ test('ScreepsApiClient.getRoomDecorations supports official shard, omits empty s
   mode = 'network';
   assert.deepEqual(await privateServer.getRoomDecorations('E2S3'), []);
 });
+
+test('ScreepsApiClient.getWorldStartRoom routes official, shard query, season, and private servers with auth headers', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    calls.push({url: String(input), init});
+    return new Response(JSON.stringify({ok: 1, room: ['shard2/E47N27']}), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+
+  const official = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok-world-start',
+    fetch: fakeFetch,
+  });
+
+  const resDefault = await official.getWorldStartRoom();
+  assert.deepEqual(resDefault, {ok: 1, room: ['shard2/E47N27']});
+  assert.equal(calls[0].url, 'https://screeps.com/api/user/world-start-room');
+  assert.deepEqual(calls[0].init.headers, {
+    Accept: 'application/json',
+    'X-Token': 'tok-world-start',
+    'X-Username': 'tok-world-start',
+  });
+
+  await official.getWorldStartRoom('shard3');
+  assert.equal(calls[1].url, 'https://screeps.com/api/user/world-start-room?shard=shard3');
+
+  // Official base URL routed to season via options.shard without adding ?shard= query
+  await official.getWorldStartRoom(undefined, {shard: 'shardSeason'});
+  assert.equal(calls[2].url, 'https://screeps.com/season/api/user/world-start-room');
+
+  // Explicit season serverUrl without shard arg
+  const season = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: 'tok-world-start',
+    fetch: fakeFetch,
+  });
+  await season.getWorldStartRoom();
+  assert.equal(calls[3].url, 'https://screeps.com/season/api/user/world-start-room');
+
+  // Whitespace shard treated as omitted
+  await official.getWorldStartRoom('   ');
+  assert.equal(calls[4].url, 'https://screeps.com/api/user/world-start-room');
+
+  // Private server
+  const priv = new ScreepsApiClient({
+    serverUrl: 'http://192.168.1.10:21025',
+    token: 'tok-priv',
+    fetch: fakeFetch,
+  });
+  await priv.getWorldStartRoom();
+  assert.equal(calls[5].url, 'http://192.168.1.10:21025/api/user/world-start-room');
+});

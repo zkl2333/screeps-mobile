@@ -180,6 +180,7 @@ export interface SeamlessWorldWebViewProps {
   liveLayers: LiveRoomLayerOptions;
 
   onVisibleWindowChange: (window: VisibleRoomWindow) => void;
+  onUserCameraInteract?: () => void;
   onSeamlessFocusChanged: (event: SeamlessFocusChangeEvent) => void;
   onWorldRoomTap: (roomName: string, wx: number, wy: number) => void;
   onWorldRoomDoubleTap?: (roomName: string, wx: number, wy: number) => void;
@@ -224,6 +225,7 @@ export const SeamlessWorldWebView = forwardRef<
     liveSelectedTile,
     liveLayers,
     onVisibleWindowChange,
+    onUserCameraInteract,
     onSeamlessFocusChanged,
     onWorldRoomTap,
     onWorldRoomDoubleTap,
@@ -265,6 +267,27 @@ export const SeamlessWorldWebView = forwardRef<
   const prevWorldSnapshotRef = useRef<SeamlessWorldSyncState | null>(null);
   const pendingCommandsRef = useRef<SeamlessWorldCameraCommand[]>([]);
   const lastVisibleGridSigRef = useRef('');
+  const baselineVisibleCameraSigRef = useRef('');
+  const ignoreVisibleWindowInteractUntilRef = useRef(0);
+
+  const suppressVisibleWindowInteraction = useCallback((durationMs = 800) => {
+    baselineVisibleCameraSigRef.current = '';
+    ignoreVisibleWindowInteractUntilRef.current = Math.max(
+      ignoreVisibleWindowInteractUntilRef.current,
+      Date.now() + durationMs,
+    );
+  }, []);
+
+  useEffect(() => {
+    suppressVisibleWindowInteraction(450);
+  }, [
+    bounds.maxWx,
+    bounds.maxWy,
+    bounds.minWx,
+    bounds.minWy,
+    shard,
+    suppressVisibleWindowInteraction,
+  ]);
 
   // Live room sync refs
   const lastSentLiveRoomKeyRef = useRef<string | null>(null);
@@ -374,6 +397,7 @@ export const SeamlessWorldWebView = forwardRef<
     prevWorldSnapshotRef.current = null;
     pendingCommandsRef.current = [];
     lastVisibleGridSigRef.current = '';
+    suppressVisibleWindowInteraction(1000);
     lastSentLiveRoomKeyRef.current = null;
     hadActiveLiveStageRef.current = false;
     liveTickEstimatorRef.current = createRoomTickDurationEstimatorState();
@@ -394,7 +418,13 @@ export const SeamlessWorldWebView = forwardRef<
     setEngineError(null);
     onEngineError?.(null);
     setRetryKey(k => k + 1);
-  }, [isScreenFocused, onEngineError, overlayOpacity, preparedHtml]);
+  }, [
+    isScreenFocused,
+    onEngineError,
+    overlayOpacity,
+    preparedHtml,
+    suppressVisibleWindowInteraction,
+  ]);
 
   const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
     const wv = webViewRef.current;
@@ -408,15 +438,18 @@ export const SeamlessWorldWebView = forwardRef<
         return;
       }
 
+      const suppressMs = command.animate === false ? 350 : 650;
       if (!worldReady) {
         // Keep only the most recent camera command queued during cold boot
         pendingCommandsRef.current = [command];
+        suppressVisibleWindowInteraction(suppressMs);
         return;
       }
 
+      suppressVisibleWindowInteraction(suppressMs);
       injectMessage({type: 'worldCameraCommand', payload: command});
     },
-    [engineError, injectMessage, worldReady],
+    [engineError, injectMessage, suppressVisibleWindowInteraction, worldReady],
   );
 
   useImperativeHandle(
@@ -1074,11 +1107,12 @@ export const SeamlessWorldWebView = forwardRef<
   // Flush queued camera commands once worldReady turns true
   useEffect(() => {
     if (engineError || !worldReady || pendingCommandsRef.current.length === 0) return;
+    suppressVisibleWindowInteraction(800);
     const queued = pendingCommandsRef.current.splice(0, pendingCommandsRef.current.length);
     for (const cmd of queued) {
       injectMessage({type: 'worldCameraCommand', payload: cmd});
     }
-  }, [engineError, injectMessage, worldReady]);
+  }, [engineError, injectMessage, suppressVisibleWindowInteraction, worldReady]);
 
   const handleWebViewMessage = useCallback(
     (event: WebViewMessageEvent) => {
@@ -1096,6 +1130,7 @@ export const SeamlessWorldWebView = forwardRef<
         case 'ready': {
           if (!hasSentInitWorldRef.current) {
             hasSentInitWorldRef.current = true;
+            suppressVisibleWindowInteraction(1000);
             setBootStage(prev => advanceSeamlessBootStage(prev, 'bridge_ready'));
             injectMessage({
               type: 'initWorld',
@@ -1107,6 +1142,7 @@ export const SeamlessWorldWebView = forwardRef<
 
         case 'worldReady': {
           prevWorldSnapshotRef.current = null;
+          suppressVisibleWindowInteraction(450);
           setBootStage(prev => advanceSeamlessBootStage(prev, 'world_ready'));
           setWorldReady(true);
           onWorldReady?.();
@@ -1119,6 +1155,16 @@ export const SeamlessWorldWebView = forwardRef<
           if (gridSig !== lastVisibleGridSigRef.current) {
             lastVisibleGridSigRef.current = gridSig;
             setVisibleRooms(win.rooms);
+          }
+          const cameraSig = `${gridSig}:${Math.round(win.cellPx ?? 0)}`;
+          if (
+            !baselineVisibleCameraSigRef.current ||
+            Date.now() < ignoreVisibleWindowInteractUntilRef.current
+          ) {
+            baselineVisibleCameraSigRef.current = cameraSig;
+          } else if (cameraSig !== baselineVisibleCameraSigRef.current) {
+            baselineVisibleCameraSigRef.current = cameraSig;
+            onUserCameraInteract?.();
           }
           onVisibleWindowChange(win);
           break;
@@ -1171,16 +1217,24 @@ export const SeamlessWorldWebView = forwardRef<
       onSeamlessFocusChanged,
       onSelectTile,
       onTileImageError,
+      onUserCameraInteract,
       onVisibleWindowChange,
       onWorldReady,
       onWorldRoomDoubleTap,
       onWorldRoomTap,
       reportEngineError,
+      suppressVisibleWindowInteraction,
     ],
   );
 
+  const handleContainerTouchMove = useCallback(() => {
+    if (worldReady) {
+      onUserCameraInteract?.();
+    }
+  }, [onUserCameraInteract, worldReady]);
+
   return (
-    <View style={styles.container}>
+    <View style={styles.container} onTouchMove={handleContainerTouchMove}>
       {bootState.shouldRenderWebView && preparedHtml ? (
         <WebView<object>
           key={retryKey}

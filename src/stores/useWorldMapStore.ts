@@ -8,8 +8,8 @@ import {
   normalizeRoomMap2Payload,
   type RoomMap2Data,
 } from '@core/room-map2';
-import {ScreepsApiClient} from '@core/screeps-api';
-import {inferServerPreset} from '@core/screeps-routing';
+import {ScreepsApiClient, type ScreepsWorldStartRoomResponse} from '@core/screeps-api';
+import {inferServerPreset, isSeasonServerConfig} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
 import {
   FALLBACK_TERRAIN_BATCH_CONCURRENCY,
@@ -248,6 +248,10 @@ interface WorldMapState {
   clearError: () => void;
 
   ensureWorldSize: (params: WorldMapClientParams, shard: string) => Promise<WorldBounds>;
+  fetchWorldStartRoom: (
+    params: WorldMapClientParams,
+    options?: {shard?: string; defaultShard?: string},
+  ) => Promise<ScreepsWorldStartRoomResponse | null>;
   fetchViewportStats: (
     params: WorldMapClientParams,
     rooms: readonly string[],
@@ -447,6 +451,44 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         if (isCurrentSizeReq()) {
           activeSizeShards.delete(shard);
         }
+      }
+    },
+
+    fetchWorldStartRoom: async (params, options = {}) => {
+      if (params.mode !== 'live' || !params.serverUrl) {
+        return null;
+      }
+
+      const epoch = sessionEpoch;
+      const requestedShard =
+        typeof options.shard === 'string' && options.shard.trim()
+          ? options.shard.trim()
+          : undefined;
+      const routeShard =
+        requestedShard ??
+        (isSeasonServerConfig({
+          serverUrl: params.serverUrl,
+          defaultShard: options.defaultShard,
+        })
+          ? 'shardSeason'
+          : undefined);
+
+      try {
+        const api = new ScreepsApiClient({
+          serverUrl: params.serverUrl,
+          token: params.token ?? undefined,
+        });
+        const response = await api.getWorldStartRoom(
+          requestedShard,
+          routeShard ? {shard: routeShard} : {},
+        );
+        if (epoch !== sessionEpoch) {
+          return null;
+        }
+        return response ?? null;
+      } catch {
+        // Silently degrade to owned rooms / W0N0 without showing an error banner on the world map
+        return null;
       }
     },
 

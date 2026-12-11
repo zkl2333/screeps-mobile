@@ -207,6 +207,11 @@ export interface ScreepsUserRoomsResponse {
   rooms?: string[];
 }
 
+export interface ScreepsWorldStartRoomResponse {
+  ok?: number;
+  room?: string[] | string | null;
+}
+
 export interface ScreepsGameTimeResponse {
   time: number;
 }
@@ -746,6 +751,26 @@ export class ScreepsApiClient {
 
   getUserRooms(userId: string): Promise<ScreepsUserRoomsResponse> {
     return this.get<ScreepsUserRoomsResponse>('/api/user/rooms', {id: userId});
+  }
+
+  getWorldStartRoom(
+    shard?: string,
+    options: RequestOptions = {},
+  ): Promise<ScreepsWorldStartRoomResponse> {
+    const cleanShard = typeof shard === 'string' ? shard.trim() : '';
+    const routeShard =
+      cleanShard ||
+      (typeof options.shard === 'string' && options.shard.trim()
+        ? options.shard.trim()
+        : undefined);
+    return this.get<ScreepsWorldStartRoomResponse>(
+      '/api/user/world-start-room',
+      cleanShard ? {shard: cleanShard} : {},
+      {
+        ...options,
+        shard: routeShard,
+      },
+    );
   }
 
   getUserOverview(interval: 8 | 180 | 1440 | number = 8, statName = 'energyHarvested'): Promise<ScreepsUserOverviewResponse> {
