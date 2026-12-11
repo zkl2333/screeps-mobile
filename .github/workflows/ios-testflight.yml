@@ -9,7 +9,7 @@ on:
         default: ''
         type: string
       test_notes:
-        description: 'Optional TestFlight beta test notes written to zh-Hans betaBuildLocalizations'
+        description: 'Optional TestFlight beta test notes override (supports bilingual ### English / ### 简体中文 blocks or plain text for zh-Hans and en-US)'
         required: false
         default: ''
         type: string
@@ -655,22 +655,42 @@ jobs:
             --build-number "${BUILD_NUMBER}" \
             --timeout-seconds 1200)"
 
-          RESOLVED_TEST_NOTES="$(node scripts/android-release-meta.mjs notes \
+          RESOLVED_TEST_NOTES_ZH="$(node scripts/android-release-meta.mjs notes \
             --platform ios \
             --format plain-text \
+            --locale zh-Hans \
             --version-name "${MARKETING_VERSION}" \
             --changelog CHANGELOG.md \
             --notes "${INPUT_TEST_NOTES}" \
             --max-chars 3800)"
 
-          if [ -n "${RESOLVED_TEST_NOTES// /}" ]; then
+          RESOLVED_TEST_NOTES_EN="$(node scripts/android-release-meta.mjs notes \
+            --platform ios \
+            --format plain-text \
+            --locale en \
+            --version-name "${MARKETING_VERSION}" \
+            --changelog CHANGELOG.md \
+            --notes "${INPUT_TEST_NOTES}" \
+            --max-chars 3800)"
+
+          if [ -n "$(printf '%s' "${RESOLVED_TEST_NOTES_ZH}" | tr -d '[:space:]')" ]; then
             node scripts/ios-testflight-asc.mjs set-notes \
               --key-id "${ASC_KEY_ID}" \
               --issuer-id "${ASC_ISSUER_ID}" \
               --p8 "${P8_PATH}" \
               --build-id "${BUILD_ID}" \
               --locale "zh-Hans" \
-              --notes "${RESOLVED_TEST_NOTES}"
+              --notes "${RESOLVED_TEST_NOTES_ZH}"
+          fi
+
+          if [ -n "$(printf '%s' "${RESOLVED_TEST_NOTES_EN}" | tr -d '[:space:]')" ]; then
+            node scripts/ios-testflight-asc.mjs set-notes \
+              --key-id "${ASC_KEY_ID}" \
+              --issuer-id "${ASC_ISSUER_ID}" \
+              --p8 "${P8_PATH}" \
+              --build-id "${BUILD_ID}" \
+              --locale "en-US" \
+              --notes "${RESOLVED_TEST_NOTES_EN}"
           fi
 
           EXTERNAL_STATE="SKIPPED"

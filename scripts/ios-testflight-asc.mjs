@@ -1622,25 +1622,65 @@ async function cmdWaitValid(flags) {
   );
 }
 
-async function cmdSetNotes(flags) {
-  const buildId = requireFlag(flags, 'build-id');
-  const locale = (flags.locale || 'zh-Hans').trim() || 'zh-Hans';
-  const notes = typeof flags.notes === 'string' ? flags.notes.trim() : '';
+/**
+ * Create or update a single locale entry in App Store Connect `betaBuildLocalizations`
+ * for a build without modifying or overwriting any other locale entries.
+ *
+ * @param {{
+ *   buildId: string,
+ *   locale?: string,
+ *   notes: string,
+ *   token: string,
+ *   fetchImpl?: typeof fetch,
+ *   sleepImpl?: (ms: number) => Promise<void>,
+ * }} params
+ * @returns {Promise<{
+ *   action: 'created' | 'updated' | 'skipped',
+ *   localizationId: string | null,
+ *   locale: string,
+ * }>}
+ */
+export async function upsertBetaBuildLocalization({
+  buildId,
+  locale = 'zh-Hans',
+  notes,
+  token,
+  fetchImpl = fetch,
+  sleepImpl = sleep,
+}) {
+  if (typeof buildId !== 'string' || !buildId.trim()) {
+    throw new Error('buildId must be a non-empty string.');
+  }
+  const trimmedBuildId = buildId.trim();
+  const normalizedLocale =
+    typeof locale === 'string' && locale.trim() ? locale.trim() : 'zh-Hans';
+  const normalizedNotes = typeof notes === 'string' ? notes.trim() : '';
 
-  if (!notes) {
-    console.error('[skip] no TestFlight beta notes provided.');
-    return;
+  if (!normalizedNotes) {
+    return {
+      action: 'skipped',
+      localizationId: null,
+      locale: normalizedLocale,
+    };
   }
 
-  const token = createJwtFromFlags(flags);
-  const existing = await ascRequest({
-    method: 'GET',
-    apiPath: `/builds/${encodeURIComponent(buildId)}/betaBuildLocalizations`,
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new Error('ASC token must be a non-empty string.');
+  }
+
+  const existingItems = await ascListAll({
+    apiPath: `/builds/${encodeURIComponent(trimmedBuildId)}/betaBuildLocalizations?limit=200`,
     token,
+    fetchImpl,
+    sleepImpl,
   });
 
-  const existingItems = Array.isArray(existing?.data) ? existing.data : [];
-  const matched = existingItems.find(item => item?.attributes?.locale === locale);
+  const targetLower = normalizedLocale.toLowerCase();
+  const matched = existingItems.find(
+    item =>
+      typeof item?.attributes?.locale === 'string' &&
+      item.attributes.locale.trim().toLowerCase() === targetLower,
+  );
 
   if (matched?.id) {
     await ascRequest({
@@ -1651,27 +1691,65 @@ async function cmdSetNotes(flags) {
         data: {
           type: 'betaBuildLocalizations',
           id: matched.id,
-          attributes: {whatsNew: notes},
+          attributes: {whatsNew: normalizedNotes},
         },
       },
+      fetchImpl,
+      sleepImpl,
     });
-    console.error(`[ok] updated betaBuildLocalizations (${locale}) for build ${buildId}`);
-  } else {
-    await ascRequest({
-      method: 'POST',
-      apiPath: '/betaBuildLocalizations',
-      token,
-      body: {
-        data: {
-          type: 'betaBuildLocalizations',
-          attributes: {locale, whatsNew: notes},
-          relationships: {
-            build: {data: {type: 'builds', id: buildId}},
-          },
+    return {
+      action: 'updated',
+      localizationId: matched.id,
+      locale: matched.attributes.locale || normalizedLocale,
+    };
+  }
+
+  const createdResp = await ascRequest({
+    method: 'POST',
+    apiPath: '/betaBuildLocalizations',
+    token,
+    body: {
+      data: {
+        type: 'betaBuildLocalizations',
+        attributes: {locale: normalizedLocale, whatsNew: normalizedNotes},
+        relationships: {
+          build: {data: {type: 'builds', id: trimmedBuildId}},
         },
       },
-    });
-    console.error(`[ok] created betaBuildLocalizations (${locale}) for build ${buildId}`);
+    },
+    fetchImpl,
+    sleepImpl,
+  });
+
+  return {
+    action: 'created',
+    localizationId: createdResp?.data?.id ?? null,
+    locale: normalizedLocale,
+  };
+}
+
+async function cmdSetNotes(flags) {
+  const buildId = requireFlag(flags, 'build-id');
+  const locale = (flags.locale || 'zh-Hans').trim() || 'zh-Hans';
+  const notes = typeof flags.notes === 'string' ? flags.notes.trim() : '';
+
+  if (!notes) {
+    console.error(`[skip] no TestFlight beta notes provided (${locale}).`);
+    return;
+  }
+
+  const token = createJwtFromFlags(flags);
+  const result = await upsertBetaBuildLocalization({
+    buildId,
+    locale,
+    notes,
+    token,
+  });
+
+  if (result.action === 'updated') {
+    console.error(`[ok] updated betaBuildLocalizations (${result.locale}) for build ${buildId}`);
+  } else if (result.action === 'created') {
+    console.error(`[ok] created betaBuildLocalizations (${result.locale}) for build ${buildId}`);
   }
 }
 

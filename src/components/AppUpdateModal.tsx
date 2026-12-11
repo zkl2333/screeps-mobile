@@ -18,7 +18,11 @@ import {
   View,
 } from 'react-native';
 
-import {formatAppVersion, formatDownloadProgress} from '@core/app-update';
+import {
+  formatAppVersion,
+  formatDownloadProgress,
+  resolveAndroidUpdateNotes,
+} from '@core/app-update';
 import {formatByteSize} from '@core/storage-stats';
 import {ProgressBar} from '@/components/ProgressBar';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -56,6 +60,7 @@ export function AppUpdateModal() {
   const currentVersionLabel = formatAppVersion(installedVersionName, installedVersionCode);
   const targetVersionLabel = formatAppVersion(manifest.versionName, manifest.versionCode);
   const packageSizeLabel = manifest.sizeBytes > 0 ? formatByteSize(manifest.sizeBytes) : null;
+  const displayNotes = resolveAndroidUpdateNotes(manifest, locale);
 
   const handlePrimaryAction = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -166,7 +171,7 @@ export function AppUpdateModal() {
               style={styles.notesScroll}
               contentContainerStyle={styles.notesContent}
               showsVerticalScrollIndicator={false}>
-              {manifest.notes.map((line, index) => (
+              {displayNotes.map((line, index) => (
                 <View key={`${index}-${line}`} style={styles.noteLine}>
                   <View style={[styles.noteDot, {backgroundColor: palette.accent}]} />
                   <Text style={[styles.noteText, {color: palette.textPrimary}]}>{line}</Text>

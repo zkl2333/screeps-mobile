@@ -20,6 +20,7 @@ import {
   decryptMatchPayload,
   ensureAppStoreProfile,
   patchPbxprojManualSigning,
+  upsertBetaBuildLocalization,
   ascRequestRaw,
 } from '../ios-testflight-asc.mjs';
 
@@ -1013,4 +1014,162 @@ test('patchPbxprojManualSigning patches only matching target buildSettings, pres
       }),
     /No buildSettings block/,
   );
+});
+
+test('upsertBetaBuildLocalization writes zh-Hans and en-US independently, is idempotent, and handles pagination', async () => {
+  // In-memory mock ASC betaBuildLocalizations store for build-99
+  const store = new Map([
+    [
+      'loc-en-default',
+      {
+        id: 'loc-en-default',
+        type: 'betaBuildLocalizations',
+        attributes: {locale: 'en-US', whatsNew: 'Initial placeholder'},
+      },
+    ],
+  ]);
+  let createdSeq = 0;
+  const requests = [];
+
+  const fetchImpl = async (url, init) => {
+    const method = init.method;
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({method, url, body});
+
+    if (method === 'GET' && url.includes('/builds/build-99/betaBuildLocalizations')) {
+      const items = Array.from(store.values());
+      // Simulate 2-page pagination when >= 2 items exist
+      if (!url.includes('page=2') && items.length >= 2) {
+        return new Response(
+          JSON.stringify({
+            data: [items[0]],
+            links: {next: `${url}&page=2`},
+          }),
+          {status: 200},
+        );
+      }
+      if (url.includes('page=2')) {
+        return new Response(
+          JSON.stringify({
+            data: items.slice(1),
+            links: {},
+          }),
+          {status: 200},
+        );
+      }
+      return new Response(JSON.stringify({data: items, links: {}}), {status: 200});
+    }
+
+    if (method === 'POST' && url.endsWith('/betaBuildLocalizations')) {
+      createdSeq += 1;
+      const id = `loc-created-${createdSeq}`;
+      const record = {
+        id,
+        type: 'betaBuildLocalizations',
+        attributes: {
+          locale: body.data.attributes.locale,
+          whatsNew: body.data.attributes.whatsNew,
+        },
+      };
+      store.set(id, record);
+      return new Response(JSON.stringify({data: record}), {status: 201});
+    }
+
+    if (method === 'PATCH' && url.includes('/betaBuildLocalizations/')) {
+      const id = url.split('/betaBuildLocalizations/')[1];
+      const existing = store.get(id);
+      if (!existing) {
+        return new Response(JSON.stringify({errors: [{title: 'Not Found'}]}), {status: 404});
+      }
+      existing.attributes.whatsNew = body.data.attributes.whatsNew;
+      return new Response(JSON.stringify({data: existing}), {status: 200});
+    }
+
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  };
+
+  // First pass: zh-Hans does not exist -> POST; en-US exists -> PATCH
+  const zhFirst = await upsertBetaBuildLocalization({
+    buildId: 'build-99',
+    locale: 'zh-Hans',
+    notes: '• 中文更新说明',
+    token: 'jwt-token',
+    fetchImpl,
+    sleepImpl: async () => {},
+  });
+  assert.deepEqual(zhFirst, {
+    action: 'created',
+    localizationId: 'loc-created-1',
+    locale: 'zh-Hans',
+  });
+
+  const enFirst = await upsertBetaBuildLocalization({
+    buildId: 'build-99',
+    locale: 'en-US',
+    notes: '• English release notes',
+    token: 'jwt-token',
+    fetchImpl,
+    sleepImpl: async () => {},
+  });
+  assert.deepEqual(enFirst, {
+    action: 'updated',
+    localizationId: 'loc-en-default',
+    locale: 'en-US',
+  });
+
+  // Both locales coexist independently with exact notes
+  assert.equal(store.size, 2);
+  assert.equal(store.get('loc-created-1')?.attributes.whatsNew, '• 中文更新说明');
+  assert.equal(store.get('loc-en-default')?.attributes.whatsNew, '• English release notes');
+
+  // Second pass (idempotency across paginated GET): both PATCH existing IDs, no extra POST
+  const zhSecond = await upsertBetaBuildLocalization({
+    buildId: 'build-99',
+    locale: 'zh-Hans',
+    notes: '• 更新后的中文说明',
+    token: 'jwt-token',
+    fetchImpl,
+    sleepImpl: async () => {},
+  });
+  assert.deepEqual(zhSecond, {
+    action: 'updated',
+    localizationId: 'loc-created-1',
+    locale: 'zh-Hans',
+  });
+
+  const enSecond = await upsertBetaBuildLocalization({
+    buildId: 'build-99',
+    locale: 'en-US',
+    notes: '• Updated English notes',
+    token: 'jwt-token',
+    fetchImpl,
+    sleepImpl: async () => {},
+  });
+  assert.deepEqual(enSecond, {
+    action: 'updated',
+    localizationId: 'loc-en-default',
+    locale: 'en-US',
+  });
+
+  assert.equal(store.size, 2);
+  assert.equal(store.get('loc-created-1')?.attributes.whatsNew, '• 更新后的中文说明');
+  assert.equal(store.get('loc-en-default')?.attributes.whatsNew, '• Updated English notes');
+  assert.equal(requests.filter(req => req.method === 'POST').length, 1);
+
+  // Empty notes skips cleanly without making any HTTP request
+  const requestCountBeforeSkip = requests.length;
+  const skipped = await upsertBetaBuildLocalization({
+    buildId: 'build-99',
+    locale: 'en-US',
+    notes: '   \n  ',
+    token: 'jwt-token',
+    fetchImpl,
+    sleepImpl: async () => {},
+  });
+  assert.deepEqual(skipped, {
+    action: 'skipped',
+    localizationId: null,
+    locale: 'en-US',
+  });
+  assert.equal(requests.length, requestCountBeforeSkip);
 });

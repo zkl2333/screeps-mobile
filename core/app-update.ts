@@ -1,4 +1,4 @@
-import {t, type SupportedLocale} from './i18n/index.ts';
+import {getActiveLocale, t, type SupportedLocale} from './i18n/index.ts';
 import {formatByteSize} from './storage-stats.ts';
 
 export const GITHUB_RELEASE_MANIFEST_URL =
@@ -6,6 +6,8 @@ export const GITHUB_RELEASE_MANIFEST_URL =
 
 export const GITHUB_RELEASES_LATEST_PAGE_URL =
   'https://github.com/zkl2333/screeps-mobile/releases/latest';
+
+export type LocalizedUpdateNotes = Partial<Record<SupportedLocale, string[]>>;
 
 export interface AndroidUpdateManifest {
   versionName: string;
@@ -19,6 +21,7 @@ export interface AndroidUpdateManifest {
   pageUrl: string;
   publishedAt: string;
   notes: string[];
+  localizedNotes?: LocalizedUpdateNotes;
 }
 
 export interface EvaluateAndroidUpdateParams {
@@ -72,6 +75,68 @@ function extractFileNameFromUrl(url: string): string {
   }
 }
 
+function normalizeManifestLocaleKey(rawKey: string): SupportedLocale | null {
+  const normalized = rawKey.trim().toLowerCase().replace(/_/g, '-');
+  if (!normalized) {
+    return null;
+  }
+  if (normalized === 'en' || normalized === 'en-us' || normalized.startsWith('en-')) {
+    return 'en';
+  }
+  if (
+    normalized === 'zh' ||
+    normalized === 'zh-hans' ||
+    normalized === 'zh-cn' ||
+    normalized.startsWith('zh-')
+  ) {
+    return 'zh-Hans';
+  }
+  return null;
+}
+
+function cleanNoteEntries(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) {
+    return [];
+  }
+  const cleaned: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed) {
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned;
+}
+
+function parseLocalizedNotes(raw: unknown): LocalizedUpdateNotes | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined;
+  }
+  const result: LocalizedUpdateNotes = {};
+  const canonicalKeys = new Set<SupportedLocale>();
+
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    const localeKey = normalizeManifestLocaleKey(rawKey);
+    if (!localeKey) {
+      continue;
+    }
+    const cleaned = cleanNoteEntries(rawValue);
+    if (cleaned.length === 0) {
+      continue;
+    }
+    const isCanonical = rawKey.trim() === localeKey;
+    if (isCanonical || !canonicalKeys.has(localeKey)) {
+      result[localeKey] = cleaned;
+      if (isCanonical) {
+        canonicalKeys.add(localeKey);
+      }
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 /**
  * Strictly parse and validate a remote `android-latest.json` update manifest.
  * Returns `null` when required security or version fields are missing or malformed.
@@ -122,18 +187,15 @@ export function parseAndroidUpdateManifest(input: unknown): AndroidUpdateManifes
   const pageUrl = parseHttpsUrl(input.pageUrl) ?? GITHUB_RELEASES_LATEST_PAGE_URL;
   const publishedAt = typeof input.publishedAt === 'string' ? input.publishedAt.trim() : '';
 
-  const notes: string[] = [];
-  if (Array.isArray(input.notes)) {
-    for (const item of input.notes) {
-      if (typeof item !== 'string') continue;
-      const trimmed = item.trim();
-      if (trimmed) {
-        notes.push(trimmed);
-      }
-    }
-  }
+  const localizedNotes = parseLocalizedNotes(input.localizedNotes);
+  const notes = cleanNoteEntries(input.notes);
   if (notes.length === 0) {
-    notes.push(t('tools.update.defaultNote', {versionName, versionCode}));
+    const fallbackLocalized = localizedNotes?.en ?? localizedNotes?.['zh-Hans'];
+    if (fallbackLocalized && fallbackLocalized.length > 0) {
+      notes.push(...fallbackLocalized);
+    } else {
+      notes.push(t('tools.update.defaultNote', {versionName, versionCode}));
+    }
   }
 
   return {
@@ -148,7 +210,46 @@ export function parseAndroidUpdateManifest(input: unknown): AndroidUpdateManifes
     pageUrl,
     publishedAt,
     notes,
+    ...(localizedNotes ? {localizedNotes} : {}),
   };
+}
+
+/**
+ * Resolve the update notes to display for the requested (or currently active) locale.
+ * Fallback order:
+ *   1. `manifest.localizedNotes?.[targetLocale]`
+ *   2. `manifest.localizedNotes?.en`
+ *   3. `manifest.notes`
+ *   4. Localized default fallback note
+ */
+export function resolveAndroidUpdateNotes(
+  manifest: AndroidUpdateManifest,
+  locale?: SupportedLocale,
+): string[] {
+  const targetLocale: SupportedLocale = locale ?? getActiveLocale();
+
+  const exactLocalized = cleanNoteEntries(manifest.localizedNotes?.[targetLocale]);
+  if (exactLocalized.length > 0) {
+    return exactLocalized;
+  }
+
+  const englishLocalized = cleanNoteEntries(manifest.localizedNotes?.en);
+  if (englishLocalized.length > 0) {
+    return englishLocalized;
+  }
+
+  const legacyNotes = cleanNoteEntries(manifest.notes);
+  if (legacyNotes.length > 0) {
+    return legacyNotes;
+  }
+
+  return [
+    t('tools.update.defaultNote', {
+      versionName: manifest.versionName,
+      versionCode: manifest.versionCode,
+      lng: targetLocale,
+    }),
+  ];
 }
 
 /**

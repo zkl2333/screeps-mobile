@@ -14,6 +14,11 @@ const ANDROID_TAG_RE = /^android-v(.+)-b([1-9]\d*)$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const CHANGELOG_HEADING_RE = /^##\s+(?:\[([^\]]+)\]|([^\s\]]+))(?:\s+-\s+.*|\s*)$/;
+const LEVEL3_HEADING_RE = /^###\s+(.+?)\s*#*$/;
+const EN_LOCALE_HEADING_RE = /^(?:en(?:glish)?(?:\s*[（(](?:en|en[-_]us)[）)])?|en[-_]us)$/i;
+const ZH_HANS_LOCALE_HEADING_RE =
+  /^(?:简体中文(?:\s*[（(]zh[-_](?:hans|cn)[）)])?|中文(?:\s*[（(](?:简体|zh[-_](?:hans|cn))[）)])?|zh(?:[-_](?:hans|cn))?|(?:simplified\s+)?chinese(?:\s*[（(](?:simplified|zh[-_](?:hans|cn))[）)])?)$/i;
+const SUPPORTED_RELEASE_LOCALES = ['en', 'zh-Hans'];
 const LIST_ITEM_PREFIX_RE = /^\s*(?:[-*•]|\d+[.)])\s+/;
 const HORIZONTAL_RULE_RE = /^(?:---+|\*\*\*+|___+)$/;
 const SKIP_CI_COMMIT_RE = /\[(?:skip ci|ci skip)\]/i;
@@ -300,7 +305,105 @@ export function stripMarkdownNoteLine(rawLine) {
   return text.replace(/[ \t]+/g, ' ').trim();
 }
 
-function buildDefaultReleaseNote(fallbackMeta) {
+function normalizeReleaseLocale(rawLocale, {allowAll = false} = {}) {
+  if (typeof rawLocale !== 'string') {
+    return null;
+  }
+  const trimmed = rawLocale.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const normalized = trimmed.toLowerCase().replace(/_/g, '-');
+  if (allowAll && normalized === 'all') {
+    return 'all';
+  }
+  if (
+    normalized === 'en' ||
+    normalized === 'en-us' ||
+    normalized === 'english' ||
+    normalized.startsWith('en-')
+  ) {
+    return 'en';
+  }
+  if (
+    normalized === 'zh' ||
+    normalized === 'zh-hans' ||
+    normalized === 'zh-cn' ||
+    normalized === 'chinese' ||
+    normalized === '简体中文' ||
+    normalized === '中文' ||
+    normalized.startsWith('zh-')
+  ) {
+    return 'zh-Hans';
+  }
+  return null;
+}
+
+function matchLanguageHeading(line) {
+  const match = LEVEL3_HEADING_RE.exec(line.trim());
+  if (!match) {
+    return null;
+  }
+  const title = match[1].trim();
+  if (EN_LOCALE_HEADING_RE.test(title)) {
+    return 'en';
+  }
+  if (ZH_HANS_LOCALE_HEADING_RE.test(title)) {
+    return 'zh-Hans';
+  }
+  return 'other';
+}
+
+/**
+ * Extract localized level-3 language blocks (`### English`, `### 简体中文`, and common
+ * case-insensitive aliases) from a single CHANGELOG version section body.
+ *
+ * Level-4 subheadings (`#### ...`) remain inside their enclosing language block.
+ * Returns `{}` when no recognized language headings are present (legacy monolingual format).
+ *
+ * @param {unknown} markdownBody
+ * @returns {{en?: string, 'zh-Hans'?: string}}
+ */
+export function extractLocalizedChangelogBlocks(markdownBody) {
+  if (typeof markdownBody !== 'string' || !markdownBody.trim()) {
+    return {};
+  }
+
+  const lines = markdownBody.replace(/\r\n/g, '\n').split('\n');
+  const buckets = {
+    en: [],
+    'zh-Hans': [],
+  };
+  let currentLocale = null;
+
+  for (const line of lines) {
+    if (/^###\s+/.test(line)) {
+      const headingLocale = matchLanguageHeading(line);
+      if (headingLocale === 'en' || headingLocale === 'zh-Hans') {
+        currentLocale = headingLocale;
+      } else {
+        currentLocale = null;
+      }
+      continue;
+    }
+
+    if (currentLocale) {
+      buckets[currentLocale].push(line);
+    }
+  }
+
+  const result = {};
+  for (const locale of SUPPORTED_RELEASE_LOCALES) {
+    const body = buckets[locale].join('\n').trim();
+    if (body) {
+      result[locale] = body;
+    }
+  }
+  return result;
+}
+
+function buildDefaultReleaseNote(fallbackMeta, locale) {
+  const isZh = locale === 'zh-Hans';
   if (fallbackMeta && typeof fallbackMeta === 'object') {
     const versionName =
       typeof fallbackMeta.versionName === 'string' ? fallbackMeta.versionName.trim() : '';
@@ -308,32 +411,25 @@ function buildDefaultReleaseNote(fallbackMeta) {
     const platform = fallbackMeta.platform === 'ios' ? 'ios' : 'android';
 
     if (platform === 'ios' && versionName) {
-      return `iOS v${versionName} routine updates and improvements`;
+      return isZh
+        ? `iOS v${versionName} 常规更新与体验优化`
+        : `iOS v${versionName} routine updates and improvements`;
     }
     if (versionName && Number.isSafeInteger(versionCode) && versionCode > 0) {
-      return `Android v${versionName} (b${versionCode}) routine updates and improvements`;
+      return isZh
+        ? `Android v${versionName} (b${versionCode}) 常规更新与体验优化`
+        : `Android v${versionName} (b${versionCode}) routine updates and improvements`;
     }
     if (versionName) {
-      return `Android v${versionName} routine updates and improvements`;
+      return isZh
+        ? `Android v${versionName} 常规更新与体验优化`
+        : `Android v${versionName} routine updates and improvements`;
     }
   }
-  return 'Routine updates and improvements';
+  return isZh ? '常规更新与体验优化' : 'Routine updates and improvements';
 }
 
-/**
- * Normalize multiline release notes (including Markdown changelog blocks) into a
- * clean array of plain-text bullet strings.
- *
- * When the input contains list items (`- `, `* `, `• `, `1. `), Markdown headings
- * (`#### ...`) and horizontal rules (`---`) are omitted so only the bullet entries
- * are kept. When no list items are present, non-empty lines are preserved with any
- * leading Markdown heading prefixes and inline formatting stripped.
- *
- * @param {unknown} rawNotes
- * @param {{versionName?: string, versionCode?: number, platform?: 'android' | 'ios'}} [fallbackMeta]
- * @returns {string[]}
- */
-export function normalizeReleaseNotes(rawNotes, fallbackMeta) {
+function extractCleanedReleaseNotes(rawNotes) {
   const lines = Array.isArray(rawNotes)
     ? rawNotes.flatMap(item => (typeof item === 'string' ? item.split(/\r?\n/) : []))
     : typeof rawNotes === 'string'
@@ -361,6 +457,86 @@ export function normalizeReleaseNotes(rawNotes, fallbackMeta) {
     }
   }
 
+  return cleaned;
+}
+
+function buildLocalizedNotesFromBlocks(blocks) {
+  if (!blocks || typeof blocks !== 'object') {
+    return undefined;
+  }
+  const localizedNotes = {};
+  for (const locale of SUPPORTED_RELEASE_LOCALES) {
+    if (typeof blocks[locale] !== 'string' || !blocks[locale].trim()) {
+      continue;
+    }
+    const cleaned = extractCleanedReleaseNotes(blocks[locale]);
+    if (cleaned.length > 0) {
+      localizedNotes[locale] = cleaned;
+    }
+  }
+  return Object.keys(localizedNotes).length > 0 ? localizedNotes : undefined;
+}
+
+function sanitizeLocalizedNotesInput(rawLocalizedNotes) {
+  if (!rawLocalizedNotes || typeof rawLocalizedNotes !== 'object' || Array.isArray(rawLocalizedNotes)) {
+    return undefined;
+  }
+  const result = {};
+  const canonicalKeys = new Set();
+
+  for (const [rawKey, rawValue] of Object.entries(rawLocalizedNotes)) {
+    const locale = normalizeReleaseLocale(rawKey, {allowAll: false});
+    if (!locale) {
+      continue;
+    }
+    if (typeof rawValue !== 'string' && !Array.isArray(rawValue)) {
+      continue;
+    }
+    const cleaned = extractCleanedReleaseNotes(rawValue);
+    if (cleaned.length === 0) {
+      continue;
+    }
+    const isCanonical = rawKey.trim() === locale;
+    if (isCanonical || !canonicalKeys.has(locale)) {
+      result[locale] = cleaned;
+      if (isCanonical) {
+        canonicalKeys.add(locale);
+      }
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function selectNotesForLocale(localizedNotes, fallbackNotes, requestedLocale) {
+  if (!localizedNotes) {
+    return fallbackNotes;
+  }
+  if (requestedLocale === 'all') {
+    const merged = SUPPORTED_RELEASE_LOCALES.flatMap(locale => localizedNotes[locale] ?? []);
+    return merged.length > 0 ? merged : fallbackNotes;
+  }
+  if (requestedLocale === 'zh-Hans') {
+    return localizedNotes['zh-Hans'] ?? localizedNotes.en ?? fallbackNotes;
+  }
+  return localizedNotes.en ?? localizedNotes['zh-Hans'] ?? fallbackNotes;
+}
+
+/**
+ * Normalize multiline release notes (including Markdown changelog blocks) into a
+ * clean array of plain-text bullet strings.
+ *
+ * When the input contains list items (`- `, `* `, `• `, `1. `), Markdown headings
+ * (`#### ...`) and horizontal rules (`---`) are omitted so only the bullet entries
+ * are kept. When no list items are present, non-empty lines are preserved with any
+ * leading Markdown heading prefixes and inline formatting stripped.
+ *
+ * @param {unknown} rawNotes
+ * @param {{versionName?: string, versionCode?: number, platform?: 'android' | 'ios'}} [fallbackMeta]
+ * @returns {string[]}
+ */
+export function normalizeReleaseNotes(rawNotes, fallbackMeta) {
+  const cleaned = extractCleanedReleaseNotes(rawNotes);
   if (cleaned.length > 0) {
     return cleaned;
   }
@@ -683,6 +859,7 @@ export function formatPlainReleaseNotes(notes, options = {}) {
  *   changelogPath?: string,
  *   changelogContent?: string,
  *   notesOverride?: string,
+ *   locale?: string,
  *   gitRef?: string,
  *   cwd?: string,
  *   allowSemverOnly?: boolean,
@@ -706,6 +883,19 @@ export function resolveReleaseNotes(options) {
       : platform === 'android' && versionCode !== undefined
         ? `android-v${versionName}-b${versionCode}`
         : '';
+  let requestedLocale;
+  if (
+    options.locale !== undefined &&
+    options.locale !== null &&
+    String(options.locale).trim() !== ''
+  ) {
+    requestedLocale = normalizeReleaseLocale(String(options.locale), {allowAll: true});
+    if (!requestedLocale) {
+      throw new Error(
+        `Invalid locale "${options.locale}". Expected "en", "zh-Hans", or "all".`,
+      );
+    }
+  }
   const gitRef =
     typeof options.gitRef === 'string' && options.gitRef.trim() ? options.gitRef.trim() : 'HEAD';
   const cwd = options.cwd || path.resolve(__dirname, '..');
@@ -716,7 +906,9 @@ export function resolveReleaseNotes(options) {
   if (override) {
     const hasMarkdownStructure =
       /^#{1,6}\s+/m.test(override) || /^\s*(?:[-*•]|\d+[.)])\s+/m.test(override);
-    const notes = normalizeReleaseNotes(override, fallbackMeta);
+    const localizedNotes = buildLocalizedNotesFromBlocks(extractLocalizedChangelogBlocks(override));
+    const allNotes = normalizeReleaseNotes(override, fallbackMeta);
+    const notes = selectNotesForLocale(localizedNotes, allNotes, requestedLocale);
     const markdownBlock = hasMarkdownStructure
       ? override.replace(/\r\n/g, '\n')
       : `#### What's Changed\n${notes.map(line => `- ${line}`).join('\n')}`;
@@ -725,6 +917,7 @@ export function resolveReleaseNotes(options) {
       source: 'override',
       markdownBlock,
       notes,
+      ...(localizedNotes ? {localizedNotes} : {}),
       plainText: formatPlainReleaseNotes(notes, {maxChars}),
     };
   }
@@ -760,12 +953,17 @@ export function resolveReleaseNotes(options) {
     });
 
     if (section) {
-      const notes = normalizeReleaseNotes(section.body, fallbackMeta);
+      const localizedNotes = buildLocalizedNotesFromBlocks(
+        extractLocalizedChangelogBlocks(section.body),
+      );
+      const allNotes = normalizeReleaseNotes(section.body, fallbackMeta);
+      const notes = selectNotesForLocale(localizedNotes, allNotes, requestedLocale);
       return {
         source: 'changelog',
         matchType: section.matchType,
         markdownBlock: section.body,
         notes,
+        ...(localizedNotes ? {localizedNotes} : {}),
         plainText: formatPlainReleaseNotes(notes, {maxChars}),
       };
     }
@@ -788,7 +986,7 @@ export function resolveReleaseNotes(options) {
     };
   }
 
-  const defaultLine = buildDefaultReleaseNote(fallbackMeta);
+  const defaultLine = buildDefaultReleaseNote(fallbackMeta, requestedLocale);
   const notes = [defaultLine];
   return {
     source: 'default',
@@ -902,6 +1100,7 @@ export function formatAndroidGithubReleaseBody(params) {
  *   sizeBytes: number,
  *   sha256: string,
  *   notes?: string | string[],
+ *   localizedNotes?: Record<string, string | string[]>,
  *   publishedAt?: string,
  * }} params
  */
@@ -965,6 +1164,13 @@ export function buildAndroidLatestManifest(params) {
 
   const encodedTag = encodeURIComponent(tagName);
   const encodedFileName = encodeURIComponent(apkFileName);
+  const localizedNotes = sanitizeLocalizedNotesInput(params.localizedNotes);
+  const cleanedNotes = extractCleanedReleaseNotes(params.notes);
+  const notes =
+    cleanedNotes.length > 0
+      ? cleanedNotes
+      : localizedNotes?.en ??
+        localizedNotes?.['zh-Hans'] ?? [buildDefaultReleaseNote({versionName, versionCode})];
 
   return {
     versionName,
@@ -977,7 +1183,8 @@ export function buildAndroidLatestManifest(params) {
     downloadUrl: `https://github.com/${repo}/releases/download/${encodedTag}/${encodedFileName}`,
     pageUrl: `https://github.com/${repo}/releases/tag/${encodedTag}`,
     publishedAt,
-    notes: normalizeReleaseNotes(params.notes, {versionName, versionCode}),
+    notes,
+    ...(localizedNotes ? {localizedNotes} : {}),
   };
 }
 
@@ -986,7 +1193,7 @@ export function buildAndroidLatestManifest(params) {
  * Supported:
  *   bump [--version-name X.Y.Z] [--max-remote-version-code N] [--discover-remote-tags] [--strict-remote-tags] [--remote origin] [--dry-run] [--app-json <path>]
  *   manifest --repo owner/repo --version-name X.Y.Z --version-code N --tag T --abi A --apk-filename F --size-bytes B --sha256 H [--notes S] [--changelog <path>] [--git-ref <ref>] [--published-at ISO] [--output <path>]
- *   notes --platform <android|ios> --format <github-release|plain-text> --version-name X.Y.Z [--version-code N] [--tag T] [--changelog <path>] [--notes S] [--git-ref <ref>] [--commit SHA] [--archs A] [--apk-filename F] [--size-bytes B] [--sha256 H] [--cert-sha256 H] [--max-chars N] [--output <path>]
+ *   notes --platform <android|ios> --format <github-release|plain-text> --version-name X.Y.Z [--version-code N] [--tag T] [--changelog <path>] [--notes S] [--locale <en|zh-Hans|all>] [--git-ref <ref>] [--commit SHA] [--archs A] [--apk-filename F] [--size-bytes B] [--sha256 H] [--cert-sha256 H] [--max-chars N] [--output <path>]
  *
  * @param {string[]} argv
  */
@@ -1216,6 +1423,7 @@ export function parseArgs(argv) {
     let tagName = '';
     let changelogPath;
     let notes = '';
+    let locale;
     let gitRef = 'HEAD';
     let commitSha = '';
     let archs = '';
@@ -1284,6 +1492,19 @@ export function parseArgs(argv) {
       if (arg === '--notes' || arg.startsWith('--notes=')) {
         const {value, nextIndex} = readFlagValue(rest, i, '--notes', {allowEmpty: true});
         notes = value;
+        i = nextIndex;
+        continue;
+      }
+
+      if (arg === '--locale' || arg.startsWith('--locale=')) {
+        const {value, nextIndex} = readFlagValue(rest, i, '--locale');
+        const normalized = normalizeReleaseLocale(value, {allowAll: true});
+        if (!normalized) {
+          throw new Error(
+            `Invalid value "${value}" for --locale. Expected "en", "zh-Hans", or "all".`,
+          );
+        }
+        locale = normalized;
         i = nextIndex;
         continue;
       }
@@ -1358,7 +1579,7 @@ export function parseArgs(argv) {
       throw new Error('Missing required argument --version-name.');
     }
 
-    return {
+    const parsedNotesArgs = {
       command,
       platform,
       format,
@@ -1377,6 +1598,10 @@ export function parseArgs(argv) {
       maxChars,
       outputPath,
     };
+    if (locale !== undefined) {
+      parsedNotesArgs.locale = locale;
+    }
+    return parsedNotesArgs;
   }
 
   throw new Error(`Unsupported subcommand "${command}". Expected "bump", "manifest", or "notes".`);
@@ -1517,6 +1742,7 @@ function main(argv = process.argv.slice(2)) {
 
   if (parsedArgs.command === 'manifest') {
     let resolvedNotes = parsedArgs.notes;
+    let resolvedLocalizedNotes;
     if (parsedArgs.changelogPath) {
       const resolved = resolveReleaseNotes({
         platform: 'android',
@@ -1529,6 +1755,15 @@ function main(argv = process.argv.slice(2)) {
         cwd: path.dirname(parsedArgs.changelogPath),
       });
       resolvedNotes = resolved.notes;
+      resolvedLocalizedNotes = resolved.localizedNotes;
+    } else if (parsedArgs.notes && parsedArgs.notes.trim()) {
+      const localized = buildLocalizedNotesFromBlocks(
+        extractLocalizedChangelogBlocks(parsedArgs.notes),
+      );
+      if (localized) {
+        resolvedLocalizedNotes = localized;
+        resolvedNotes = localized.en ?? localized['zh-Hans'] ?? parsedArgs.notes;
+      }
     }
 
     const manifest = buildAndroidLatestManifest({
@@ -1541,6 +1776,7 @@ function main(argv = process.argv.slice(2)) {
       sizeBytes: parsedArgs.sizeBytes,
       sha256: parsedArgs.sha256,
       notes: resolvedNotes,
+      localizedNotes: resolvedLocalizedNotes,
       publishedAt: parsedArgs.publishedAt,
     });
     const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -1560,6 +1796,7 @@ function main(argv = process.argv.slice(2)) {
       tagName: parsedArgs.tagName,
       changelogPath: parsedArgs.changelogPath,
       notesOverride: parsedArgs.notes,
+      locale: parsedArgs.locale,
       gitRef: parsedArgs.gitRef,
       cwd: parsedArgs.changelogPath ? path.dirname(parsedArgs.changelogPath) : process.cwd(),
       maxChars: parsedArgs.maxChars,

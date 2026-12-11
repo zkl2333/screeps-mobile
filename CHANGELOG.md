@@ -1,31 +1,61 @@
 # Changelog
 
-This file documents user-facing changes for **Terminal for Screeps**. Both Android and iOS release pipelines automatically extract the matching version section to populate GitHub Releases, the Android in-app update manifest (`android-latest.json`), and iOS TestFlight beta notes.
+This file documents user-facing changes for **Terminal for Screeps** in a single bilingual file (`### English` and `### 简体中文` subsections under each version). Release pipelines automatically route the content by platform and locale: GitHub Releases keep the full bilingual Markdown, Android `android-latest.json` writes `localizedNotes` (with English in `notes` for backward compatibility) so the in-app updater displays the active language only, and iOS TestFlight uploads separate `en-US` and `zh-Hans` beta notes.
+
+本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
 ## [0.1.0-b5] - 2026-12-11
 
+### English
 #### Full Chinese & English localization and cleaner seamless world map rendering
 - **Full bilingual support (English & Simplified Chinese)**: Migrated all core logic, tabs, secondary screens, modals, room inspector, market catalog, and WebView prompts to `i18next` + `react-i18next` with zero new native dependencies; follows the system language by default and adds an instant-apply Language selector (`System` / `简体中文` / `English`) in Account settings alongside iOS `CFBundleLocalizations`.
 - **Fix partial world-map terrain fallback**: Unified terrain LOD thresholds (`< 18px` or `> 450` rooms for macro overview), added a 14-concurrent viewport-center-priority PNG tile loader with exponential retry and `tileImageError` fallback wiring, and upgraded Season/private-server fallback terrain fetching to batched viewport continuation.
 - **Align world map visuals with official client**: Render Novice/Respawn zone boundaries as clean outer perimeters instead of per-room grids, remove full-cell tinted overlays in `owner0` terrain zoom levels to keep native terrain and player badges crisp, and raise room-label/grid-line thresholds for cleaner mid/far zoom readability.
 
+### 简体中文
+#### 完整中英双语本地化与更清爽的无缝世界地图渲染
+- **完整中英双语支持（简体中文与 English）**：将全部核心逻辑、底部导航页、二级页面、弹窗、房间对象检视、市场资源目录与 WebView 提示迁移至 `i18next` + `react-i18next`，零新增原生依赖；默认跟随系统语言，并在「账号」设置中新增即时生效的语言切换器（`跟随系统` / `简体中文` / `English`），同时配置 iOS `CFBundleLocalizations`。
+- **修复世界地图局部地形缺失回退**：统一地形 LOD 切换阈值（单房 `< 18px` 或视口 `> 450` 间房时切入宏观概览），新增 14 并发、视口中心优先的 PNG 缩略图加载器并支持指数退避重试与 `tileImageError` 兜底链路，同时将赛季服与私服的地形回退拉取升级为按视口分批续拉。
+- **对齐官方客户端世界地图视觉**：将新手区与重生区边界改为清爽的整体外轮廓线（不再逐房画网格），移除 `owner0` 地形缩放层级下的整格染色遮罩以保持原生地形与玩家徽章清晰，并提高房间标签与网格线的显示阈值，让中远距缩放更易读。
+
 ## [0.1.0-b4] - 2026-12-11
 
+### English
 #### Align market catalog with official client and highlight NPC highway orders
 - **Full official market catalog baseline**: Always render the complete official resource catalog (account items omitted by default on Season shards) and overlay live `orders-index` stats, fixing empty market catalogs on Season shards and preserving server-returned extras.
 - **Official MMO & private-server stats semantics**: Display 14-day average price and volume for official MMO shards (using last-entry deduplication for repeated account records) and buy/sell order counts on private servers.
 - **NPC highway order badge & smart order-book side**: Automatically detect highway intersection rooms (`E0/10/20… N0/10/20…`) and tag their orders with an `NPC` badge, and default the order book to the Buy tab when no sell orders exist.
 
+### 简体中文
+#### 市场目录对齐官方客户端，新增高速过道 NPC 挂单标识
+- **补齐官方市场资源目录基线**：始终展示完整的官方资源目录（赛季服默认不显示账号物品）并叠加实时 `orders-index` 统计，修复赛季服市场目录空白问题，同时保留服务端返回的额外资源。
+- **对齐官方服与私服统计口径**：官方 MMO 镜面（shard）展示 14 日均价与成交量（对重复账号记录按末条去重），私服展示买单/卖单挂单数量。
+- **NPC 过道挂单徽章与智能默认买卖页签**：自动识别高速过道交叉口房间（`E0/10/20… N0/10/20…`）并为对应挂单打上 `NPC` 徽章；当卖单为空时，订单簿默认切至「买入」页签。
+
 ## [0.1.0-b3] - 2026-12-11
 
+### English
 #### Fix stronghold container artifacts, remove persistent live-room footer, and tighten Android tab bar
 - **Fix stronghold & special-room container white-pillar artifact**: Added `renderer-metadata-patch` and bridge handling to eliminate abnormal bright white pillar rendering on containers and overlays in Invader strongholds and similar rooms.
 - **Remove persistent live-room footer bar**: Removed the bottom status strip overlaying the live room canvas to maximize vertical viewport space; object details are now presented solely via the tap-to-inspect drawer.
 - **Compact 5-tab Android bottom navigation**: Reworked Android tab bar height, icon/label sizing, and bottom safe-area spacing across Overview, World, Console, Market, and Account to eliminate crowding on narrow screens.
 
+### 简体中文
+#### 修复入侵者要塞容器白柱异常、移除实时房常驻底条并收紧安卓底栏
+- **修复入侵者要塞与特殊房间容器白柱渲染异常**：新增 `renderer-metadata-patch` 与桥接处理，消除入侵者要塞等特殊房间中容器与叠加层出现的异常亮白柱。
+- **移除实时房间底部常驻状态条**：移除覆盖在实时房间画布底部的状态栏以释放纵向视野，对象详情统一通过点击弹出检视抽屉展示。
+- **紧凑化安卓五栏底部导航**：重新调整「总览」「世界」「控制台」「市场」「账号」五栏底栏高度、图标字号与底部安全区留白，消除窄屏设备的拥挤感。
+
 ## [0.1.0-b2] - 2026-12-11
 
+### English
 #### Initial automated signed Android release pipeline and zero-GMS in-app updater
 - **Monotonic cloud Android signing & release pipeline**: Added strict remote tag discovery, monotonic `versionCode` bumping, release signing certificate fingerprint verification, and automated publishing of signed `arm64-v8a` APKs and `android-latest.json` with live endpoint validation.
 - **Zero-GMS in-app update check & SHA-256 verified install**: Added native Android updater module and upgrade modal with automatic launch checks, manual check in Account, streaming download progress, serialized cancel/restart lifecycle protection, and local `SHA-256` verification before launch.
 - **Core Screeps mobile client baseline**: Offline official renderer for live rooms and history replay, seamless world map, multi-shard overview and live console, cross-shard market, Power Creep management, and multi-account switching across Official, Season, and private servers.
+
+### 简体中文
+#### 首批自动化签名 Android 发版流水线与零 GMS 应用内更新
+- **单调递增云端 Android 签名与发版流水线**：新增严格远端 Tag 探测、`versionCode` 单调递增、发布签名证书指纹校验，以及签名 `arm64-v8a` APK 与 `android-latest.json` 的自动发布和线上端点校验。
+- **零 GMS 应用内更新检测与 SHA-256 校验安装**：新增原生 Android 更新模块与更新弹窗，支持启动自动检查、账号页手动检查更新、流式下载进度展示、串行化取消/重下生命周期保护，以及拉起安装前的本地 `SHA-256` 校验。
+- **Screeps 移动客户端核心基线**：内置离线官方渲染器支持实时房间与历史回放，覆盖无缝世界地图、多镜面帝国总览与实时控制台、跨镜面市场、超能 creep（Power Creep）管理，以及官方服、赛季服与私服的多账号无缝切换。

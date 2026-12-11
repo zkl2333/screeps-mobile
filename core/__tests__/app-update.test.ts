@@ -9,6 +9,7 @@ import {
   formatDownloadProgress,
   isAbiCompatible,
   parseAndroidUpdateManifest,
+  resolveAndroidUpdateNotes,
   type AndroidUpdateManifest,
 } from '../app-update.ts';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
@@ -237,4 +238,117 @@ test('formatAppVersion and formatDownloadProgress produce clean labels without d
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('parseAndroidUpdateManifest normalizes localizedNotes and handles legacy or empty notes safely', () => {
+  const bilingual = parseAndroidUpdateManifest({
+    ...SAMPLE_RAW_MANIFEST,
+    notes: ['English default note'],
+    localizedNotes: {
+      'en-US': ['  English localized note 1  ', '', 'English localized note 2'],
+      'zh-CN': ['  中文更新说明 1  ', '中文更新说明 2'],
+      ja: ['Unsupported locale ignored'],
+    },
+  });
+
+  assert.ok(bilingual);
+  assert.deepEqual(bilingual.notes, ['English default note']);
+  assert.deepEqual(bilingual.localizedNotes, {
+    en: ['English localized note 1', 'English localized note 2'],
+    'zh-Hans': ['中文更新说明 1', '中文更新说明 2'],
+  });
+
+  // Canonical keys take precedence over alias keys
+  const canonicalPreferred = parseAndroidUpdateManifest({
+    ...SAMPLE_RAW_MANIFEST,
+    notes: [],
+    localizedNotes: {
+      'en-US': ['Alias EN'],
+      en: ['Canonical EN'],
+      zh: ['Alias ZH'],
+      'zh-Hans': ['Canonical ZH'],
+    },
+  });
+  assert.ok(canonicalPreferred);
+  assert.deepEqual(canonicalPreferred.localizedNotes, {
+    en: ['Canonical EN'],
+    'zh-Hans': ['Canonical ZH'],
+  });
+  // Empty `notes` falls back to localizedNotes.en
+  assert.deepEqual(canonicalPreferred.notes, ['Canonical EN']);
+
+  // Empty `notes` with only zh-Hans localizedNotes falls back to zh-Hans
+  const zhOnly = parseAndroidUpdateManifest({
+    ...SAMPLE_RAW_MANIFEST,
+    notes: [],
+    localizedNotes: {
+      'zh-Hans': ['仅中文更新说明'],
+    },
+  });
+  assert.ok(zhOnly);
+  assert.deepEqual(zhOnly.notes, ['仅中文更新说明']);
+  assert.deepEqual(zhOnly.localizedNotes, {'zh-Hans': ['仅中文更新说明']});
+
+  // Legacy manifest without localizedNotes omits the optional property
+  const legacy = parseAndroidUpdateManifest(SAMPLE_RAW_MANIFEST);
+  assert.ok(legacy);
+  assert.equal('localizedNotes' in legacy, false);
+});
+
+test('resolveAndroidUpdateNotes selects active locale with fallback chain to en, legacy notes, and default note', () => {
+  const bilingual = parseAndroidUpdateManifest({
+    ...SAMPLE_RAW_MANIFEST,
+    notes: ['Fallback legacy note'],
+    localizedNotes: {
+      en: ['English note A', 'English note B'],
+      'zh-Hans': ['中文说明 A', '中文说明 B'],
+    },
+  }) as AndroidUpdateManifest;
+
+  assert.deepEqual(resolveAndroidUpdateNotes(bilingual, 'zh-Hans'), ['中文说明 A', '中文说明 B']);
+  assert.deepEqual(resolveAndroidUpdateNotes(bilingual, 'en'), ['English note A', 'English note B']);
+
+  // Omitted locale follows active i18n locale dynamically
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.deepEqual(resolveAndroidUpdateNotes(bilingual), ['中文说明 A', '中文说明 B']);
+    setActiveLocale('en');
+    assert.deepEqual(resolveAndroidUpdateNotes(bilingual), ['English note A', 'English note B']);
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+
+  // Missing requested locale falls back to localizedNotes.en
+  const enOnlyLocalized: AndroidUpdateManifest = {
+    ...bilingual,
+    localizedNotes: {en: ['Only English localized']},
+  };
+  assert.deepEqual(resolveAndroidUpdateNotes(enOnlyLocalized, 'zh-Hans'), [
+    'Only English localized',
+  ]);
+
+  // Missing localizedNotes falls back to legacy manifest.notes
+  const legacy = parseAndroidUpdateManifest(SAMPLE_RAW_MANIFEST) as AndroidUpdateManifest;
+  assert.deepEqual(resolveAndroidUpdateNotes(legacy, 'zh-Hans'), [
+    '新增零 GMS 应用内更新',
+    '优化房间渲染性能',
+  ]);
+  assert.deepEqual(resolveAndroidUpdateNotes(legacy, 'en'), [
+    '新增零 GMS 应用内更新',
+    '优化房间渲染性能',
+  ]);
+
+  // Completely empty localizedNotes and notes fall back to default note in target locale
+  const emptyManifest: AndroidUpdateManifest = {
+    ...legacy,
+    notes: [],
+    localizedNotes: undefined,
+  };
+  assert.deepEqual(resolveAndroidUpdateNotes(emptyManifest, 'zh-Hans'), [
+    'Android v0.1.0 (b2) 常规更新与体验优化',
+  ]);
+  assert.deepEqual(resolveAndroidUpdateNotes(emptyManifest, 'en'), [
+    'Android v0.1.0 (b2) routine update and improvements',
+  ]);
 });

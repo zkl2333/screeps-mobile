@@ -10,6 +10,7 @@ import {
   extractMaxVersionCodeFromTags,
   discoverMaxRemoteVersionCode,
   stripMarkdownNoteLine,
+  extractLocalizedChangelogBlocks,
   normalizeReleaseNotes,
   extractChangelogSection,
   formatPlainReleaseNotes,
@@ -706,7 +707,10 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
     const manifest = JSON.parse(manifestStdout);
     assert.equal(manifest.notes.length, 3);
     assert.match(manifest.notes[0], /^Fix stronghold & special-room container white-pillar artifact:/);
-    for (const note of manifest.notes) {
+    assert.deepEqual(manifest.localizedNotes?.en, manifest.notes);
+    assert.equal(manifest.localizedNotes?.['zh-Hans']?.length, 3);
+    assert.match(manifest.localizedNotes['zh-Hans'][0], /^修复入侵者要塞与特殊房间容器白柱渲染异常：/);
+    for (const note of [...manifest.notes, ...manifest.localizedNotes['zh-Hans']]) {
       assert.equal(note.includes('####'), false);
       assert.equal(note.includes('**'), false);
       assert.equal(note.includes('`'), false);
@@ -751,14 +755,20 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
     );
     const renderedReleaseBody = fs.readFileSync(releaseNotesOut, 'utf8');
     assert.match(renderedReleaseBody, /### Terminal for Screeps v0\.1\.0 \(b3\)/);
+    assert.match(renderedReleaseBody, /### English/);
+    assert.match(renderedReleaseBody, /### 简体中文/);
     assert.match(
       renderedReleaseBody,
       /#### Fix stronghold container artifacts, remove persistent live-room footer, and tighten Android tab bar/,
     );
+    assert.match(
+      renderedReleaseBody,
+      /#### 修复入侵者要塞容器白柱异常、移除实时房常驻底条并收紧安卓底栏/,
+    );
     assert.match(renderedReleaseBody, /#### 📦 Installation & Upgrade/);
     assert.match(renderedReleaseBody, /#### 🔐 Build & Verification/);
 
-    const iosPlain = execFileSync(
+    const iosPlainEn = execFileSync(
       'node',
       [
         SCRIPT_PATH,
@@ -767,6 +777,8 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
         'ios',
         '--format',
         'plain-text',
+        '--locale',
+        'en',
         '--version-name',
         '0.1.0',
         '--changelog',
@@ -778,12 +790,327 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
       ],
       {cwd: REPO_ROOT, encoding: 'utf8'},
     ).trim();
-    assert.ok(iosPlain.length > 0 && iosPlain.length <= 120);
-    assert.ok(iosPlain.startsWith('• '));
-    assert.equal(iosPlain.includes('####'), false);
-    assert.equal(iosPlain.includes('**'), false);
-    assert.equal(iosPlain.includes('`'), false);
+    assert.ok(iosPlainEn.length > 0 && iosPlainEn.length <= 120);
+    assert.ok(iosPlainEn.startsWith('• '));
+    assert.match(iosPlainEn, /^• [A-Za-z]/);
+    assert.equal(iosPlainEn.includes('####'), false);
+    assert.equal(iosPlainEn.includes('**'), false);
+    assert.equal(iosPlainEn.includes('`'), false);
+
+    const iosPlainZh = execFileSync(
+      'node',
+      [
+        SCRIPT_PATH,
+        'notes',
+        '--platform',
+        'ios',
+        '--format',
+        'plain-text',
+        '--locale',
+        'zh-Hans',
+        '--version-name',
+        '0.1.0',
+        '--changelog',
+        REPO_CHANGELOG_PATH,
+        '--notes',
+        '',
+        '--max-chars',
+        '200',
+      ],
+      {cwd: REPO_ROOT, encoding: 'utf8'},
+    ).trim();
+    assert.ok(iosPlainZh.length > 0 && iosPlainZh.length <= 200);
+    assert.ok(iosPlainZh.startsWith('• '));
+    assert.match(iosPlainZh, /[\u4e00-\u9fff]/);
+    assert.equal(iosPlainZh.includes('###'), false);
+    assert.equal(iosPlainZh.includes('**'), false);
+    assert.equal(iosPlainZh.includes('`'), false);
   } finally {
     fs.rmSync(tempDir, {recursive: true, force: true});
+  }
+});
+
+test('extractLocalizedChangelogBlocks parses bilingual sections, aliases, level-4 headings, and legacy fallbacks', () => {
+  const bilingualBody = [
+    '### English',
+    '#### Highlight EN',
+    '- **Feature A**: English description with `code`.',
+    '- **Feature B**: Second item.',
+    '',
+    '### 简体中文',
+    '#### 中文亮点',
+    '- **功能 A**：带 `code` 的中文说明。',
+    '- **功能 B**：第二条说明。',
+  ].join('\n');
+
+  const extracted = extractLocalizedChangelogBlocks(bilingualBody);
+  assert.deepEqual(Object.keys(extracted), ['en', 'zh-Hans']);
+  assert.match(extracted.en, /^#### Highlight EN\n- \*\*Feature A\*\*/);
+  assert.match(extracted['zh-Hans'], /^#### 中文亮点\n- \*\*功能 A\*\*/);
+
+  // Case-insensitive heading aliases and termination on non-language ### headings
+  const aliasBody = [
+    '### en-US',
+    '- English alias entry',
+    '### Notes',
+    '- Unrelated trailing note',
+    '### Chinese (Simplified)',
+    '- 中文别名条目',
+  ].join('\n');
+  const aliasExtracted = extractLocalizedChangelogBlocks(aliasBody);
+  assert.equal(aliasExtracted.en, '- English alias entry');
+  assert.equal(aliasExtracted['zh-Hans'], '- 中文别名条目');
+
+  // Additional heading variants
+  assert.equal(extractLocalizedChangelogBlocks('### EN\n- One\n### zh-CN\n- 一').en, '- One');
+  assert.equal(extractLocalizedChangelogBlocks('### English (en)\n- One\n### 中文\n- 一')['zh-Hans'], '- 一');
+
+  // Legacy monolingual body returns empty object
+  assert.deepEqual(
+    extractLocalizedChangelogBlocks('#### Monolingual\n- Legacy item only'),
+    {},
+  );
+
+  // Single-language section returns only the present locale
+  assert.deepEqual(
+    extractLocalizedChangelogBlocks('### zh-Hans\n- 仅有中文条目'),
+    {'zh-Hans': '- 仅有中文条目'},
+  );
+});
+
+test('resolveReleaseNotes routes bilingual sections by locale, handles overrides, and builds localized manifest', () => {
+  const bilingualChangelog = [
+    '# Changelog',
+    '',
+    '## [0.2.0-b10] - 2026-12-12',
+    '',
+    '### English',
+    '#### Bilingual release',
+    '- **Map update**: Cleaner borders.',
+    '- **Market update**: Added NPC badge.',
+    '',
+    '### 简体中文',
+    '#### 双语发版',
+    '- **地图更新**：边界更清爽。',
+    '- **市场更新**：新增 NPC 徽章。',
+    '',
+    '## [0.2.0-b9] - 2026-12-11',
+    '',
+    '### 简体中文',
+    '- **仅中文版本**：英文分节缺失时自动回退。',
+    '',
+    '## [0.2.0-b8] - 2026-12-10',
+    '',
+    '#### Legacy single-language',
+    '- **Legacy entry**: No language headings.',
+  ].join('\n');
+
+  // Default (no locale) uses English in `notes` while preserving full bilingual markdownBlock & localizedNotes
+  const defaultRes = resolveReleaseNotes({
+    platform: 'android',
+    versionName: '0.2.0',
+    versionCode: 10,
+    changelogContent: bilingualChangelog,
+  });
+  assert.equal(defaultRes.source, 'changelog');
+  assert.match(defaultRes.markdownBlock, /### English/);
+  assert.match(defaultRes.markdownBlock, /### 简体中文/);
+  assert.deepEqual(defaultRes.notes, ['Map update: Cleaner borders.', 'Market update: Added NPC badge.']);
+  assert.deepEqual(defaultRes.localizedNotes, {
+    en: ['Map update: Cleaner borders.', 'Market update: Added NPC badge.'],
+    'zh-Hans': ['地图更新：边界更清爽。', '市场更新：新增 NPC 徽章。'],
+  });
+
+  // Explicit locales including aliases and 'all'
+  const zhRes = resolveReleaseNotes({
+    platform: 'ios',
+    versionName: '0.2.0',
+    locale: 'zh-Hans',
+    changelogContent: bilingualChangelog,
+  });
+  assert.deepEqual(zhRes.notes, ['地图更新：边界更清爽。', '市场更新：新增 NPC 徽章。']);
+  assert.equal(zhRes.plainText, '• 地图更新：边界更清爽。\n• 市场更新：新增 NPC 徽章。');
+
+  const enUsRes = resolveReleaseNotes({
+    platform: 'ios',
+    versionName: '0.2.0',
+    locale: 'en-US',
+    changelogContent: bilingualChangelog,
+  });
+  assert.deepEqual(enUsRes.notes, ['Map update: Cleaner borders.', 'Market update: Added NPC badge.']);
+  assert.equal(enUsRes.plainText, '• Map update: Cleaner borders.\n• Market update: Added NPC badge.');
+
+  const allRes = resolveReleaseNotes({
+    platform: 'ios',
+    versionName: '0.2.0',
+    locale: 'all',
+    changelogContent: bilingualChangelog,
+  });
+  assert.equal(allRes.notes.length, 4);
+
+  // Single-language section falls back gracefully when requesting missing locale
+  const zhOnlyEnReq = resolveReleaseNotes({
+    platform: 'android',
+    versionName: '0.2.0',
+    versionCode: 9,
+    locale: 'en',
+    changelogContent: bilingualChangelog,
+  });
+  assert.deepEqual(zhOnlyEnReq.notes, ['仅中文版本：英文分节缺失时自动回退。']);
+  assert.deepEqual(zhOnlyEnReq.localizedNotes, {
+    'zh-Hans': ['仅中文版本：英文分节缺失时自动回退。'],
+  });
+
+  // Legacy single-language section omits localizedNotes
+  const legacyRes = resolveReleaseNotes({
+    platform: 'android',
+    versionName: '0.2.0',
+    versionCode: 8,
+    locale: 'zh-Hans',
+    changelogContent: bilingualChangelog,
+  });
+  assert.equal('localizedNotes' in legacyRes, false);
+  assert.deepEqual(legacyRes.notes, ['Legacy entry: No language headings.']);
+
+  // Monolingual override returns non-empty notes for both locales
+  const monoOverrideZh = resolveReleaseNotes({
+    platform: 'ios',
+    versionName: '0.2.0',
+    locale: 'zh-Hans',
+    notesOverride: '- Hotfix crash on launch',
+  });
+  const monoOverrideEn = resolveReleaseNotes({
+    platform: 'ios',
+    versionName: '0.2.0',
+    locale: 'en',
+    notesOverride: '- Hotfix crash on launch',
+  });
+  assert.deepEqual(monoOverrideZh.notes, ['Hotfix crash on launch']);
+  assert.deepEqual(monoOverrideEn.notes, ['Hotfix crash on launch']);
+
+  // Bilingual override splits per locale
+  const biOverride = '### English\n- Fix crash\n\n### 简体中文\n- 修复闪退';
+  assert.deepEqual(
+    resolveReleaseNotes({
+      platform: 'ios',
+      versionName: '0.2.0',
+      locale: 'en',
+      notesOverride: biOverride,
+    }).notes,
+    ['Fix crash'],
+  );
+  assert.deepEqual(
+    resolveReleaseNotes({
+      platform: 'ios',
+      versionName: '0.2.0',
+      locale: 'zh-Hans',
+      notesOverride: biOverride,
+    }).notes,
+    ['修复闪退'],
+  );
+
+  // parseArgs --locale validation
+  assert.equal(
+    parseArgs(['notes', '--version-name', '0.1.0', '--locale', 'en-US']).locale,
+    'en',
+  );
+  assert.equal(
+    parseArgs(['notes', '--version-name', '0.1.0', '--locale=zh-CN']).locale,
+    'zh-Hans',
+  );
+  assert.throws(
+    () => parseArgs(['notes', '--version-name', '0.1.0', '--locale', 'fr']),
+    /Invalid value "fr" for --locale/,
+  );
+
+  // buildAndroidLatestManifest includes cleaned localizedNotes when non-empty and omits when empty
+  const withLocalized = buildAndroidLatestManifest({
+    repo: 'zkl2333/screeps-mobile',
+    versionName: '0.2.0',
+    versionCode: 10,
+    tagName: 'android-v0.2.0-b10',
+    abi: 'arm64-v8a',
+    apkFileName: 'screeps-mobile-android-v0.2.0-b10-arm64-v8a.apk',
+    sizeBytes: 1024,
+    sha256: SAMPLE_SHA256,
+    notes: '',
+    localizedNotes: {
+      'en-US': ['- **Map update**: Cleaner borders.'],
+      'zh-CN': ['- **地图更新**：边界更清爽。'],
+      fr: ['- Ignored locale'],
+    },
+    publishedAt: '2026-12-12T00:00:00Z',
+  });
+  assert.deepEqual(withLocalized.notes, ['Map update: Cleaner borders.']);
+  assert.deepEqual(withLocalized.localizedNotes, {
+    en: ['Map update: Cleaner borders.'],
+    'zh-Hans': ['地图更新：边界更清爽。'],
+  });
+
+  const withoutLocalized = buildAndroidLatestManifest({
+    repo: 'zkl2333/screeps-mobile',
+    versionName: '0.2.0',
+    versionCode: 8,
+    tagName: 'android-v0.2.0-b8',
+    abi: 'arm64-v8a',
+    apkFileName: 'screeps-mobile-android-v0.2.0-b8-arm64-v8a.apk',
+    sizeBytes: 1024,
+    sha256: SAMPLE_SHA256,
+    notes: '- Legacy entry',
+    localizedNotes: {en: ['   '], 'zh-Hans': []},
+    publishedAt: '2026-12-10T00:00:00Z',
+  });
+  assert.equal('localizedNotes' in withoutLocalized, false);
+});
+
+test('real repository CHANGELOG.md provides non-empty en and zh-Hans notes for b2 through b5', () => {
+  const realChangelog = fs.readFileSync(REPO_CHANGELOG_PATH, 'utf8');
+  const certSha = 'd'.repeat(64);
+
+  for (const versionCode of [5, 4, 3, 2]) {
+    const resolved = resolveReleaseNotes({
+      platform: 'android',
+      versionName: '0.1.0',
+      versionCode,
+      tagName: `android-v0.1.0-b${versionCode}`,
+      changelogContent: realChangelog,
+    });
+
+    assert.equal(resolved.source, 'changelog');
+    assert.equal(resolved.matchType, 'exact-build');
+    assert.ok(resolved.localizedNotes, `b${versionCode} should include localizedNotes`);
+    assert.ok(resolved.localizedNotes.en && resolved.localizedNotes.en.length > 0);
+    assert.ok(
+      resolved.localizedNotes['zh-Hans'] && resolved.localizedNotes['zh-Hans'].length > 0,
+    );
+    assert.equal(
+      resolved.localizedNotes.en.length,
+      resolved.localizedNotes['zh-Hans'].length,
+      `b${versionCode} en and zh-Hans bullet counts should match`,
+    );
+    assert.deepEqual(resolved.notes, resolved.localizedNotes.en);
+
+    for (let i = 0; i < resolved.localizedNotes.en.length; i += 1) {
+      const enLine = resolved.localizedNotes.en[i];
+      const zhLine = resolved.localizedNotes['zh-Hans'][i];
+      assert.match(enLine, /^[A-Za-z]/);
+      assert.match(zhLine, /[\u4e00-\u9fff]/);
+      assert.notEqual(enLine, zhLine);
+    }
+
+    const ghBody = formatAndroidGithubReleaseBody({
+      versionName: '0.1.0',
+      versionCode,
+      tagName: `android-v0.1.0-b${versionCode}`,
+      notesMarkdown: resolved.markdownBlock,
+      commitSha: '0123456789abcdef0123456789abcdef01234567',
+      archs: 'arm64-v8a',
+      apkFileName: `screeps-mobile-android-v0.1.0-b${versionCode}-arm64-v8a.apk`,
+      sizeBytes: 28_000_000,
+      sha256: SAMPLE_SHA256,
+      certSha256: certSha,
+    });
+    assert.match(ghBody, /### English/);
+    assert.match(ghBody, /### 简体中文/);
   }
 });
