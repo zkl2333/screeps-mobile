@@ -9,12 +9,21 @@ import {
   validateVersionName,
   extractMaxVersionCodeFromTags,
   discoverMaxRemoteVersionCode,
+  stripMarkdownNoteLine,
   normalizeReleaseNotes,
+  extractChangelogSection,
+  formatPlainReleaseNotes,
+  resolveReleaseNotes,
+  formatAndroidGithubReleaseBody,
   buildAndroidLatestManifest,
   parseArgs,
   computeBumpedReleaseMeta,
   bumpAppJsonReleaseMeta,
 } from '../android-release-meta.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'android-release-meta.mjs');
+const REPO_CHANGELOG_PATH = path.join(REPO_ROOT, 'CHANGELOG.md');
 
 const BASE_APP_JSON = {
   expo: {
@@ -404,5 +413,372 @@ test('discoverMaxRemoteVersionCode merges local/remote tags and throws on remote
     );
   } finally {
     fs.rmSync(tempRoot, {recursive: true, force: true});
+  }
+});
+
+test('stripMarkdownNoteLine and normalizeReleaseNotes clean Markdown blocks without leaking formatting symbols', () => {
+  assert.equal(
+    stripMarkdownNoteLine(
+      '- **修复要塞容器白柱**：补齐 `renderer-metadata-patch`，详见 [Release 说明](https://example.com/r) 与 __细节__。',
+    ),
+    '修复要塞容器白柱：补齐 renderer-metadata-patch，详见 Release 说明 与 细节。',
+  );
+  assert.equal(
+    stripMarkdownNoteLine('- 保留 snake_case_token 与 2 * 3 计算结果'),
+    '保留 snake_case_token 与 2 * 3 计算结果',
+  );
+
+  const markdownBlock = [
+    '#### 修复要塞容器白柱、移除实时房底部常驻条并收紧安卓底栏',
+    '---',
+    '- **修复要塞与特殊房间容器白柱渲染异常**：补齐 `renderer-metadata-patch` 与桥接处理。',
+    '- **移除实时房间底部常驻状态条**：详情统一由 [检视抽屉](https://example.com/drawer) 呈现。',
+    '1. **安卓紧凑五栏底部导航适配**：收紧五栏高度与安全区留白。',
+  ].join('\n');
+
+  const cleaned = normalizeReleaseNotes(markdownBlock, {versionName: '0.1.0', versionCode: 3});
+  assert.deepEqual(cleaned, [
+    '修复要塞与特殊房间容器白柱渲染异常：补齐 renderer-metadata-patch 与桥接处理。',
+    '移除实时房间底部常驻状态条：详情统一由 检视抽屉 呈现。',
+    '安卓紧凑五栏底部导航适配：收紧五栏高度与安全区留白。',
+  ]);
+  for (const item of cleaned) {
+    assert.equal(item.includes('####'), false);
+    assert.equal(item.includes('**'), false);
+    assert.equal(item.includes('`'), false);
+    assert.equal(item.includes(']('), false);
+  }
+
+  // Plain paragraphs without list items preserve non-empty lines and strip leading headings
+  assert.deepEqual(
+    normalizeReleaseNotes('#### 紧急修复\n---\n修复 **登录状态** 失效问题', {
+      versionName: '0.1.0',
+      versionCode: 4,
+    }),
+    ['紧急修复', '修复 登录状态 失效问题'],
+  );
+});
+
+test('extractChangelogSection matches exact Android builds, iOS latest build, semver, and respects allowSemverOnly', () => {
+  const realChangelog = fs.readFileSync(REPO_CHANGELOG_PATH, 'utf8');
+
+  const b3 = extractChangelogSection(realChangelog, {
+    platform: 'android',
+    versionName: '0.1.0',
+    versionCode: 3,
+    tagName: 'android-v0.1.0-b3',
+  });
+  assert.ok(b3);
+  assert.equal(b3.matchType, 'exact-build');
+  assert.equal(b3.label, '0.1.0-b3');
+  assert.match(b3.body, /修复要塞容器白柱/);
+
+  const b2 = extractChangelogSection(realChangelog, {
+    platform: 'android',
+    versionName: '0.1.0',
+    versionCode: 2,
+    tagName: 'android-v0.1.0-b2',
+  });
+  assert.ok(b2);
+  assert.equal(b2.matchType, 'exact-build');
+  assert.equal(b2.label, '0.1.0-b2');
+  assert.match(b2.body, /零 GMS 应用内更新闭环/);
+
+  const iosLatest = extractChangelogSection(realChangelog, {
+    platform: 'ios',
+    versionName: '0.1.0',
+  });
+  assert.ok(iosLatest);
+  assert.equal(iosLatest.matchType, 'latest-build');
+  assert.equal(iosLatest.label, '0.1.0-b3');
+
+  const syntheticChangelog = [
+    '# Changelog',
+    '',
+    '## [Unreleased]',
+    '',
+    '## [0.2.0] - 2026-12-15',
+    '',
+    '#### 大版本更新',
+    '- **重构市场筛选**：支持多条件快速筛选。',
+    '',
+    '## [0.1.0] - 2026-12-10',
+    '',
+    '#### 初始版本',
+    '- **首发基线**：基础功能可用。',
+  ].join('\n');
+
+  const semverAllowed = extractChangelogSection(syntheticChangelog, {
+    platform: 'android',
+    versionName: '0.2.0',
+    versionCode: 4,
+    allowSemverOnly: true,
+  });
+  assert.ok(semverAllowed);
+  assert.equal(semverAllowed.matchType, 'semver');
+  assert.equal(semverAllowed.label, '0.2.0');
+
+  // Empty Unreleased must be ignored, and allowSemverOnly=false must not reuse old [0.1.0]
+  const semverBlocked = extractChangelogSection(syntheticChangelog, {
+    platform: 'android',
+    versionName: '0.1.0',
+    versionCode: 4,
+    allowSemverOnly: false,
+  });
+  assert.equal(semverBlocked, null);
+});
+
+test('resolveReleaseNotes falls back to git commits instead of stale semver section when older builds exist', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'screeps-mobile-notes-'));
+  const runGit = args =>
+    execFileSync('git', args, {
+      cwd: tempRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+  try {
+    runGit(['init']);
+    runGit(['config', 'user.email', 'ci@example.com']);
+    runGit(['config', 'user.name', 'CI']);
+
+    const changelogPath = path.join(tempRoot, 'CHANGELOG.md');
+    fs.writeFileSync(
+      changelogPath,
+      [
+        '# Changelog',
+        '',
+        '## [0.2.0] - 2026-12-15',
+        '',
+        '#### 0.2.0 新特性',
+        '- **离线缓存升级**：显著缩短首屏加载时间。',
+        '',
+        '## [0.1.0-b3] - 2026-12-11',
+        '',
+        '#### b3 更新',
+        '- **修复渲染**：修正容器叠加效果。',
+        '',
+        '## [0.1.0] - 2026-12-10',
+        '',
+        '#### 旧版 0.1.0 汇总',
+        '- **旧日志**：不应被 b4 误复用。',
+      ].join('\n'),
+      'utf8',
+    );
+    runGit(['add', 'CHANGELOG.md']);
+    runGit(['commit', '-m', 'feat(core): initial release baseline']);
+    runGit(['tag', 'android-v0.1.0-b3']);
+
+    fs.writeFileSync(path.join(tempRoot, 'feature.txt'), 'a\n', 'utf8');
+    runGit(['add', 'feature.txt']);
+    runGit(['commit', '-m', 'feat(room): 优化弱网房间重连提示']);
+
+    fs.writeFileSync(path.join(tempRoot, 'doc.txt'), 'b\n', 'utf8');
+    runGit(['add', 'doc.txt']);
+    runGit(['commit', '-m', 'docs(readme): 更新文档 [skip ci]']);
+
+    fs.writeFileSync(path.join(tempRoot, 'chore.txt'), 'c\n', 'utf8');
+    runGit(['add', 'chore.txt']);
+    runGit(['commit', '-m', 'chore(release): bump metadata']);
+
+    // Same 0.1.0 without [0.1.0-b4] entry: must skip stale [0.1.0] and use git log since b3
+    const b4Resolved = resolveReleaseNotes({
+      platform: 'android',
+      versionName: '0.1.0',
+      versionCode: 4,
+      tagName: 'android-v0.1.0-b4',
+      changelogPath,
+      cwd: tempRoot,
+    });
+    assert.equal(b4Resolved.source, 'git-log');
+    assert.deepEqual(b4Resolved.notes, ['feat(room): 优化弱网房间重连提示']);
+    assert.match(b4Resolved.markdownBlock, /^#### 本次更新\n- feat\(room\): 优化弱网房间重连提示$/);
+
+    // New major/minor version 0.2.0 has no older android-v0.2.0-b* tag: matches ## [0.2.0]
+    const v020Resolved = resolveReleaseNotes({
+      platform: 'android',
+      versionName: '0.2.0',
+      versionCode: 4,
+      tagName: 'android-v0.2.0-b4',
+      changelogPath,
+      cwd: tempRoot,
+    });
+    assert.equal(v020Resolved.source, 'changelog');
+    assert.equal(v020Resolved.matchType, 'semver');
+    assert.deepEqual(v020Resolved.notes, ['离线缓存升级：显著缩短首屏加载时间。']);
+
+    // Explicit override always takes precedence
+    const overrideResolved = resolveReleaseNotes({
+      platform: 'android',
+      versionName: '0.1.0',
+      versionCode: 3,
+      changelogPath,
+      notesOverride: '- **手工说明**：优先展示自定义条目',
+      cwd: tempRoot,
+    });
+    assert.equal(overrideResolved.source, 'override');
+    assert.deepEqual(overrideResolved.notes, ['手工说明：优先展示自定义条目']);
+    assert.equal(overrideResolved.markdownBlock, '- **手工说明**：优先展示自定义条目');
+  } finally {
+    fs.rmSync(tempRoot, {recursive: true, force: true});
+  }
+});
+
+test('formatAndroidGithubReleaseBody and formatPlainReleaseNotes format outputs and enforce maxChars', () => {
+  const certSha = 'b'.repeat(64);
+  const body = formatAndroidGithubReleaseBody({
+    versionName: '0.1.0',
+    versionCode: 3,
+    tagName: 'android-v0.1.0-b3',
+    notesMarkdown: '#### 修复要塞容器白柱\n- **修复容器渲染**：补齐 `renderer-metadata-patch`。',
+    commitSha: '532ef266d645d3b5ac32c9af14b3a44f1cdc4c40',
+    archs: 'arm64-v8a',
+    apkFileName: 'screeps-mobile-android-v0.1.0-b3-arm64-v8a.apk',
+    sizeBytes: 28_311_552,
+    sha256: SAMPLE_SHA256.toUpperCase(),
+    certSha256: certSha.toUpperCase(),
+  });
+
+  assert.match(body, /^### Terminal \(Screeps Mobile\) v0\.1\.0 \(b3\)/);
+  assert.match(body, /#### 修复要塞容器白柱/);
+  assert.match(body, /#### 📦 安装与升级说明/);
+  assert.match(body, /`screeps-mobile-android-v0\.1\.0-b3-arm64-v8a\.apk`（`arm64-v8a`）/);
+  assert.match(body, /#### 🔐 构建与校验信息/);
+  assert.match(body, /`android-v0\.1\.0-b3`（`versionName: 0\.1\.0` · `versionCode: 3`）/);
+  assert.match(body, /`27\.00` MB \/ `28311552` B/);
+  assert.match(body, new RegExp(`\`${SAMPLE_SHA256}\``));
+  assert.match(body, new RegExp(`\`${certSha}\``));
+
+  const plainFull = formatPlainReleaseNotes(['第一条更新', '第二条更新']);
+  assert.equal(plainFull, '• 第一条更新\n• 第二条更新');
+
+  const truncated = formatPlainReleaseNotes(
+    ['第一条很长很长的说明文本用于测试截断边界情况', '第二条也很长的说明文本'],
+    {maxChars: 20},
+  );
+  assert.ok(truncated.length <= 20);
+  assert.ok(truncated.startsWith('• '));
+  assert.ok(truncated.endsWith('…'));
+});
+
+test('CLI supports manifest --changelog and notes subcommand for android github-release and ios plain-text', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'screeps-mobile-cli-'));
+  const manifestOut = path.join(tempDir, 'android-latest.json');
+  const releaseNotesOut = path.join(tempDir, 'release-notes.md');
+  const certSha = 'c'.repeat(64);
+
+  try {
+    const manifestStdout = execFileSync(
+      'node',
+      [
+        SCRIPT_PATH,
+        'manifest',
+        '--repo',
+        'zkl2333/screeps-mobile',
+        '--version-name',
+        '0.1.0',
+        '--version-code',
+        '3',
+        '--tag',
+        'android-v0.1.0-b3',
+        '--abi',
+        'arm64-v8a',
+        '--apk-filename',
+        'screeps-mobile-android-v0.1.0-b3-arm64-v8a.apk',
+        '--size-bytes',
+        '28311552',
+        '--sha256',
+        SAMPLE_SHA256,
+        '--changelog',
+        REPO_CHANGELOG_PATH,
+        '--notes',
+        '',
+        '--published-at',
+        '2026-12-11T08:40:00.000Z',
+        '--output',
+        manifestOut,
+      ],
+      {cwd: REPO_ROOT, encoding: 'utf8'},
+    );
+
+    const manifest = JSON.parse(manifestStdout);
+    assert.equal(manifest.notes.length, 3);
+    assert.match(manifest.notes[0], /^修复要塞与特殊房间容器白柱渲染异常：/);
+    for (const note of manifest.notes) {
+      assert.equal(note.includes('####'), false);
+      assert.equal(note.includes('**'), false);
+      assert.equal(note.includes('`'), false);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifestOut, 'utf8')), manifest);
+
+    execFileSync(
+      'node',
+      [
+        SCRIPT_PATH,
+        'notes',
+        '--platform',
+        'android',
+        '--format',
+        'github-release',
+        '--version-name',
+        '0.1.0',
+        '--version-code',
+        '3',
+        '--tag',
+        'android-v0.1.0-b3',
+        '--changelog',
+        REPO_CHANGELOG_PATH,
+        '--notes',
+        '',
+        '--commit',
+        '532ef266d645d3b5ac32c9af14b3a44f1cdc4c40',
+        '--archs',
+        'arm64-v8a',
+        '--apk-filename',
+        'screeps-mobile-android-v0.1.0-b3-arm64-v8a.apk',
+        '--size-bytes',
+        '28311552',
+        '--sha256',
+        SAMPLE_SHA256,
+        '--cert-sha256',
+        certSha,
+        '--output',
+        releaseNotesOut,
+      ],
+      {cwd: REPO_ROOT, encoding: 'utf8'},
+    );
+    const renderedReleaseBody = fs.readFileSync(releaseNotesOut, 'utf8');
+    assert.match(renderedReleaseBody, /### Terminal \(Screeps Mobile\) v0\.1\.0 \(b3\)/);
+    assert.match(renderedReleaseBody, /#### 修复要塞容器白柱、移除实时房底部常驻条并收紧安卓底栏/);
+    assert.match(renderedReleaseBody, /#### 📦 安装与升级说明/);
+    assert.match(renderedReleaseBody, /#### 🔐 构建与校验信息/);
+
+    const iosPlain = execFileSync(
+      'node',
+      [
+        SCRIPT_PATH,
+        'notes',
+        '--platform',
+        'ios',
+        '--format',
+        'plain-text',
+        '--version-name',
+        '0.1.0',
+        '--changelog',
+        REPO_CHANGELOG_PATH,
+        '--notes',
+        '',
+        '--max-chars',
+        '120',
+      ],
+      {cwd: REPO_ROOT, encoding: 'utf8'},
+    ).trim();
+    assert.ok(iosPlain.length > 0 && iosPlain.length <= 120);
+    assert.ok(iosPlain.startsWith('• 修复要塞与特殊房间容器白柱渲染异常：'));
+    assert.equal(iosPlain.includes('####'), false);
+    assert.equal(iosPlain.includes('**'), false);
+    assert.equal(iosPlain.includes('`'), false);
+  } finally {
+    fs.rmSync(tempDir, {recursive: true, force: true});
   }
 });

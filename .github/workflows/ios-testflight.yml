@@ -50,6 +50,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -653,14 +655,22 @@ jobs:
             --build-number "${BUILD_NUMBER}" \
             --timeout-seconds 1200)"
 
-          if [ -n "${INPUT_TEST_NOTES// /}" ]; then
+          RESOLVED_TEST_NOTES="$(node scripts/android-release-meta.mjs notes \
+            --platform ios \
+            --format plain-text \
+            --version-name "${MARKETING_VERSION}" \
+            --changelog CHANGELOG.md \
+            --notes "${INPUT_TEST_NOTES}" \
+            --max-chars 3800)"
+
+          if [ -n "${RESOLVED_TEST_NOTES// /}" ]; then
             node scripts/ios-testflight-asc.mjs set-notes \
               --key-id "${ASC_KEY_ID}" \
               --issuer-id "${ASC_ISSUER_ID}" \
               --p8 "${P8_PATH}" \
               --build-id "${BUILD_ID}" \
               --locale "zh-Hans" \
-              --notes "${INPUT_TEST_NOTES}"
+              --notes "${RESOLVED_TEST_NOTES}"
           fi
 
           EXTERNAL_STATE="SKIPPED"

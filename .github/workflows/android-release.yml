@@ -485,6 +485,7 @@ jobs:
             --apk-filename "${APK_FILENAME}" \
             --size-bytes "${APK_BYTES}" \
             --sha256 "${APK_SHA256}" \
+            --changelog CHANGELOG.md \
             --notes "${INPUT_RELEASE_NOTES}" \
             --output "${MANIFEST_PATH}"
 
@@ -543,29 +544,27 @@ jobs:
           MANIFEST_PATH: ${{ steps.verify.outputs.manifest_path }}
           APK_FILENAME: ${{ steps.verify.outputs.apk_filename }}
           APK_BYTES: ${{ steps.verify.outputs.apk_bytes }}
-          APK_MB: ${{ steps.verify.outputs.apk_mb }}
           APK_SHA256: ${{ steps.verify.outputs.apk_sha256 }}
           CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
 
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
-          {
-            if [ -n "${INPUT_RELEASE_NOTES// /}" ]; then
-              printf '%s\n\n' "${INPUT_RELEASE_NOTES}"
-            fi
-            echo "### Release Metadata"
-            echo ""
-            echo "- **Version**: \`v${VER}\`"
-            echo "- **versionCode**: \`${CODE}\`"
-            echo "- **Tag**: \`${TAG}\`"
-            echo "- **Commit**: \`${GITHUB_SHA}\`"
-            echo "- **Architectures**: \`${ARCHS}\`"
-            echo "- **APK File**: \`${APK_FILENAME}\`"
-            echo "- **APK Size**: ${APK_MB} MB (${APK_BYTES} B)"
-            echo "- **APK SHA-256**: \`${APK_SHA256}\`"
-            echo "- **Signing Cert SHA-256**: \`${CERT_SHA256}\`"
-          } > "${NOTES_FILE}"
+          node scripts/android-release-meta.mjs notes \
+            --platform android \
+            --format github-release \
+            --version-name "${VER}" \
+            --version-code "${CODE}" \
+            --tag "${TAG}" \
+            --changelog CHANGELOG.md \
+            --notes "${INPUT_RELEASE_NOTES}" \
+            --commit "${GITHUB_SHA}" \
+            --archs "${ARCHS}" \
+            --apk-filename "${APK_FILENAME}" \
+            --size-bytes "${APK_BYTES}" \
+            --sha256 "${APK_SHA256}" \
+            --cert-sha256 "${CERT_SHA256}" \
+            --output "${NOTES_FILE}"
 
           RELEASE_TITLE="Android v${VER} (b${CODE})"
           if gh release view "${TAG}" >/dev/null 2>&1; then
