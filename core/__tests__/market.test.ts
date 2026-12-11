@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  OFFICIAL_ACCOUNT_CATALOG,
+  OFFICIAL_BASE_CATALOG,
+  OFFICIAL_COMMODITY_CATALOG,
+  OFFICIAL_COMPOUND_CATALOG,
   buildMarketOrderBook,
   buildMarketPricePaths,
   classifyMarketResource,
@@ -9,11 +13,15 @@ import {
   formatCreditPrice,
   formatCreditsDelta,
   getResourceVisualBadge,
+  isNpcMarketRoom,
+  isSeasonShard,
   normalizeMarketOrdersIndex,
   normalizeMarketStats,
   normalizeMoneyHistory,
   normalizeMyMarketOrders,
+  resolveDefaultOrderBookSide,
 } from '../market.ts';
+import {createDemoMarketOrderBook, createDemoMarketOrdersIndex} from '../mock-data.ts';
 
 test('classifyMarketResource categorizes base, compound, commodity, and account resources', () => {
   assert.equal(classifyMarketResource('energy'), 'base');
@@ -42,10 +50,227 @@ test('normalizeMarketOrdersIndex merges counts and prioritizes common resources'
 
   assert.equal(result[0].code, 'energy');
   assert.equal(result[0].orderCount, 180);
+  assert.equal(result[0].indexSource, 'count');
   assert.equal(result[1].code, 'pixel');
+  assert.equal(result[1].indexSource, 'count');
   assert.equal(result[2].code, 'wire');
   assert.equal(result[2].orderCount, 20);
+  assert.equal(result[2].indexSource, 'count');
   assert.equal(result[2].shard, 'shard0');
+  assert.equal(
+    result.length,
+    OFFICIAL_BASE_CATALOG.length +
+      OFFICIAL_ACCOUNT_CATALOG.length +
+      OFFICIAL_COMPOUND_CATALOG.length +
+      OFFICIAL_COMMODITY_CATALOG.length,
+  );
+  assert.equal(result[3].indexSource, 'none');
+  assert.equal(result[3].orderCount, 0);
+});
+
+test('normalizeMarketOrdersIndex seeds full official catalog without account items on season shard when list is empty', () => {
+  assert.equal(isSeasonShard('shardSeason'), true);
+  assert.equal(isSeasonShard('shard0'), false);
+
+  const seasonItems = normalizeMarketOrdersIndex({ok: 1, list: []}, 'shardSeason');
+  const expectedSeasonCount =
+    OFFICIAL_BASE_CATALOG.length +
+    OFFICIAL_COMPOUND_CATALOG.length +
+    OFFICIAL_COMMODITY_CATALOG.length;
+
+  assert.equal(OFFICIAL_BASE_CATALOG.length, 11);
+  assert.equal(OFFICIAL_COMPOUND_CATALOG.length, 33);
+  assert.equal(OFFICIAL_COMMODITY_CATALOG.length, 40);
+  assert.equal(OFFICIAL_ACCOUNT_CATALOG.length, 3);
+  assert.equal(seasonItems.length, expectedSeasonCount);
+  assert.equal(
+    seasonItems.some(item => item.category === 'account'),
+    false,
+  );
+  assert.equal(seasonItems[0].code, 'energy');
+  assert.ok(
+    seasonItems.every(
+      item =>
+        item.indexSource === 'none' &&
+        item.orderCount === 0 &&
+        item.volume14d === null &&
+        item.avgPrice === null &&
+        item.stddevPrice === null &&
+        item.buyingCount === null &&
+        item.sellingCount === null,
+    ),
+  );
+
+  // If server explicitly returns an account item on season shard, preserve it
+  const seasonWithPixel = normalizeMarketOrdersIndex(
+    {ok: 1, list: [{_id: 'pixel', count: 12}]},
+    'shardSeason',
+  );
+  const pixel = seasonWithPixel.find(item => item.code === 'pixel');
+  assert.ok(pixel);
+  assert.equal(pixel.category, 'account');
+  assert.equal(pixel.indexSource, 'count');
+  assert.equal(pixel.orderCount, 12);
+
+  // Non-season shard seeds account items (cpuUnlock, pixel, accessKey)
+  const normalItems = normalizeMarketOrdersIndex({ok: 1, list: []}, 'shard0');
+  assert.equal(normalItems.length, expectedSeasonCount + OFFICIAL_ACCOUNT_CATALOG.length);
+  for (const code of OFFICIAL_ACCOUNT_CATALOG) {
+    assert.ok(normalItems.some(item => item.code === code));
+  }
+});
+
+test('normalizeMarketOrdersIndex distinguishes MMO 14d stats, private server buying/selling, and unknown custom resources', () => {
+  const mmoResult = normalizeMarketOrdersIndex(
+    {
+      ok: 1,
+      list: [
+        {_id: 'energy', count: 12_500_000, avgPrice: 14.32, stddevPrice: 0.85},
+        {_id: 'XUH2O', count: 85_000, avgPrice: 28.4, stddevPrice: 1.9},
+        {_id: 'custom_crystal', count: 420, avgPrice: 99.5, stddevPrice: 3.2},
+      ],
+    },
+    'shard3',
+  );
+
+  const energy = mmoResult.find(i => i.code === 'energy');
+  assert.ok(energy);
+  assert.equal(energy.indexSource, 'mmo');
+  assert.equal(energy.volume14d, 12_500_000);
+  assert.equal(energy.orderCount, 12_500_000);
+  assert.equal(energy.avgPrice, 14.32);
+  assert.equal(energy.stddevPrice, 0.85);
+  assert.equal(energy.buyingCount, null);
+  assert.equal(energy.sellingCount, null);
+
+  const custom = mmoResult.find(i => i.code === 'custom_crystal');
+  assert.ok(custom);
+  assert.equal(custom.indexSource, 'mmo');
+  assert.equal(custom.volume14d, 420);
+  assert.equal(custom.avgPrice, 99.5);
+  assert.equal(mmoResult[0].code, 'energy');
+  assert.equal(mmoResult[1].code, 'XUH2O');
+  assert.equal(mmoResult[2].code, 'custom_crystal');
+  assert.equal(mmoResult[3].indexSource, 'none');
+
+  const pserverResult = normalizeMarketOrdersIndex(
+    {
+      ok: 1,
+      list: [
+        {_id: 'energy', count: 15, buying: 9, selling: 6},
+        {_id: 'alien_alloy', count: 4, buying: 1, selling: 3},
+        {_id: 'token', count: 2, buying: 0, selling: 2},
+      ],
+    },
+    'main',
+  );
+
+  const psEnergy = pserverResult.find(i => i.code === 'energy');
+  assert.ok(psEnergy);
+  assert.equal(psEnergy.indexSource, 'pserver');
+  assert.equal(psEnergy.orderCount, 15);
+  assert.equal(psEnergy.buyingCount, 9);
+  assert.equal(psEnergy.sellingCount, 6);
+  assert.equal(psEnergy.volume14d, null);
+  assert.equal(psEnergy.avgPrice, null);
+  assert.equal(psEnergy.stddevPrice, null);
+
+  const psCustom = pserverResult.find(i => i.code === 'alien_alloy');
+  assert.ok(psCustom);
+  assert.equal(psCustom.indexSource, 'pserver');
+  assert.equal(psCustom.buyingCount, 1);
+  assert.equal(psCustom.sellingCount, 3);
+
+  const legacyToken = pserverResult.find(i => i.code === 'token');
+  assert.ok(legacyToken);
+  assert.equal(legacyToken.category, 'account');
+  assert.equal(legacyToken.isAccountItem, true);
+});
+
+test('isNpcMarketRoom and buildMarketOrderBook accurately detect NPC highway intersection rooms', () => {
+  for (const npcRoom of ['W0N0', 'W0S10', 'E0N30', 'E60N60', 'W20S30', ' e10s20 ', 'E100N200']) {
+    assert.equal(isNpcMarketRoom(npcRoom), true, `expected ${npcRoom} to be NPC room`);
+  }
+
+  for (const nonNpcRoom of ['W11N1', 'E10N5', 'W00N10', 'E0N00', 'W010N10', '', '   ', null, undefined]) {
+    assert.equal(isNpcMarketRoom(nonNpcRoom), false, `expected ${String(nonNpcRoom)} not to be NPC room`);
+  }
+
+  const book = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: 'npc1', type: 'buy', resourceType: 'energy', price: 12.5, amount: 100_000, remainingAmount: 100_000, roomName: 'E60N60'},
+        {_id: 'npc2', type: 'buy', resourceType: 'energy', price: 11.0, amount: 50_000, remainingAmount: 50_000, roomName: 'W0S10'},
+        {_id: 'player1', type: 'buy', resourceType: 'energy', price: 10.5, amount: 25_000, remainingAmount: 25_000, roomName: 'W11N1'},
+      ],
+    },
+    'energy',
+    'shardSeason',
+  );
+
+  assert.equal(book.sellOrders.length, 0);
+  assert.equal(book.buyOrders.length, 3);
+  assert.equal(book.buyOrders[0].isNpc, true);
+  assert.equal(book.buyOrders[1].isNpc, true);
+  assert.equal(book.buyOrders[2].isNpc, false);
+  assert.equal(resolveDefaultOrderBookSide(book), 'buy');
+
+  const bookWithSell = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: 's1', type: 'sell', resourceType: 'pixel', price: 18000, amount: 10, remainingAmount: 10},
+        {_id: 'b1', type: 'buy', resourceType: 'pixel', price: 17500, amount: 10, remainingAmount: 10},
+      ],
+    },
+    'pixel',
+    'shard0',
+  );
+  assert.equal(bookWithSell.sellOrders[0].isNpc, false);
+  assert.equal(resolveDefaultOrderBookSide(bookWithSell), 'sell');
+  assert.equal(resolveDefaultOrderBookSide(null), 'sell');
+});
+
+test('normalizeMarketOrdersIndex overwrites duplicate MMO entries with later official record', () => {
+  const items = normalizeMarketOrdersIndex(
+    {
+      ok: 1,
+      list: [
+        {_id: 'pixel', count: 167897, avgPrice: 107335.547, stddevPrice: 8019960.36},
+        {_id: 'pixel', count: 416428, avgPrice: 68281.899, stddevPrice: 4796112.469},
+      ],
+    },
+    'shard2',
+  );
+  const pixel = items.find(item => item.code === 'pixel');
+  assert.ok(pixel);
+  assert.equal(pixel.indexSource, 'mmo');
+  assert.equal(pixel.volume14d, 416428);
+  assert.equal(pixel.orderCount, 416428);
+  assert.equal(pixel.avgPrice, 68281.899);
+  assert.equal(pixel.stddevPrice, 4796112.469);
+});
+
+test('demo market helpers align with MMO index semantics and NPC order tagging', () => {
+  const demoIndex = createDemoMarketOrdersIndex('shard0');
+  assert.equal(demoIndex[0].code, 'energy');
+  assert.equal(demoIndex[0].indexSource, 'mmo');
+  assert.ok((demoIndex[0].volume14d ?? 0) > 0);
+  assert.ok((demoIndex[0].avgPrice ?? 0) > 0);
+  assert.ok(demoIndex.some(item => item.indexSource === 'none'));
+
+  const demoBook = createDemoMarketOrderBook('energy', 'shard0');
+  assert.ok(demoBook.buyOrders.some(order => order.isNpc));
+  assert.ok(demoBook.buyOrders.some(order => !order.isNpc));
+
+  const demoSeasonIndex = createDemoMarketOrdersIndex('shardSeason');
+  assert.equal(demoSeasonIndex.some(item => item.category === 'account'), false);
+  assert.ok(demoSeasonIndex.every(item => item.indexSource === 'none'));
+  const demoSeasonBook = createDemoMarketOrderBook('energy', 'shardSeason');
+  assert.equal(demoSeasonBook.sellOrders.length, 0);
+  assert.ok(demoSeasonBook.buyOrders.length > 0);
+  assert.ok(demoSeasonBook.buyOrders.every(order => order.isNpc));
 });
 
 test('buildMarketOrderBook sorts sell ascending, buy descending, and computes spread & totals', () => {

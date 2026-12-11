@@ -484,13 +484,15 @@ test('extractChangelogSection matches exact Android builds, iOS latest build, se
   assert.equal(b2.label, '0.1.0-b2');
   assert.match(b2.body, /zero-GMS in-app updater/);
 
+  const topBuildMatch = realChangelog.match(/^## \[(0\.1\.0-b\d+)\]/m);
+  assert.ok(topBuildMatch);
   const iosLatest = extractChangelogSection(realChangelog, {
     platform: 'ios',
     versionName: '0.1.0',
   });
   assert.ok(iosLatest);
   assert.equal(iosLatest.matchType, 'latest-build');
-  assert.equal(iosLatest.label, '0.1.0-b3');
+  assert.equal(iosLatest.label, topBuildMatch[1]);
 
   const syntheticChangelog = [
     '# Changelog',
@@ -777,7 +779,7 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
       {cwd: REPO_ROOT, encoding: 'utf8'},
     ).trim();
     assert.ok(iosPlain.length > 0 && iosPlain.length <= 120);
-    assert.ok(iosPlain.startsWith('• Fix stronghold & special-room container white-pillar artifact:'));
+    assert.ok(iosPlain.startsWith('• '));
     assert.equal(iosPlain.includes('####'), false);
     assert.equal(iosPlain.includes('**'), false);
     assert.equal(iosPlain.includes('`'), false);

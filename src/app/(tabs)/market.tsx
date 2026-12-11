@@ -33,11 +33,11 @@ import {
   formatCreditPrice,
   getMarketResourceInfo,
   getResourceVisualBadge,
+  isSeasonShard,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
   type MoneyHistoryEntry,
 } from '@core/market';
-import {getDemoMarketReferencePrice} from '@core/mock-data';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
 import {MarketOrderBookModal} from '@/components/MarketOrderBookModal';
@@ -186,6 +186,25 @@ export default function MarketScreen() {
     [activeShard, indexByShard],
   );
 
+  const hasAccountItems = useMemo(
+    () => rawIndexItems.some(item => item.category === 'account'),
+    [rawIndexItems],
+  );
+
+  const visibleCategoryOptions = useMemo(
+    () =>
+      isSeasonShard(activeShard) && !hasAccountItems
+        ? MARKET_CATEGORY_OPTIONS.filter(cat => cat.value !== 'account')
+        : MARKET_CATEGORY_OPTIONS,
+    [activeShard, hasAccountItems],
+  );
+
+  useEffect(() => {
+    if (selectedCategory === 'account' && isSeasonShard(activeShard) && !hasAccountItems) {
+      setSelectedCategory('all');
+    }
+  }, [activeShard, hasAccountItems, selectedCategory, setSelectedCategory]);
+
   const filteredIndexItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rawIndexItems.filter(item => {
@@ -234,12 +253,58 @@ export default function MarketScreen() {
     const isLast = index === filteredIndexItems.length - 1;
     const badge = getResourceVisualBadge(item.code, appearance);
     const cachedHistory = statsByKey[`${activeShard}:${item.code}`];
-    const cachedPrice =
-      cachedHistory?.latestPrice ??
-      (mode === 'demo' ? getDemoMarketReferencePrice(item.code, activeShard) : null);
+    const cachedPrice = cachedHistory?.latestPrice ?? null;
+    const displayPrice = cachedPrice ?? item.avgPrice;
     const periodDelta = cachedHistory?.periodChangePercent ?? null;
 
     const showCodeInline = item.shortName.toLowerCase() !== item.code.toLowerCase();
+    const categoryLabel = CATEGORY_LABEL_MAP[item.category] ?? item.category;
+
+    let subtitleText: string;
+    let accessibilityLabel: string;
+    if (item.indexSource === 'mmo') {
+      const volumeText = formatNumber(item.volume14d ?? item.orderCount);
+      subtitleText = `${categoryLabel} · 14日量 ${volumeText}`;
+      accessibilityLabel = `${item.name}，14日成交量 ${volumeText}${
+        displayPrice !== null ? `，均价 ${formatCreditPrice(displayPrice)} Credits` : ''
+      }`;
+    } else if (item.indexSource === 'pserver') {
+      const splitLabel =
+        item.buyingCount !== null && item.sellingCount !== null
+          ? `（买 ${item.buyingCount} / 卖 ${item.sellingCount}）`
+          : '';
+      subtitleText = `${categoryLabel} · ${item.orderCount} 笔挂单${splitLabel}`;
+      accessibilityLabel = `${item.name}，${item.orderCount} 笔挂单${
+        item.buyingCount !== null && item.sellingCount !== null
+          ? `，买单 ${item.buyingCount}，卖单 ${item.sellingCount}`
+          : ''
+      }`;
+    } else if (item.indexSource === 'count') {
+      subtitleText = `${categoryLabel} · ${item.orderCount} 笔挂单`;
+      accessibilityLabel = `${item.name}，${item.orderCount} 笔挂单`;
+    } else {
+      subtitleText = `${categoryLabel} · 暂无近期成交`;
+      accessibilityLabel = `${item.name}，暂无近期成交，点击查看实时盘口`;
+    }
+
+    const isOrderCountSource = item.indexSource === 'pserver' || item.indexSource === 'count';
+    const pillText =
+      displayPrice !== null
+        ? formatCreditPrice(displayPrice)
+        : isOrderCountSource
+          ? `${item.orderCount} 单`
+          : '查盘口';
+
+    const priceHintText =
+      periodDelta !== null
+        ? `${periodDelta > 0 ? '+' : ''}${periodDelta.toFixed(1)}% · 14日`
+        : cachedPrice !== null
+          ? '最新均价'
+          : item.indexSource === 'mmo' && item.avgPrice !== null
+            ? '14日均价'
+            : isOrderCountSource
+              ? '点看盘口'
+              : '实时盘口';
 
     const pricePillBg =
       periodDelta !== null && periodDelta > 0
@@ -253,12 +318,14 @@ export default function MarketScreen() {
         ? palette.success
         : periodDelta !== null && periodDelta < 0
           ? palette.danger
-          : palette.textPrimary;
+          : displayPrice !== null || isOrderCountSource
+            ? palette.textPrimary
+            : palette.textSecondary;
 
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${item.name}，${item.orderCount} 笔活跃挂单`}
+        accessibilityLabel={accessibilityLabel}
         onPress={() => {
           void Haptics.selectionAsync();
           void openResourceDetail(clientParams, item.code, activeShard);
@@ -296,14 +363,14 @@ export default function MarketScreen() {
               ) : null}
             </View>
             <Text style={[styles.indexSub, {color: palette.textSecondary}]} numberOfLines={1}>
-              {CATEGORY_LABEL_MAP[item.category] ?? item.category} · {item.orderCount} 笔活跃挂单
+              {subtitleText}
             </Text>
           </View>
 
           <View style={styles.indexPriceCol}>
             <View style={[styles.pricePill, {backgroundColor: pricePillBg}]}>
               <Text style={[styles.indexPrice, {color: priceTextColor}]} numberOfLines={1}>
-                {cachedPrice !== null ? formatCreditPrice(cachedPrice) : `${item.orderCount} 单`}
+                {pillText}
               </Text>
             </View>
             <Text
@@ -319,11 +386,7 @@ export default function MarketScreen() {
                 },
               ]}
               numberOfLines={1}>
-              {periodDelta !== null
-                ? `${periodDelta > 0 ? '+' : ''}${periodDelta.toFixed(1)}% · 14日`
-                : cachedPrice !== null
-                  ? '最新均价'
-                  : '点看盘口'}
+              {priceHintText}
             </Text>
           </View>
 
@@ -643,7 +706,7 @@ export default function MarketScreen() {
             </View>
 
             <View style={[styles.categoryBar, {borderBottomColor: palette.separator}]}>
-              {MARKET_CATEGORY_OPTIONS.map(cat => {
+              {visibleCategoryOptions.map(cat => {
                 const active = selectedCategory === cat.value;
                 return (
                   <Pressable

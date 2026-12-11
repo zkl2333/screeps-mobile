@@ -2,6 +2,13 @@
 
 This file documents user-facing changes for **Terminal for Screeps**. Both Android and iOS release pipelines automatically extract the matching version section to populate GitHub Releases, the Android in-app update manifest (`android-latest.json`), and iOS TestFlight beta notes.
 
+## [0.1.0-b4] - 2026-12-11
+
+#### Align market catalog with official client and highlight NPC highway orders
+- **Full official market catalog baseline**: Always render the complete official resource catalog (account items omitted by default on Season shards) and overlay live `orders-index` stats, fixing empty market catalogs on Season shards and preserving server-returned extras.
+- **Official MMO & private-server stats semantics**: Display 14-day average price and volume for official MMO shards (using last-entry deduplication for repeated account records) and buy/sell order counts on private servers.
+- **NPC highway order badge & smart order-book side**: Automatically detect highway intersection rooms (`E0/10/20… N0/10/20…`) and tag their orders with an `NPC` badge, and default the order book to the Buy tab when no sell orders exist.
+
 ## [0.1.0-b3] - 2026-12-11
 
 #### Fix stronghold container artifacts, remove persistent live-room footer, and tighten Android tab bar

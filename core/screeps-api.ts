@@ -198,6 +198,10 @@ export interface ScreepsMarketOrderIndexItem {
   _id: string;
   count: number;
   resourceType?: string;
+  avgPrice?: number;
+  stddevPrice?: number;
+  buying?: number;
+  selling?: number;
 }
 
 export interface ScreepsMarketOrdersIndexResponse {

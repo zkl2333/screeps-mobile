@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import {RefreshCw, X} from 'lucide-react-native';
-import React, {useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -20,6 +20,7 @@ import {
   formatCreditPrice,
   getMarketResourceInfo,
   getResourceVisualBadge,
+  resolveDefaultOrderBookSide,
   type MarketOrderBookSummary,
   type MarketOrderEntry,
   type NormalizedMarketHistory,
@@ -64,8 +65,28 @@ export function MarketOrderBookModal({
 }: MarketOrderBookModalProps) {
   const {palette, appearance, isDark} = useTheme();
   const [side, setSide] = useState<OrderSideTab>('sell');
+  const userSelectedSideRef = useRef(false);
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
+
+  const handleChangeSide = useCallback((nextSide: OrderSideTab) => {
+    userSelectedSideRef.current = true;
+    setSide(nextSide);
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !resourceType) return;
+    userSelectedSideRef.current = false;
+    setSide('sell');
+  }, [visible, resourceType, shard]);
+
+  useEffect(() => {
+    if (!visible || !resourceType || loading || userSelectedSideRef.current) return;
+    if (!orderBook || orderBook.resourceType !== resourceType || orderBook.shard !== shard) {
+      return;
+    }
+    setSide(resolveDefaultOrderBookSide(orderBook));
+  }, [loading, orderBook, resourceType, shard, visible]);
 
   const info = useMemo(
     () => (resourceType ? getMarketResourceInfo(resourceType) : null),
@@ -392,7 +413,7 @@ export function MarketOrderBookModal({
             <SegmentedControl
               options={sideOptions}
               value={side}
-              onChange={setSide}
+              onChange={handleChangeSide}
               size="compact"
             />
 
@@ -444,9 +465,29 @@ export function MarketOrderBookModal({
                             <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
                               {formatNumber(qty, 'full')}
                             </Text>
-                            <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
-                              {order.roomName ? `${order.roomName} · ${order.shard}` : '全局账号物品'}
-                            </Text>
+                            <View style={styles.orderLocationRow}>
+                              {order.isNpc ? (
+                                <View
+                                  accessible
+                                  accessibilityLabel="NPC 订单"
+                                  style={[
+                                    styles.npcBadge,
+                                    {
+                                      backgroundColor: palette.accentSoft,
+                                      borderColor: isDark
+                                        ? 'rgba(10, 132, 255, 0.34)'
+                                        : 'rgba(0, 122, 255, 0.24)',
+                                    },
+                                  ]}>
+                                  <Text style={[styles.npcBadgeText, {color: palette.accent}]}>
+                                    NPC
+                                  </Text>
+                                </View>
+                              ) : null}
+                              <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
+                                {order.roomName ? `${order.roomName} · ${order.shard}` : '全局账号物品'}
+                              </Text>
+                            </View>
                           </View>
                         </View>
                       </View>
@@ -761,6 +802,25 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  orderLocationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 5,
+  },
+  npcBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  npcBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    letterSpacing: 0.3,
   },
   orderLocation: {
     fontSize: 11.5,

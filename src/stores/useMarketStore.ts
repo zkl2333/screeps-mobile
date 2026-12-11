@@ -121,7 +121,11 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   fetchMarketIndex: async (params, shardOverride, force = false) => {
     if (params.mode === 'unauthenticated') return;
     const shard = shardOverride ?? get().selectedShard;
-    if (!force && get().indexByShard[shard]?.length) {
+    if (shardOverride && get().selectedShard !== shardOverride) {
+      set({selectedShard: shardOverride});
+    }
+    const cached = get().indexByShard[shard];
+    if (!force && Array.isArray(cached) && cached.length > 0) {
       return;
     }
 

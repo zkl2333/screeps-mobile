@@ -28,8 +28,16 @@ export interface MarketResourceVisualBadge {
   tierLabel: string;
 }
 
+export type MarketIndexSource = 'mmo' | 'pserver' | 'count' | 'none';
+
 export interface MarketResourceIndexItem extends MarketResourceInfo {
   orderCount: number;
+  indexSource: MarketIndexSource;
+  volume14d: number | null;
+  avgPrice: number | null;
+  stddevPrice: number | null;
+  buyingCount: number | null;
+  sellingCount: number | null;
   shard: string;
 }
 
@@ -42,6 +50,7 @@ export interface MarketOrderEntry {
   remainingAmount: number;
   totalAmount: number;
   roomName: string | null;
+  isNpc: boolean;
   shard: string;
   active: boolean;
   created: number | null;
@@ -111,9 +120,117 @@ export const MARKET_CATEGORY_OPTIONS: ReadonlyArray<{value: MarketResourceCatego
   {value: 'account', label: '账号'},
 ];
 
-const ACCOUNT_RESOURCES = new Set(['token', 'pixel', 'cpuUnlock', 'accessKey']);
+export const OFFICIAL_ACCOUNT_CATALOG: readonly string[] = [
+  'cpuUnlock',
+  'pixel',
+  'accessKey',
+];
 
-const BASE_RESOURCES = new Set(['energy', 'power', 'ops', 'H', 'O', 'U', 'L', 'K', 'Z', 'X', 'G']);
+export const OFFICIAL_BASE_CATALOG: readonly string[] = [
+  'energy',
+  'power',
+  'ops',
+  'H',
+  'O',
+  'U',
+  'L',
+  'K',
+  'Z',
+  'X',
+  'G',
+];
+
+export const OFFICIAL_COMMODITY_CATALOG: readonly string[] = [
+  // 沉积物
+  'metal',
+  'biomass',
+  'silicon',
+  'mist',
+  // 压缩资源
+  'battery',
+  'utrium_bar',
+  'lemergium_bar',
+  'zynthium_bar',
+  'keanium_bar',
+  'ghodium_melt',
+  'oxidant',
+  'reductant',
+  'purifier',
+  // 中性商品
+  'composite',
+  'crystal',
+  'liquid',
+  // 金属链
+  'alloy',
+  'tube',
+  'fixtures',
+  'frame',
+  'hydraulics',
+  'machine',
+  // 生物链
+  'cell',
+  'phlegm',
+  'tissue',
+  'muscle',
+  'organoid',
+  'organism',
+  // 硅链
+  'wire',
+  'switch',
+  'transistor',
+  'microchip',
+  'circuit',
+  'device',
+  // 雾链
+  'condensate',
+  'concentrate',
+  'extract',
+  'spirit',
+  'emanation',
+  'essence',
+];
+
+export const OFFICIAL_COMPOUND_CATALOG: readonly string[] = [
+  // 基础合剂
+  'OH',
+  'ZK',
+  'UL',
+  // 强化化合物
+  'UH',
+  'UH2O',
+  'XUH2O',
+  'UO',
+  'UHO2',
+  'XUHO2',
+  'KH',
+  'KH2O',
+  'XKH2O',
+  'KO',
+  'KHO2',
+  'XKHO2',
+  'LH',
+  'LH2O',
+  'XLH2O',
+  'LO',
+  'LHO2',
+  'XLHO2',
+  'ZH',
+  'ZH2O',
+  'XZH2O',
+  'ZO',
+  'ZHO2',
+  'XZHO2',
+  'GH',
+  'GH2O',
+  'XGH2O',
+  'GO',
+  'GHO2',
+  'XGHO2',
+];
+
+const ACCOUNT_RESOURCES = new Set([...OFFICIAL_ACCOUNT_CATALOG, 'token']);
+
+const BASE_RESOURCES = new Set(OFFICIAL_BASE_CATALOG);
 
 const RESOURCE_LABELS: Record<string, {name: string; shortName?: string}> = {
   energy: {name: '能量', shortName: '能量'},
@@ -234,48 +351,29 @@ const POPULAR_PRIORITY = [
   'XGHO2',
 ];
 
-const COMMODITY_RESOURCES = new Set([
-  'utrium_bar',
-  'lemergium_bar',
-  'zynthium_bar',
-  'keanium_bar',
-  'ghodium_melt',
-  'oxidant',
-  'reductant',
-  'purifier',
-  'battery',
-  'composite',
-  'crystal',
-  'liquid',
-  'wire',
-  'switch',
-  'transistor',
-  'microchip',
-  'circuit',
-  'device',
-  'cell',
-  'phlegm',
-  'tissue',
-  'muscle',
-  'organoid',
-  'organism',
-  'alloy',
-  'tube',
-  'fixtures',
-  'frame',
-  'hydraulics',
-  'machine',
-  'condensate',
-  'concentrate',
-  'extract',
-  'spirit',
-  'emanation',
-  'essence',
-  'metal',
-  'biomass',
-  'silicon',
-  'mist',
-]);
+const COMMODITY_RESOURCES = new Set(OFFICIAL_COMMODITY_CATALOG);
+
+const NPC_MARKET_ROOM_RE = /^[WE](?:0|[1-9]\d*0)[NS](?:0|[1-9]\d*0)$/;
+
+export function isSeasonShard(shard: string | null | undefined): boolean {
+  return /season/i.test(String(shard ?? ''));
+}
+
+export function getOfficialMarketCatalog(shard?: string): string[] {
+  return [
+    ...OFFICIAL_BASE_CATALOG,
+    ...(isSeasonShard(shard) ? [] : OFFICIAL_ACCOUNT_CATALOG),
+    ...OFFICIAL_COMPOUND_CATALOG,
+    ...OFFICIAL_COMMODITY_CATALOG,
+  ];
+}
+
+export function isNpcMarketRoom(roomName: string | null | undefined): boolean {
+  if (!roomName) return false;
+  const normalized = String(roomName).trim().toUpperCase();
+  if (!normalized) return false;
+  return NPC_MARKET_ROOM_RE.test(normalized);
+}
 
 const MONEY_TYPE_LABELS: Record<string, string> = {
   'market.sell': '市场卖出',
@@ -520,40 +618,169 @@ export function getResourceVisualBadge(
   };
 }
 
+function toFiniteNonNegative(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+
+interface MergedIndexRecord {
+  orderCount: number;
+  indexSource: MarketIndexSource;
+  volume14d: number | null;
+  avgPrice: number | null;
+  stddevPrice: number | null;
+  buyingCount: number | null;
+  sellingCount: number | null;
+}
+
+function createEmptyIndexRecord(): MergedIndexRecord {
+  return {
+    orderCount: 0,
+    indexSource: 'none',
+    volume14d: null,
+    avgPrice: null,
+    stddevPrice: null,
+    buyingCount: null,
+    sellingCount: null,
+  };
+}
+
 export function normalizeMarketOrdersIndex(
   payload: ScreepsMarketOrdersIndexResponse | ScreepsMarketOrderIndexItem[] | null | undefined,
   shard: string,
 ): MarketResourceIndexItem[] {
   const rawList = Array.isArray(payload) ? payload : payload?.list ?? [];
-  const merged = new Map<string, number>();
+  const baseCatalog = getOfficialMarketCatalog(shard);
+  const merged = new Map<string, MergedIndexRecord>();
+
+  for (const code of baseCatalog) {
+    merged.set(code, createEmptyIndexRecord());
+  }
 
   for (const item of rawList) {
     const code = String(item?.resourceType || item?._id || '').trim();
     if (!code) continue;
-    const count = Math.max(0, Number(item?.count) || 0);
-    merged.set(code, (merged.get(code) ?? 0) + count);
+
+    const existing = merged.get(code) ?? createEmptyIndexRecord();
+    const rawCount = toFiniteNonNegative(item?.count);
+    const avgPrice = toFiniteNonNegative(item?.avgPrice);
+    const stddevPrice = toFiniteNonNegative(item?.stddevPrice);
+    const buying = toFiniteNonNegative(item?.buying);
+    const selling = toFiniteNonNegative(item?.selling);
+
+    const hasMmoFields = avgPrice !== null || stddevPrice !== null;
+    const hasPserverFields = !hasMmoFields && (buying !== null || selling !== null);
+
+    if (hasMmoFields) {
+      // 官方客户端对同一 _id（如跨片账号物品 pixel/cpuUnlock/accessKey 的重复条目）采用后项覆盖前项。
+      const nextVol = rawCount ?? existing.volume14d ?? 0;
+      merged.set(code, {
+        orderCount: nextVol,
+        indexSource: 'mmo',
+        volume14d: nextVol,
+        avgPrice: avgPrice ?? existing.avgPrice,
+        stddevPrice: stddevPrice ?? existing.stddevPrice,
+        buyingCount: null,
+        sellingCount: null,
+      });
+    } else if (hasPserverFields) {
+      const incomingCount = rawCount ?? (buying ?? 0) + (selling ?? 0);
+      const prevCount = existing.indexSource === 'pserver' || existing.indexSource === 'count'
+        ? existing.orderCount
+        : 0;
+      const nextBuying =
+        buying !== null ? (existing.buyingCount ?? 0) + buying : existing.buyingCount;
+      const nextSelling =
+        selling !== null ? (existing.sellingCount ?? 0) + selling : existing.sellingCount;
+      if (existing.indexSource === 'mmo') {
+        merged.set(code, {
+          ...existing,
+          buyingCount: nextBuying,
+          sellingCount: nextSelling,
+        });
+      } else {
+        merged.set(code, {
+          orderCount: prevCount + incomingCount,
+          indexSource: 'pserver',
+          volume14d: null,
+          avgPrice: null,
+          stddevPrice: null,
+          buyingCount: nextBuying,
+          sellingCount: nextSelling,
+        });
+      }
+    } else {
+      const incomingCount = rawCount ?? 0;
+      if (existing.indexSource === 'mmo') {
+        const nextVol = (existing.volume14d ?? 0) + incomingCount;
+        merged.set(code, {
+          ...existing,
+          orderCount: nextVol,
+          volume14d: nextVol,
+        });
+      } else if (existing.indexSource === 'pserver') {
+        merged.set(code, {
+          ...existing,
+          orderCount: existing.orderCount + incomingCount,
+        });
+      } else {
+        merged.set(code, {
+          orderCount: existing.orderCount + incomingCount,
+          indexSource: 'count',
+          volume14d: null,
+          avgPrice: null,
+          stddevPrice: null,
+          buyingCount: null,
+          sellingCount: null,
+        });
+      }
+    }
   }
 
   const priorityIndex = new Map<string, number>(
     POPULAR_PRIORITY.map((code, idx) => [code, idx]),
   );
+  const catalogIndex = new Map<string, number>(
+    baseCatalog.map((code, idx) => [code, idx]),
+  );
 
   return [...merged.entries()]
-    .map(([code, orderCount]) => {
+    .map(([code, record]) => {
       const info = getMarketResourceInfo(code);
       return {
         ...info,
-        orderCount,
+        orderCount: record.orderCount,
+        indexSource: record.indexSource,
+        volume14d: record.volume14d,
+        avgPrice: record.avgPrice,
+        stddevPrice: record.stddevPrice,
+        buyingCount: record.buyingCount,
+        sellingCount: record.sellingCount,
         shard,
       };
     })
     .sort((a, b) => {
-      const pa = priorityIndex.get(a.code);
-      const pb = priorityIndex.get(b.code);
-      if (pa !== undefined && pb !== undefined) return pa - pb;
-      if (pa !== undefined) return -1;
-      if (pb !== undefined) return 1;
-      if (b.orderCount !== a.orderCount) return b.orderCount - a.orderCount;
+      const aHasData = a.indexSource !== 'none';
+      const bHasData = b.indexSource !== 'none';
+      if (aHasData !== bHasData) return aHasData ? -1 : 1;
+
+      if (aHasData && bHasData) {
+        const pa = priorityIndex.get(a.code);
+        const pb = priorityIndex.get(b.code);
+        if (pa !== undefined && pb !== undefined) return pa - pb;
+        if (pa !== undefined) return -1;
+        if (pb !== undefined) return 1;
+        if (b.orderCount !== a.orderCount) return b.orderCount - a.orderCount;
+      }
+
+      const ca = catalogIndex.get(a.code);
+      const cb = catalogIndex.get(b.code);
+      if (ca !== undefined && cb !== undefined) return ca - cb;
+      if (ca !== undefined) return -1;
+      if (cb !== undefined) return 1;
       return a.code.localeCompare(b.code);
     });
 }
@@ -574,6 +801,7 @@ function normalizeMarketOrder(
   const amount = Math.max(0, Number(raw?.amount ?? remaining) || 0);
   const totalAmount = Math.max(remaining, Number(raw?.totalAmount ?? remaining) || 0);
   const type = raw?.type === 'buy' ? 'buy' : 'sell';
+  const roomName = raw?.roomName ? String(raw.roomName) : null;
 
   return {
     id,
@@ -583,12 +811,22 @@ function normalizeMarketOrder(
     amount,
     remainingAmount: remaining,
     totalAmount,
-    roomName: raw?.roomName ? String(raw.roomName) : null,
+    roomName,
+    isNpc: isNpcMarketRoom(roomName),
     shard: raw?.shard ? String(raw.shard) : fallbackShard,
     active: raw?.active !== false,
     created: Number.isFinite(Number(raw?.created)) ? Number(raw.created) : null,
     createdTimestamp: Number.isFinite(Number(raw?.createdTimestamp)) ? Number(raw.createdTimestamp) : null,
   };
+}
+
+export function resolveDefaultOrderBookSide(
+  orderBook: Pick<MarketOrderBookSummary, 'sellOrders' | 'buyOrders'> | null | undefined,
+): 'sell' | 'buy' {
+  if (orderBook && orderBook.sellOrders.length === 0 && orderBook.buyOrders.length > 0) {
+    return 'buy';
+  }
+  return 'sell';
 }
 
 export function buildMarketOrderBook(

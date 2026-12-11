@@ -3,6 +3,7 @@ import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
 import {
   buildMarketOrderBook,
   getMarketResourceInfo,
+  isSeasonShard,
   normalizeMarketOrdersIndex,
   normalizeMarketStats,
   normalizeMoneyHistory,
@@ -786,12 +787,23 @@ export function getDemoMarketReferencePrice(resourceType: string, shard = 'shard
 }
 
 export function createDemoMarketOrdersIndex(shard = 'shard0'): MarketResourceIndexItem[] {
+  if (isSeasonShard(shard)) {
+    return normalizeMarketOrdersIndex({ok: 1, list: []}, shard);
+  }
   const shardShift = shard === 'shard1' ? 0.88 : shard === 'shard2' ? 0.74 : shard === 'shard3' ? 0.65 : 1;
   return normalizeMarketOrdersIndex(
-    DEMO_MARKET_BASE.map(item => ({
-      _id: item.code,
-      count: Math.max(4, Math.round(item.count * (getMarketResourceInfo(item.code).isAccountItem ? 1 : shardShift))),
-    })),
+    DEMO_MARKET_BASE.map(item => {
+      const isAccount = getMarketResourceInfo(item.code).isAccountItem;
+      const avgPrice = getDemoMarketReferencePrice(item.code, shard);
+      const stddevPrice = Math.round(avgPrice * 0.035 * 1000) / 1000;
+      const volume14d = Math.max(10, Math.round(item.dailyVolume * 14 * (isAccount ? 1 : shardShift)));
+      return {
+        _id: item.code,
+        count: volume14d,
+        avgPrice,
+        stddevPrice,
+      };
+    }),
     shard,
   );
 }
@@ -803,6 +815,8 @@ const DEMO_ROOMS_BY_SHARD: Record<string, string[]> = {
   shard3: ['W4N17', 'E16S9', 'W13N3', 'E21N14'],
 };
 
+const DEMO_NPC_ROOMS = ['W10N20', 'E20S10', 'W0S10', 'E10N30'];
+
 export function createDemoMarketOrderBook(resourceType: string, shard = 'shard0'): MarketOrderBookSummary {
   const refPrice = getDemoMarketReferencePrice(resourceType, shard);
   const info = getMarketResourceInfo(resourceType);
@@ -810,27 +824,31 @@ export function createDemoMarketOrderBook(resourceType: string, shard = 'shard0'
   const seed = hashSeed(`${shard}:${resourceType}`);
   const orders: ScreepsMarketOrderRaw[] = [];
   const baseQty = info.isAccountItem ? (resourceType === 'pixel' ? 120 : 4) : resourceType === 'energy' ? 120_000 : 18_000;
+  const seasonOnlyNpc = isSeasonShard(shard) && !info.isAccountItem;
 
   for (let i = 0; i < 8; i++) {
-    const sellStep = 1 + (0.008 + i * 0.011) + ((seed + i) % 5) * 0.002;
-    const sellPrice = Math.round(refPrice * sellStep * 1000) / 1000;
-    const qty = Math.max(1, Math.round(baseQty * (0.4 + ((seed + i * 17) % 10) * 0.14)));
-    orders.push({
-      _id: `demo_sell_${shard}_${resourceType}_${i}`,
-      type: 'sell',
-      resourceType,
-      price: sellPrice,
-      amount: qty,
-      remainingAmount: qty,
-      totalAmount: Math.round(qty * 1.25),
-      roomName: info.isAccountItem ? undefined : rooms[(seed + i) % rooms.length],
-      shard,
-      active: true,
-    });
+    if (!seasonOnlyNpc) {
+      const sellStep = 1 + (0.008 + i * 0.011) + ((seed + i) % 5) * 0.002;
+      const sellPrice = Math.round(refPrice * sellStep * 1000) / 1000;
+      const qty = Math.max(1, Math.round(baseQty * (0.4 + ((seed + i * 17) % 10) * 0.14)));
+      orders.push({
+        _id: `demo_sell_${shard}_${resourceType}_${i}`,
+        type: 'sell',
+        resourceType,
+        price: sellPrice,
+        amount: qty,
+        remainingAmount: qty,
+        totalAmount: Math.round(qty * 1.25),
+        roomName: info.isAccountItem ? undefined : rooms[(seed + i) % rooms.length],
+        shard,
+        active: true,
+      });
+    }
 
     const buyStep = 1 - (0.012 + i * 0.013) - ((seed + i) % 4) * 0.002;
     const buyPrice = Math.max(0.001, Math.round(refPrice * buyStep * 1000) / 1000);
     const buyQty = Math.max(1, Math.round(baseQty * (0.35 + ((seed + i * 23) % 10) * 0.15)));
+    const isNpcRow = !info.isAccountItem && (seasonOnlyNpc || i === 0);
     orders.push({
       _id: `demo_buy_${shard}_${resourceType}_${i}`,
       type: 'buy',
@@ -839,7 +857,11 @@ export function createDemoMarketOrderBook(resourceType: string, shard = 'shard0'
       amount: buyQty,
       remainingAmount: buyQty,
       totalAmount: Math.round(buyQty * 1.4),
-      roomName: info.isAccountItem ? undefined : rooms[(seed + i + 2) % rooms.length],
+      roomName: info.isAccountItem
+        ? undefined
+        : isNpcRow
+          ? DEMO_NPC_ROOMS[(seed + i) % DEMO_NPC_ROOMS.length]
+          : rooms[(seed + i + 2) % rooms.length],
       shard,
       active: true,
     });
