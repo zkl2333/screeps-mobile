@@ -33,6 +33,11 @@ export interface SeamlessWorldSyncState {
   currentUserId: string | null;
   tileBaseUrl: string | null;
   isDark: boolean;
+  showDecorations?: boolean;
+  showPlayerUnits?: boolean;
+  showMapVisuals?: boolean;
+  highlightClaimableRooms?: boolean;
+  mapVisual?: string | null;
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
   terrainsByKey: Record<string, string>;
@@ -407,6 +412,49 @@ export function computeWorldDataDelta(
     hasChanges = true;
   }
 
+  if (
+    nextState.showDecorations !== undefined &&
+    (isInitial || prevSnapshot.showDecorations !== nextState.showDecorations)
+  ) {
+    payload.showDecorations = nextState.showDecorations;
+    hasChanges = true;
+  }
+
+  if (
+    nextState.showPlayerUnits !== undefined &&
+    (isInitial || prevSnapshot.showPlayerUnits !== nextState.showPlayerUnits)
+  ) {
+    payload.showPlayerUnits = nextState.showPlayerUnits;
+    hasChanges = true;
+  }
+
+  if (
+    nextState.showMapVisuals !== undefined &&
+    (isInitial || prevSnapshot.showMapVisuals !== nextState.showMapVisuals)
+  ) {
+    payload.showMapVisuals = nextState.showMapVisuals;
+    hasChanges = true;
+  }
+
+  if (
+    nextState.highlightClaimableRooms !== undefined &&
+    (isInitial || prevSnapshot.highlightClaimableRooms !== nextState.highlightClaimableRooms)
+  ) {
+    payload.highlightClaimableRooms = nextState.highlightClaimableRooms;
+    hasChanges = true;
+  }
+
+  const nextMapVisual = nextState.mapVisual ?? null;
+  const prevMapVisual = prevSnapshot ? (prevSnapshot.mapVisual ?? null) : null;
+  if (
+    (nextState.mapVisual !== undefined && isInitial && nextMapVisual !== null) ||
+    (shardChanged && nextMapVisual !== null) ||
+    (!isInitial && prevMapVisual !== nextMapVisual)
+  ) {
+    payload.mapVisual = nextMapVisual;
+    hasChanges = true;
+  }
+
   const nextStatsMax = nextState.statsMax ?? {};
   if (
     (fullShardEmit && Object.keys(nextStatsMax).length > 0) ||
@@ -664,4 +712,35 @@ export function selectNextFallbackTerrainBatch(
   const batch = selected.slice(0, batchSize);
   const remainingCount = Math.max(0, selected.length - batch.length);
   return {batch, remainingCount};
+}
+
+/**
+ * Selects visible rooms that have a world-visible landscape skin (`floor` or `wall`)
+ * and still lack local 2500-char terrain encoding so the renderer can draw skinned terrain
+ * instead of the unskinned static CloudFront PNG tile.
+ */
+export function selectSkinnedRoomsNeedingTerrain(params: {
+  shard: string;
+  rooms: readonly string[];
+  roomsByKey: Record<string, Pick<MapRoomStat, 'status' | 'skin'> | undefined>;
+  terrainsByKey: Record<string, string | undefined>;
+  showDecorations: boolean;
+}): string[] {
+  if (!params.showDecorations || params.rooms.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of params.rooms) {
+    const parsed = parseRoomName(raw);
+    if (!parsed || seen.has(parsed.roomName)) continue;
+    seen.add(parsed.roomName);
+    const key = `${params.shard}:${parsed.roomName}`;
+    const existingTerrain = params.terrainsByKey[key];
+    if (typeof existingTerrain === 'string' && existingTerrain.length === 2500) continue;
+    const stat = params.roomsByKey[key];
+    if (!stat || stat.status === 'closed' || stat.status === 'out of borders') continue;
+    if (stat.skin?.floor || stat.skin?.wall) {
+      out.push(parsed.roomName);
+    }
+  }
+  return out;
 }

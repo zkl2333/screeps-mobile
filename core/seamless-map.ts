@@ -182,6 +182,11 @@ export interface SeamlessInitWorldPayload {
   initialCellPx?: number;
   tileBaseUrl?: string | null;
   isDark?: boolean;
+  showDecorations?: boolean;
+  showPlayerUnits?: boolean;
+  showMapVisuals?: boolean;
+  highlightClaimableRooms?: boolean;
+  mapVisual?: string | null;
 }
 
 export interface SeamlessWorldRoomData extends Partial<Omit<MapRoomStat, 'metrics' | 'loadedModes'>> {
@@ -217,6 +222,11 @@ export interface SeamlessUpdateWorldDataPayload {
   currentUserId?: string | null;
   tileBaseUrl?: string | null;
   isDark?: boolean;
+  showDecorations?: boolean;
+  showPlayerUnits?: boolean;
+  showMapVisuals?: boolean;
+  highlightClaimableRooms?: boolean;
+  mapVisual?: string | null;
 }
 
 export type SeamlessWorldCameraCommand =

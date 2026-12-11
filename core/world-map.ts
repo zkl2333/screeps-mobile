@@ -203,6 +203,84 @@ export interface MapRoomSign {
   time: number | null;
 }
 
+export interface MapRoomFloorSkin {
+  floorBackgroundColor: string;
+  floorBackgroundBrightness: number;
+  floorForegroundColor?: string;
+  floorForegroundBrightness?: number;
+  floorForegroundAlpha?: number;
+  swampColor: string;
+  swampStrokeColor?: string;
+  roadsColor?: string;
+  roadsBrightness?: number;
+}
+
+export interface MapRoomWallSkin {
+  backgroundColor: string;
+  backgroundBrightness: number;
+  foregroundColor?: string;
+  foregroundBrightness?: number;
+  foregroundAlpha?: number;
+  strokeColor?: string;
+  strokeBrightness?: number;
+  strokeWidth?: number;
+  strokeLighting?: number;
+}
+
+export interface MapRoomWallGraffiti {
+  id?: string;
+  url: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  alpha: number;
+  brightness: number;
+  rotation: number;
+  flip: boolean;
+  color?: string;
+}
+
+export interface MapRoomSkin {
+  floor?: MapRoomFloorSkin;
+  wall?: MapRoomWallSkin;
+  graffiti?: MapRoomWallGraffiti[];
+}
+
+export interface WorldMapPreferences {
+  showPlayerUnits: boolean;
+  showMapVisuals: boolean;
+  highlightClaimableRooms: boolean;
+}
+
+export type WorldMapPreferenceKey = keyof WorldMapPreferences;
+
+export const DEFAULT_WORLD_MAP_PREFERENCES: WorldMapPreferences = {
+  showPlayerUnits: true,
+  showMapVisuals: true,
+  highlightClaimableRooms: true,
+};
+
+export function normalizeWorldMapPreferences(
+  raw: unknown,
+  base: WorldMapPreferences = DEFAULT_WORLD_MAP_PREFERENCES,
+): WorldMapPreferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {...base};
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    showPlayerUnits:
+      typeof obj.showPlayerUnits === 'boolean' ? obj.showPlayerUnits : base.showPlayerUnits,
+    showMapVisuals:
+      typeof obj.showMapVisuals === 'boolean' ? obj.showMapVisuals : base.showMapVisuals,
+    highlightClaimableRooms:
+      typeof obj.highlightClaimableRooms === 'boolean'
+        ? obj.highlightClaimableRooms
+        : base.highlightClaimableRooms,
+  };
+}
+
 export interface MapRoomStat {
   roomName: string;
   shard: string;
@@ -216,6 +294,7 @@ export interface MapRoomStat {
   isReserved: boolean;
   sign: MapRoomSign | null;
   mineral: MapRoomMineral | null;
+  skin?: MapRoomSkin | null;
   metrics: Partial<Record<WorldMapDisplayMode, number>>;
   loadedModes: Partial<Record<WorldMapDisplayMode, boolean>>;
 }
@@ -409,6 +488,238 @@ export function isZoneActive(untilTimestamp: number | null | undefined, nowMs = 
   return typeof untilTimestamp === 'number' && Number.isFinite(untilTimestamp) && untilTimestamp > nowMs;
 }
 
+export type ClaimableRoomStatInput = Pick<
+  MapRoomStat,
+  'status' | 'ownerUserId' | 'ownerLevel' | 'isClaimed' | 'isReserved' | 'openTime' | 'noviceUntil' | 'respawnUntil'
+>;
+
+/**
+ * Evaluates whether a room is currently claimable according to official Screeps rules:
+ * - Valid normal controller room (excludes highways, center portal rooms, and Source Keeper rooms)
+ * - Loaded room stat with `status === 'normal'`
+ * - No active owner/reservation (`own` absent)
+ * - Not locked by a future `openTime`
+ * - Not inside an active (unexpired) Novice or Respawn zone
+ */
+export function isRoomClaimable(
+  roomName: string,
+  stat: Partial<ClaimableRoomStatInput> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  const parsed = parseRoomName(roomName);
+  if (!parsed) return false;
+  if (classifyRoomSector(parsed.wx, parsed.wy) !== 'normal') return false;
+  if (!stat) return false;
+
+  const status = typeof stat.status === 'string' && stat.status ? stat.status : 'normal';
+  if (status !== 'normal') return false;
+
+  if (
+    Boolean(stat.ownerUserId) ||
+    Boolean(stat.isClaimed) ||
+    Boolean(stat.isReserved) ||
+    (typeof stat.ownerLevel === 'number' && Number.isFinite(stat.ownerLevel) && stat.ownerLevel > 0)
+  ) {
+    return false;
+  }
+
+  if (typeof stat.openTime === 'number' && Number.isFinite(stat.openTime) && stat.openTime > nowMs) {
+    return false;
+  }
+
+  if (isZoneActive(stat.noviceUntil, nowMs) || isZoneActive(stat.respawnUntil, nowMs)) {
+    return false;
+  }
+
+  return true;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function coerceSkinNumber(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return fallback;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function coerceSkinUnit(value: unknown, fallback: number): number {
+  const num = coerceSkinNumber(value, fallback);
+  if (num < 0) return 0;
+  if (num > 1) return 1;
+  return num;
+}
+
+function coerceSkinBoolean(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value !== 0 : fallback;
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no' || lower === '') return false;
+  }
+  return fallback;
+}
+
+function normalizeSkinHexColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const raw = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+    return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toLowerCase();
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) {
+    return `#${raw.toLowerCase()}`;
+  }
+  if (/^[0-9a-fA-F]{8}$/.test(raw)) {
+    return `#${raw.slice(0, 6).toLowerCase()}`;
+  }
+  return fallback;
+}
+
+function isSafeHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function mergeSkinProps(
+  rawProps: unknown,
+  rawActive: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  if (isPlainRecord(rawProps)) {
+    for (const [key, desc] of Object.entries(rawProps)) {
+      if (isPlainRecord(desc) && desc.default !== undefined) {
+        merged[key] = desc.default;
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(rawActive)) {
+    if (value !== undefined && value !== null) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function extractRoomSkinFromMapStats(
+  rawRoomDecorations: unknown,
+  topLevelTemplates: Record<string, Record<string, unknown>>,
+): MapRoomSkin | null {
+  if (!Array.isArray(rawRoomDecorations) || rawRoomDecorations.length === 0) {
+    return null;
+  }
+
+  let floor: MapRoomFloorSkin | undefined;
+  let wall: MapRoomWallSkin | undefined;
+  const graffiti: MapRoomWallGraffiti[] = [];
+
+  for (const rawEntry of rawRoomDecorations) {
+    if (!isPlainRecord(rawEntry)) continue;
+    const active = isPlainRecord(rawEntry.active) ? rawEntry.active : null;
+    if (!active) continue;
+
+    let template: Record<string, unknown> | null = null;
+    if (typeof rawEntry.decoration === 'string' && rawEntry.decoration.trim()) {
+      template = topLevelTemplates[rawEntry.decoration.trim()] ?? null;
+    } else if (isPlainRecord(rawEntry.decoration)) {
+      template = rawEntry.decoration;
+    }
+    if (!template) continue;
+
+    const merged = mergeSkinProps(template.props, active);
+    if (!coerceSkinBoolean(merged.world, false)) {
+      continue;
+    }
+
+    const decoType = typeof template.type === 'string' ? template.type.trim() : '';
+    if (decoType === 'floorLandscape' || decoType === 'landscape') {
+      floor = {
+        floorBackgroundColor: normalizeSkinHexColor(merged.floorBackgroundColor, '#555555'),
+        floorBackgroundBrightness: Math.max(0, coerceSkinNumber(merged.floorBackgroundBrightness, 1)),
+        floorForegroundColor: normalizeSkinHexColor(merged.floorForegroundColor, '#ffffff'),
+        floorForegroundBrightness: Math.max(0, coerceSkinNumber(merged.floorForegroundBrightness, 1)),
+        floorForegroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.floorForegroundAlpha, 1))),
+        swampColor: normalizeSkinHexColor(merged.swampColor, '#4a501e'),
+        swampStrokeColor: normalizeSkinHexColor(merged.swampStrokeColor, '#4a501e'),
+        roadsColor: normalizeSkinHexColor(merged.roadsColor, '#aaaaaa'),
+        roadsBrightness: Math.max(0, coerceSkinNumber(merged.roadsBrightness, 1)),
+      };
+    }
+
+    if (decoType === 'wallLandscape' || decoType === 'landscape') {
+      wall = {
+        backgroundColor: normalizeSkinHexColor(merged.backgroundColor, '#111111'),
+        backgroundBrightness: Math.max(0, coerceSkinNumber(merged.backgroundBrightness, 1)),
+        foregroundColor: normalizeSkinHexColor(merged.foregroundColor, '#ffffff'),
+        foregroundBrightness: Math.max(0, coerceSkinNumber(merged.foregroundBrightness, 1)),
+        foregroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.foregroundAlpha, 1))),
+        strokeColor: normalizeSkinHexColor(merged.strokeColor, '#000000'),
+        strokeBrightness: Math.max(0, coerceSkinNumber(merged.strokeBrightness, 1)),
+        strokeWidth: Math.max(0, coerceSkinNumber(merged.strokeWidth, 10)),
+        strokeLighting: Math.max(0, Math.min(2, coerceSkinNumber(merged.strokeLighting, 0))),
+      };
+    }
+
+    if (decoType === 'wallGraffiti') {
+      const graphics = Array.isArray(template.graphics) ? template.graphics : [];
+      const baseId = typeof rawEntry._id === 'string' && rawEntry._id.trim() ? rawEntry._id.trim() : undefined;
+      for (let gi = 0; gi < graphics.length; gi++) {
+        const g = graphics[gi];
+        if (!isPlainRecord(g) || !isSafeHttpsUrl(g.url)) continue;
+        if (typeof g.visible === 'string' && g.visible.trim()) {
+          if (!coerceSkinBoolean(merged[g.visible.trim()], true)) continue;
+        }
+        const alphaProp = typeof g.alpha === 'string' && g.alpha.trim() ? g.alpha.trim() : 'alpha';
+        const colorProp = typeof g.color === 'string' && g.color.trim() ? g.color.trim() : '';
+        const width = coerceSkinNumber(merged.width, 5);
+        const height = coerceSkinNumber(merged.height, 5);
+        if (width <= 0 || height <= 0) continue;
+        const alpha = coerceSkinUnit(merged[alphaProp] ?? merged.alpha, 1);
+        if (alpha <= 0) continue;
+
+        const color = colorProp
+          ? normalizeSkinHexColor(merged[colorProp], '#ffffff')
+          : undefined;
+        graffiti.push({
+          ...(baseId ? {id: graphics.length > 1 ? `${baseId}:${gi}` : baseId} : {}),
+          url: g.url.trim(),
+          x: coerceSkinNumber(merged.x, 0),
+          y: coerceSkinNumber(merged.y, 0),
+          width,
+          height,
+          alpha,
+          brightness: Math.max(0, coerceSkinNumber(merged.brightness, 1)),
+          rotation: coerceSkinNumber(merged.rotation, 0),
+          flip: coerceSkinBoolean(merged.flip, false),
+          ...(color ? {color} : {}),
+        });
+      }
+    }
+  }
+
+  if (!floor && !wall && graffiti.length === 0) {
+    return null;
+  }
+
+  return {
+    ...(floor ? {floor} : {}),
+    ...(wall ? {wall} : {}),
+    ...(graffiti.length > 0 ? {graffiti} : {}),
+  };
+}
+
 export function normalizeMapStatsResponse(
   payload: unknown,
   shard: string,
@@ -417,7 +728,20 @@ export function normalizeMapStatsResponse(
   const rec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   const rawUsers = rec.users && typeof rec.users === 'object' ? (rec.users as Record<string, unknown>) : {};
   const rawStats = rec.stats && typeof rec.stats === 'object' ? (rec.stats as Record<string, unknown>) : {};
+  const rawDecorations =
+    rec.decorations && typeof rec.decorations === 'object' && !Array.isArray(rec.decorations)
+      ? (rec.decorations as Record<string, unknown>)
+      : {};
   const statsMax = Number.isFinite(Number(rec.statsMax)) ? Number(rec.statsMax) : 0;
+
+  const decorationTemplates: Record<string, Record<string, unknown>> = {};
+  for (const [decoId, rawSpec] of Object.entries(rawDecorations)) {
+    if (!isPlainRecord(rawSpec)) continue;
+    decorationTemplates[decoId] = rawSpec;
+    if (typeof rawSpec._id === 'string' && rawSpec._id.trim() && rawSpec._id !== decoId) {
+      decorationTemplates[rawSpec._id.trim()] = rawSpec;
+    }
+  }
 
   const users: Record<string, MapRoomUser> = {};
   for (const [uid, info] of Object.entries(rawUsers)) {
@@ -510,6 +834,8 @@ export function normalizeMapStatsResponse(
       loadedModes.power0 = true;
     }
 
+    const skin = extractRoomSkinFromMapStats(r.decorations, decorationTemplates);
+
     rooms[roomName] = {
       roomName,
       shard,
@@ -523,6 +849,7 @@ export function normalizeMapStatsResponse(
       isReserved: Boolean(ownerUserId && ownerLevel === 0),
       sign,
       mineral,
+      skin,
       metrics,
       loadedModes,
     };
@@ -571,6 +898,12 @@ export function mergeMapRoomStat(
     isReserved: useIncomingOwnership ? incoming.isReserved : existing.isReserved,
     sign: hasOwnershipSnapshot ? incoming.sign : (incoming.sign ?? existing.sign),
     mineral: hasMineralSnapshot ? incoming.mineral : (incoming.mineral ?? existing.mineral),
+    skin:
+      incoming.skin != null
+        ? incoming.skin
+        : hasOwnershipSnapshot && incoming.skin === null
+          ? null
+          : (existing.skin ?? null),
     noviceUntil: hasOwnershipSnapshot
       ? incoming.noviceUntil
       : (incoming.noviceUntil ?? existing.noviceUntil),
@@ -849,6 +1182,58 @@ export function createDemoWorldMapState(
             }
           : null,
       mineral,
+      skin:
+        shard === 'shard0' && roomName === 'W14N23'
+          ? {
+              floor: {
+                floorBackgroundColor: '#362747',
+                floorBackgroundBrightness: 1,
+                floorForegroundColor: '#6B4E9B',
+                floorForegroundBrightness: 1,
+                floorForegroundAlpha: 0.45,
+                swampColor: '#2E5957',
+                swampStrokeColor: '#48A999',
+                roadsColor: '#9E8CC2',
+                roadsBrightness: 1,
+              },
+              wall: {
+                backgroundColor: '#1E142B',
+                backgroundBrightness: 1,
+                foregroundColor: '#8B5CF6',
+                foregroundBrightness: 1,
+                foregroundAlpha: 0.55,
+                strokeColor: '#C084FC',
+                strokeBrightness: 1,
+                strokeWidth: 24,
+                strokeLighting: 0.35,
+              },
+            }
+          : shard === 'shard0' && roomName === 'W15N22'
+            ? {
+                floor: {
+                  floorBackgroundColor: '#5B232B',
+                  floorBackgroundBrightness: 0.9,
+                  floorForegroundColor: '#9D3B46',
+                  floorForegroundBrightness: 1,
+                  floorForegroundAlpha: 0.4,
+                  swampColor: '#69411E',
+                  swampStrokeColor: '#B5742E',
+                  roadsColor: '#C48A8A',
+                  roadsBrightness: 1,
+                },
+                wall: {
+                  backgroundColor: '#260E14',
+                  backgroundBrightness: 1,
+                  foregroundColor: '#D94862',
+                  foregroundBrightness: 1,
+                  foregroundAlpha: 0.45,
+                  strokeColor: '#F472B6',
+                  strokeBrightness: 0.9,
+                  strokeWidth: 20,
+                  strokeLighting: 0.25,
+                },
+              }
+            : null,
       metrics: {
         power0: powerMetric,
         energyHarvested8: harvested,

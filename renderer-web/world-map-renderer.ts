@@ -1,4 +1,9 @@
 import {formatNumber} from '../core/format.ts';
+import {
+  parseMapVisualData,
+  type MapVisualLineStyle,
+  type MapVisualPrimitive,
+} from '../core/map-visual.ts';
 import {ROOM_MAP2_COLORS, type RoomMap2Data} from '../core/room-map2.ts';
 import {
   computeRoomScreenRect,
@@ -27,7 +32,10 @@ import {
   buildOfficialMapTileUrl,
   getMineralColor,
   getPlayerColor,
+  isRoomClaimable,
   isZoneActive,
+  type MapRoomSkin,
+  type MapRoomWallGraffiti,
 } from '../core/world-map.ts';
 
 export {
@@ -55,6 +63,9 @@ export const WORLD_ROOM_LABEL_MIN_CELL_PX = 68;
 export const WORLD_ROOM_RCL_MIN_CELL_PX = 88;
 export const WORLD_GRID_LINE_MIN_CELL_PX = 28;
 export const WORLD_GRID_LINE_COLOR = 'rgba(255, 255, 255, 0.045)';
+export const WORLD_GRAFFITI_MIN_CELL_PX = 48;
+export const WORLD_GRAFFITI_CACHE_MAX = 64;
+export const WORLD_GRAFFITI_MAX_CONCURRENT_LOADS = 6;
 
 const ROOM_MAP2_MIN_CELL_PX = 28;
 const FONT_SANS =
@@ -118,9 +129,25 @@ interface CachedBadgeEntry {
   img: HTMLImageElement | null;
 }
 
+interface CachedGraffitiEntry {
+  status: 'loading' | 'ready' | 'error';
+  url: string;
+  img: HTMLImageElement | null;
+}
+
+export interface SkinnedTerrainPalette {
+  plain: string;
+  swamp: string;
+  swampStroke: string | null;
+  wall: string;
+  wallStroke: string | null;
+  overviewTint: string;
+}
+
 export interface CachedRoomMap2CanvasEntry {
   data: RoomMap2Data;
   currentUserId: string | null;
+  showPlayerUnits: boolean;
   canvas: HTMLCanvasElement;
 }
 
@@ -136,11 +163,19 @@ export function resolveWorldMapDpr(rawDpr?: number): number {
 }
 
 export function isRoomMap2CacheEntryValid(
-  entry: Pick<CachedRoomMap2CanvasEntry, 'data' | 'currentUserId'> | undefined,
+  entry:
+    | (Pick<CachedRoomMap2CanvasEntry, 'data' | 'currentUserId'> & {showPlayerUnits?: boolean})
+    | undefined,
   data: RoomMap2Data,
   currentUserId: string | null,
+  showPlayerUnits = true,
 ): boolean {
-  return Boolean(entry && entry.data === data && entry.currentUserId === currentUserId);
+  return Boolean(
+    entry &&
+      entry.data === data &&
+      entry.currentUserId === currentUserId &&
+      (entry.showPlayerUnits ?? true) === showPlayerUnits,
+  );
 }
 
 interface StatModeVisualConfig {
@@ -381,7 +416,161 @@ function computeOfficialBadgeRadius(cellPx: number, level: number, isReserved: b
   return Math.min(cellPx * 0.29, diameter / 2);
 }
 
-function buildTerrainCanvas(encoded: string): HTMLCanvasElement | null {
+type RgbTuple = [number, number, number];
+
+function parseHexRgb(hex: string | undefined, fallback: RgbTuple): RgbTuple {
+  if (typeof hex !== 'string') return fallback;
+  const clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  return fallback;
+}
+
+function clampChannel(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function scaleRgb(rgb: RgbTuple, factor: number): RgbTuple {
+  const safe = Number.isFinite(factor) ? Math.max(0, factor) : 1;
+  return [
+    clampChannel(rgb[0] * safe),
+    clampChannel(rgb[1] * safe),
+    clampChannel(rgb[2] * safe),
+  ];
+}
+
+function mixRgb(a: RgbTuple, b: RgbTuple, weightB: number): RgbTuple {
+  const t = Math.max(0, Math.min(1, Number.isFinite(weightB) ? weightB : 0));
+  const inv = 1 - t;
+  return [
+    clampChannel(a[0] * inv + b[0] * t),
+    clampChannel(a[1] * inv + b[1] * t),
+    clampChannel(a[2] * inv + b[2] * t),
+  ];
+}
+
+function rgbToHex(rgb: RgbTuple): string {
+  const h = (n: number) => clampChannel(n).toString(16).padStart(2, '0');
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
+}
+
+function rgbLuminance(rgb: RgbTuple): number {
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+}
+
+export function hasLandscapeSkin(skin: MapRoomSkin | null | undefined): boolean {
+  return Boolean(skin && (skin.floor || skin.wall));
+}
+
+export function buildRoomSkinCacheKey(skin: MapRoomSkin | null | undefined): string {
+  if (!skin || (!skin.floor && !skin.wall)) return '';
+  const f = skin.floor;
+  const w = skin.wall;
+  return [
+    f
+      ? `f:${f.floorBackgroundColor}:${f.floorBackgroundBrightness}:${f.floorForegroundColor ?? ''}:${f.floorForegroundBrightness ?? ''}:${f.floorForegroundAlpha ?? ''}:${f.swampColor}:${f.swampStrokeColor ?? ''}`
+      : 'f:0',
+    w
+      ? `w:${w.backgroundColor}:${w.backgroundBrightness}:${w.foregroundColor ?? ''}:${w.foregroundBrightness ?? ''}:${w.foregroundAlpha ?? ''}:${w.strokeColor ?? ''}:${w.strokeBrightness ?? ''}:${w.strokeLighting ?? ''}`
+      : 'w:0',
+  ].join('|');
+}
+
+/**
+ * Derives balanced 50x50 offscreen terrain colors from official Screeps room skin parameters
+ * (`floorLandscape` / `wallLandscape` / `landscape`) while preserving high readability for
+ * roads, resources, controllers, and player units.
+ */
+export function resolveRoomSkinPalette(skin: MapRoomSkin): SkinnedTerrainPalette {
+  let plainRgb: RgbTuple = [43, 43, 43];
+  let swampRgb: RgbTuple = [35, 41, 23];
+  let swampStrokeHex: string | null = null;
+
+  if (skin.floor) {
+    const f = skin.floor;
+    let floorBase = scaleRgb(
+      parseHexRgb(f.floorBackgroundColor, [85, 85, 85]),
+      Math.max(0.25, Math.min(1.6, f.floorBackgroundBrightness)),
+    );
+    if (f.floorForegroundColor) {
+      const floorFg = scaleRgb(
+        parseHexRgb(f.floorForegroundColor, floorBase),
+        Math.max(0.25, Math.min(1.6, f.floorForegroundBrightness ?? 1)),
+      );
+      const fgAlpha = Math.max(0, Math.min(1, f.floorForegroundAlpha ?? 0.5)) * 0.48;
+      floorBase = mixRgb(floorBase, floorFg, fgAlpha);
+    }
+    // Keep very bright official floor colors (e.g. #8EFF99) rich without washing out overlays
+    const lum = rgbLuminance(floorBase);
+    const dimFactor = lum > 0.55 ? 0.56 : lum > 0.35 ? 0.68 : 0.84;
+    plainRgb = mixRgb([24, 27, 34], scaleRgb(floorBase, dimFactor), 0.88);
+
+    const rawSwamp = parseHexRgb(f.swampColor, [74, 80, 30]);
+    const swampLum = rgbLuminance(rawSwamp);
+    swampRgb = scaleRgb(rawSwamp, swampLum > 0.5 ? 0.64 : 0.78);
+    if (f.swampStrokeColor && f.swampStrokeColor.toLowerCase() !== f.swampColor.toLowerCase()) {
+      swampStrokeHex = rgbToHex(scaleRgb(parseHexRgb(f.swampStrokeColor, rawSwamp), 0.82));
+    }
+  }
+
+  let wallRgb: RgbTuple = [0, 0, 0];
+  let wallStrokeHex: string | null = null;
+  if (skin.wall) {
+    const w = skin.wall;
+    let wallBase = scaleRgb(
+      parseHexRgb(w.backgroundColor, [17, 17, 17]),
+      Math.max(0.2, Math.min(1.5, w.backgroundBrightness)),
+    );
+    if (w.foregroundColor) {
+      const wallFg = scaleRgb(
+        parseHexRgb(w.foregroundColor, wallBase),
+        Math.max(0.2, Math.min(1.6, w.foregroundBrightness ?? 1)),
+      );
+      const fgWeight = Math.max(0, Math.min(1, w.foregroundAlpha ?? 0.4)) * 0.42;
+      wallBase = mixRgb(wallBase, wallFg, fgWeight);
+    }
+    const wallLum = rgbLuminance(wallBase);
+    wallRgb = scaleRgb(wallBase, wallLum > 0.42 ? 0.58 : 0.82);
+
+    if (w.strokeColor) {
+      const rawStroke = parseHexRgb(w.strokeColor, wallBase);
+      const brightnessFactor = Math.max(0.45, Math.min(1.5, w.strokeBrightness ?? 1));
+      const lightBoost = 1 + Math.max(0, Math.min(1.5, w.strokeLighting ?? 0)) * 0.35;
+      const strokeScaled = scaleRgb(rawStroke, brightnessFactor * lightBoost * 0.85);
+      wallStrokeHex = rgbToHex(mixRgb(wallRgb, strokeScaled, 0.8));
+    }
+  }
+
+  const overviewSeed = skin.wall
+    ? mixRgb(wallRgb, parseHexRgb(skin.wall.strokeColor ?? skin.wall.foregroundColor, wallRgb), 0.45)
+    : plainRgb;
+
+  return {
+    plain: rgbToHex(plainRgb),
+    swamp: rgbToHex(swampRgb),
+    swampStroke: swampStrokeHex,
+    wall: rgbToHex(wallRgb),
+    wallStroke: wallStrokeHex,
+    overviewTint: `rgba(${overviewSeed[0]}, ${overviewSeed[1]}, ${overviewSeed[2]}, 0.42)`,
+  };
+}
+
+function buildTerrainCanvas(
+  encoded: string,
+  skin?: MapRoomSkin | null,
+): HTMLCanvasElement | null {
   if (typeof encoded !== 'string' || encoded.length !== 2500) return null;
   const canvas = document.createElement('canvas');
   canvas.width = 50;
@@ -389,36 +578,83 @@ function buildTerrainCanvas(encoded: string): HTMLCanvasElement | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = TERRAIN_PLAIN_COLOR;
+  const palette = skin && hasLandscapeSkin(skin) ? resolveRoomSkinPalette(skin) : null;
+  const plainColor = palette ? palette.plain : TERRAIN_PLAIN_COLOR;
+  const swampColor = palette ? palette.swamp : TERRAIN_SWAMP_COLOR;
+  const wallColor = palette ? palette.wall : TERRAIN_WALL_COLOR;
+  const wallStrokeColor = palette?.wallStroke ?? null;
+  const swampStrokeColor = palette?.swampStroke ?? null;
+
+  ctx.fillStyle = plainColor;
   ctx.fillRect(0, 0, 50, 50);
 
-  // Batch contiguous runs per row for fast rasterization
+  const isWallAt = (x: number, y: number): boolean => {
+    if (x < 0 || x >= 50 || y < 0 || y >= 50) return true;
+    const c = encoded[y * 50 + x];
+    return c === '1' || c === '3';
+  };
+  const isSwampAt = (x: number, y: number): boolean => {
+    if (x < 0 || x >= 50 || y < 0 || y >= 50) return false;
+    return encoded[y * 50 + x] === '2';
+  };
+
+  if (!wallStrokeColor && !swampStrokeColor) {
+    // Fast run-length rasterization for unskinned / stroke-free terrain
+    for (let y = 0; y < 50; y++) {
+      const rowOff = y * 50;
+      let x = 0;
+      while (x < 50) {
+        const ch = encoded[rowOff + x];
+        const isWall = ch === '1' || ch === '3';
+        const isSwamp = ch === '2';
+        if (!isWall && !isSwamp) {
+          x++;
+          continue;
+        }
+        const startX = x;
+        while (x < 50) {
+          const nextCh = encoded[rowOff + x];
+          const same = isWall ? nextCh === '1' || nextCh === '3' : nextCh === '2';
+          if (!same) break;
+          x++;
+        }
+        ctx.fillStyle = isWall ? wallColor : swampColor;
+        ctx.fillRect(startX, y, x - startX, 1);
+      }
+    }
+    return canvas;
+  }
+
+  // Skinned terrain with distinct wall & swamp edge contour strokes
   for (let y = 0; y < 50; y++) {
     const rowOff = y * 50;
-    let x = 0;
-    while (x < 50) {
+    for (let x = 0; x < 50; x++) {
       const ch = encoded[rowOff + x];
-      const isWall = ch === '1' || ch === '3';
-      const isSwamp = ch === '2';
-      if (!isWall && !isSwamp) {
-        x++;
-        continue;
+      if (ch === '1' || ch === '3') {
+        const isWallEdge =
+          Boolean(wallStrokeColor) &&
+          (!isWallAt(x - 1, y) ||
+            !isWallAt(x + 1, y) ||
+            !isWallAt(x, y - 1) ||
+            !isWallAt(x, y + 1));
+        ctx.fillStyle = isWallEdge ? wallStrokeColor! : wallColor;
+        ctx.fillRect(x, y, 1, 1);
+      } else if (ch === '2') {
+        const isSwampEdge =
+          Boolean(swampStrokeColor) &&
+          (!isSwampAt(x - 1, y) ||
+            !isSwampAt(x + 1, y) ||
+            !isSwampAt(x, y - 1) ||
+            !isSwampAt(x, y + 1));
+        ctx.fillStyle = isSwampEdge ? swampStrokeColor! : swampColor;
+        ctx.fillRect(x, y, 1, 1);
       }
-      const startX = x;
-      while (x < 50) {
-        const nextCh = encoded[rowOff + x];
-        const same = isWall ? nextCh === '1' || nextCh === '3' : nextCh === '2';
-        if (!same) break;
-        x++;
-      }
-      ctx.fillStyle = isWall ? TERRAIN_WALL_COLOR : TERRAIN_SWAMP_COLOR;
-      ctx.fillRect(startX, y, x - startX, 1);
     }
   }
   return canvas;
 }
 
-function hasRoomMap2Content(map2: RoomMap2Data): boolean {
+function hasRoomMap2Content(map2: RoomMap2Data, showPlayerUnits = true): boolean {
   if (
     (map2.r && map2.r.length > 0) ||
     (map2.w && map2.w.length > 0) ||
@@ -431,7 +667,7 @@ function hasRoomMap2Content(map2: RoomMap2Data): boolean {
   ) {
     return true;
   }
-  if (map2.users && typeof map2.users === 'object') {
+  if (showPlayerUnits && map2.users && typeof map2.users === 'object') {
     for (const points of Object.values(map2.users)) {
       if (points && points.length > 0) return true;
     }
@@ -442,8 +678,9 @@ function hasRoomMap2Content(map2: RoomMap2Data): boolean {
 function buildRoomMap2Canvas(
   map2: RoomMap2Data,
   currentUserId: string | null,
+  showPlayerUnits = true,
 ): HTMLCanvasElement | null {
-  if (!hasRoomMap2Content(map2)) return null;
+  if (!hasRoomMap2Content(map2, showPlayerUnits)) return null;
   const canvas = document.createElement('canvas');
   canvas.width = 50;
   canvas.height = 50;
@@ -471,7 +708,7 @@ function buildRoomMap2Canvas(
   drawPixels(map2.pb, ROOM_MAP2_COLORS.powerBank);
   drawPixels(map2.c, ROOM_MAP2_COLORS.controller);
 
-  if (map2.users && typeof map2.users === 'object') {
+  if (showPlayerUnits && map2.users && typeof map2.users === 'object') {
     for (const [uid, points] of Object.entries(map2.users)) {
       if (!points || points.length === 0) continue;
       const isSelf = Boolean(currentUserId && uid === currentUserId);
@@ -529,6 +766,10 @@ export class WorldMapRenderer {
   public tileBaseUrl: string | null | undefined = undefined;
   public isDark = true;
   public selectedRoomName: string | null = null;
+  public showDecorations = true;
+  public showPlayerUnits = true;
+  public showMapVisuals = true;
+  public highlightClaimableRooms = true;
 
   private rooms = new Map<string, SeamlessWorldRoomData>();
   private users = new Map<string, SeamlessWorldUserData>();
@@ -537,11 +778,18 @@ export class WorldMapRenderer {
   private badgeUris = new Map<string, string>();
   private statsMaxByMode = new Map<string, number>();
   private fallbackStatsMax = 0;
+  private rawMapVisual: string | null = null;
+  private parsedMapVisual: MapVisualPrimitive[] = [];
 
   private tileImageCache = new Map<string, CachedTileEntry>();
-  private terrainCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
+  private terrainCanvasCache = new Map<
+    string,
+    {encoded: string; skinKey: string; canvas: HTMLCanvasElement}
+  >();
   private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
   private badgeImageCache = new Map<string, CachedBadgeEntry>();
+  private graffitiImageCache = new Map<string, CachedGraffitiEntry>();
+  private inFlightGraffitiUrls = new Set<string>();
 
   private tileCacheBaseMax: number;
   private terrainCanvasCacheBaseMax: number;
@@ -565,6 +813,7 @@ export class WorldMapRenderer {
   private activeTerrainKeys: Set<string> | null = null;
   private activeRoomMap2Keys: Set<string> | null = null;
   private activeBadgeKeys: Set<string> | null = null;
+  private activeGraffitiKeys: Set<string> | null = null;
   public lastRenderedCamera: SeamlessCamera | null = null;
 
   constructor(options: WorldMapRendererOptions) {
@@ -638,6 +887,10 @@ export class WorldMapRenderer {
     this.clearTileRetryTimer();
   }
 
+  public getMapVisualCount(): number {
+    return this.parsedMapVisual.length;
+  }
+
   public initWorld(payload: SeamlessInitWorldPayload): void {
     const nextShard = String(payload.shard || 'shard0').trim() || 'shard0';
     if (nextShard !== this.shard) {
@@ -663,6 +916,21 @@ export class WorldMapRenderer {
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
     }
+    if (payload.showDecorations !== undefined) {
+      this.showDecorations = Boolean(payload.showDecorations);
+    }
+    if (payload.showPlayerUnits !== undefined) {
+      this.showPlayerUnits = Boolean(payload.showPlayerUnits);
+    }
+    if (payload.showMapVisuals !== undefined) {
+      this.showMapVisuals = Boolean(payload.showMapVisuals);
+    }
+    if (payload.highlightClaimableRooms !== undefined) {
+      this.highlightClaimableRooms = Boolean(payload.highlightClaimableRooms);
+    }
+    if (payload.mapVisual !== undefined) {
+      this.updateMapVisualRaw(payload.mapVisual);
+    }
     this.lastRenderedCamera = null;
   }
 
@@ -672,10 +940,21 @@ export class WorldMapRenderer {
     this.roomMap2.clear();
     this.statsMaxByMode.clear();
     this.fallbackStatsMax = 0;
+    this.rawMapVisual = null;
+    this.parsedMapVisual = [];
     this.terrainCanvasCache.clear();
     this.roomMap2CanvasCache.clear();
     this.tileImageCache.clear();
+    this.graffitiImageCache.clear();
+    this.inFlightGraffitiUrls.clear();
     this.resetTileLoaderState();
+  }
+
+  private updateMapVisualRaw(raw: string | null | undefined): void {
+    const normalized = typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (normalized === this.rawMapVisual) return;
+    this.rawMapVisual = normalized;
+    this.parsedMapVisual = normalized ? parseMapVisualData(normalized) : [];
   }
 
   public applyWorldData(payload: SeamlessUpdateWorldDataPayload): void {
@@ -711,6 +990,21 @@ export class WorldMapRenderer {
     }
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
+    }
+    if (payload.showDecorations !== undefined) {
+      this.showDecorations = Boolean(payload.showDecorations);
+    }
+    if (payload.showPlayerUnits !== undefined) {
+      this.showPlayerUnits = Boolean(payload.showPlayerUnits);
+    }
+    if (payload.showMapVisuals !== undefined) {
+      this.showMapVisuals = Boolean(payload.showMapVisuals);
+    }
+    if (payload.highlightClaimableRooms !== undefined) {
+      this.highlightClaimableRooms = Boolean(payload.highlightClaimableRooms);
+    }
+    if (payload.mapVisual !== undefined) {
+      this.updateMapVisualRaw(payload.mapVisual);
     }
     if (payload.selectedRoomName !== undefined) {
       this.selectedRoomName = payload.selectedRoomName
@@ -1025,28 +1319,72 @@ export class WorldMapRenderer {
     }, delayMs);
   }
 
-  private getOrBuildTerrainCanvas(roomName: string): HTMLCanvasElement | null {
+  private getOrBuildTerrainCanvas(
+    roomName: string,
+    skin?: MapRoomSkin | null,
+  ): HTMLCanvasElement | null {
     const encoded = this.terrains.get(roomName);
     if (!encoded) return null;
+    const activeSkin = this.showDecorations && hasLandscapeSkin(skin) ? skin! : null;
+    const skinKey = activeSkin ? buildRoomSkinCacheKey(activeSkin) : '';
     const cached = lruTouch(this.terrainCanvasCache, roomName);
-    if (cached && cached.encoded === encoded) {
+    if (cached && cached.encoded === encoded && cached.skinKey === skinKey) {
       this.activeTerrainKeys?.add(roomName);
       return cached.canvas;
     }
-    const built = buildTerrainCanvas(encoded);
+    const built = buildTerrainCanvas(encoded, activeSkin);
     if (!built) return null;
-    lruPutNoEvict(this.terrainCanvasCache, roomName, {encoded, canvas: built});
+    lruPutNoEvict(this.terrainCanvasCache, roomName, {encoded, skinKey, canvas: built});
     this.activeTerrainKeys?.add(roomName);
     return built;
   }
 
+  private getOrLoadGraffitiImage(url: string): HTMLImageElement | null {
+    const cleanUrl = url.trim();
+    if (!cleanUrl || !cleanUrl.startsWith('https://')) return null;
+
+    const cached = lruTouch(this.graffitiImageCache, cleanUrl);
+    if (cached) {
+      this.activeGraffitiKeys?.add(cleanUrl);
+      return cached.status === 'ready' ? cached.img : null;
+    }
+
+    if (this.inFlightGraffitiUrls.size >= WORLD_GRAFFITI_MAX_CONCURRENT_LOADS) {
+      return null;
+    }
+
+    const entry: CachedGraffitiEntry = {status: 'loading', url: cleanUrl, img: null};
+    lruPutNoEvict(this.graffitiImageCache, cleanUrl, entry);
+    this.activeGraffitiKeys?.add(cleanUrl);
+    this.inFlightGraffitiUrls.add(cleanUrl);
+
+    const img = new Image();
+    // Do NOT set crossOrigin so S3 graffiti assets load cleanly on WKWebView/Canvas without CORS failures
+    img.decoding = 'async';
+    img.onload = () => {
+      this.inFlightGraffitiUrls.delete(cleanUrl);
+      entry.status = 'ready';
+      entry.img = img;
+      if (this.graffitiImageCache.get(cleanUrl) === entry) {
+        this.onAssetLoaded();
+      }
+    };
+    img.onerror = () => {
+      this.inFlightGraffitiUrls.delete(cleanUrl);
+      entry.status = 'error';
+      entry.img = null;
+    };
+    img.src = cleanUrl;
+    return null;
+  }
+
   private getOrBuildRoomMap2Canvas(roomName: string, map2: RoomMap2Data): HTMLCanvasElement | null {
     const cached = lruTouch(this.roomMap2CanvasCache, roomName);
-    if (isRoomMap2CacheEntryValid(cached, map2, this.currentUserId)) {
+    if (isRoomMap2CacheEntryValid(cached, map2, this.currentUserId, this.showPlayerUnits)) {
       this.activeRoomMap2Keys?.add(roomName);
       return cached!.canvas;
     }
-    const built = buildRoomMap2Canvas(map2, this.currentUserId);
+    const built = buildRoomMap2Canvas(map2, this.currentUserId, this.showPlayerUnits);
     if (!built) {
       this.roomMap2CanvasCache.delete(roomName);
       return null;
@@ -1054,6 +1392,7 @@ export class WorldMapRenderer {
     lruPutNoEvict(this.roomMap2CanvasCache, roomName, {
       data: map2,
       currentUserId: this.currentUserId,
+      showPlayerUnits: this.showPlayerUnits,
       canvas: built,
     });
     this.activeRoomMap2Keys?.add(roomName);
@@ -1198,6 +1537,7 @@ export class WorldMapRenderer {
     const activeTerrainKeys = new Set<string>();
     const activeRoomMap2Keys = new Set<string>();
     const activeBadgeKeys = new Set<string>();
+    const activeGraffitiKeys = new Set<string>();
     const nextVisibleTileCandidates = new Map<string, PendingTileRequest>();
     const desiredTileCandidates: PendingTileRequest[] = [];
     const noviceOuterSegments: LineSegment[] = [];
@@ -1219,6 +1559,7 @@ export class WorldMapRenderer {
     this.activeTerrainKeys = activeTerrainKeys;
     this.activeRoomMap2Keys = activeRoomMap2Keys;
     this.activeBadgeKeys = activeBadgeKeys;
+    this.activeGraffitiKeys = activeGraffitiKeys;
 
     try {
       // 2. Render each visible room cell (no mid-frame LRU eviction)
@@ -1292,6 +1633,15 @@ export class WorldMapRenderer {
           }
         }
 
+        if (
+          this.highlightClaimableRooms &&
+          this.displayMode !== 'claim0' &&
+          !isClosedRoom &&
+          (stat?.claimable ?? isRoomClaimable(cell.roomName, stat, nowMs))
+        ) {
+          this.drawClaimableRoomHighlight(ctx, rx, ry, cellPx, isOverview);
+        }
+
         this.drawDisplayModeOverlay(
           ctx,
           cell.roomName,
@@ -1335,6 +1685,7 @@ export class WorldMapRenderer {
       this.activeTerrainKeys = null;
       this.activeRoomMap2Keys = null;
       this.activeBadgeKeys = null;
+      this.activeGraffitiKeys = null;
       pruneLruCache(
         this.tileImageCache,
         computeDynamicCacheLimit(this.tileCacheBaseMax, visibleCount),
@@ -1354,6 +1705,11 @@ export class WorldMapRenderer {
         this.badgeImageCache,
         computeDynamicCacheLimit(this.badgeCacheBaseMax, visibleCount),
         activeBadgeKeys,
+      );
+      pruneLruCache(
+        this.graffitiImageCache,
+        WORLD_GRAFFITI_CACHE_MAX,
+        activeGraffitiKeys,
       );
     }
 
@@ -1399,6 +1755,11 @@ export class WorldMapRenderer {
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(worldX0, worldY0, worldW, worldH);
+
+    // 3.8 Game.map.visual continuous cross-room vector overlay
+    if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
+      this.drawMapVisualLayer(ctx, camera, width, height);
+    }
 
     // 4. Selected room highlight & live focus frame on top so borders never get clipped
     if (this.selectedRoomName) {
@@ -1469,8 +1830,14 @@ export class WorldMapRenderer {
       return;
     }
 
+    const skin = stat?.skin ?? null;
+    const useSkin = this.showDecorations && hasLandscapeSkin(skin);
+    const skinPalette = useSkin && skin ? resolveRoomSkinPalette(skin) : null;
+
     // Base fallback color by sector kind so there is never an unstyled black hole
-    if (sectorKind === 'highway') {
+    if (skinPalette) {
+      ctx.fillStyle = skinPalette.plain;
+    } else if (sectorKind === 'highway') {
       ctx.fillStyle = '#22262E';
     } else if (sectorKind === 'center') {
       ctx.fillStyle = '#2C2436';
@@ -1482,7 +1849,23 @@ export class WorldMapRenderer {
     ctx.fillRect(rx, ry, cellPx, cellPx);
 
     if (lod.isOverview) {
+      if (skinPalette) {
+        ctx.fillStyle = skinPalette.overviewTint;
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      }
       return;
+    }
+
+    // When room skin is active & enabled, prioritize local terrain + skin offscreen coloring
+    // because official CloudFront static PNG tiles do not include player room skins.
+    if (useSkin && lod.allowTerrainCanvas) {
+      const skinnedCanvas = this.getOrBuildTerrainCanvas(roomName, skin);
+      if (skinnedCanvas) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(skinnedCanvas, rx, ry, cellPx, cellPx);
+        this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
+        return;
+      }
     }
 
     // Priority 1: Official static PNG tile (queued & concurrency-limited by viewport center proximity)
@@ -1497,22 +1880,297 @@ export class WorldMapRenderer {
     if (tileImg) {
       ctx.imageSmoothingEnabled = cellPx < 100;
       ctx.drawImage(tileImg, rx, ry, cellPx, cellPx);
+      if (skinPalette) {
+        // Subtle transitional theme tint while local skinned terrain finishes loading
+        ctx.fillStyle = skinPalette.overviewTint;
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      }
+      if (this.showDecorations) {
+        this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
+      }
       return;
     }
 
     // Priority 2: Cached 50x50 offscreen terrain canvas from 2500-char terrainEncoded
     if (lod.allowTerrainCanvas) {
-      const terrainCanvas = this.getOrBuildTerrainCanvas(roomName);
+      const terrainCanvas = this.getOrBuildTerrainCanvas(roomName, useSkin ? skin : null);
       if (terrainCanvas) {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(terrainCanvas, rx, ry, cellPx, cellPx);
       }
     }
+
+    if (this.showDecorations) {
+      this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
+    }
+  }
+
+  private drawRoomGraffiti(
+    ctx: CanvasRenderingContext2D,
+    graffitiList: readonly MapRoomWallGraffiti[] | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+  ): void {
+    if (!graffitiList || graffitiList.length === 0 || cellPx < WORLD_GRAFFITI_MIN_CELL_PX) {
+      return;
+    }
+    const tilePx = cellPx / 50;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx, ry, cellPx, cellPx);
+    ctx.clip();
+
+    for (let i = 0; i < graffitiList.length; i++) {
+      const g = graffitiList[i];
+      const img = this.getOrLoadGraffitiImage(g.url);
+      if (!img) continue;
+      const gx = rx + g.x * tilePx;
+      const gy = ry + g.y * tilePx;
+      const gw = g.width * tilePx;
+      const gh = g.height * tilePx;
+      if (gw <= 0 || gh <= 0) continue;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, g.alpha));
+      ctx.translate(gx + gw / 2, gy + gh / 2);
+      if (g.rotation) {
+        ctx.rotate((g.rotation * Math.PI) / 180);
+      }
+      if (g.flip) {
+        ctx.scale(-1, 1);
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, -gw / 2, -gh / 2, gw, gh);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawClaimableRoomHighlight(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    isOverview: boolean,
+  ): void {
+    ctx.save();
+    ctx.fillStyle = isOverview ? 'rgba(52, 211, 153, 0.22)' : 'rgba(52, 211, 153, 0.11)';
+    ctx.fillRect(rx, ry, cellPx, cellPx);
+
+    const inset = cellPx >= 48 ? 1.5 : 0.75;
+    if (cellPx > inset * 4) {
+      ctx.strokeStyle = isOverview ? 'rgba(52, 211, 153, 0.50)' : 'rgba(52, 211, 153, 0.42)';
+      ctx.lineWidth = cellPx >= 56 ? 1.4 : 1;
+      ctx.strokeRect(rx + inset, ry + inset, cellPx - inset * 2, cellPx - inset * 2);
+    }
+
+    if (!isOverview && cellPx >= 42) {
+      const r = Math.max(3, Math.min(6, cellPx * 0.065));
+      const pad = Math.max(5, Math.min(10, cellPx * 0.1));
+      const mx = rx + cellPx - pad;
+      const my = ry + cellPx - pad;
+      ctx.beginPath();
+      ctx.arc(mx, my, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.30)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.88)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private applyMapVisualStroke(
+    ctx: CanvasRenderingContext2D,
+    color: string,
+    widthTiles: number,
+    lineStyle: MapVisualLineStyle,
+    tilePx: number,
+  ): void {
+    const lineWidth = Math.max(1, Math.min(24, widthTiles * tilePx));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    if (lineStyle === 'dashed') {
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.setLineDash([Math.max(5, lineWidth * 3), Math.max(4, lineWidth * 2)]);
+    } else if (lineStyle === 'dotted') {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([Math.max(1, lineWidth * 0.35), Math.max(3.5, lineWidth * 2.2)]);
+    } else {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([]);
+    }
+  }
+
+  private drawMapVisualLayer(
+    ctx: CanvasRenderingContext2D,
+    camera: SeamlessCamera,
+    viewportWidth: number,
+    viewportHeight: number,
+  ): void {
+    const cellPx = camera.cellPx;
+    if (!Number.isFinite(cellPx) || cellPx <= 0) return;
+
+    const tilePx = cellPx / 50;
+    const padRooms = 0.5;
+    const vpMinX = -camera.offsetX / cellPx - padRooms;
+    const vpMaxX = (viewportWidth - camera.offsetX) / cellPx + padRooms;
+    const vpMinY = -camera.offsetY / cellPx - padRooms;
+    const vpMaxY = (viewportHeight - camera.offsetY) / cellPx + padRooms;
+
+    ctx.save();
+    for (let i = 0; i < this.parsedMapVisual.length; i++) {
+      const item = this.parsedMapVisual[i];
+      const b = item.bounds;
+      if (b.maxX < vpMinX || b.minX > vpMaxX || b.maxY < vpMinY || b.minY > vpMaxY) {
+        continue;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = item.style.opacity;
+
+      if (item.type === 'l') {
+        this.applyMapVisualStroke(ctx, item.style.color, item.style.width, item.style.lineStyle, tilePx);
+        ctx.beginPath();
+        ctx.moveTo(camera.offsetX + item.p1.x * cellPx, camera.offsetY + item.p1.y * cellPx);
+        ctx.lineTo(camera.offsetX + item.p2.x * cellPx, camera.offsetY + item.p2.y * cellPx);
+        ctx.stroke();
+      } else if (item.type === 'c') {
+        const cx = camera.offsetX + item.center.x * cellPx;
+        const cy = camera.offsetY + item.center.y * cellPx;
+        const r = Math.max(1.5, item.radius * tilePx);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        if (item.style.fill) {
+          ctx.fillStyle = item.style.fill;
+          ctx.fill();
+        }
+        if (item.style.stroke && item.style.strokeWidth > 0) {
+          this.applyMapVisualStroke(
+            ctx,
+            item.style.stroke,
+            item.style.strokeWidth,
+            item.style.lineStyle,
+            tilePx,
+          );
+          ctx.stroke();
+        }
+      } else if (item.type === 'r') {
+        const rx = camera.offsetX + item.x * cellPx;
+        const ry = camera.offsetY + item.y * cellPx;
+        const rw = item.width * cellPx;
+        const rh = item.height * cellPx;
+        if (rw > 0 && rh > 0) {
+          if (item.style.fill) {
+            ctx.fillStyle = item.style.fill;
+            ctx.fillRect(rx, ry, rw, rh);
+          }
+          if (item.style.stroke && item.style.strokeWidth > 0) {
+            this.applyMapVisualStroke(
+              ctx,
+              item.style.stroke,
+              item.style.strokeWidth,
+              item.style.lineStyle,
+              tilePx,
+            );
+            ctx.strokeRect(rx, ry, rw, rh);
+          }
+        }
+      } else if (item.type === 'p') {
+        if (item.points.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(
+            camera.offsetX + item.points[0].x * cellPx,
+            camera.offsetY + item.points[0].y * cellPx,
+          );
+          for (let j = 1; j < item.points.length; j++) {
+            ctx.lineTo(
+              camera.offsetX + item.points[j].x * cellPx,
+              camera.offsetY + item.points[j].y * cellPx,
+            );
+          }
+          if (item.style.fill) {
+            ctx.fillStyle = item.style.fill;
+            ctx.fill();
+          }
+          if (item.style.stroke && item.style.strokeWidth > 0) {
+            this.applyMapVisualStroke(
+              ctx,
+              item.style.stroke,
+              item.style.strokeWidth,
+              item.style.lineStyle,
+              tilePx,
+            );
+            ctx.stroke();
+          }
+        }
+      } else if (item.type === 't') {
+        const rawFontPx = item.style.fontSize * tilePx;
+        if (rawFontPx >= 4) {
+          const fontPx = Math.min(120, rawFontPx);
+          const fontParts: string[] = [];
+          if (item.style.fontStyle && item.style.fontStyle !== 'normal') {
+            fontParts.push(item.style.fontStyle);
+          }
+          if (item.style.fontVariant && item.style.fontVariant !== 'normal') {
+            fontParts.push(item.style.fontVariant);
+          }
+          fontParts.push(`${fontPx.toFixed(1)}px`);
+          fontParts.push(item.style.fontFamily || FONT_SANS);
+
+          const tx = camera.offsetX + item.pos.x * cellPx;
+          const ty = camera.offsetY + item.pos.y * cellPx;
+          ctx.font = fontParts.join(' ');
+          ctx.textAlign = item.style.align;
+          ctx.textBaseline = 'middle';
+
+          if (item.style.backgroundColor) {
+            const metrics = ctx.measureText ? ctx.measureText(item.text) : null;
+            const tw = metrics && Number.isFinite(metrics.width) ? metrics.width : item.text.length * fontPx * 0.6;
+            const pad = Math.max(1.5, item.style.backgroundPadding * tilePx);
+            const ascent =
+              metrics && Number.isFinite(metrics.actualBoundingBoxAscent)
+                ? metrics.actualBoundingBoxAscent
+                : fontPx * 0.55;
+            const descent =
+              metrics && Number.isFinite(metrics.actualBoundingBoxDescent)
+                ? metrics.actualBoundingBoxDescent
+                : fontPx * 0.35;
+            const bx =
+              item.style.align === 'center'
+                ? tx - tw / 2 - pad
+                : item.style.align === 'right'
+                  ? tx - tw - pad
+                  : tx - pad;
+            const by = ty - ascent - pad;
+            ctx.fillStyle = item.style.backgroundColor;
+            ctx.fillRect(bx, by, tw + pad * 2, ascent + descent + pad * 2);
+          }
+
+          if (item.style.stroke && item.style.strokeWidth > 0) {
+            ctx.strokeStyle = item.style.stroke;
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = Math.max(0.75, item.style.strokeWidth * tilePx);
+            ctx.strokeText(item.text, tx, ty);
+          }
+          ctx.fillStyle = item.style.color;
+          ctx.fillText(item.text, tx, ty);
+        }
+      }
+
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   private drawDisplayModeOverlay(
     ctx: CanvasRenderingContext2D,
-    _roomName: string,
+    roomName: string,
     sectorKind: RoomSectorKind,
     stat: SeamlessWorldRoomData | undefined,
     rx: number,
@@ -1582,7 +2240,7 @@ export class WorldMapRenderer {
         ctx.fillStyle = 'rgba(255, 159, 10, 0.22)';
         ctx.fillRect(rx, ry, cellPx, cellPx);
       } else {
-        const claimable = stat?.claimable ?? true;
+        const claimable = stat?.claimable ?? isRoomClaimable(roomName, stat, nowMs);
         if (claimable) {
           ctx.fillStyle = isNovice
             ? 'rgba(52, 199, 89, 0.20)'

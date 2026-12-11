@@ -9,18 +9,22 @@ import {
   type TerrainTileObject,
 } from '../../renderer-web/seamless-pending-frame.ts';
 import {
+  buildRoomSkinCacheKey,
   canScheduleTileEntry,
   computeDynamicCacheLimit,
   computeZoneOuterEdges,
   evaluateTileFailureTransition,
+  hasLandscapeSkin,
   isRoomMap2CacheEntryValid,
   planTileLoadQueue,
   pruneLruCache,
   resolveOwnerModeCellTint,
+  resolveRoomSkinPalette,
   resolveRoomZoneKind,
   resolveWorldMapDpr,
   resolveWorldMapLod,
   WORLD_CACHE_VISIBLE_HEADROOM,
+  WORLD_GRAFFITI_MIN_CELL_PX,
   WORLD_GRID_LINE_COLOR,
   WORLD_GRID_LINE_MIN_CELL_PX,
   WORLD_MAP_MAX_DPR,
@@ -53,9 +57,13 @@ function createNoopCanvas2DContext(): CanvasRenderingContext2D {
     save: noop,
     restore: noop,
     setTransform: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
     fillRect: noop,
     strokeRect: noop,
     clearRect: noop,
+    rect: noop,
     beginPath: noop,
     moveTo: noop,
     lineTo: noop,
@@ -66,6 +74,7 @@ function createNoopCanvas2DContext(): CanvasRenderingContext2D {
     drawImage: noop,
     fillText: noop,
     strokeText: noop,
+    measureText: () => ({width: 24, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2}),
     setLineDash: noop,
     fillStyle: '',
     strokeStyle: '',
@@ -1166,4 +1175,312 @@ test('WorldMapRenderer honors raised room label, RCL, and subtle grid line thres
   });
   assert.equal(drawnTexts.includes('E0S0'), true);
   assert.equal(drawnTexts.includes('RCL 6'), true);
+});
+
+test('WorldMapRenderer renders skinned terrain locally when showDecorations is ON and falls back to PNG tiles when OFF', t => {
+  const {createdImages, getCreatedTerrainCanvases} = installFakeDom(t);
+  const renderer = new WorldMapRenderer({
+    canvas: createFakeCanvas(),
+    onAssetLoaded: () => {},
+  });
+  t.after(() => renderer.destroy());
+
+  const bounds = getWorldBoundsFromSize(22);
+  renderer.initWorld({
+    shard: 'shard3',
+    bounds,
+    serverUrl: 'https://screeps.com',
+    authMode: 'live',
+    currentUserId: 'u1',
+    displayMode: 'owner0',
+    tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
+    showDecorations: true,
+  });
+
+  const sampleSkin = {
+    floor: {
+      floorBackgroundColor: '#8eff99',
+      floorBackgroundBrightness: 1,
+      floorForegroundColor: '#50a672',
+      floorForegroundAlpha: 0.4,
+      swampColor: '#cda418',
+      swampStrokeColor: '#f3c300',
+    },
+    wall: {
+      backgroundColor: '#158542',
+      backgroundBrightness: 0.9,
+      foregroundColor: '#5bbb87',
+      foregroundAlpha: 0.7,
+      strokeColor: '#318b64',
+      strokeLighting: 0.3,
+    },
+    graffiti: [
+      {
+        url: 'https://static.screeps.com/decorations/g1.png',
+        x: 10,
+        y: 10,
+        width: 8,
+        height: 8,
+        alpha: 0.9,
+        brightness: 1,
+        rotation: 0,
+        flip: false,
+      },
+    ],
+  };
+
+  assert.equal(hasLandscapeSkin(sampleSkin), true);
+  assert.ok(buildRoomSkinCacheKey(sampleSkin).length > 0);
+  const palette = resolveRoomSkinPalette(sampleSkin);
+  assert.notEqual(palette.plain, '#2B2B2B');
+  assert.notEqual(palette.wall, '#000000');
+  assert.ok(palette.wallStroke);
+
+  const terrainEncoded = '1'.repeat(100) + '0'.repeat(2300) + '2'.repeat(100);
+  renderer.applyWorldData({
+    rooms: {
+      E1S1: {roomName: 'E1S1', status: 'normal', skin: sampleSkin},
+    },
+    terrains: {
+      E1S1: terrainEncoded,
+    },
+  });
+
+  // Render zoomed out (cellPx=36 < 48 graffiti threshold) focused tightly on E1S1
+  renderer.render({
+    viewport: {width: 40, height: 40},
+    dpr: 1,
+    camera: {offsetX: -36, offsetY: -36, cellPx: 36},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  // E1S1 uses local skinned terrain canvas instead of fetching CloudFront PNG; graffiti NOT loaded below 48px
+  assert.equal(getCreatedTerrainCanvases(), 1);
+  assert.equal(
+    createdImages.some(img => img.src.endsWith('/E1S1.png')),
+    false,
+    'skinned room with local terrain should bypass unskinned PNG tile',
+  );
+  assert.equal(
+    createdImages.some(img => img.src.includes('/decorations/g1.png')),
+    false,
+    'graffiti must not trigger remote image fetch below WORLD_GRAFFITI_MIN_CELL_PX',
+  );
+
+  // Zoom in past WORLD_GRAFFITI_MIN_CELL_PX (60 >= 48) -> graffiti loads on demand
+  renderer.render({
+    viewport: {width: 64, height: 64},
+    dpr: 1,
+    camera: {offsetX: -60, offsetY: -60, cellPx: Math.max(60, WORLD_GRAFFITI_MIN_CELL_PX)},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(
+    createdImages.some(img => img.src === 'https://static.screeps.com/decorations/g1.png'),
+    true,
+  );
+
+  // Turn off showDecorations -> immediately reverts to standard PNG tile path
+  renderer.applyWorldData({showDecorations: false});
+  renderer.render({
+    viewport: {width: 64, height: 64},
+    dpr: 1,
+    camera: {offsetX: -60, offsetY: -60, cellPx: 60},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(
+    createdImages.some(img => img.src.endsWith('/E1S1.png')),
+    true,
+    'disabling showDecorations must restore standard PNG tile loading',
+  );
+});
+
+test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClaimableRooms preferences', t => {
+  installFakeDom(t);
+
+  const drawnTexts: string[] = [];
+  const strokeColors: string[] = [];
+  const fillColors: string[] = [];
+  const ctx = {
+    save: () => {},
+    restore: () => {},
+    setTransform: () => {},
+    translate: () => {},
+    rotate: () => {},
+    scale: () => {},
+    fillRect: () => {
+      fillColors.push(String(ctx.fillStyle));
+    },
+    strokeRect: () => {
+      strokeColors.push(String(ctx.strokeStyle));
+    },
+    clearRect: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => {},
+    fill: () => {
+      fillColors.push(String(ctx.fillStyle));
+    },
+    stroke: () => {
+      strokeColors.push(String(ctx.strokeStyle));
+    },
+    clip: () => {},
+    drawImage: () => {},
+    fillText: (text: string) => {
+      drawnTexts.push(text);
+    },
+    strokeText: () => {},
+    measureText: (text: string) => ({
+      width: text.length * 7,
+      actualBoundingBoxAscent: 8,
+      actualBoundingBoxDescent: 2,
+    }),
+    setLineDash: () => {},
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineJoin: 'miter',
+    lineCap: 'butt',
+    globalAlpha: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    imageSmoothingEnabled: true,
+  };
+
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    style: {width: '', height: ''},
+    getContext: () => ctx,
+  } as unknown as HTMLCanvasElement;
+
+  const renderer = new WorldMapRenderer({
+    canvas: fakeCanvas,
+    onAssetLoaded: () => {},
+    now: () => 1_750_000_000_000,
+  });
+  t.after(() => renderer.destroy());
+
+  const map2UsersOnly: RoomMap2Data = {
+    w: [],
+    r: [],
+    pb: [],
+    p: [],
+    s: [],
+    c: [],
+    m: [],
+    k: [],
+    users: {u1: [[25, 25]]},
+  };
+
+  // Cache validity must respect showPlayerUnits flag
+  const cacheStub = {data: map2UsersOnly, currentUserId: 'u1', showPlayerUnits: true};
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', true), true);
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', false), false);
+
+  const visualSample = [
+    JSON.stringify({
+      t: 'l',
+      x1: 10,
+      y1: 25,
+      n1: 'E1S1',
+      x2: 40,
+      y2: 25,
+      n2: 'E2S1',
+      s: {color: '#FF00AA', width: 2, opacity: 0.9},
+    }),
+    JSON.stringify({
+      t: 't',
+      text: 'TARGET_ALPHA',
+      x: 25,
+      y: 25,
+      n: 'E1S1',
+      s: {color: '#00FFCC', fontSize: 10, opacity: 1},
+    }),
+    // Off-screen visual far away at E40S40 must be viewport-culled
+    JSON.stringify({
+      t: 't',
+      text: 'OFFSCREEN_LABEL',
+      x: 25,
+      y: 25,
+      n: 'E40S40',
+      s: {color: '#FFFFFF', fontSize: 10, opacity: 1},
+    }),
+  ].join('\n');
+
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(122),
+    serverUrl: 'https://screeps.com',
+    authMode: 'demo',
+    currentUserId: 'u1',
+    displayMode: 'none',
+    showPlayerUnits: true,
+    showMapVisuals: true,
+    highlightClaimableRooms: true,
+    mapVisual: visualSample,
+  });
+
+  renderer.applyWorldData({
+    rooms: {
+      // Unowned normal room -> claimable
+      E1S1: {roomName: 'E1S1', status: 'normal', ownerUserId: null, ownerLevel: 0},
+      // Owned room -> not claimable
+      E2S1: {roomName: 'E2S1', status: 'normal', ownerUserId: 'u1', ownerLevel: 8, isClaimed: true},
+    },
+    roomMap2: {
+      E1S1: map2UsersOnly,
+    },
+  });
+
+  assert.equal(renderer.getMapVisualCount(), 3);
+
+  // Frame 1: all three preferences ON
+  drawnTexts.length = 0;
+  strokeColors.length = 0;
+  fillColors.length = 0;
+  renderer.render({
+    viewport: {width: 240, height: 140},
+    dpr: 1,
+    camera: {offsetX: -80, offsetY: -80, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  assert.equal(renderer.getCacheSizes().roomMap2, 1);
+  assert.equal(drawnTexts.includes('TARGET_ALPHA'), true, 'visible MapVisual text should render');
+  assert.equal(drawnTexts.includes('OFFSCREEN_LABEL'), false, 'offscreen MapVisual text should be culled');
+  assert.equal(strokeColors.includes('#FF00AA'), true, 'cross-room MapVisual line should render');
+  assert.equal(
+    fillColors.includes('rgba(52, 211, 153, 0.11)'),
+    true,
+    'claimable normal room should receive highlight overlay',
+  );
+
+  // Frame 2: turn OFF showPlayerUnits, showMapVisuals, and highlightClaimableRooms
+  renderer.applyWorldData({
+    showPlayerUnits: false,
+    showMapVisuals: false,
+    highlightClaimableRooms: false,
+  });
+  drawnTexts.length = 0;
+  strokeColors.length = 0;
+  fillColors.length = 0;
+  renderer.render({
+    viewport: {width: 240, height: 140},
+    dpr: 1,
+    camera: {offsetX: -80, offsetY: -80, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  // Users-only roomMap2 canvas is evicted because showPlayerUnits is false
+  assert.equal(renderer.getCacheSizes().roomMap2, 0);
+  assert.equal(drawnTexts.includes('TARGET_ALPHA'), false);
+  assert.equal(strokeColors.includes('#FF00AA'), false);
+  assert.equal(fillColors.includes('rgba(52, 211, 153, 0.11)'), false);
 });

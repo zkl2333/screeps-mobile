@@ -7,6 +7,8 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {
   getWorldMapDisplayModes,
   type WorldMapDisplayMode,
+  type WorldMapPreferenceKey,
+  type WorldMapPreferences,
 } from '@core/world-map';
 import {AppIcon} from '@/components/AppIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -17,6 +19,8 @@ export interface WorldMapLayerSheetProps {
   visible: boolean;
   displayMode: WorldMapDisplayMode;
   onSelectMode: (mode: WorldMapDisplayMode) => void;
+  preferences?: WorldMapPreferences;
+  onTogglePreference?: (key: WorldMapPreferenceKey) => void;
   showDecorations?: boolean;
   onToggleDecorations?: () => void;
   onClose: () => void;
@@ -26,6 +30,8 @@ export function WorldMapLayerSheet({
   visible,
   displayMode,
   onSelectMode,
+  preferences,
+  onTogglePreference,
   showDecorations,
   onToggleDecorations,
   onClose,
@@ -148,6 +154,83 @@ export function WorldMapLayerSheet({
               );
             })}
           </View>
+
+          {preferences && onTogglePreference ? (
+            <View style={styles.liveLayerSection}>
+              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+                {t('components.worldLayerSheet.preferencesSectionTitle')}
+              </Text>
+              <View
+                style={[
+                  styles.liveLayerCard,
+                  {backgroundColor: cardBg, borderColor: palette.separator},
+                ]}>
+                <View style={styles.liveLayerRow}>
+                  <View style={styles.liveLayerTextCol}>
+                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                      {t('components.worldLayerSheet.showPlayerUnits')}
+                    </Text>
+                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                      {t('components.worldLayerSheet.showPlayerUnitsDesc')}
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('components.worldLayerSheet.showPlayerUnits')}
+                    value={preferences.showPlayerUnits}
+                    onValueChange={() => {
+                      void Haptics.selectionAsync();
+                      onTogglePreference('showPlayerUnits');
+                    }}
+                    trackColor={{false: palette.bgMuted, true: palette.accent}}
+                  />
+                </View>
+
+                <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+
+                <View style={styles.liveLayerRow}>
+                  <View style={styles.liveLayerTextCol}>
+                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                      {t('components.worldLayerSheet.showMapVisuals')}
+                    </Text>
+                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                      {t('components.worldLayerSheet.showMapVisualsDesc')}
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('components.worldLayerSheet.showMapVisuals')}
+                    value={preferences.showMapVisuals}
+                    onValueChange={() => {
+                      void Haptics.selectionAsync();
+                      onTogglePreference('showMapVisuals');
+                    }}
+                    trackColor={{false: palette.bgMuted, true: palette.accent}}
+                  />
+                </View>
+
+                <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+
+                <View style={styles.liveLayerRow}>
+                  <View style={styles.liveLayerTextCol}>
+                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                      {t('components.worldLayerSheet.highlightClaimableRooms')}
+                    </Text>
+                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                      {t('components.worldLayerSheet.highlightClaimableRoomsDesc')}
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('components.worldLayerSheet.highlightClaimableRooms')}
+                    value={preferences.highlightClaimableRooms}
+                    onValueChange={() => {
+                      void Haptics.selectionAsync();
+                      onTogglePreference('highlightClaimableRooms');
+                    }}
+                    trackColor={{false: palette.bgMuted, true: palette.accent}}
+                  />
+                </View>
+              </View>
+            </View>
+          ) : null}
 
           {showDecorations !== undefined && onToggleDecorations ? (
             <View style={styles.liveLayerSection}>
@@ -317,6 +400,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 12,
+  },
+  rowSeparator: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 14,
   },
   liveLayerTextCol: {
     flex: 1,

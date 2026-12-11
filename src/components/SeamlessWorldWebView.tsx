@@ -161,6 +161,10 @@ export interface SeamlessWorldWebViewProps {
   roomMap2ByKey: Record<string, RoomMap2Data>;
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
+  showPlayerUnits?: boolean;
+  showMapVisuals?: boolean;
+  highlightClaimableRooms?: boolean;
+  mapVisual?: string | null;
   initialFocusRoom: string;
   initialCellPx?: number;
   isDark?: boolean;
@@ -203,6 +207,10 @@ export const SeamlessWorldWebView = forwardRef<
     roomMap2ByKey,
     statsMaxByMode,
     selectedRoomName,
+    showPlayerUnits = true,
+    showMapVisuals = true,
+    highlightClaimableRooms = true,
+    mapVisual = null,
     initialFocusRoom,
     initialCellPx = SEAMLESS_DEFAULT_CELL_PX,
     isDark = true,
@@ -289,6 +297,8 @@ export const SeamlessWorldWebView = forwardRef<
     [customMapTileBaseUrl, mode, serverUrl, shard],
   );
 
+  const effectiveMapVisual = showMapVisuals ? mapVisual : null;
+
   // Keep latest init props in ref so `ready` handler always uses current values without rebinding
   const latestInitPayloadRef = useRef({
     shard,
@@ -301,6 +311,11 @@ export const SeamlessWorldWebView = forwardRef<
     initialCellPx,
     tileBaseUrl,
     isDark,
+    showDecorations: liveLayers.showDecorations,
+    showPlayerUnits,
+    showMapVisuals,
+    highlightClaimableRooms,
+    mapVisual: effectiveMapVisual,
   });
   latestInitPayloadRef.current = {
     shard,
@@ -313,6 +328,11 @@ export const SeamlessWorldWebView = forwardRef<
     initialCellPx,
     tileBaseUrl,
     isDark,
+    showDecorations: liveLayers.showDecorations,
+    showPlayerUnits,
+    showMapVisuals,
+    highlightClaimableRooms,
+    mapVisual: effectiveMapVisual,
   };
 
   const preparedHtml = useMemo(() => {
@@ -602,6 +622,11 @@ export const SeamlessWorldWebView = forwardRef<
       currentUserId,
       tileBaseUrl,
       isDark,
+      showDecorations: liveLayers.showDecorations,
+      showPlayerUnits,
+      showMapVisuals,
+      highlightClaimableRooms,
+      mapVisual: effectiveMapVisual,
       roomsByKey,
       usersById,
       terrainsByKey,
@@ -620,13 +645,18 @@ export const SeamlessWorldWebView = forwardRef<
     bounds,
     currentUserId,
     displayMode,
+    effectiveMapVisual,
     engineError,
+    highlightClaimableRooms,
     injectMessage,
     isDark,
+    liveLayers.showDecorations,
     roomMap2ByKey,
     roomsByKey,
     selectedRoomName,
     shard,
+    showMapVisuals,
+    showPlayerUnits,
     statsMaxByMode,
     terrainsByKey,
     tileBaseUrl,

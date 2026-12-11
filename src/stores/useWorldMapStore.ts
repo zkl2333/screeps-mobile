@@ -1,6 +1,7 @@
 import {create} from 'zustand';
 
 import {t} from '@core/i18n';
+import {formatMapVisualChannel} from '@core/map-visual';
 import {
   createDemoRoomMap2,
   formatRoomMap2Channel,
@@ -24,12 +25,16 @@ import {
 import {
   buildOfficialMapTileUrl,
   createDemoWorldMapState,
+  DEFAULT_WORLD_MAP_PREFERENCES,
   getDisplayModeMeta,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
+  normalizeWorldMapPreferences,
   type MapRoomStat,
   type MapRoomUser,
   type WorldMapDisplayMode,
+  type WorldMapPreferenceKey,
+  type WorldMapPreferences,
 } from '@core/world-map';
 import {
   normalizeSeamlessRoomNavigation,
@@ -37,6 +42,7 @@ import {
   type PendingSeamlessNavigation,
   type SeamlessRoomNavigationInput,
 } from '@core/world-navigation';
+import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getCachedTerrain,
   getCachedUsersForServer,
@@ -46,12 +52,13 @@ import {
 } from '@/utils/cache-manager';
 import {getCachedServerMapTileBaseUrl} from '@/utils/server-capabilities';
 
-export type {PendingSeamlessNavigation};
+export type {PendingSeamlessNavigation, WorldMapPreferenceKey, WorldMapPreferences};
 
 export interface WorldMapClientParams {
   serverUrl: string;
   token: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
+  userId?: string | null;
 }
 
 export function mapRoomKey(shard: string, roomName: string): string {
@@ -63,6 +70,17 @@ const MAX_CACHED_TERRAINS = 520;
 const MAX_CACHED_ROOM_MAP2 = 180;
 const MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS = 28;
 const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
+
+const worldMapPreferencesStorage = createPlatformJsonStorage({
+  fileName: 'world-map-preferences-v1.json',
+  webKey: 'world_map_preferences_v1',
+});
+
+let hasUserMutatedPreferences = false;
+
+function persistWorldMapPreferences(prefs: WorldMapPreferences): void {
+  void worldMapPreferencesStorage.write(JSON.stringify(prefs));
+}
 
 let sessionEpoch = 0;
 let fallbackTerrainEpoch = 0;
@@ -118,6 +136,33 @@ function teardownRoomMap2Ws(): void {
   }
   roomMap2WsIdentity = '';
   roomMap2UseShardlessChannel = false;
+}
+
+// Dedicated on-demand mapVisual WebSocket state (subscribes only when world map is focused & showMapVisuals is ON)
+let mapVisualWsClient: ScreepsWsClient | null = null;
+let mapVisualWsIdentity = '';
+let mapVisualUnsub: (() => void) | null = null;
+let mapVisualUseShardlessChannel = false;
+
+function teardownMapVisualWs(): void {
+  if (mapVisualUnsub) {
+    try {
+      mapVisualUnsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+    mapVisualUnsub = null;
+  }
+  if (mapVisualWsClient) {
+    try {
+      mapVisualWsClient.stop();
+    } catch {
+      // ignore close errors
+    }
+    mapVisualWsClient = null;
+  }
+  mapVisualWsIdentity = '';
+  mapVisualUseShardlessChannel = false;
 }
 
 async function mapLimited<T>(
@@ -178,12 +223,14 @@ function prioritizeRoomsByCenter(
 interface WorldMapState {
   shard: string;
   displayMode: WorldMapDisplayMode;
+  preferences: WorldMapPreferences;
   worldSizeByShard: Record<string, WorldBounds>;
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
   terrainsByKey: Record<string, string>;
   roomMap2ByKey: Record<string, RoomMap2Data>;
   roomMap2Connected: boolean;
+  mapVisualByShard: Record<string, string | null>;
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
   pendingNavigation: PendingSeamlessNavigation | null;
@@ -192,6 +239,9 @@ interface WorldMapState {
 
   setShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
+  setPreference: (key: WorldMapPreferenceKey, value: boolean) => void;
+  togglePreference: (key: WorldMapPreferenceKey) => void;
+  resetPreferences: () => void;
   selectRoom: (roomName: string | null) => void;
   requestSeamlessRoomNavigation: (params: SeamlessRoomNavigationInput) => void;
   clearPendingNavigation: (seq?: number) => void;
@@ -213,6 +263,11 @@ interface WorldMapState {
     params: WorldMapClientParams,
     shard: string,
     rooms: readonly string[],
+    enabled: boolean,
+  ) => void;
+  syncMapVisualSubscription: (
+    params: WorldMapClientParams,
+    shard: string,
     enabled: boolean,
   ) => void;
   reset: () => void;
@@ -257,12 +312,14 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
   return {
     shard: 'shard0',
     displayMode: 'owner0',
+    preferences: {...DEFAULT_WORLD_MAP_PREFERENCES},
     worldSizeByShard: {},
     roomsByKey: {},
     usersById: {},
     terrainsByKey: {},
     roomMap2ByKey: {},
     roomMap2Connected: false,
+    mapVisualByShard: {},
     statsMaxByMode: {},
     selectedRoomName: null,
     pendingNavigation: null,
@@ -275,6 +332,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       fallbackTerrainEpoch += 1;
       fallbackQueueByShard.clear();
       teardownRoomMap2Ws();
+      teardownMapVisualWs();
       set({
         shard: nextShard,
         selectedRoomName: null,
@@ -292,6 +350,33 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         loadingStats: false,
         error: null,
       });
+    },
+
+    setPreference: (key, value) => {
+      hasUserMutatedPreferences = true;
+      set(state => {
+        if (state.preferences[key] === value) return state;
+        const nextPrefs: WorldMapPreferences = {
+          ...state.preferences,
+          [key]: value,
+        };
+        persistWorldMapPreferences(nextPrefs);
+        if (key === 'showMapVisuals' && !value) {
+          teardownMapVisualWs();
+        }
+        return {preferences: nextPrefs};
+      });
+    },
+
+    togglePreference: key => {
+      get().setPreference(key, !get().preferences[key]);
+    },
+
+    resetPreferences: () => {
+      hasUserMutatedPreferences = true;
+      const nextPrefs: WorldMapPreferences = {...DEFAULT_WORLD_MAP_PREFERENCES};
+      persistWorldMapPreferences(nextPrefs);
+      set({preferences: nextPrefs});
     },
 
     selectRoom: roomName => {
@@ -855,6 +940,94 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       }
     },
 
+    syncMapVisualSubscription: (params, shard, enabled) => {
+      const cleanUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+      const cleanShard = typeof shard === 'string' ? shard.trim() : '';
+
+      if (
+        !enabled ||
+        params.mode !== 'live' ||
+        !params.token ||
+        !params.serverUrl ||
+        !cleanUserId
+      ) {
+        teardownMapVisualWs();
+        return;
+      }
+
+      const epoch = sessionEpoch;
+      const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
+      const identity = `${params.serverUrl}|${params.token}|${cleanUserId}|${cleanShard}`;
+
+      if (mapVisualWsClient && mapVisualWsIdentity === identity && mapVisualUnsub) {
+        return;
+      }
+
+      teardownMapVisualWs();
+      mapVisualWsIdentity = identity;
+      mapVisualUseShardlessChannel = false;
+
+      const wsClient = new ScreepsWsClient({
+        serverUrl: params.serverUrl,
+        token: params.token,
+        defaultShard: cleanShard || 'shard0',
+        userId: cleanUserId,
+        subscribeUserStreams: false,
+      });
+      mapVisualWsClient = wsClient;
+
+      const subscribeMapVisual = (allowShardlessFallback: boolean) => {
+        if (epoch !== sessionEpoch || mapVisualWsClient !== wsClient) return;
+        const channelShard =
+          isCustomServer && mapVisualUseShardlessChannel ? undefined : cleanShard || undefined;
+        const channel = formatMapVisualChannel(cleanUserId, channelShard);
+        if (!channel) return;
+
+        if (mapVisualUnsub) {
+          try {
+            mapVisualUnsub();
+          } catch {
+            // ignore
+          }
+          mapVisualUnsub = null;
+        }
+
+        mapVisualUnsub = wsClient.subscribeChannel(channel, frame => {
+          if (epoch !== sessionEpoch || mapVisualWsClient !== wsClient) return;
+
+          if (frame?.type === 'channel_error') {
+            if (
+              allowShardlessFallback &&
+              isCustomServer &&
+              !mapVisualUseShardlessChannel &&
+              cleanShard
+            ) {
+              mapVisualUseShardlessChannel = true;
+              subscribeMapVisual(false);
+            }
+            return;
+          }
+
+          if (frame?.type === 'mapVisual') {
+            const targetShard = cleanShard || frame.shard || 'shard0';
+            const nextPayload = typeof frame.payload === 'string' ? frame.payload : null;
+            const prevPayload = get().mapVisualByShard[targetShard] ?? null;
+            if (prevPayload !== nextPayload) {
+              set(state => ({
+                mapVisualByShard: {
+                  ...state.mapVisualByShard,
+                  [targetShard]: nextPayload,
+                },
+              }));
+            }
+          }
+        });
+      };
+
+      subscribeMapVisual(true);
+      void wsClient.start();
+    },
+
     reset: () => {
       sessionEpoch += 1;
       fallbackTerrainEpoch += 1;
@@ -864,6 +1037,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       activeTerrainReqs.clear();
       fallbackQueueByShard.clear();
       teardownRoomMap2Ws();
+      teardownMapVisualWs();
       set({
         shard: 'shard0',
         displayMode: 'owner0',
@@ -873,6 +1047,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         terrainsByKey: {},
         roomMap2ByKey: {},
         roomMap2Connected: false,
+        mapVisualByShard: {},
         statsMaxByMode: {},
         selectedRoomName: null,
         pendingNavigation: null,
@@ -881,6 +1056,18 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       });
     },
   };
+});
+
+// Hydrate persisted world map preferences on startup (non-blocking)
+void worldMapPreferencesStorage.read().then(raw => {
+  if (!raw || hasUserMutatedPreferences) return;
+  try {
+    const parsed = JSON.parse(raw);
+    const hydrated = normalizeWorldMapPreferences(parsed, DEFAULT_WORLD_MAP_PREFERENCES);
+    useWorldMapStore.setState({preferences: hydrated});
+  } catch {
+    // Ignore corrupted persisted preference file
+  }
 });
 
 function trimRecordCache<T>(
