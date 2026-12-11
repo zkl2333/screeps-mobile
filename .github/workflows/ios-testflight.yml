@@ -16,7 +16,7 @@ on:
       distribute_external:
         description: 'Add VALID build to external TestFlight group and submit for Beta Review when needed'
         required: false
-        default: false
+        default: true
         type: boolean
       dry_run:
         description: 'Dry run: run static checks, prebuild, and archive/export verification without uploading to TestFlight'
