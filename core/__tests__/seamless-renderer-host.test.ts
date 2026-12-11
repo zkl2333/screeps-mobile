@@ -1298,7 +1298,7 @@ test('WorldMapRenderer renders skinned terrain locally when showDecorations is O
   );
 });
 
-test('resolveOfficialClaimableMaskFill matches official StatsLayer reverse-mask rules', () => {
+test('resolveOfficialClaimableMaskFill applies claimable reverse-mask rules', () => {
   const now = 1_750_000_000_000;
   const normalUnowned = {
     status: 'normal',

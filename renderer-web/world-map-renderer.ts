@@ -363,7 +363,7 @@ export type ClaimableMaskStatInput = Partial<
 };
 
 /**
- * Resolves the official Screeps `StatsLayer` reverse-mask fill color for
+ * Resolves the reverse-mask fill color for
  * "Highlight claimable areas" (and `claim0` display mode):
  * 1. Closed / out-of-borders / pending `openTime` -> `#4D0F0F` @ 0.50
  * 2. Unclaimable (owned / reserved / highway / center / SK / non-normal) -> `#FF3232` @ 0.20
