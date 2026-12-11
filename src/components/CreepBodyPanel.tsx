@@ -41,7 +41,10 @@ export function CreepBodyPanel({
   const borderCol =
     cardBorderCol ?? (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)');
   const rows = chunkBodySlots(body.orderedParts, BODY_MATRIX_COLS);
-  const dotMaxWidth = isEmbedded ? 18 : 20;
+  const dotSize = isEmbedded ? 16 : 18;
+  const dotRadius = dotSize / 2;
+  const boostFillSize = Math.max(6, dotSize - 6);
+  const boostFillRadius = boostFillSize / 2;
 
   const content = (
     <>
@@ -110,6 +113,13 @@ export function CreepBodyPanel({
                   : '',
               });
 
+              const damagedBorderWidth = isBoosted ? 2 : 1.25;
+              const damagedInnerMax = Math.max(4, dotSize - damagedBorderWidth * 2 - 2);
+              const damagedInnerSize = Math.max(
+                4,
+                Math.round(damagedInnerMax * (0.35 + 0.65 * (slot.healthPercent / 100))),
+              );
+
               return (
                 <View key={`part_${slot.index}`} style={styles.bodyDotCell}>
                   {isDestroyed ? (
@@ -118,7 +128,9 @@ export function CreepBodyPanel({
                       style={[
                         styles.bodyDotBase,
                         {
-                          maxWidth: dotMaxWidth,
+                          width: dotSize,
+                          height: dotSize,
+                          borderRadius: dotRadius,
                           borderWidth: 1.5,
                           borderColor: isDark
                             ? 'rgba(148, 163, 184, 0.34)'
@@ -137,24 +149,25 @@ export function CreepBodyPanel({
                         styles.bodyDotBase,
                         styles.bodyDotCenter,
                         {
-                          maxWidth: dotMaxWidth,
+                          width: dotSize,
+                          height: dotSize,
+                          borderRadius: dotRadius,
                           backgroundColor: isDark
                             ? 'rgba(255, 255, 255, 0.08)'
                             : 'rgba(15, 23, 42, 0.10)',
-                          borderWidth: isBoosted ? 2 : 1.25,
+                          borderWidth: damagedBorderWidth,
                           borderColor: isBoosted ? '#FBBF24' : palette.warning,
                         },
                       ]}>
                       <View
-                        style={[
-                          styles.bodyDotInnerCircle,
-                          {
-                            width: `${Math.round(28 + 60 * (slot.healthPercent / 100))}%`,
-                            backgroundColor: slot.color,
-                            borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
-                            borderColor: 'rgba(15, 23, 42, 0.28)',
-                          },
-                        ]}
+                        style={{
+                          width: damagedInnerSize,
+                          height: damagedInnerSize,
+                          borderRadius: damagedInnerSize / 2,
+                          backgroundColor: slot.color,
+                          borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
+                          borderColor: 'rgba(15, 23, 42, 0.28)',
+                        }}
                       />
                     </View>
                   ) : isBoosted ? (
@@ -164,21 +177,23 @@ export function CreepBodyPanel({
                         styles.bodyDotBase,
                         styles.bodyDotBoostRing,
                         {
-                          maxWidth: dotMaxWidth,
+                          width: dotSize,
+                          height: dotSize,
+                          borderRadius: dotRadius,
                           backgroundColor: isDark
                             ? 'rgba(251, 191, 36, 0.16)'
                             : 'rgba(245, 158, 11, 0.14)',
                         },
                       ]}>
                       <View
-                        style={[
-                          styles.bodyDotBoostFill,
-                          {
-                            backgroundColor: slot.color,
-                            borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
-                            borderColor: 'rgba(15, 23, 42, 0.22)',
-                          },
-                        ]}
+                        style={{
+                          width: boostFillSize,
+                          height: boostFillSize,
+                          borderRadius: boostFillRadius,
+                          backgroundColor: slot.color,
+                          borderWidth: isWhiteTough && !isDark ? StyleSheet.hairlineWidth : 0,
+                          borderColor: 'rgba(15, 23, 42, 0.22)',
+                        }}
                       />
                     </View>
                   ) : (
@@ -187,7 +202,9 @@ export function CreepBodyPanel({
                       style={[
                         styles.bodyDotBase,
                         {
-                          maxWidth: dotMaxWidth,
+                          width: dotSize,
+                          height: dotSize,
+                          borderRadius: dotRadius,
                           backgroundColor: slot.color,
                           borderWidth:
                             isWhiteTough && !isDark ? 1 : StyleSheet.hairlineWidth,
@@ -416,30 +433,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bodyDotBase: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: 999,
     overflow: 'hidden',
   },
   bodyDotCenter: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bodyDotInnerCircle: {
-    aspectRatio: 1,
-    borderRadius: 999,
-  },
   bodyDotBoostRing: {
     borderWidth: 2,
     borderColor: '#FBBF24',
-    padding: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  bodyDotBoostFill: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 999,
   },
   damagedStrip: {
     borderRadius: RADIUS.sm,

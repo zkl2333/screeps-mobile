@@ -4,6 +4,18 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [0.1.0-b7] - 2026-12-11
+
+### English
+#### Fix stretched creep body part dots on iOS and Android
+- **True circular body part dots**: Replaced `width: '100%'` + `maxWidth` + `aspectRatio: 1` sizing in `CreepBodyPanel` with explicit equal pixel dimensions (`18×18` in creep cards, `16×16` in embedded Spawn cards), eliminating the vertical pill/oval stretching caused by Yoga layout clamping.
+- **Pixel-exact inner circles**: Computed explicit square pixel dimensions and radii for damaged health cores and boosted fill rings so every state renders as a crisp centered circle across all screen widths.
+
+### 简体中文
+#### 修复身体部件圆点在双端被拉长为竖椭圆的问题
+- **固定等宽等高正圆点**：将 `CreepBodyPanel` 中原有的 `width: '100%'` + `maxWidth` + `aspectRatio: 1` 样式替换为明确的等宽等高固定像素尺寸（普通 creep 卡片 `18×18`，母巢内嵌区 `16×16`），彻底消除布局引擎先算高度再截断宽度导致的竖胶囊/竖椭圆变形。
+- **受损与强化内圆像素级居中**：同步将受损内圆与强化金环内芯改为按像素计算的精确正方形尺寸与圆角半径，确保所有状态在各种屏幕宽度下均保持正圆。
+
 ## [0.1.0-b6] - 2026-12-11
 
 ### English
