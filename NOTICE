@@ -1,0 +1,30 @@
+# Legal Notices & Additional Permissions
+
+## 1. Apple App Store & TestFlight Distribution Notice（苹果渠道官方分发与贡献说明）
+
+本项目源码基于 GNU Affero General Public License v3.0（AGPL-3.0）开源，完整协议全文见根目录 `LICENSE`。
+
+作为本项目的版权持有人，项目维护者（`zkl2333`）保留通过 Apple TestFlight 与 Apple App Store 分发官方构建版本的权利。向本仓库提交代码、文档或其他贡献（如 Pull Request），即表示贡献者在以 `AGPL-3.0` 许可其贡献的同时，额外授予项目维护者非排他、永久、不可撤销且免版税的许可，允许将包含该贡献的版本签名并通过 Apple TestFlight、Apple App Store 及其他应用分发平台发布（无论该平台是否附带 DRM 或平台服务条款限制）。上述附加授权仅适用于本项目官方分发版本，不豁免任何第三方衍生作品在应用商店分发时须履行的 `AGPL-3.0` 完整义务。
+
+By submitting a contribution (e.g., via Pull Request) to this repository, you license your contribution under the GNU Affero General Public License v3.0 (AGPL-3.0), and additionally grant the project maintainer (`zkl2333`) a non-exclusive, perpetual, irrevocable, royalty-free permission to sign and distribute binaries incorporating your contribution through Apple TestFlight, the Apple App Store, and other app distribution platforms, notwithstanding any platform DRM or terms-of-service restrictions. This permission applies solely to official distributions by the project maintainer and does not waive AGPL-3.0 obligations for third-party derivatives.
+
+## 2. Third-Party Open Source Notices（第三方开源组件声明）
+
+本项目内嵌离线打包的 Screeps 官方渲染引擎与贴图元数据（`@screeps/renderer`、`@screeps/renderer-metadata`，上游仓库 `https://github.com/screeps/renderer`），相关组件归原作者所有并遵循 ISC 许可证：
+
+```text
+Copyright (c) 2016, Artem Chivchalov <contact@screeps.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+OF THIS SOFTWARE.
+```
+
+## 3. Non-Affiliation Disclaimer（非官方声明）
+
+本项目（当前应用名称：Terminal for Screeps）为第三方社区开源客户端，与 Screeps 官方（Screeps, LLC）无隶属、合作或官方背书关系。Screeps 为 Screeps, LLC 的商标。

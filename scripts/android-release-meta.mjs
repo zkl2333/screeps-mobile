@@ -869,7 +869,7 @@ export function formatAndroidGithubReleaseBody(params) {
   const apkMb = (sizeBytes / (1024 * 1024)).toFixed(2);
 
   return [
-    `### Terminal (Screeps Mobile) v${versionName} (b${versionCode})`,
+    `### Terminal for Screeps v${versionName} (b${versionCode})`,
     '',
     notesMarkdown,
     '',

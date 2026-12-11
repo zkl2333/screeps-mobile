@@ -639,7 +639,7 @@ test('formatAndroidGithubReleaseBody and formatPlainReleaseNotes format outputs 
     certSha256: certSha.toUpperCase(),
   });
 
-  assert.match(body, /^### Terminal \(Screeps Mobile\) v0\.1\.0 \(b3\)/);
+  assert.match(body, /^### Terminal for Screeps v0\.1\.0 \(b3\)/);
   assert.match(body, /#### 修复要塞容器白柱/);
   assert.match(body, /#### 📦 安装与升级说明/);
   assert.match(body, /`screeps-mobile-android-v0\.1\.0-b3-arm64-v8a\.apk`（`arm64-v8a`）/);
@@ -748,7 +748,7 @@ test('CLI supports manifest --changelog and notes subcommand for android github-
       {cwd: REPO_ROOT, encoding: 'utf8'},
     );
     const renderedReleaseBody = fs.readFileSync(releaseNotesOut, 'utf8');
-    assert.match(renderedReleaseBody, /### Terminal \(Screeps Mobile\) v0\.1\.0 \(b3\)/);
+    assert.match(renderedReleaseBody, /### Terminal for Screeps v0\.1\.0 \(b3\)/);
     assert.match(renderedReleaseBody, /#### 修复要塞容器白柱、移除实时房底部常驻条并收紧安卓底栏/);
     assert.match(renderedReleaseBody, /#### 📦 安装与升级说明/);
     assert.match(renderedReleaseBody, /#### 🔐 构建与校验信息/);

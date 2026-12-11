@@ -278,7 +278,7 @@ export default function LoginScreen() {
                 ? `重新鉴权 · ${editingProfile.username}`
                 : addingProfile
                   ? '添加服务器或账号'
-                  : 'Screeps Mobile'}
+                  : 'Terminal'}
             </Text>
             <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
               直连 Screeps 官方服或自建私服

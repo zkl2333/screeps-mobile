@@ -1,6 +1,6 @@
 # Changelog
 
-本文件记录 **Terminal (Screeps Mobile)** 各版本的面向用户更新日志。双端发版流水线会自动提取当前版本章节，同步写入 GitHub Release、Android 应用内更新清单（`android-latest.json`）与 iOS TestFlight 测试说明。
+本文件记录 **Terminal for Screeps** 各版本的面向用户更新日志。双端发版流水线会自动提取当前版本章节，同步写入 GitHub Release、Android 应用内更新清单（`android-latest.json`）与 iOS TestFlight 测试说明。
 
 ## [0.1.0-b3] - 2026-12-11
 

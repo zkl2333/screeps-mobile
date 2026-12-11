@@ -1,6 +1,6 @@
 <img src="./assets/images/icon.png" width="72" alt="Terminal" />
 
-# Terminal (Screeps Mobile)
+# Terminal for Screeps
 
 面向 iOS 与 Android 的原生 **Screeps 第三方移动客户端**，基于 Expo 58、React Native 0.88、React 19 与 TypeScript 构建，内嵌离线打包的 `@screeps/renderer` 官方渲染引擎，支持正式服（Official）、赛季服（Season）与自定义私服直连。
 
@@ -45,3 +45,7 @@ npm test
 npm run android
 npm run ios
 ```
+
+## 许可证
+
+本项目基于 [AGPL-3.0](./LICENSE) 开源；关于 Apple TestFlight / App Store 官方分发说明、非官方声明及内嵌 `@screeps/renderer`（ISC）第三方组件版权信息，详见 [NOTICE](./NOTICE)。
