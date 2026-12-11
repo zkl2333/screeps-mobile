@@ -37,6 +37,7 @@ import {
 import {formatNumber, formatTimeShort} from '@core/format';
 import {computeFloatingBottomOffset} from '@core/layout';
 import {AppIcon} from '@/components/AppIcon';
+import {RateLimitPill} from '@/components/RateLimitPill';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -370,6 +371,7 @@ export default function ConsoleScreen() {
             {t('screens.console.title')}
           </Text>
           <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+          <RateLimitPill compact />
           {!showShardRow && availableShards.length === 1 ? (
             <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
               <Text style={[styles.singleShardText, {color: palette.textSecondary}]} numberOfLines={1}>
@@ -707,6 +709,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 7,
     minWidth: 0,
   },

@@ -7,9 +7,11 @@ import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 
 import {i18n} from '@core/i18n';
+import {registerApiRateLimitObserver} from '@core/screeps-api';
 import {AppUpdateModal} from '@/components/AppUpdateModal';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
+import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useTheme} from '@/theme/useTheme';
 import {hydrateAllCaches} from '@/utils/cache-manager';
@@ -18,12 +20,20 @@ function RootNavigator() {
   const {palette, isDark} = useTheme();
   const hydrated = useAuthStore(s => s.hydrated);
   const mode = useAuthStore(s => s.mode);
+  const activeProfileId = useAuthStore(s => s.activeProfileId);
+  const serverPreset = useAuthStore(s => s.serverPreset);
+  const serverUrl = useAuthStore(s => s.serverUrl);
+  const token = useAuthStore(s => s.token);
   const addingProfile = useAuthStore(s => s.addingProfile);
   const hydrateSession = useAuthStore(s => s.hydrateSession);
   const loadSettings = useSettingsStore(s => s.loadSettings);
   const themePreference = useSettingsStore(s => s.themePreference);
   const checkForUpdate = useAppUpdateStore(s => s.checkForUpdate);
   const handleAppForeground = useAppUpdateStore(s => s.handleAppForeground);
+  const recordApiRateLimitEvent = useRateLimitStore(s => s.recordApiRateLimitEvent);
+  const syncRateLimitAccount = useRateLimitStore(s => s.syncAccountContext);
+  const syncRateLimitTokenStatus = useRateLimitStore(s => s.syncTokenStatus);
+  const handleRateLimitForeground = useRateLimitStore(s => s.handleAppForeground);
   const silentUpdateCheckedRef = useRef(false);
   const segments = useSegments();
   const router = useRouter();
@@ -62,18 +72,64 @@ function RootNavigator() {
   }, [checkForUpdate, hydrated]);
 
   useEffect(() => {
-    if (Platform.OS !== 'android') {
-      return;
+    return registerApiRateLimitObserver(event => {
+      recordApiRateLimitEvent(event);
+    });
+  }, [recordApiRateLimitEvent]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const params = {
+      mode,
+      serverUrl,
+      serverPreset,
+      token,
+      profileId: activeProfileId,
+    };
+    const eligible = syncRateLimitAccount(params);
+    if (eligible) {
+      void syncRateLimitTokenStatus(params);
     }
+  }, [
+    activeProfileId,
+    hydrated,
+    mode,
+    serverPreset,
+    serverUrl,
+    syncRateLimitAccount,
+    syncRateLimitTokenStatus,
+    token,
+  ]);
+
+  useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {
-      if (nextState === 'active') {
+      if (nextState !== 'active') return;
+      if (Platform.OS === 'android') {
         handleAppForeground();
+      }
+      if (hydrated) {
+        void handleRateLimitForeground({
+          mode,
+          serverUrl,
+          serverPreset,
+          token,
+          profileId: activeProfileId,
+        });
       }
     });
     return () => {
       subscription.remove();
     };
-  }, [handleAppForeground]);
+  }, [
+    activeProfileId,
+    handleAppForeground,
+    handleRateLimitForeground,
+    hydrated,
+    mode,
+    serverPreset,
+    serverUrl,
+    token,
+  ]);
 
   const navTheme = isDark
     ? {

@@ -62,6 +62,7 @@ import {planSeamlessNavigationDispatch} from '@core/world-navigation';
 import {AppIcon} from '@/components/AppIcon';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
+import {RateLimitPill} from '@/components/RateLimitPill';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {
@@ -83,6 +84,7 @@ import {
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -204,6 +206,8 @@ export default function WorldScreen() {
   const setLiveSwampTexture = useLiveRoomStore(s => s.setSwampTexture);
   const resetLiveLayers = useLiveRoomStore(s => s.resetLayers);
   const reconnectLiveRoom = useLiveRoomStore(s => s.reconnect);
+  const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
+  const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
   const seamlessRef = useRef<SeamlessWorldWebViewHandle | null>(null);
   const lastWindowRef = useRef<VisibleRoomWindow | null>(null);
@@ -849,12 +853,35 @@ export default function WorldScreen() {
     });
   };
 
-  const handleForceRefresh = () => {
+  const handleForceRefresh = useCallback(() => {
     void Haptics.selectionAsync();
     if (lastWindowRef.current && lastWindowRef.current.rooms.length > 0) {
       scheduleViewportFetch(lastWindowRef.current, true);
     }
-  };
+  }, [scheduleViewportFetch]);
+
+  useEffect(() => {
+    if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
+    lastHandledUnlockEpochRef.current = rateLimitUnlockEpoch;
+    if (mode !== 'live') return;
+    if (!isFocused && !mapError && !liveError) return;
+
+    if (lastWindowRef.current && lastWindowRef.current.rooms.length > 0) {
+      scheduleViewportFetch(lastWindowRef.current, true);
+    }
+    if (focusedLiveRoom && liveError) {
+      reconnectLiveRoom();
+    }
+  }, [
+    focusedLiveRoom,
+    isFocused,
+    liveError,
+    mapError,
+    mode,
+    rateLimitUnlockEpoch,
+    reconnectLiveRoom,
+    scheduleViewportFetch,
+  ]);
 
   const handleEnterRoomHistory = (targetRoom: string) => {
     void Haptics.selectionAsync();
@@ -1061,7 +1088,7 @@ export default function WorldScreen() {
             </FloatingSurface>
           </View>
 
-          {/* Non-blocking live connecting / error status pill */}
+          {/* Non-blocking live connecting / error / rate-limit status pill */}
           {liveError ? (
             <View style={styles.statusSubRow} pointerEvents="box-none">
               <Pressable
@@ -1079,9 +1106,10 @@ export default function WorldScreen() {
                   {t('screens.world.liveErrorRetry', {error: liveError})}
                 </Text>
               </Pressable>
+              <RateLimitPill floating />
             </View>
           ) : liveLoading ? (
-            <View style={styles.statusSubRow} pointerEvents="none">
+            <View style={styles.statusSubRow} pointerEvents="box-none">
               <FloatingSurface style={styles.modePillSurface}>
                 <View style={styles.modePillBtn}>
                   <ActivityIndicator size="small" color={palette.accent} style={styles.miniSpinner} />
@@ -1090,8 +1118,11 @@ export default function WorldScreen() {
                   </Text>
                 </View>
               </FloatingSurface>
+              <RateLimitPill floating />
             </View>
-          ) : null}
+          ) : (
+            <RateLimitPill floating style={styles.liveRateLimitPill} />
+          )}
         </View>
       ) : (
         <View style={[styles.topOverlay, {top: topOffset}]} pointerEvents="box-none">
@@ -1233,6 +1264,8 @@ export default function WorldScreen() {
                 </Text>
               </Pressable>
             ) : null}
+
+            <RateLimitPill floating />
           </View>
         </View>
       )}
@@ -1753,6 +1786,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     flexWrap: 'wrap',
+  },
+  liveRateLimitPill: {
+    alignSelf: 'flex-start',
   },
   modePillSurface: {
     borderRadius: RADIUS.pill,

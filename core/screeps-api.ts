@@ -1,10 +1,73 @@
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {t} from './i18n/index.ts';
+import {
+  buildQueryTokenUrl,
+  parseQueryTokenResponse,
+  parseRateLimitHeaders,
+  type QueryTokenStatus,
+  type RateLimitSnapshot,
+} from './rate-limit.ts';
 import {buildRoomHistoryUrl, type ScreepsHistoryChunk} from './room-history.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
 import type {MapStatName} from './world-map.ts';
 
 export type FetchLike = typeof globalThis.fetch;
+
+export interface ApiRateLimitEvent {
+  serverUrl: string;
+  endpoint: string;
+  method: 'GET' | 'POST';
+  status: number;
+  rateLimit: RateLimitSnapshot;
+  nowMs: number;
+}
+
+export type ApiRateLimitObserver = (event: ApiRateLimitEvent) => void;
+
+const rateLimitObservers = new Set<ApiRateLimitObserver>();
+
+export function registerApiRateLimitObserver(observer: ApiRateLimitObserver): () => void {
+  rateLimitObservers.add(observer);
+  return () => {
+    rateLimitObservers.delete(observer);
+  };
+}
+
+function emitApiRateLimitEvent(event: ApiRateLimitEvent): void {
+  if (rateLimitObservers.size === 0) return;
+  for (const observer of rateLimitObservers) {
+    try {
+      observer(event);
+    } catch {
+      // Never allow an observer failure to break API requests
+    }
+  }
+}
+
+async function readJsonOrTextResponse(
+  response: Response,
+): Promise<{data: Record<string, any>; rawText: string}> {
+  if (typeof response.text === 'function') {
+    const rawText = await response.text().catch(() => '');
+    if (!rawText) {
+      return {data: {}, rawText: ''};
+    }
+    try {
+      const parsed = JSON.parse(rawText);
+      return {
+        data: parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : {},
+        rawText,
+      };
+    } catch {
+      return {data: {}, rawText};
+    }
+  }
+  const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+  return {
+    data: data && typeof data === 'object' ? data : {},
+    rawText: '',
+  };
+}
 
 export interface ScreepsApiClientOptions {
   serverUrl: string;
@@ -21,12 +84,19 @@ export interface RequestOptions {
 export class ScreepsApiError extends Error {
   readonly status: number;
   readonly endpoint: string;
+  readonly rateLimit: RateLimitSnapshot | null;
 
-  constructor(status: number, endpoint: string, message: string) {
+  constructor(
+    status: number,
+    endpoint: string,
+    message: string,
+    rateLimit: RateLimitSnapshot | null = null,
+  ) {
     super(message);
     this.name = 'ScreepsApiError';
     this.status = status;
     this.endpoint = endpoint;
+    this.rateLimit = rateLimit;
   }
 }
 
@@ -519,10 +589,27 @@ export class ScreepsApiClient {
 
     try {
       const response = await this.fetchFn(url.toString(), init);
-      const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+      const {data, rawText} = await readJsonOrTextResponse(response);
+      const nowMs = Date.now();
+      const rateLimit = parseRateLimitHeaders(
+        response.headers,
+        data?.error ?? rawText,
+        nowMs,
+        response.status,
+      );
+      if (rateLimit) {
+        emitApiRateLimitEvent({
+          serverUrl: this.serverUrl,
+          endpoint,
+          method,
+          status: response.status,
+          rateLimit,
+          nowMs,
+        });
+      }
       if (!response.ok || data?.error) {
-        const msg = formatApiErrorMessage(response.status, data?.error || response.statusText);
-        throw new ScreepsApiError(response.status, endpoint, msg);
+        const msg = formatApiErrorMessage(response.status, data?.error || rawText || response.statusText);
+        throw new ScreepsApiError(response.status, endpoint, msg, rateLimit);
       }
       return data as T;
     } catch (error: any) {
@@ -546,6 +633,67 @@ export class ScreepsApiClient {
 
   getMe(): Promise<ScreepsMeResponse> {
     return this.get<ScreepsMeResponse>('/api/auth/me');
+  }
+
+  async queryToken(tokenOverride?: string, options: RequestOptions = {}): Promise<QueryTokenStatus> {
+    const targetToken = String(tokenOverride ?? this.token ?? '').trim();
+    const endpointLabel = '/api/auth/query-token';
+    if (!targetToken) {
+      throw new ScreepsApiError(401, endpointLabel, t('account.apiErrors.authFailed', {status: 401}));
+    }
+
+    const url = buildQueryTokenUrl(targetToken);
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const init: RequestInit = {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+    };
+    if (controller && timeoutMs > 0) {
+      init.signal = controller.signal;
+      timer = setTimeout(() => {
+        controller.abort();
+      }, timeoutMs);
+    }
+
+    try {
+      const response = await this.fetchFn(url, init);
+      const {data, rawText} = await readJsonOrTextResponse(response);
+      const nowMs = Date.now();
+      const rateLimit = parseRateLimitHeaders(
+        response.headers,
+        data?.error ?? rawText,
+        nowMs,
+        response.status,
+      );
+      if (!response.ok || data?.error) {
+        const msg = formatApiErrorMessage(
+          response.status,
+          data?.error || response.statusText,
+        );
+        throw new ScreepsApiError(response.status, endpointLabel, msg, rateLimit);
+      }
+      return parseQueryTokenResponse(data, nowMs);
+    } catch (error: any) {
+      if (error instanceof ScreepsApiError) throw error;
+      if (error?.name === 'AbortError') {
+        throw new ScreepsApiError(
+          408,
+          endpointLabel,
+          t('account.apiErrors.timeout', {seconds: Math.round(timeoutMs / 1000)}),
+        );
+      }
+      throw new ScreepsApiError(
+        0,
+        endpointLabel,
+        t('account.apiErrors.networkFailed'),
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   getServerVersion(): Promise<ScreepsVersionResponse> {
@@ -635,10 +783,38 @@ export class ScreepsApiClient {
 
       try {
         const response = await this.fetchFn(targetUrl, init);
+        const nowMs = Date.now();
         if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as Record<string, any>;
-          const msg = formatApiErrorMessage(response.status, data?.error || response.statusText);
-          throw new ScreepsApiError(response.status, targetUrl, msg);
+          const {data, rawText} = await readJsonOrTextResponse(response);
+          const rateLimit = parseRateLimitHeaders(
+            response.headers,
+            data?.error ?? rawText,
+            nowMs,
+            response.status,
+          );
+          if (rateLimit) {
+            emitApiRateLimitEvent({
+              serverUrl: this.serverUrl,
+              endpoint: targetUrl,
+              method: 'GET',
+              status: response.status,
+              rateLimit,
+              nowMs,
+            });
+          }
+          const msg = formatApiErrorMessage(response.status, data?.error || rawText || response.statusText);
+          throw new ScreepsApiError(response.status, targetUrl, msg, rateLimit);
+        }
+        const okRateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
+        if (okRateLimit) {
+          emitApiRateLimitEvent({
+            serverUrl: this.serverUrl,
+            endpoint: targetUrl,
+            method: 'GET',
+            status: response.status,
+            rateLimit: okRateLimit,
+            nowMs,
+          });
         }
         const data = (await response.json().catch(() => null)) as Record<string, any> | null;
         if (!data || typeof data !== 'object' || !data.ticks || typeof data.ticks !== 'object') {
@@ -729,6 +905,18 @@ export class ScreepsApiClient {
 
     try {
       const response = await this.fetchFn(url.toString(), init);
+      const nowMs = Date.now();
+      const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
+      if (rateLimit) {
+        emitApiRateLimitEvent({
+          serverUrl: this.serverUrl,
+          endpoint: '/api/user/badge-svg',
+          method: 'GET',
+          status: response.status,
+          rateLimit,
+          nowMs,
+        });
+      }
       if (!response.ok) return null;
       const rawText = await response.text();
       const cleaned = sanitizeSvgXml(rawText);

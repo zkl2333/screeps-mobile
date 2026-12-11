@@ -2,7 +2,7 @@ import {usePathname, useRouter} from 'expo-router';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
-import React, {useMemo} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef} from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -30,6 +30,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {OverviewStatsChart} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
+import {RateLimitPill} from '@/components/RateLimitPill';
 import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
@@ -37,6 +38,7 @@ import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
+import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -85,6 +87,8 @@ export default function OverviewScreen() {
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
   const accountTelemetry = useConsoleStore(s => s.accountTelemetry);
   const recordShardTimes = useConsoleStore(s => s.recordShardTimes);
+  const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
+  const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
 
@@ -256,26 +260,38 @@ export default function OverviewScreen() {
     );
   }, [overview, selectedRoom]);
 
-  const handleRefresh = async (isPullToRefresh = false) => {
-    if (mode === 'unauthenticated') return;
-    if (!isPullToRefresh) {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  const handleRefresh = useCallback(
+    async (isPullToRefresh = false, silent = false) => {
+      if (mode === 'unauthenticated') return;
+      if (!isPullToRefresh && !silent) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+      await refreshOverview(
+        {
+          serverUrl,
+          token: token ?? '',
+          defaultShard,
+          profileId: activeProfileId,
+          mode,
+        },
+        {isPullToRefresh, force: true},
+      );
+      const snap = useOverviewStore.getState().overview;
+      if (snap?.shardTimes) {
+        recordShardTimes(snap.shardTimes);
+      }
+    },
+    [activeProfileId, defaultShard, mode, recordShardTimes, refreshOverview, serverUrl, token],
+  );
+
+  useEffect(() => {
+    if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
+    lastHandledUnlockEpochRef.current = rateLimitUnlockEpoch;
+    if (mode !== 'live') return;
+    if (isFocused || Boolean(error)) {
+      void handleRefresh(false, true);
     }
-    await refreshOverview(
-      {
-        serverUrl,
-        token: token ?? '',
-        defaultShard,
-        profileId: activeProfileId,
-        mode,
-      },
-      {isPullToRefresh, force: true},
-    );
-    const snap = useOverviewStore.getState().overview;
-    if (snap?.shardTimes) {
-      recordShardTimes(snap.shardTimes);
-    }
-  };
+  }, [error, handleRefresh, isFocused, mode, rateLimitUnlockEpoch]);
 
   const handleToggleViewMode = (nextMode: RoomViewMode) => {
     if (roomViewMode === nextMode) return;
@@ -308,6 +324,7 @@ export default function OverviewScreen() {
                 <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
               </View>
               <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+              <RateLimitPill />
             </View>
           </View>
         </View>

@@ -11,7 +11,7 @@ import {
   Search,
   X,
 } from 'lucide-react-native';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -43,11 +43,13 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
 import {MarketOrderBookModal} from '@/components/MarketOrderBookModal';
 import {ProgressBar} from '@/components/ProgressBar';
+import {RateLimitPill} from '@/components/RateLimitPill';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useMarketStore, type MarketTabKey} from '@/stores/useMarketStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -140,6 +142,8 @@ export default function MarketScreen() {
   const closeResourceDetail = useMarketStore(s => s.closeResourceDetail);
   const fetchMyOrders = useMarketStore(s => s.fetchMyOrders);
   const fetchMoneyHistory = useMarketStore(s => s.fetchMoneyHistory);
+  const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
+  const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
   const availableShards = useMemo(() => {
     const list = overview?.shards?.length ? overview.shards : [defaultShard || 'shard0'];
@@ -189,6 +193,41 @@ export default function MarketScreen() {
       void fetchMoneyHistory(clientParams, {loadMore: false});
     }
   }, [activeShard, activeTab, clientParams, fetchMarketIndex, fetchMoneyHistory, fetchMyOrders, mode]);
+
+  useEffect(() => {
+    if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
+    lastHandledUnlockEpochRef.current = rateLimitUnlockEpoch;
+    if (mode !== 'live') return;
+    const hasError = Boolean(indexError || myOrdersError || moneyHistoryError || detailError);
+    if (!isMarketFocused && !hasError) return;
+
+    if (activeTab === 'all') {
+      void fetchMarketIndex(clientParams, activeShard, true);
+    } else if (activeTab === 'my') {
+      void fetchMyOrders(clientParams, true);
+    } else {
+      void fetchMoneyHistory(clientParams, {loadMore: false});
+    }
+    if (selectedResource) {
+      void refreshResourceDetail(clientParams, selectedResource.resourceType, selectedResource.shard);
+    }
+  }, [
+    activeShard,
+    activeTab,
+    clientParams,
+    detailError,
+    fetchMarketIndex,
+    fetchMoneyHistory,
+    fetchMyOrders,
+    indexError,
+    isMarketFocused,
+    mode,
+    moneyHistoryError,
+    myOrdersError,
+    rateLimitUnlockEpoch,
+    refreshResourceDetail,
+    selectedResource,
+  ]);
 
   const rawIndexItems = useMemo(
     () => indexByShard[activeShard] ?? [],
@@ -705,6 +744,8 @@ export default function MarketScreen() {
           </View>
         </View>
 
+        <RateLimitPill style={styles.rateLimitPill} />
+
         <SegmentedControl
           options={marketTabs}
           value={activeTab}
@@ -1069,6 +1110,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING.sm,
+  },
+  rateLimitPill: {
+    alignSelf: 'flex-start',
   },
   largeTitle: {
     fontSize: 30,

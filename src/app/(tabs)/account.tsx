@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import {useFocusEffect, useRouter} from 'expo-router';
 import {Check, MoreHorizontal, Plus} from 'lucide-react-native';
-import React, {useCallback, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -23,6 +23,11 @@ import {
 } from '@core/format';
 import {getIntlLocale, type LanguagePreference} from '@core/i18n';
 import {
+  evaluateRateLimitAlert,
+  formatRateLimitDuration,
+  isOfficialRateLimitServer,
+} from '@core/rate-limit';
+import {
   getServerPresets,
   formatServerDisplayHost,
   resolveApiRoot,
@@ -34,6 +39,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {PlayerBadge} from '@/components/PlayerBadge';
+import {RateLimitPill} from '@/components/RateLimitPill';
 import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -44,6 +50,7 @@ import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
+import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -121,12 +128,36 @@ export default function AccountScreen() {
     Platform.OS === 'android' &&
     Boolean(updateManifest && updateManifest.versionCode > installedVersionCode);
 
+  const rateLimitNoLimitUntilMs = useRateLimitStore(s => s.noRatelimitUntilMs);
+  const rateLimitLastBlocked = useRateLimitStore(s => s.lastBlocked);
+  const rateLimitEndpoints = useRateLimitStore(s => s.endpoints);
+  const rateLimitChecking = useRateLimitStore(s => s.checking);
+  const rateLimitOpening = useRateLimitStore(s => s.openingBrowser);
+  const syncRateLimitTokenStatus = useRateLimitStore(s => s.syncTokenStatus);
+  const openNoRateLimitFlow = useRateLimitStore(s => s.openNoRateLimitFlow);
+
+  const isOfficialRateLimitEligible =
+    mode === 'live' &&
+    Boolean(token?.trim()) &&
+    isOfficialRateLimitServer(serverUrl, serverPreset);
+
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [storageTotalBytes, setStorageTotalBytes] = useState<number | null>(null);
+  const [rateLimitNowMs, setRateLimitNowMs] = useState(() => Date.now());
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      setRateLimitNowMs(Date.now());
+      if (isOfficialRateLimitEligible) {
+        void syncRateLimitTokenStatus({
+          mode,
+          serverUrl,
+          serverPreset,
+          token,
+          profileId: activeProfileId,
+        });
+      }
       void measureStorageOverview(isDark)
         .then(report => {
           if (active) {
@@ -139,8 +170,107 @@ export default function AccountScreen() {
       return () => {
         active = false;
       };
-    }, [isDark]),
+    }, [
+      activeProfileId,
+      isDark,
+      isOfficialRateLimitEligible,
+      mode,
+      serverPreset,
+      serverUrl,
+      syncRateLimitTokenStatus,
+      token,
+    ]),
   );
+
+  const hasLiveRateLimitTimer =
+    isOfficialRateLimitEligible &&
+    (rateLimitNoLimitUntilMs !== null ||
+      rateLimitLastBlocked !== null ||
+      Object.keys(rateLimitEndpoints).length > 0);
+
+  useEffect(() => {
+    if (!hasLiveRateLimitTimer) return;
+    setRateLimitNowMs(Date.now());
+    const timer = setInterval(() => {
+      setRateLimitNowMs(Date.now());
+    }, 15_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [hasLiveRateLimitTimer, rateLimitEndpoints, rateLimitLastBlocked, rateLimitNoLimitUntilMs]);
+
+  const rateLimitEval = useMemo(
+    () =>
+      evaluateRateLimitAlert(
+        {
+          eligible: isOfficialRateLimitEligible,
+          noRatelimitUntilMs: rateLimitNoLimitUntilMs,
+          lastBlocked: rateLimitLastBlocked,
+          endpoints: rateLimitEndpoints,
+        },
+        rateLimitNowMs,
+      ),
+    [
+      isOfficialRateLimitEligible,
+      rateLimitEndpoints,
+      rateLimitLastBlocked,
+      rateLimitNoLimitUntilMs,
+      rateLimitNowMs,
+    ],
+  );
+
+  const rateLimitRowMeta = useMemo(() => {
+    if (rateLimitEval.level === 'unblocked') {
+      const remainingText = formatRateLimitDuration(
+        rateLimitEval.unblockedRemainingMs ?? 0,
+        locale,
+      );
+      return {
+        subtitle: t('account.rateLimit.statusUnblocked', {remaining: remainingText}),
+        badgeLabel: t('account.rateLimit.badgeUnblocked'),
+        badgeBg: palette.successSoft,
+        badgeColor: palette.success,
+      };
+    }
+    if (rateLimitEval.level === 'limited') {
+      return {
+        subtitle: t('account.rateLimit.statusLimited'),
+        badgeLabel: t('account.rateLimit.badgeLimited'),
+        badgeBg: palette.dangerSoft,
+        badgeColor: palette.danger,
+      };
+    }
+    if (rateLimitEval.level === 'low') {
+      return {
+        subtitle: t('account.rateLimit.statusLow', {
+          remaining: rateLimitEval.lowRemaining ?? 0,
+        }),
+        badgeLabel: t('account.rateLimit.badgeLow'),
+        badgeBg: palette.warningSoft,
+        badgeColor: palette.warning,
+      };
+    }
+    return {
+      subtitle: t('account.rateLimit.statusNormal'),
+      badgeLabel: t('account.rateLimit.badgeUnlock'),
+      badgeBg: palette.accentSoft,
+      badgeColor: palette.accent,
+    };
+  }, [
+    locale,
+    palette.accent,
+    palette.accentSoft,
+    palette.danger,
+    palette.dangerSoft,
+    palette.success,
+    palette.successSoft,
+    palette.warning,
+    palette.warningSoft,
+    rateLimitEval.level,
+    rateLimitEval.lowRemaining,
+    rateLimitEval.unblockedRemainingMs,
+    t,
+  ]);
 
   const apiRoot = useMemo(() => resolveApiRoot(defaultShard, serverUrl), [defaultShard, serverUrl]);
   const wsUrl = useMemo(() => resolveWsUrl(serverUrl), [serverUrl]);
@@ -265,7 +395,10 @@ export default function AccountScreen() {
           <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>
             {t('account.screen.title')}
           </Text>
-          <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+          <View style={styles.headerStatusCluster}>
+            <RateLimitPill compact />
+            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+          </View>
         </View>
 
         <View style={[styles.profileHeroCard, {backgroundColor: palette.bgCard}]}>
@@ -584,6 +717,36 @@ export default function AccountScreen() {
         <GroupedSection
           title={t('account.screen.diagnosticsSectionTitle')}
           footer={t('account.screen.diagnosticsFooter')}>
+          {isOfficialRateLimitEligible ? (
+            <GroupedRow
+              label={t('account.rateLimit.rowLabel')}
+              subtitle={rateLimitRowMeta.subtitle}
+              accessibilityLabel={t('account.rateLimit.rowA11y')}
+              right={
+                rateLimitOpening || rateLimitChecking ? (
+                  <ActivityIndicator size="small" color={palette.accent} />
+                ) : (
+                  <View style={[styles.updateBadge, {backgroundColor: rateLimitRowMeta.badgeBg}]}>
+                    <Text style={[styles.updateBadgeText, {color: rateLimitRowMeta.badgeColor}]}>
+                      {rateLimitRowMeta.badgeLabel}
+                    </Text>
+                  </View>
+                )
+              }
+              showChevron={!rateLimitOpening && !rateLimitChecking}
+              onPress={() => {
+                if (rateLimitOpening) return;
+                void Haptics.selectionAsync();
+                void openNoRateLimitFlow({
+                  mode,
+                  serverUrl,
+                  serverPreset,
+                  token,
+                  profileId: activeProfileId,
+                });
+              }}
+            />
+          ) : null}
           <GroupedRow label="API Root" value={apiRoot} monoValue />
           <GroupedRow label={t('account.screen.wsUrlLabel')} value={wsUrl} monoValue />
           <GroupedRow
@@ -659,7 +822,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.sm,
     paddingTop: SPACING.xs,
+  },
+  headerStatusCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 6,
+    flexShrink: 1,
   },
   largeTitle: {
     ...TYPOGRAPHY.largeTitle,

@@ -274,4 +274,12 @@ export const components = {
     worldRetryA11y: 'Retry loading seamless world engine',
     worldRetryBtn: 'Retry Engine',
   },
+  rateLimitPill: {
+    limited: 'Limited · Unlock',
+    limitedCompact: 'Limited',
+    low: '{{remaining}} left · Unlock',
+    lowCompact: '{{remaining}} left',
+    limitedA11y: 'Official API rate limited, tap to open 2-hour unblock page',
+    lowA11y: 'Official API quota low ({{remaining}} left), tap to open 2-hour unblock page',
+  },
 } as const;

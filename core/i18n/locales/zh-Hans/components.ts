@@ -277,4 +277,12 @@ export const components: DeepStringRecord<typeof enComponents> = {
     worldRetryA11y: '重试加载无缝世界引擎',
     worldRetryBtn: '重试加载引擎',
   },
+  rateLimitPill: {
+    limited: '限额 · 点此解禁',
+    limitedCompact: '限额 · 解禁',
+    low: '余 {{remaining}} · 解禁',
+    lowCompact: '余 {{remaining}}',
+    limitedA11y: '官方 API 已触发限流，点击打开 2 小时免限流页面',
+    lowA11y: '官方 API 剩余额度偏低（余 {{remaining}}），点击打开 2 小时免限流页面',
+  },
 };

@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
-import {extractServerMapTileBaseUrl, ScreepsApiClient, ScreepsApiError} from '../screeps-api.ts';
+import {
+  extractServerMapTileBaseUrl,
+  registerApiRateLimitObserver,
+  ScreepsApiClient,
+  ScreepsApiError,
+  type ApiRateLimitEvent,
+} from '../screeps-api.ts';
 
 test('ScreepsApiClient attaches X-Token and X-Username headers and routes shards', async () => {
   const calls: Array<{url: string; init: RequestInit}> = [];
@@ -403,4 +409,124 @@ test('extractServerMapTileBaseUrl and getServerMapTileBaseUrl parse map-url-repl
     await client.getServerMapTileBaseUrl(),
     'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
   );
+});
+
+test('ScreepsApiClient observes X-RateLimit-* headers on 200 and attaches rateLimit on 429 errors', async () => {
+  const observed: ApiRateLimitEvent[] = [];
+  const unsubscribe = registerApiRateLimitObserver(event => {
+    observed.push(event);
+  });
+
+  try {
+    let callIdx = 0;
+    const fakeFetch: typeof fetch = async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(JSON.stringify({ok: 1, list: []}), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-RateLimit-Limit': '60',
+            'X-RateLimit-Remaining': '4',
+            'X-RateLimit-Reset': '1795545504',
+          },
+        });
+      }
+      return new Response('Rate limit exceeded, retry after 51243ms', {
+        status: 429,
+        headers: {
+          'Content-Type': 'text/plain',
+          'X-RateLimit-Limit': '60',
+          'X-RateLimit-Remaining': '0',
+        },
+      });
+    };
+
+    const client = new ScreepsApiClient({
+      serverUrl: 'https://screeps.com',
+      token: 'tok-xyz',
+      fetch: fakeFetch,
+    });
+
+    await client.getMarketOrdersIndex('shard0');
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].endpoint, '/api/game/market/orders-index');
+    assert.equal(observed[0].status, 200);
+    assert.equal(observed[0].rateLimit.limit, 60);
+    assert.equal(observed[0].rateLimit.remaining, 4);
+    assert.equal(observed[0].rateLimit.resetAtMs, 1795545504000);
+    assert.equal(observed[0].rateLimit.isRateLimited, false);
+
+    let caught: unknown = null;
+    try {
+      await client.getMapStats(['W1N1'], 'owner0', 'shard0');
+    } catch (err) {
+      caught = err;
+    }
+
+    assert.ok(caught instanceof ScreepsApiError);
+    assert.equal(caught.status, 429);
+    assert.equal(caught.rateLimit?.isRateLimited, true);
+    assert.equal(caught.rateLimit?.retryAfterMs, 51243);
+    assert.equal(caught.rateLimit?.remaining, 0);
+    assert.equal(observed.length, 2);
+    assert.equal(observed[1].endpoint, '/api/game/map-stats');
+    assert.equal(observed[1].status, 429);
+    assert.equal(observed[1].rateLimit.retryAfterMs, 51243);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('ScreepsApiClient.queryToken routes directly to screeps.com root even on season preset and never leaks token in errors', async () => {
+  const calls: string[] = [];
+  const fullToken = 'secret-full-token-999999';
+  const futureMs = Date.now() + 3_600_000;
+
+  let shouldFail = false;
+  const fakeFetch: typeof fetch = async input => {
+    calls.push(String(input));
+    if (shouldFail) {
+      throw new Error(`socket hang up for ${String(input)}`);
+    }
+    return new Response(
+      JSON.stringify({
+        ok: 1,
+        token: {
+          _id: 'tok_abc',
+          full: true,
+          token: fullToken,
+          noRatelimitUntil: futureMs,
+        },
+      }),
+      {status: 200, headers: {'Content-Type': 'application/json'}},
+    );
+  };
+
+  const seasonClient = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: fullToken,
+    fetch: fakeFetch,
+  });
+
+  const status = await seasonClient.queryToken();
+  assert.equal(
+    calls[0],
+    `https://screeps.com/api/auth/query-token?token=${encodeURIComponent(fullToken)}`,
+  );
+  assert.equal(status.ok, true);
+  assert.equal(status.full, true);
+  assert.equal(status.noRatelimitUntilMs, futureMs);
+  assert.equal(status.isNoRateLimitActive, true);
+
+  shouldFail = true;
+  let networkErr: unknown = null;
+  try {
+    await seasonClient.queryToken();
+  } catch (err) {
+    networkErr = err;
+  }
+  assert.ok(networkErr instanceof ScreepsApiError);
+  assert.equal(networkErr.endpoint, '/api/auth/query-token');
+  assert.equal(networkErr.message.includes(fullToken), false);
 });

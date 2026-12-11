@@ -33,6 +33,7 @@ import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
 import {usePowerCreepsStore} from './usePowerCreepsStore';
+import {useRateLimitStore} from './useRateLimitStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
 import {useWorldMapStore} from './useWorldMapStore';
 
@@ -45,6 +46,7 @@ function resetSecondaryStores() {
   useRoomHistoryStore.getState().reset();
   usePowerCreepsStore.getState().reset();
   useCodeBranchesStore.getState().reset();
+  useRateLimitStore.getState().reset();
 }
 
 export type {AuthMode};
@@ -114,6 +116,13 @@ function activateLiveConnections(params: {
   activeProfileId: string;
   onSyncAccount?: (patch: {gcl: number; badge: OfficialBadgeParams | null; username: string}) => void;
 }) {
+  useRateLimitStore.getState().syncAccountContext({
+    mode: 'live',
+    serverUrl: params.serverUrl,
+    token: params.token,
+    profileId: params.activeProfileId,
+  });
+
   useConsoleStore.getState().startLiveWs({
     serverUrl: params.serverUrl,
     token: params.token,
