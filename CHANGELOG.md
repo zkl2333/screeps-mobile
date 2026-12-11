@@ -4,6 +4,20 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [0.1.0-b6] - 2026-12-11
+
+### English
+#### Align official spawn inspector card, 10-column dot body array, and bilingual release notes
+- **Official-style embedded Spawn progress card**: Automatically merge a spawning creep on the same tile into its parent Spawn inspector (hiding duplicate switcher pills while keeping active live creeps accessible) and render an embedded `Spawning` block showing remaining/total time, `directions` arrows (`↑ ↗ → ↘ ↓ ↙ ← ↖`), creep name, and inline body parts.
+- **Official 10-column dot creep body array**: Replaced rectangular body pills across both live creeps and spawning creeps with the official 10-column circular dot grid—showing intact, damaged, destroyed, and boosted (golden ring) states clearly—while retaining compact part-count and boost summary chips underneath.
+- **Bilingual release-note routing**: Android in-app update dialogs now render only the active language from `localizedNotes`, TestFlight receives separate `en-US` and `zh-Hans` beta notes, and GitHub Releases preserve the full bilingual changelog.
+
+### 简体中文
+#### 对齐官方母巢孵化面板、10 列圆点身体部件阵列与双语更新日志分流
+- **母巢内嵌官方样式孵化区块**：自动将同格正在孵化的 creep 归并进母巢检视面板（隐藏重复的对象切换标签，普通存活 creep 正常保留），并在母巢详情内直接展示剩余/总时长、孵化方向箭头（`↑ ↗ → ↘ ↓ ↙ ← ↖`）、creep 名称与内嵌部件图，同步修正房间摘要孵化计数去重。
+- **全局 10 列正圆点身体部件阵列**：将普通 creep 与母巢孵化中 creep 的身体部件统一升级为官方 10 列正圆点阵列，清晰区分完好、受损、已损毁与已强化（金色外环）状态，并在下方保留紧凑的部件数量与强化汇总标签。
+- **双语版本更新日志按端分流**：Android 应用内更新弹窗按当前语言展示对应版本说明，iOS TestFlight 分别写入英文与简体中文测试说明，GitHub Release 保留完整中英对照正文。
+
 ## [0.1.0-b5] - 2026-12-11
 
 ### English
