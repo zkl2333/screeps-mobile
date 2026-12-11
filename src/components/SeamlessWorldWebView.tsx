@@ -62,7 +62,8 @@ import {
   type SeamlessBootStage,
   type SeamlessWorldSyncState,
 } from '@core/seamless-world-sync';
-import type {VisibleRoomWindow, WorldBounds} from '@core/world-coords';
+import {WebViewRecoveryGuard} from '@core/webview-recovery';
+import {formatRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
@@ -271,6 +272,14 @@ export const SeamlessWorldWebView = forwardRef<
   const ignoreVisibleWindowInteractUntilRef = useRef(0);
   const isScreenFocusedRef = useRef(isScreenFocused);
   isScreenFocusedRef.current = isScreenFocused;
+  const focusedLiveRoomRef = useRef(focusedLiveRoom);
+  focusedLiveRoomRef.current = focusedLiveRoom;
+  const lastViewportContextRef = useRef<{
+    shard: string;
+    focusRoom: string;
+    cellPx: number;
+  } | null>(null);
+  const recoveryGuardRef = useRef(new WebViewRecoveryGuard());
 
   const suppressVisibleWindowInteraction = useCallback((durationMs = 800) => {
     baselineVisibleCameraSigRef.current = '';
@@ -281,6 +290,7 @@ export const SeamlessWorldWebView = forwardRef<
   }, []);
 
   useEffect(() => {
+    lastViewportContextRef.current = null;
     suppressVisibleWindowInteraction(450);
   }, [
     bounds.maxWx,
@@ -394,7 +404,7 @@ export const SeamlessWorldWebView = forwardRef<
     [onEngineError],
   );
 
-  const handleRetryEngine = useCallback(() => {
+  const remountWebView = useCallback(() => {
     if (Platform.OS === 'web') return;
     hasSentInitWorldRef.current = false;
     prevWorldSnapshotRef.current = null;
@@ -411,23 +421,41 @@ export const SeamlessWorldWebView = forwardRef<
     liveDecorationGuardRef.current.invalidate();
     loadedLiveDecorationsRef.current = null;
     overlayOpacity.setValue(1);
-    setHasActivatedWebView(isScreenFocused);
+    setHasActivatedWebView(isScreenFocusedRef.current);
     setWorldReady(false);
     setMaskVisible(true);
     setBootStage(
-      preparedHtml ? (isScreenFocused ? 'mounting_webview' : 'waiting_focus') : 'loading_html',
+      preparedHtml
+        ? isScreenFocusedRef.current
+          ? 'mounting_webview'
+          : 'waiting_focus'
+        : 'loading_html',
     );
     setLastBridgeEvent(null);
     setEngineError(null);
     onEngineError?.(null);
     setRetryKey(k => k + 1);
-  }, [
-    isScreenFocused,
-    onEngineError,
-    overlayOpacity,
-    preparedHtml,
-    suppressVisibleWindowInteraction,
-  ]);
+  }, [onEngineError, overlayOpacity, preparedHtml, suppressVisibleWindowInteraction]);
+
+  const handleRetryEngine = useCallback(() => {
+    recoveryGuardRef.current.reset();
+    remountWebView();
+  }, [remountWebView]);
+
+  const handleProcessTerminated = useCallback(
+    (source: string, message: string) => {
+      const decision = recoveryGuardRef.current.recordTerminationAndDecide();
+      if (decision.shouldRecover) {
+        console.warn(
+          `[SeamlessWorldWebView][${source}] WebView process terminated; auto-recovering (${decision.attemptCountInWindow}/${decision.maxRecoveries})`,
+        );
+        remountWebView();
+        return;
+      }
+      reportEngineError(source, message);
+    },
+    [remountWebView, reportEngineError],
+  );
 
   const injectMessage = useCallback((message: OfficialRendererInboundMessage) => {
     const wv = webViewRef.current;
@@ -1137,9 +1165,19 @@ export const SeamlessWorldWebView = forwardRef<
             hasSentInitWorldRef.current = true;
             suppressVisibleWindowInteraction(1000);
             setBootStage(prev => advanceSeamlessBootStage(prev, 'bridge_ready'));
+            const initPayload = {...latestInitPayloadRef.current};
+            const savedViewport = lastViewportContextRef.current;
+            if (savedViewport && savedViewport.shard === initPayload.shard) {
+              initPayload.initialFocusRoom = focusedLiveRoomRef.current || savedViewport.focusRoom;
+              if (Number.isFinite(savedViewport.cellPx) && savedViewport.cellPx > 0) {
+                initPayload.initialCellPx = savedViewport.cellPx;
+              }
+            } else if (focusedLiveRoomRef.current) {
+              initPayload.initialFocusRoom = focusedLiveRoomRef.current;
+            }
             injectMessage({
               type: 'initWorld',
-              payload: {...latestInitPayloadRef.current},
+              payload: initPayload,
             });
           }
           break;
@@ -1156,6 +1194,22 @@ export const SeamlessWorldWebView = forwardRef<
 
         case 'visibleWindowChanged': {
           const win = buildVisibleRoomWindowFromMessage(parsed);
+          const centerWx = Math.floor((win.startWx + win.endWx) / 2);
+          const centerWy = Math.floor((win.startWy + win.endWy) / 2);
+          const winCellPx = win.cellPx;
+          if (
+            Number.isFinite(centerWx) &&
+            Number.isFinite(centerWy) &&
+            typeof winCellPx === 'number' &&
+            Number.isFinite(winCellPx) &&
+            winCellPx > 0
+          ) {
+            lastViewportContextRef.current = {
+              shard: latestInitPayloadRef.current.shard,
+              focusRoom: focusedLiveRoomRef.current || formatRoomName(centerWx, centerWy),
+              cellPx: winCellPx,
+            };
+          }
           const gridSig = `${win.startWx}:${win.endWx}:${win.startWy}:${win.endWy}`;
           if (gridSig !== lastVisibleGridSigRef.current) {
             lastVisibleGridSigRef.current = gridSig;
@@ -1177,6 +1231,13 @@ export const SeamlessWorldWebView = forwardRef<
         }
 
         case 'seamlessFocusChanged': {
+          if (parsed.focusedRoom && parsed.cellPx > 0) {
+            lastViewportContextRef.current = {
+              shard: parsed.shard || latestInitPayloadRef.current.shard,
+              focusRoom: parsed.focusedRoom,
+              cellPx: parsed.cellPx,
+            };
+          }
           onSeamlessFocusChanged({
             focusedRoom: parsed.focusedRoom,
             shard: parsed.shard,
@@ -1289,13 +1350,13 @@ export const SeamlessWorldWebView = forwardRef<
           }}
           onRenderProcessGone={evt => {
             const didCrash = evt.nativeEvent?.didCrash;
-            reportEngineError(
+            handleProcessTerminated(
               'render_process_gone',
               tCore('components.webviews.worldRenderProcessGone', {didCrash: String(didCrash)}),
             );
           }}
           onContentProcessDidTerminate={() => {
-            reportEngineError(
+            handleProcessTerminated(
               'content_process_terminated',
               tCore('components.webviews.worldContentTerminated'),
             );

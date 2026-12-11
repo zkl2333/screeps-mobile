@@ -35,6 +35,7 @@ import {
   estimateNextTickDuration,
   resolveShardBaselineTickSeconds,
 } from '@core/room-tick-duration';
+import {WebViewRecoveryGuard} from '@core/webview-recovery';
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
@@ -97,6 +98,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const fallbackCanvasRef = useRef<LiveRoomCanvasHandle | null>(null);
 
     const [htmlContent, setHtmlContent] = useState<string | null>(null);
+    const [webViewKey, setWebViewKey] = useState(0);
     const [webViewReady, setWebViewReady] = useState(false);
     const [maskVisible, setMaskVisible] = useState(true);
     const [fallbackReason, setFallbackReason] = useState<string | null>(
@@ -105,6 +107,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const [badgeRevision, setBadgeRevision] = useState(0);
 
     const overlayOpacity = useRef(new Animated.Value(1)).current;
+    const recoveryGuardRef = useRef(new WebViewRecoveryGuard());
     const fallbackTriggeredRef = useRef(Platform.OS === 'web');
     const hasSentInitialRoomRef = useRef(false);
     const lastSentRoomKeyRef = useRef<string | null>(null);
@@ -150,6 +153,34 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         onFallback?.(reason);
       },
       [onFallback],
+    );
+
+    const handleProcessTerminated = useCallback(
+      (reason: string) => {
+        if (fallbackTriggeredRef.current) return;
+        const decision = recoveryGuardRef.current.recordTerminationAndDecide();
+        if (decision.shouldRecover) {
+          console.warn(
+            `[OfficialRoomWebView] WebView process terminated; auto-recovering (${decision.attemptCountInWindow}/${decision.maxRecoveries})`,
+          );
+          hasSentInitialRoomRef.current = false;
+          lastSentRoomKeyRef.current = null;
+          tickEstimatorRef.current = createRoomTickDurationEstimatorState();
+          lastSentTerrainRef.current = null;
+          lastSentVisualRef.current = '';
+          lastSentObjectCountRef.current = 0;
+          lastSentBadgeMapRef.current = {};
+          decorationGuardRef.current.invalidate();
+          loadedDecorationsRef.current = null;
+          overlayOpacity.setValue(1);
+          setWebViewReady(false);
+          setMaskVisible(true);
+          setWebViewKey(k => k + 1);
+          return;
+        }
+        triggerFallback(reason);
+      },
+      [overlayOpacity, triggerFallback],
     );
 
     // Load offline bundled HTML asset once
@@ -604,6 +635,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       <View style={styles.container}>
         {htmlContent ? (
           <WebView<object>
+            key={webViewKey}
             ref={webViewRef}
             source={{html: htmlContent, baseUrl: BASE_URL}}
             style={styles.webview}
@@ -627,10 +659,10 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
               triggerFallback(tCore('components.webviews.roomContainerError', {desc}));
             }}
             onRenderProcessGone={() => {
-              triggerFallback(tCore('components.webviews.roomRenderProcessGone'));
+              handleProcessTerminated(tCore('components.webviews.roomRenderProcessGone'));
             }}
             onContentProcessDidTerminate={() => {
-              triggerFallback(tCore('components.webviews.roomContentTerminated'));
+              handleProcessTerminated(tCore('components.webviews.roomContentTerminated'));
             }}
           />
         ) : null}
