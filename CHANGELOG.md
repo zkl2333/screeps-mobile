@@ -4,6 +4,20 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [0.1.0-b10] - 2026-12-11
+
+### English
+#### OTA update foundation, unified in-app update controls, and manual CI release upgrades
+- **Over-the-air (OTA) update foundation**: Integrated `expo-updates` (`runtimeVersion: native-1`, `production` channel) with silent background downloading and a non-intrusive restart banner so future JS/UI and renderer updates can ship in under a minute without rebuilding native binaries.
+- **Unified Account update status on iOS & Android**: Both platforms now display the app version, native runtime baseline, active bundle/OTA status, and a manual **Check for Updates** action in Account settings, while Android preserves full APK release priority whenever a newer native build exists.
+- **Manual release workflows & faster cloud builds**: Added a manual EAS OTA workflow with a native-layer change guard, switched Android full releases to manual-only triggers, enabled Gradle build caching and content-based `ccache`/NDK caching on Android, and decoupled post-upload App Store Connect processing onto a lightweight Linux job on iOS.
+
+### 简体中文
+#### 内置热更新底座、双端统一更新入口与全手动 CI 提速
+- **内置热更新底座（`expo-updates`）**：接入双端热更新能力（原生底座 `native-1`，绑定 `production` 渠道），支持后台静默下载并在就绪后弹出非阻塞重启轻提示；升级至本底座包后，后续页面、逻辑、翻译与渲染器改动无需重打整包即可快速生效。
+- **双端「账号」页统一更新信息**：iOS 与 Android 的「账号」页均展示当前版本、原生底座、内嵌/热更新状态与手动「检查更新」入口；Android 端有更高 `versionCode` 的整包发布时仍优先提示 APK 升级，互不冲突。
+- **全手动发版与云端构建提速**：新增带原生变更防呆门禁的手动热更新工作流，关闭 Android 推送自动发版；启用 Android Gradle 构建缓存、基于内容校验的 `ccache` 与 NDK/CMake 缓存，并将 iOS 上传后的 ASC 审核等待与双语测试说明写入拆离至轻量 Linux 任务。
+
 ## [0.1.0-b9] - 2026-12-11
 
 ### English
