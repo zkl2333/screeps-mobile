@@ -131,6 +131,8 @@ export const components: DeepStringRecord<typeof enComponents> = {
     swampAnimatedDesc: '官方动态流动噪声纹理',
     swampStaticDesc: '静态沼泽纹理（省电）',
     swampDisabledDesc: '纯色沼泽（极致性能）',
+    showDecorations: '房间装饰',
+    showDecorationsDesc: '显示官方房间地形皮肤、墙面涂鸦、creep 与建筑装饰',
     sectionNames: '名称与气泡',
     showMyNames: '显示己方名称',
     showMyNamesDesc: '在画布上显示己方 creep、power creep 与母巢名称',

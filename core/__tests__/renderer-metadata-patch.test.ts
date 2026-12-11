@@ -201,16 +201,24 @@ test('normalizeOfficialRendererLayerOptions migrates legacy labels field and val
   assert.equal(migrated.showFlagNames, false);
   assert.equal(migrated.showCreepSpeech, false);
   assert.equal(migrated.showHostileNames, DEFAULT_OFFICIAL_RENDERER_LAYERS.showHostileNames);
+  assert.equal(migrated.showDecorations, true);
   assert.equal(migrated.lighting, 'low');
   assert.equal(migrated.swampTexture, 'static');
   assert.equal(migrated.grid, true);
 
+  const disabledDecorations = normalizeOfficialRendererLayerOptions({
+    showDecorations: false,
+  });
+  assert.equal(disabledDecorations.showDecorations, false);
+
   const fallback = normalizeOfficialRendererLayerOptions({
     lighting: 'ultra',
     swampTexture: 'invalid',
+    showDecorations: 'yes',
   });
   assert.equal(fallback.lighting, 'normal');
   assert.equal(fallback.swampTexture, 'animated');
+  assert.equal(fallback.showDecorations, true);
 });
 
 test('patchSpawnMetadataForSafeSpawningAndLighting clamps spawningAngle safely and marks glow processor once', () => {

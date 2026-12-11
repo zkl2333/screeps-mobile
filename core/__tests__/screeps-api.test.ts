@@ -530,3 +530,58 @@ test('ScreepsApiClient.queryToken routes directly to screeps.com root even on se
   assert.equal(networkErr.endpoint, '/api/auth/query-token');
   assert.equal(networkErr.message.includes(fullToken), false);
 });
+
+test('ScreepsApiClient.getRoomDecorations supports official shard, omits empty shard on private server, and degrades to [] on errors', async () => {
+  const calls: string[] = [];
+  let mode: 'ok' | 'http404' | 'network' = 'ok';
+  const fakeFetch: typeof fetch = async input => {
+    calls.push(String(input));
+    if (mode === 'network') {
+      throw new Error('ECONNREFUSED');
+    }
+    if (mode === 'http404') {
+      return new Response(JSON.stringify({error: 'not found'}), {
+        status: 404,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        ok: 1,
+        decorations: [
+          {
+            _id: 'deco1',
+            user: 'u1',
+            active: {alpha: 1},
+            decoration: {type: 'wallGraffiti', graphics: [{url: 'https://static.example/a.svg'}]},
+          },
+        ],
+      }),
+      {status: 200, headers: {'Content-Type': 'application/json'}},
+    );
+  };
+
+  const official = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  const officialRes = await official.getRoomDecorations('w1n1', 'shard3');
+  assert.equal(officialRes.length, 1);
+  assert.equal(calls[0], 'https://screeps.com/api/game/room-decorations?room=W1N1&shard=shard3');
+
+  const privateServer = new ScreepsApiClient({
+    serverUrl: 'https://private.example:21025',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  const privateRes = await privateServer.getRoomDecorations('E2S3', '');
+  assert.equal(privateRes.length, 1);
+  assert.equal(calls[1], 'https://private.example:21025/api/game/room-decorations?room=E2S3');
+
+  mode = 'http404';
+  assert.deepEqual(await privateServer.getRoomDecorations('E2S3'), []);
+
+  mode = 'network';
+  assert.deepEqual(await privateServer.getRoomDecorations('E2S3'), []);
+});

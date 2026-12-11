@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {isRenderTextureLike, TerrainArtifactTracker} from '../../renderer-web/terrain-cleanup.ts';
+import {
+  cancelGameObjectDecorationActions,
+  clearDecorationsContainerSafely,
+  isRenderTextureLike,
+  TerrainArtifactTracker,
+} from '../../renderer-web/terrain-cleanup.ts';
 
 class MockTexture {
   public label: string;
@@ -559,4 +564,79 @@ test('TerrainArtifactTracker.clear destroys generated SVG textures on swampObjec
       destroyLog.indexOf('rt:swamp-rt') > destroyLog.indexOf('sprite:swampRtSprite'),
     `Expected swampRtSprite destroyed before swamp-rt, got ${destroyLog.join(', ')}`,
   );
+});
+
+test('clearDecorationsContainerSafely cancels animations, unlinks masks, preserves shared textures, and resets terrain landscape markers', () => {
+  const cancelled: unknown[] = [];
+  const sharedTex = new MockTexture('deco-shared');
+  const wallMask = new MockSprite('wallMask', new MockTexture('mask-tex'));
+  const childSprite = new MockSprite('graffitiSprite', sharedTex);
+  childSprite.mask = wallMask;
+
+  let containerDestroyOpts: unknown = null;
+  const decorationsContainer: any = {
+    children: [childSprite],
+    visible: true,
+    renderable: true,
+    destroyed: false,
+    parent: {
+      removed: false,
+      removeChild(node: unknown) {
+        if (node === decorationsContainer) this.removed = true;
+      },
+    },
+    destroy(opts: unknown) {
+      containerDestroyOpts = opts;
+      this.destroyed = true;
+    },
+  };
+
+  const creepDecoContainer = {id: 'creepDeco1'};
+  const renderer = {
+    app: {
+      stage: {
+        children: [],
+        terrainObjects: {
+          wallMask,
+          wallObjects: [],
+          swampObjects: [],
+          rampartsObjects: {},
+          previousSwamps: [],
+          previousWalls: [],
+          previousSwampsMd5: 'a',
+          previousWallsMd5: 'b',
+          decorationFloorLandscape: {decoration: {type: 'floorLandscape'}},
+          decorationWallLandscape: {decoration: {type: 'wallLandscape'}},
+        },
+      },
+    },
+    world: {
+      decorationsContainer,
+      decorations: [{decoration: {type: 'wallGraffiti'}}],
+      gameObjects: {
+        c1: {scope: {object: [creepDecoContainer]}},
+      },
+      cancelActionsForObj(obj: unknown) {
+        cancelled.push(obj);
+      },
+    },
+  };
+
+  clearDecorationsContainerSafely(renderer);
+  cancelGameObjectDecorationActions(renderer);
+
+  assert.equal(childSprite.mask, null);
+  assert.equal(renderer.world.decorationsContainer, null);
+  assert.equal(sharedTex.destroyed, false);
+  assert.deepEqual(containerDestroyOpts, {
+    children: true,
+    texture: false,
+    baseTexture: false,
+  });
+  assert.deepEqual(cancelled, [decorationsContainer, creepDecoContainer]);
+
+  const tracker = new TerrainArtifactTracker();
+  tracker.clear(renderer, {Texture: {EMPTY: new MockTexture('empty'), WHITE: new MockTexture('white')}}, 5000);
+  assert.equal(renderer.app.stage.terrainObjects.decorationFloorLandscape, undefined);
+  assert.equal(renderer.app.stage.terrainObjects.decorationWallLandscape, undefined);
 });

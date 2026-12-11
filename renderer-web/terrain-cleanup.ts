@@ -99,11 +99,101 @@ function detachAndDestroySpriteSafely(
   }
 }
 
+function clearMasksRecursively(node: any): void {
+  if (!node || typeof node !== 'object') return;
+  try {
+    if ('mask' in node && node.mask) {
+      node.mask = null;
+    }
+  } catch {
+    // ignore
+  }
+  const children = node.children;
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      clearMasksRecursively(child);
+    }
+  }
+}
+
+/**
+ * Safely tears down `@screeps/renderer`'s `world.decorationsContainer` before a room
+ * switch, decoration toggle, or replacement `setDecorations()` call:
+ * - Cancels any running `actionManager` animations on wall graffiti sprites;
+ * - Clears `mask` references to `terrainObjects.wallMask` before destroying;
+ * - Destroys child sprites with `texture: false` so shared cached textures are never
+ *   invalidated while other sprites (e.g. lighting sprites / creep skins) still reference them.
+ */
+export function clearDecorationsContainerSafely(renderer: any): void {
+  const world = renderer?.world;
+  if (!world) return;
+  const container = world.decorationsContainer;
+  if (!container) return;
+
+  try {
+    world.cancelActionsForObj?.(container);
+  } catch {
+    // ignore
+  }
+  clearMasksRecursively(container);
+
+  try {
+    container.visible = false;
+    container.renderable = false;
+  } catch {
+    // ignore
+  }
+  try {
+    container.parent?.removeChild?.(container);
+  } catch {
+    // ignore
+  }
+  try {
+    if (!container.destroyed) {
+      container.destroy?.({
+        children: true,
+        texture: false,
+        baseTexture: false,
+      });
+    }
+  } catch {
+    // ignore
+  }
+  world.decorationsContainer = null;
+}
+
+/**
+ * Cancels any running `actionManager` repeat animations attached to existing
+ * `creepDecoration` / `objectDecoration` containers so swapping or disabling
+ * decorations never leaves orphaned tickers running on destroyed containers.
+ */
+export function cancelGameObjectDecorationActions(renderer: any): void {
+  const world = renderer?.world;
+  const gameObjects = world?.gameObjects;
+  if (!world || !gameObjects || typeof gameObjects !== 'object') return;
+
+  for (const go of Object.values(gameObjects) as Array<any>) {
+    const decoContainers = go?.scope?.object;
+    if (!Array.isArray(decoContainers)) continue;
+    for (const container of decoContainers) {
+      if (!container) continue;
+      try {
+        world.cancelActionsForObj?.(container);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function collectProtectedStageNodes(renderer: any, terrainObjects: any): Set<any> {
   const protectedNodes = new Set<any>();
 
   if (terrainObjects?.wallMask) {
     protectedNodes.add(terrainObjects.wallMask);
+  }
+  if (renderer?.world?.decorationsContainer) {
+    protectedNodes.add(renderer.world.decorationsContainer);
   }
 
   const floor = terrainObjects?.previousFloor;
@@ -369,6 +459,8 @@ export class TerrainArtifactTracker {
       terrainObjects.previousWalls = [];
       terrainObjects.previousSwampsMd5 = null;
       terrainObjects.previousWallsMd5 = null;
+      terrainObjects.decorationFloorLandscape = undefined;
+      terrainObjects.decorationWallLandscape = undefined;
     }
   }
 }

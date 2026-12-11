@@ -7,7 +7,11 @@ import {
   type QueryTokenStatus,
   type RateLimitSnapshot,
 } from './rate-limit.ts';
-import {buildRoomHistoryUrl, type ScreepsHistoryChunk} from './room-history.ts';
+import {
+  buildRoomHistoryUrl,
+  type ScreepsHistoryChunk,
+} from './room-history.ts';
+import type {RawRoomDecorationItem} from './room-decorations.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
 import type {MapStatName} from './world-map.ts';
 
@@ -241,6 +245,11 @@ export interface ScreepsRoomOverviewResponse {
 export interface ScreepsRoomObjectsResponse {
   objects?: Array<Record<string, any>>;
   users?: Record<string, {username?: string}>;
+}
+
+export interface ScreepsRoomDecorationsResponse {
+  ok?: number;
+  decorations?: RawRoomDecorationItem[];
 }
 
 export interface ScreepsUserOverviewShardData {
@@ -749,6 +758,34 @@ export class ScreepsApiClient {
 
   getRoomObjects(room: string, shard?: string): Promise<ScreepsRoomObjectsResponse> {
     return this.get<ScreepsRoomObjectsResponse>('/api/game/room-objects', {room, shard}, {shard});
+  }
+
+  async getRoomDecorations(
+    room: string,
+    shard?: string,
+    options: RequestOptions = {},
+  ): Promise<RawRoomDecorationItem[]> {
+    const cleanRoom = String(room ?? '').trim().toUpperCase();
+    if (!cleanRoom) return [];
+    const cleanShard = typeof shard === 'string' ? shard.trim() : '';
+    const query: Record<string, string> = {room: cleanRoom};
+    if (cleanShard) {
+      query.shard = cleanShard;
+    }
+    try {
+      const payload = await this.get<ScreepsRoomDecorationsResponse>(
+        '/api/game/room-decorations',
+        query,
+        {
+          ...options,
+          shard: cleanShard || undefined,
+        },
+      );
+      return Array.isArray(payload?.decorations) ? payload.decorations : [];
+    } catch {
+      // Private servers or transient errors degrade gracefully without blocking room loading
+      return [];
+    }
   }
 
   async getRoomHistoryChunk(

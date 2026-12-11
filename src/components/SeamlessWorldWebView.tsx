@@ -43,6 +43,11 @@ import {
 } from '@core/official-renderer-bridge';
 import type {RoomMap2Data} from '@core/room-map2';
 import {
+  resolveRoomDecorationFetchPlan,
+  RoomDecorationRequestGuard,
+  type NormalizedRoomDecorationItem,
+} from '@core/room-decorations';
+import {
   createRoomTickDurationEstimatorState,
   estimateNextTickDuration,
   resolveShardBaselineTickSeconds,
@@ -69,6 +74,7 @@ import {
   prefetchOfficialBadges,
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
+import {loadRoomDecorationsForWebView} from '@/utils/official-decoration-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 import {useServerMapTileBaseUrl} from '@/utils/server-capabilities';
 
@@ -260,6 +266,11 @@ export const SeamlessWorldWebView = forwardRef<
   const lastSentLiveVisualRef = useRef<string>('');
   const lastSentLiveObjectCountRef = useRef<number>(0);
   const lastSentLiveBadgeMapRef = useRef<Record<string, string>>({});
+  const liveDecorationGuardRef = useRef(new RoomDecorationRequestGuard());
+  const loadedLiveDecorationsRef = useRef<{
+    roomKey: string;
+    items: NormalizedRoomDecorationItem[];
+  } | null>(null);
   const liveLayersRef = useRef(liveLayers);
   liveLayersRef.current = liveLayers;
   const liveSelectedTileRef = useRef(liveSelectedTile);
@@ -350,6 +361,8 @@ export const SeamlessWorldWebView = forwardRef<
     lastSentLiveVisualRef.current = '';
     lastSentLiveObjectCountRef.current = 0;
     lastSentLiveBadgeMapRef.current = {};
+    liveDecorationGuardRef.current.invalidate();
+    loadedLiveDecorationsRef.current = null;
     overlayOpacity.setValue(1);
     setHasActivatedWebView(isScreenFocused);
     setWorldReady(false);
@@ -860,6 +873,25 @@ export const SeamlessWorldWebView = forwardRef<
       }
     }
     injectMessage({type: isRoomSwitch ? 'setRoom' : 'updateFrame', payload});
+
+    if (isRoomSwitch) {
+      const loaded = loadedLiveDecorationsRef.current;
+      if (
+        liveLayersRef.current.showDecorations &&
+        loaded &&
+        loaded.roomKey === roomKey &&
+        loaded.items.length > 0
+      ) {
+        injectMessage({
+          type: 'setDecorations',
+          payload: {
+            roomName: focusedLiveRoom,
+            shard,
+            decorations: loaded.items,
+          },
+        });
+      }
+    }
   }, [
     currentUserId,
     engineError,
@@ -927,6 +959,87 @@ export const SeamlessWorldWebView = forwardRef<
     }
     injectMessage({type: 'setLayers', payload: liveLayers});
   }, [engineError, focusedLiveRoom, injectMessage, liveLayers, shard, worldReady]);
+
+  // Race-safe focused live room decorations fetch & WebView sync
+  useEffect(() => {
+    if (engineError || !worldReady) return;
+
+    const guard = liveDecorationGuardRef.current;
+    if (!focusedLiveRoom || !isScreenFocused) {
+      guard.invalidate();
+      loadedLiveDecorationsRef.current = null;
+      return;
+    }
+
+    const plan = resolveRoomDecorationFetchPlan({
+      authMode: mode,
+      showDecorations: liveLayers.showDecorations,
+      serverUrl,
+      roomName: focusedLiveRoom,
+      shard,
+    });
+
+    if (!plan.shouldFetch || !plan.roomKey || !serverUrl) {
+      guard.invalidate();
+      loadedLiveDecorationsRef.current = null;
+      if (lastSentLiveRoomKeyRef.current === `${shard}:${focusedLiveRoom}`) {
+        injectMessage({
+          type: 'setDecorations',
+          payload: {
+            roomName: plan.roomName || focusedLiveRoom,
+            shard: plan.shard,
+            decorations: [],
+          },
+        });
+      }
+      return;
+    }
+
+    const tokenSeq = guard.begin(plan.roomKey);
+    let cancelled = false;
+    const isStale = () => cancelled || !guard.isCurrent(tokenSeq, plan.roomKey);
+
+    void loadRoomDecorationsForWebView({
+      serverUrl,
+      token,
+      roomName: plan.roomName,
+      shard: plan.shard,
+      isCancelled: isStale,
+    }).then(items => {
+      if (!items || isStale() || !liveLayersRef.current.showDecorations) {
+        return;
+      }
+      loadedLiveDecorationsRef.current = {
+        roomKey: plan.roomKey!,
+        items,
+      };
+      if (lastSentLiveRoomKeyRef.current === plan.roomKey) {
+        injectMessage({
+          type: 'setDecorations',
+          payload: {
+            roomName: plan.roomName,
+            shard: plan.shard,
+            decorations: items,
+          },
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    engineError,
+    focusedLiveRoom,
+    injectMessage,
+    isScreenFocused,
+    liveLayers.showDecorations,
+    mode,
+    serverUrl,
+    shard,
+    token,
+    worldReady,
+  ]);
 
   // Flush queued camera commands once worldReady turns true
   useEffect(() => {

@@ -49,6 +49,7 @@ export type LiveRoomBooleanLayerKey =
   | 'showFlags'
   | 'showFlagNames'
   | 'showCreepSpeech'
+  | 'showDecorations'
   | 'visuals'
   | 'effects'
   | 'grid';

@@ -11,6 +11,7 @@ import {
   type LiveRoomFlag,
   type LiveRoomState,
 } from './live-room-state.ts';
+import type {NormalizedRoomDecorationItem} from './room-decorations.ts';
 import type {
   SeamlessFocusChangeReason,
   SeamlessInitWorldPayload,
@@ -42,6 +43,7 @@ export interface OfficialRendererLayerOptions {
   showFlags: boolean;
   showFlagNames: boolean;
   showCreepSpeech: boolean;
+  showDecorations: boolean;
   visuals: boolean;
   effects: boolean;
   grid: boolean;
@@ -55,6 +57,7 @@ export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
   showFlags: true,
   showFlagNames: true,
   showCreepSpeech: true,
+  showDecorations: true,
   visuals: true,
   effects: true,
   grid: false,
@@ -106,6 +109,8 @@ export function normalizeOfficialRendererLayerOptions(
         : legacyLabels !== undefined
           ? legacyLabels
           : base.showCreepSpeech,
+    showDecorations:
+      typeof obj.showDecorations === 'boolean' ? obj.showDecorations : base.showDecorations,
     visuals: typeof obj.visuals === 'boolean' ? obj.visuals : base.visuals,
     effects: typeof obj.effects === 'boolean' ? obj.effects : base.effects,
     grid: typeof obj.grid === 'boolean' ? obj.grid : base.grid,
@@ -148,7 +153,14 @@ export interface OfficialRendererFramePayload {
   currentUserId: string | null;
   layerOptions?: OfficialRendererLayerOptions;
   selectedTile?: OfficialRendererTileCoord | null;
+  decorations?: NormalizedRoomDecorationItem[];
   isReset?: boolean;
+}
+
+export interface OfficialRendererSetDecorationsPayload {
+  roomName: string;
+  shard?: string;
+  decorations: NormalizedRoomDecorationItem[];
 }
 
 export type OfficialRendererInboundMessage =
@@ -156,6 +168,7 @@ export type OfficialRendererInboundMessage =
   | {type: 'setRoom'; payload: OfficialRendererFramePayload}
   | {type: 'updateFrame'; payload: OfficialRendererFramePayload}
   | {type: 'updateBadges'; payload: Record<string, string>}
+  | {type: 'setDecorations'; payload: OfficialRendererSetDecorationsPayload}
   | {type: 'setSelection'; payload: OfficialRendererTileCoord | null}
   | {type: 'setLayers'; payload: Partial<OfficialRendererLayerOptions>}
   | {

@@ -2,6 +2,7 @@ import type {
   OfficialRendererLayerOptions,
   OfficialRendererTileCoord,
 } from '../core/official-renderer-bridge.ts';
+import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
 import type {OverlayUser} from './overlay-renderer.ts';
 
 export interface TerrainTileObject {
@@ -32,6 +33,7 @@ export interface RoomFramePayload {
   currentUserId?: string | null;
   layerOptions?: Partial<OfficialRendererLayerOptions>;
   selectedTile?: OfficialRendererTileCoord | null;
+  decorations?: NormalizedRoomDecorationItem[];
   isReset?: boolean;
 }
 
@@ -136,6 +138,9 @@ export function mergePendingSeamlessFrame(
   }
   if (nextPayload.gameTime === undefined && prev.payload.gameTime !== undefined) {
     mergedPayload.gameTime = prev.payload.gameTime;
+  }
+  if (nextPayload.decorations === undefined && prev.payload.decorations !== undefined) {
+    mergedPayload.decorations = prev.payload.decorations;
   }
   if (prev.payload.layerOptions || nextPayload.layerOptions) {
     mergedPayload.layerOptions = {

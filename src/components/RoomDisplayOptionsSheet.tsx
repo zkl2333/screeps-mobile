@@ -38,6 +38,7 @@ function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
     layers.showFlags === DEFAULT_LIVE_ROOM_LAYERS.showFlags &&
     layers.showFlagNames === DEFAULT_LIVE_ROOM_LAYERS.showFlagNames &&
     layers.showCreepSpeech === DEFAULT_LIVE_ROOM_LAYERS.showCreepSpeech &&
+    layers.showDecorations === DEFAULT_LIVE_ROOM_LAYERS.showDecorations &&
     layers.visuals === DEFAULT_LIVE_ROOM_LAYERS.visuals &&
     layers.effects === DEFAULT_LIVE_ROOM_LAYERS.effects &&
     layers.grid === DEFAULT_LIVE_ROOM_LAYERS.grid &&
@@ -298,6 +299,33 @@ export function RoomDisplayOptionsSheet({
                   options={swampTextureOptions}
                   value={layers.swampTexture}
                   onChange={onSetSwampTexture}
+                />
+              </View>
+
+              <View
+                style={[
+                  styles.toggleRow,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: palette.separator,
+                  },
+                ]}>
+                <View style={styles.rowTextCol}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('components.roomDisplayOptions.showDecorations')}
+                  </Text>
+                  <Text style={[styles.rowDesc, {color: palette.textSecondary}]}>
+                    {t('components.roomDisplayOptions.showDecorationsDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('components.roomDisplayOptions.showDecorations')}
+                  value={layers.showDecorations}
+                  onValueChange={() => {
+                    void Haptics.selectionAsync();
+                    onToggleLayer('showDecorations');
+                  }}
+                  trackColor={{false: palette.bgMuted, true: palette.accent}}
                 />
               </View>
             </View>

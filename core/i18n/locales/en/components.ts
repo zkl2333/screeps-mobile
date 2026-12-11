@@ -128,6 +128,8 @@ export const components = {
     swampAnimatedDesc: 'Official animated noise texture',
     swampStaticDesc: 'Static swamp texture (power saving)',
     swampDisabledDesc: 'Solid color swamp (max performance)',
+    showDecorations: 'Room Decorations',
+    showDecorationsDesc: 'Render official terrain themes, wall graffiti, and creep/structure skins',
     sectionNames: 'Names & Speech',
     showMyNames: 'Show My Names',
     showMyNamesDesc: 'Show names for your creeps, power creeps, and spawns',

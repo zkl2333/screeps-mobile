@@ -26,6 +26,11 @@ import {
   type OfficialRendererInboundMessage,
 } from '@core/official-renderer-bridge';
 import {
+  resolveRoomDecorationFetchPlan,
+  RoomDecorationRequestGuard,
+  type NormalizedRoomDecorationItem,
+} from '@core/room-decorations';
+import {
   createRoomTickDurationEstimatorState,
   estimateNextTickDuration,
   resolveShardBaselineTickSeconds,
@@ -40,6 +45,7 @@ import {
   prefetchOfficialBadges,
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
+import {loadRoomDecorationsForWebView} from '@/utils/official-decoration-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
 const INIT_TIMEOUT_MS = 6_000;
@@ -107,6 +113,11 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const lastSentVisualRef = useRef<string>('');
     const lastSentObjectCountRef = useRef<number>(0);
     const lastSentBadgeMapRef = useRef<Record<string, string>>({});
+    const decorationGuardRef = useRef(new RoomDecorationRequestGuard());
+    const loadedDecorationsRef = useRef<{
+      roomKey: string;
+      items: NormalizedRoomDecorationItem[];
+    } | null>(null);
     const layersRef = useRef(layers);
     layersRef.current = layers;
     const selectedTileRef = useRef(selectedTile);
@@ -405,6 +416,26 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       }
 
       injectMessage({type: msgType, payload});
+
+      if (isRoomSwitch) {
+        const activeKey = `${resolvedShard}:${resolvedRoomName}`;
+        const loaded = loadedDecorationsRef.current;
+        if (
+          layersRef.current.showDecorations &&
+          loaded &&
+          loaded.roomKey === activeKey &&
+          loaded.items.length > 0
+        ) {
+          injectMessage({
+            type: 'setDecorations',
+            payload: {
+              roomName: resolvedRoomName,
+              shard: resolvedShard,
+              decorations: loaded.items,
+            },
+          });
+        }
+      }
     }, [
       authMode,
       baselineTickSeconds,
@@ -452,6 +483,81 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       if (fallbackReason || !webViewReady || !hasSentInitialRoomRef.current) return;
       injectMessage({type: 'setLayers', payload: layers});
     }, [fallbackReason, injectMessage, layers, webViewReady]);
+
+    // Race-safe room decorations fetch & WebView injection (skipped when disabled or non-live)
+    useEffect(() => {
+      if (fallbackReason) return;
+
+      const plan = resolveRoomDecorationFetchPlan({
+        authMode,
+        showDecorations: layers.showDecorations,
+        serverUrl,
+        roomName: resolvedRoomName,
+        shard: resolvedShard,
+      });
+
+      const guard = decorationGuardRef.current;
+
+      if (!plan.shouldFetch || !plan.roomKey || !serverUrl) {
+        guard.invalidate();
+        loadedDecorationsRef.current = null;
+        if (webViewReady && hasSentInitialRoomRef.current && plan.roomName) {
+          injectMessage({
+            type: 'setDecorations',
+            payload: {
+              roomName: plan.roomName,
+              shard: plan.shard,
+              decorations: [],
+            },
+          });
+        }
+        return;
+      }
+
+      const tokenSeq = guard.begin(plan.roomKey);
+      let cancelled = false;
+      const isStale = () => cancelled || !guard.isCurrent(tokenSeq, plan.roomKey);
+
+      void loadRoomDecorationsForWebView({
+        serverUrl,
+        token,
+        roomName: plan.roomName,
+        shard: plan.shard,
+        isCancelled: isStale,
+      }).then(items => {
+        if (!items || isStale() || !layersRef.current.showDecorations) {
+          return;
+        }
+        loadedDecorationsRef.current = {
+          roomKey: plan.roomKey!,
+          items,
+        };
+        if (webViewReady && hasSentInitialRoomRef.current) {
+          injectMessage({
+            type: 'setDecorations',
+            payload: {
+              roomName: plan.roomName,
+              shard: plan.shard,
+              decorations: items,
+            },
+          });
+        }
+      });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [
+      authMode,
+      fallbackReason,
+      injectMessage,
+      layers.showDecorations,
+      resolvedRoomName,
+      resolvedShard,
+      serverUrl,
+      token,
+      webViewReady,
+    ]);
 
     const handleWebViewMessage = useCallback(
       (event: WebViewMessageEvent) => {

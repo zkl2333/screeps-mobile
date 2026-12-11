@@ -36,6 +36,11 @@ import {
   hydrateOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
 import {
+  clearOfficialDecorationCache,
+  flushOfficialDecorationCachePersistence,
+  hydrateOfficialDecorationCache,
+} from '@/utils/official-decoration-cache';
+import {
   clearServerCapabilitiesCache,
   hydrateServerCapabilitiesCache,
 } from '@/utils/server-capabilities';
@@ -482,6 +487,7 @@ export function hydrateAllCaches(): Promise<void> {
   if (!hydrateAllPromise) {
     hydrateAllPromise = Promise.all([
       hydrateOfficialBadgeCache(),
+      hydrateOfficialDecorationCache(),
       hydrateServerCapabilitiesCache(),
       terrainCache.hydrate(),
       userDirectoryCache.hydrate(),
@@ -496,6 +502,7 @@ export function hydrateAllCaches(): Promise<void> {
 export async function flushAllCachePersistence(): Promise<void> {
   await Promise.all([
     flushOfficialBadgeCachePersistence(),
+    flushOfficialDecorationCachePersistence(),
     terrainCache.flushPersistence(),
     userDirectoryCache.flushPersistence(),
     playerProfileCache.flushPersistence(),
@@ -852,6 +859,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
           ExpoImage.clearDiskCache().catch(() => false),
           ExpoImage.clearMemoryCache().catch(() => false),
           clearServerCapabilitiesCache().catch(() => undefined),
+          clearOfficialDecorationCache().catch(() => undefined),
         ]);
       } catch {
         // Ignore platform image cache clear errors

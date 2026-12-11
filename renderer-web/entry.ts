@@ -3,7 +3,9 @@ import {
   normalizeOfficialRendererLayerOptions,
   type OfficialRendererInboundMessage,
   type OfficialRendererLayerOptions,
+  type OfficialRendererSetDecorationsPayload,
 } from '../core/official-renderer-bridge.ts';
+import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
 import {
   patchCreepMetadataForSmoothResourceTween,
   patchInvaderCoreMetadataForSafeTimers,
@@ -58,7 +60,11 @@ import {
   type RoomFramePayload,
   type TerrainTileObject,
 } from './seamless-pending-frame.ts';
-import {TerrainArtifactTracker} from './terrain-cleanup.ts';
+import {
+  cancelGameObjectDecorationActions,
+  clearDecorationsContainerSafely,
+  TerrainArtifactTracker,
+} from './terrain-cleanup.ts';
 import {resolveWorldMapDpr, WorldMapRenderer} from './world-map-renderer.ts';
 
 declare global {
@@ -82,6 +88,7 @@ const SCREEPS_CELL_SIZE = 100;
 const SCREEPS_VIEW_BOX = 5000;
 const MAX_DPR = 3;
 const WEBGL_PREWARM_DELAY_MS = 350;
+const MAX_DECORATION_TEXTURE_CACHE = 64;
 
 const ACTION_EFFECT_KEYS = [
   'attack',
@@ -268,6 +275,13 @@ class OfficialRoomHost {
   private latestVisualStr = '';
   private latestObjects: Array<Record<string, any>> = [];
   private latestUsers: Record<string, RendererUserRecord> = {};
+  private activeDecorations: NormalizedRoomDecorationItem[] = [];
+  private activeDecorationsRoomKey: string | null = null;
+  private pendingSeamlessDecorations: {
+    roomKey: string;
+    decorations: NormalizedRoomDecorationItem[];
+  } | null = null;
+  private decorationTextureLru: string[] = [];
 
   private badgeDataUriByUsername = new Map<string, string>();
   private badgeLoadedUriByUsername = new Map<string, string>();
@@ -453,6 +467,10 @@ class OfficialRoomHost {
       swampObjectsCount,
       rampartsCount,
       layers: {...this.layers},
+      decorationsCount: this.activeDecorations.length,
+      worldDecorationsCount: Array.isArray(this.renderer?.world?.decorations)
+        ? this.renderer.world.decorations.length
+        : 0,
       lightingLayerVisible: Boolean(this.renderer?.world?.layers?.lighting?.visible),
       lightingLayerRenderable: Boolean(this.renderer?.world?.layers?.lighting?.renderable),
       lightingLayerAlpha: Number(this.renderer?.world?.layers?.lighting?.alpha ?? 0),
@@ -1032,6 +1050,7 @@ class OfficialRoomHost {
     if (!this.renderer || !this.webglReady) return;
     if (includeFloorAndWalls) {
       this.destroyFloorObjectsOnly();
+      clearDecorationsContainerSafely(this.renderer);
       this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
     } else {
       this.destroySwampObjectsOnly();
@@ -1040,9 +1059,197 @@ class OfficialRoomHost {
     this.renderer.setTerrain(this.lastTerrainObjects);
     this.terrainCleanup.record(this.renderer, this.PIXI);
 
+    if (includeFloorAndWalls && this.layers.showDecorations && this.activeDecorations.length > 0) {
+      this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: false});
+    }
+
     if (includeFloorAndWalls && (this.hasAppliedLiveObjects || this.latestObjects.length > 0)) {
       this.applyLatestStateToWebGL(0);
     }
+  }
+
+  private collectDecorationDataUris(items: readonly NormalizedRoomDecorationItem[]): Set<string> {
+    const uris = new Set<string>();
+    for (const item of items) {
+      const deco = item?.decoration;
+      if (!deco) continue;
+      if (typeof deco.foregroundUrl === 'string' && deco.foregroundUrl.startsWith('data:image/')) {
+        uris.add(deco.foregroundUrl);
+      }
+      if (
+        typeof deco.floorForegroundUrl === 'string' &&
+        deco.floorForegroundUrl.startsWith('data:image/')
+      ) {
+        uris.add(deco.floorForegroundUrl);
+      }
+      if (Array.isArray(deco.graphics)) {
+        for (const graphic of deco.graphics) {
+          if (typeof graphic?.url === 'string' && graphic.url.startsWith('data:image/')) {
+            uris.add(graphic.url);
+          }
+        }
+      }
+    }
+    return uris;
+  }
+
+  private evictUnusedDecorationTextures(activeItems: readonly NormalizedRoomDecorationItem[]): void {
+    const activeUris = this.collectDecorationDataUris(activeItems);
+    for (const uri of activeUris) {
+      const idx = this.decorationTextureLru.indexOf(uri);
+      if (idx >= 0) {
+        this.decorationTextureLru.splice(idx, 1);
+      }
+      this.decorationTextureLru.push(uri);
+    }
+
+    if (this.decorationTextureLru.length <= MAX_DECORATION_TEXTURE_CACHE) {
+      return;
+    }
+
+    const textureCache = this.PIXI?.utils?.TextureCache;
+    const baseTextureCache = this.PIXI?.utils?.BaseTextureCache;
+    let cursor = 0;
+    while (
+      this.decorationTextureLru.length > MAX_DECORATION_TEXTURE_CACHE &&
+      cursor < this.decorationTextureLru.length
+    ) {
+      const candidate = this.decorationTextureLru[cursor];
+      if (activeUris.has(candidate)) {
+        cursor += 1;
+        continue;
+      }
+      this.decorationTextureLru.splice(cursor, 1);
+      try {
+        const tex = textureCache?.[candidate];
+        if (tex && !tex.destroyed) {
+          tex.destroy?.(true);
+        }
+      } catch {
+        // ignore texture cache eviction error
+      }
+      try {
+        const baseTex = baseTextureCache?.[candidate];
+        if (baseTex && !baseTex.destroyed) {
+          baseTex.destroy?.();
+        }
+      } catch {
+        // ignore base texture cache eviction error
+      }
+    }
+  }
+
+  private resetDecorationsOnStage(): void {
+    if (!this.renderer) return;
+    if (this.renderer.app?.stage?.terrainObjects?.decorationFloorLandscape) {
+      this.destroyFloorObjectsOnly();
+    }
+    clearDecorationsContainerSafely(this.renderer);
+    cancelGameObjectDecorationActions(this.renderer);
+    if (this.renderer.world) {
+      this.renderer.world.decorations = [];
+    }
+  }
+
+  private applyDecorationsToRenderer(
+    items: NormalizedRoomDecorationItem[],
+    options: {forceRefresh: boolean},
+  ): void {
+    if (!this.webglReady || !this.renderer) return;
+
+    const effective = this.layers.showDecorations ? items : [];
+    const terrainObjects = this.renderer.app?.stage?.terrainObjects;
+    if (effective.length > 0 && !terrainObjects?.wallMask) {
+      // Defer until setTerrain / applyState creates stage.terrainObjects.wallMask
+      return;
+    }
+
+    const prevFloorDeco = terrainObjects?.decorationFloorLandscape;
+    const nextFloorDeco = effective.find(
+      item =>
+        item?.decoration &&
+        (item.decoration.type === 'landscape' || item.decoration.type === 'floorLandscape'),
+    );
+    const floorChanged = prevFloorDeco !== nextFloorDeco;
+
+    clearDecorationsContainerSafely(this.renderer);
+    cancelGameObjectDecorationActions(this.renderer);
+
+    try {
+      this.renderer.setDecorations(effective);
+    } catch {
+      // Never allow a single malformed decoration entry to break room rendering
+      clearDecorationsContainerSafely(this.renderer);
+      if (this.renderer.world) {
+        this.renderer.world.decorations = [];
+      }
+    }
+
+    this.evictUnusedDecorationTextures(effective);
+
+    if (!options.forceRefresh) {
+      return;
+    }
+
+    if (floorChanged) {
+      this.destroySwampObjectsOnly();
+    }
+
+    if (this.hasAppliedLiveObjects || this.latestObjects.length > 0) {
+      this.applyLatestStateToWebGL(0);
+    } else if (this.lastTerrainObjects.length > 0 || this.appliedTerrainSig) {
+      this.renderer.setTerrain(this.lastTerrainObjects);
+      this.terrainCleanup.record(this.renderer, this.PIXI);
+    }
+
+    if (this.mode === 'seamlessWorld' && this.liveStageVisible && this.focusedRoom) {
+      if (this.isLiveTickerDrivingFrame()) {
+        this.scheduleSeamlessRender();
+      } else {
+        this.syncSeamlessLiveTransform({forceStaticWebGLRender: true});
+      }
+    }
+  }
+
+  private handleSetDecorations(payload: OfficialRendererSetDecorationsPayload | undefined): void {
+    if (!payload || typeof payload !== 'object') return;
+    const roomName = String(payload.roomName ?? '').trim().toUpperCase();
+    const shard = typeof payload.shard === 'string' ? payload.shard.trim() : '';
+    const decorations = Array.isArray(payload.decorations) ? payload.decorations : [];
+
+    if (this.mode === 'seamlessWorld') {
+      if (!this.focusedRoom || !roomName || roomName !== this.focusedRoom) {
+        return;
+      }
+      const worldShard = this.worldRenderer.shard;
+      if (shard && worldShard && shard !== worldShard) {
+        return;
+      }
+      const roomKey = `${shard || worldShard}:${roomName}`;
+      if (!this.webglReady) {
+        this.pendingSeamlessDecorations = {roomKey, decorations};
+        return;
+      }
+      if (this.activeRoomKey && this.activeRoomKey !== roomKey) {
+        return;
+      }
+      this.activeDecorations = decorations;
+      this.activeDecorationsRoomKey = roomKey;
+      const hasActiveStage = Boolean(
+        this.liveStageReadyForFocusedRoom || this.appliedTerrainSig || this.hasAppliedLiveObjects,
+      );
+      this.applyDecorationsToRenderer(decorations, {forceRefresh: hasActiveStage});
+      return;
+    }
+
+    const roomKey = roomName ? `${shard}:${roomName}` : this.activeRoomKey;
+    if (this.activeRoomKey && roomKey && roomKey !== this.activeRoomKey) {
+      return;
+    }
+    this.activeDecorations = decorations;
+    this.activeDecorationsRoomKey = roomKey;
+    const hasActiveStage = Boolean(this.appliedTerrainSig || this.hasAppliedLiveObjects);
+    this.applyDecorationsToRenderer(decorations, {forceRefresh: hasActiveStage});
   }
 
   private handleSetLayers(patch: Partial<OfficialRendererLayerOptions> | undefined): void {
@@ -1052,6 +1259,7 @@ class OfficialRoomHost {
 
     const lightingChanged = prev.lighting !== next.lighting;
     const swampChanged = prev.swampTexture !== next.swampTexture;
+    const decorationsChanged = prev.showDecorations !== next.showDecorations;
     const flagsChanged =
       prev.showFlags !== next.showFlags || prev.showFlagNames !== next.showFlagNames;
     const namesOrSpeechChanged =
@@ -1071,6 +1279,12 @@ class OfficialRoomHost {
         this.applyLightingVisualsToStage();
         if (hasActiveRoom) {
           this.rebuildTerrainForDisplayOptions(true);
+        }
+      } else if (decorationsChanged) {
+        if (hasActiveRoom) {
+          this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
+        } else if (!this.layers.showDecorations) {
+          this.resetDecorationsOnStage();
         }
       } else if (swampChanged) {
         if (hasActiveRoom) {
@@ -1354,6 +1568,16 @@ class OfficialRoomHost {
             const pending = this.pendingSeamlessFrame;
             this.pendingSeamlessFrame = null;
             this.applySeamlessRoomFrame(pending.payload, pending.forceRoomReset);
+            if (
+              this.pendingSeamlessDecorations &&
+              this.pendingSeamlessDecorations.roomKey === this.activeRoomKey
+            ) {
+              const pendingDeco = this.pendingSeamlessDecorations;
+              this.pendingSeamlessDecorations = null;
+              this.activeDecorations = pendingDeco.decorations;
+              this.activeDecorationsRoomKey = pendingDeco.roomKey;
+              this.applyDecorationsToRenderer(pendingDeco.decorations, {forceRefresh: true});
+            }
           } else {
             this.resumeLiveWebGL();
             this.scheduleSeamlessRender();
@@ -1454,12 +1678,16 @@ class OfficialRoomHost {
     this.latestObjects = [];
     this.latestVisualStr = '';
     this.selectedTile = null;
+    this.activeDecorations = [];
+    this.activeDecorationsRoomKey = null;
+    this.pendingSeamlessDecorations = null;
     this.liveStageReadyForFocusedRoom = false;
     this.liveStageRenderedFrames = 0;
     this.liveStageVisible = false;
     this.pendingSeamlessFrame = null;
 
     if (this.renderer && this.webglReady) {
+      this.resetDecorationsOnStage();
       this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
       try {
         this.renderer.world?.removeAllObjects?.();
@@ -1545,6 +1773,9 @@ class OfficialRoomHost {
           case 'setLayers':
             this.handleSetLayers(msg.payload);
             break;
+          case 'setDecorations':
+            this.handleSetDecorations(msg.payload);
+            break;
           case 'cameraCommand':
             this.handleLegacyCameraCommandInSeamless(msg.payload);
             break;
@@ -1585,6 +1816,9 @@ class OfficialRoomHost {
           break;
         case 'setLayers':
           this.handleSetLayers(msg.payload);
+          break;
+        case 'setDecorations':
+          this.handleSetDecorations(msg.payload);
           break;
         case 'cameraCommand':
           this.handleCameraCommand(msg.payload);
@@ -2151,6 +2385,7 @@ class OfficialRoomHost {
     if (payload.layerOptions) {
       const prevLighting = this.layers.lighting;
       const prevSwamp = this.layers.swampTexture;
+      const prevShowDecorations = this.layers.showDecorations;
       this.layers = normalizeOfficialRendererLayerOptions(payload.layerOptions, this.layers);
       this.syncWorldDisplayOptions();
       if (prevLighting !== this.layers.lighting) {
@@ -2158,6 +2393,12 @@ class OfficialRoomHost {
         if (!isRoomSwitch && this.appliedTerrainSig) {
           this.rebuildTerrainForDisplayOptions(true);
         }
+      } else if (
+        prevShowDecorations !== this.layers.showDecorations &&
+        !isRoomSwitch &&
+        (this.appliedTerrainSig || this.hasAppliedLiveObjects)
+      ) {
+        this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
       } else if (prevSwamp !== this.layers.swampTexture && !isRoomSwitch && this.appliedTerrainSig) {
         this.rebuildTerrainForDisplayOptions(false);
       }
@@ -2179,6 +2420,9 @@ class OfficialRoomHost {
       this.lastGameTime = null;
       this.hasAppliedLiveObjects = false;
       this.liveStageRenderedFrames = 0;
+      this.activeDecorations = Array.isArray(payload.decorations) ? payload.decorations : [];
+      this.activeDecorationsRoomKey = this.activeDecorations.length > 0 ? roomKey : null;
+      this.resetDecorationsOnStage();
       this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
       try {
         this.renderer.world?.removeAllObjects?.();
@@ -2197,6 +2441,9 @@ class OfficialRoomHost {
         };
         this.syncCameraToRenderer();
       }
+    } else if (Array.isArray(payload.decorations)) {
+      this.activeDecorations = payload.decorations;
+      this.activeDecorationsRoomKey = roomKey;
     }
 
     // Apply terrain if provided and changed
@@ -2261,6 +2508,14 @@ class OfficialRoomHost {
     if (isRoomSwitch && this.latestObjects.length === 0 && nextGameTime === 0) {
       this.lastGameTime = null;
       this.hasAppliedLiveObjects = false;
+      if (
+        this.layers.showDecorations &&
+        this.activeDecorations.length > 0 &&
+        this.activeDecorationsRoomKey === this.activeRoomKey &&
+        this.renderer.world?.decorations !== this.activeDecorations
+      ) {
+        this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
+      }
       if (resetSingleRoomCamera) {
         this.drawOverlay();
       }
@@ -2284,6 +2539,14 @@ class OfficialRoomHost {
     this.hasAppliedLiveObjects = this.latestObjects.length > 0 || nextGameTime > 0;
 
     this.applyLatestStateToWebGL(tickDuration);
+    if (
+      this.layers.showDecorations &&
+      this.activeDecorations.length > 0 &&
+      this.activeDecorationsRoomKey === this.activeRoomKey &&
+      this.renderer.world?.decorations !== this.activeDecorations
+    ) {
+      this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
+    }
     if (resetSingleRoomCamera) {
       this.drawOverlay();
     }
