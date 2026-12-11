@@ -152,9 +152,13 @@ export default function AccountScreen() {
           runtimeVersion: otaRuntimeVersion,
           channel: otaChannel,
         },
-        locale,
+        {
+          locale,
+          installedVersionName,
+        },
       ),
     [
+      installedVersionName,
       locale,
       otaChannel,
       otaCreatedAt,
@@ -171,7 +175,15 @@ export default function AccountScreen() {
     otaPhase === 'downloading' ||
     otaReloading;
 
-  const updateActionRowMeta = useMemo(() => {
+  const updateActionRowMeta = useMemo<{
+    label: string;
+    value?: string;
+    subtitle?: string;
+    accent: boolean;
+    badgeLabel?: string;
+    badgeBg?: string;
+    badgeColor?: string;
+  }>(() => {
     if (otaPhase === 'ready') {
       return {
         label: t('account.screen.checkUpdateOtaReadyLabel'),
@@ -179,6 +191,9 @@ export default function AccountScreen() {
           ? t('account.screen.checkUpdateOtaReadySubWithId', {id: otaPendingUpdateId})
           : t('account.screen.checkUpdateOtaReadySub'),
         accent: true,
+        badgeLabel: t('account.screen.otaReadyBadge'),
+        badgeBg: palette.accentSoft,
+        badgeColor: palette.accent,
       };
     }
     if (otaPhase === 'downloading') {
@@ -191,23 +206,24 @@ export default function AccountScreen() {
     if (updateCheckPhase === 'checking' || otaPhase === 'checking') {
       return {
         label: t('account.screen.checkUpdateLabel'),
-        subtitle: t('account.screen.checkUpdateChecking'),
+        value: t('account.screen.checkUpdateChecking'),
         accent: false,
       };
     }
     if (hasAvailableAndroidUpdate && updateManifest) {
       return {
         label: t('account.screen.checkUpdateLabel'),
-        subtitle: t('account.screen.checkUpdateNativeAvailableSub', {
-          version: updateManifest.versionName,
-        }),
+        subtitle: t('account.screen.checkUpdateNativeAvailableSub'),
         accent: false,
+        badgeLabel: `v${updateManifest.versionName}`,
+        badgeBg: palette.successSoft,
+        badgeColor: palette.success,
       };
     }
     if (otaPhase === 'up-to-date') {
       return {
         label: t('account.screen.checkUpdateLabel'),
-        subtitle: t('account.screen.checkUpdateUpToDate'),
+        value: t('account.screen.checkUpdateUpToDate'),
         accent: false,
       };
     }
@@ -227,13 +243,20 @@ export default function AccountScreen() {
     }
     return {
       label: t('account.screen.checkUpdateLabel'),
-      subtitle:
-        Platform.OS === 'android'
-          ? t('account.screen.checkUpdateSubAndroid')
-          : t('account.screen.checkUpdateSubIos'),
       accent: false,
     };
-  }, [hasAvailableAndroidUpdate, otaPendingUpdateId, otaPhase, t, updateCheckPhase, updateManifest]);
+  }, [
+    hasAvailableAndroidUpdate,
+    otaPendingUpdateId,
+    otaPhase,
+    palette.accent,
+    palette.accentSoft,
+    palette.success,
+    palette.successSoft,
+    t,
+    updateCheckPhase,
+    updateManifest,
+  ]);
 
   const rateLimitNoLimitUntilMs = useRateLimitStore(s => s.noRatelimitUntilMs);
   const rateLimitLastBlocked = useRateLimitStore(s => s.lastBlocked);
@@ -778,6 +801,10 @@ export default function AccountScreen() {
           <GroupedRow
             label={t('account.screen.currentVersionLabel')}
             value={formatAppVersion(installedVersionName, installedVersionCode)}
+            monoValue
+            subtitle={otaRuntimeMeta.bundleSummaryLabel}
+            monoSubtitle
+            subtitleFullWidth
             right={
               hasAvailableAndroidUpdate && updateManifest ? (
                 <View style={[styles.updateBadge, {backgroundColor: palette.successSoft}]}>
@@ -800,25 +827,26 @@ export default function AccountScreen() {
             }
           />
           <GroupedRow
-            label={t('account.screen.nativeRuntimeLabel')}
-            value={otaRuntimeMeta.runtimeDisplayLabel}
-            monoValue
-          />
-          <GroupedRow
-            label={t('account.screen.activeBundleLabel')}
-            value={otaRuntimeMeta.bundleSummaryLabel}
-          />
-          <GroupedRow
             label={updateActionRowMeta.label}
+            value={updateActionRowMeta.value}
             subtitle={updateActionRowMeta.subtitle}
+            subtitleFullWidth={Boolean(updateActionRowMeta.subtitle)}
             accent={updateActionRowMeta.accent}
             right={
               isUpdateBusy ? (
                 <ActivityIndicator size="small" color={palette.accent} />
-              ) : otaPhase === 'ready' ? (
-                <View style={[styles.updateBadge, {backgroundColor: palette.accentSoft}]}>
-                  <Text style={[styles.updateBadgeText, {color: palette.accent}]}>
-                    {t('account.screen.otaReadyBadge')}
+              ) : updateActionRowMeta.badgeLabel ? (
+                <View
+                  style={[
+                    styles.updateBadge,
+                    {backgroundColor: updateActionRowMeta.badgeBg ?? palette.accentSoft},
+                  ]}>
+                  <Text
+                    style={[
+                      styles.updateBadgeText,
+                      {color: updateActionRowMeta.badgeColor ?? palette.accent},
+                    ]}>
+                    {updateActionRowMeta.badgeLabel}
                   </Text>
                 </View>
               ) : undefined

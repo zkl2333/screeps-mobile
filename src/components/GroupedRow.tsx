@@ -20,6 +20,8 @@ interface GroupedRowProps {
   accent?: boolean;
   centered?: boolean;
   monoValue?: boolean;
+  monoSubtitle?: boolean;
+  subtitleFullWidth?: boolean;
   onPress?: () => void;
   accessibilityLabel?: string;
   children?: React.ReactNode;
@@ -37,6 +39,8 @@ export function GroupedRow({
   accent = false,
   centered = false,
   monoValue = false,
+  monoSubtitle = false,
+  subtitleFullWidth = false,
   onPress,
   accessibilityLabel,
   children,
@@ -49,22 +53,21 @@ export function GroupedRow({
       ? palette.accent
       : palette.textPrimary;
 
-  const content = children ? (
-    children
-  ) : centered ? (
-    <View style={styles.centeredWrap}>
-      {left}
-      <Text style={[styles.centeredLabel, {color: labelColor}]}>{label}</Text>
-    </View>
-  ) : (
+  const mainRow = (
     <View style={styles.rowInner}>
       {left ? <View style={styles.leftSlot}>{left}</View> : null}
       <View style={styles.labelWrap}>
         <Text style={[styles.label, {color: labelColor}]} numberOfLines={2}>
           {label}
         </Text>
-        {subtitle ? (
-          <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={2}>
+        {subtitle && !subtitleFullWidth ? (
+          <Text
+            style={[
+              styles.subtitle,
+              {color: palette.textSecondary},
+              monoSubtitle && styles.monoSubtitle,
+            ]}
+            numberOfLines={2}>
             {subtitle}
           </Text>
         ) : null}
@@ -94,6 +97,30 @@ export function GroupedRow({
         ) : null}
       </View>
     </View>
+  );
+
+  const content = children ? (
+    children
+  ) : centered ? (
+    <View style={styles.centeredWrap}>
+      {left}
+      <Text style={[styles.centeredLabel, {color: labelColor}]}>{label}</Text>
+    </View>
+  ) : subtitle && subtitleFullWidth ? (
+    <View style={styles.fullWidthWrap}>
+      {mainRow}
+      <Text
+        style={[
+          styles.subtitle,
+          styles.fullWidthSubtitle,
+          {color: palette.textSecondary},
+          monoSubtitle && styles.monoSubtitle,
+        ]}>
+        {subtitle}
+      </Text>
+    </View>
+  ) : (
+    mainRow
   );
 
   const separator = !isLast ? (
@@ -153,6 +180,18 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     ...TYPOGRAPHY.footnote,
+  },
+  fullWidthWrap: {
+    gap: 4,
+  },
+  fullWidthSubtitle: {
+    width: '100%',
+  },
+  monoSubtitle: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
   },
   rightWrap: {
     flex: 1,

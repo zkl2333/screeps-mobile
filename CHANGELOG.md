@@ -10,12 +10,14 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### Season server starting-room sync, standard `appVersion` runtime baseline (`0.2.0`), and unified Expo fingerprint release pipeline
 - **Season server default shard & world-map start room sync**: Automatically synchronizes the default shard and world-map starting room position when switching to the Season server, keeping map navigation aligned with the active server context.
 - **Standard `appVersion` runtime baseline (`0.2.0`)**: Upgraded `expo-updates` runtime versioning to the standard `{ policy: "appVersion" }` baseline (`0.2.0`) with matching client-side runtime version resolution across iOS and Android.
+- **Accurate iOS native build number & compact 2-row Account version section**: Integrated `expo-application` to read the real installed `CFBundleShortVersionString` and `CFBundleVersion` on iOS (with unified native-module > `expo-application` > `expo-constants` fallback across platforms), and consolidated the Account **Version & Updates** section from 4 rows into 2 compact non-truncating rows with full-width monospace OTA metadata.
 - **Unified release workflow with Expo official fingerprinting**: Added a one-click `Release (Auto OTA / Native)` workflow powered by `expo-updates` official fingerprint and `runtimeversion:resolve` checks to automatically route JS-only changes to EAS OTA and native changes to Android/iOS builds, and enabled TestFlight external beta group distribution by default.
 
 ### 简体中文
 #### 赛季服默认起始定位同步、标准 `appVersion` 运行时基线（`0.2.0`）与官方指纹自动分流发布
 - **切换赛季服自动同步默认镜面与起始位置**：切换到赛季服时自动同步默认镜面（shard）与世界地图起始房间位置，避免停留在旧服镜面或空白坐标。
 - **升级标准 `appVersion` 运行时版本策略（`0.2.0`）**：将 `expo-updates` 运行时版本统一升级为标准 `{ policy: "appVersion" }` 策略（`0.2.0`），并同步完善双端客户端对对象策略配置的版本解析。
+- **修复 iOS 真实 Build 号读取并紧凑化账户页版本区**：接入 `expo-application` 直接读取本机实际安装的 iOS `CFBundleShortVersionString` 与 `CFBundleVersion`（统一双端「原生模块 > `expo-application` > `expo-constants`」回退优先级），并将「账户」页「应用版本与更新」由 4 行收敛为 2 行紧凑无截断布局，在整行全宽副标题中完整展示热更新短 ID、时间与渠道。
 - **基于 Expo 官方指纹的一键自动分流发布**：新增统一的 `Release (Auto OTA / Native)` 发布入口，直接基于 `expo-updates` 官方指纹与运行时版本解析结果，自动将纯 JS 改动分流至 EAS 热更新、将原生改动分流至 Android/iOS 双端底座构建，并默认开启 iOS TestFlight 外部测试组分发。
 
 ## [0.1.0-b10] - 2026-12-11

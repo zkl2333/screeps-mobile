@@ -75,12 +75,21 @@ function padTwo(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
 
+export interface FormatOtaRuntimeInfoOptions {
+  locale?: SupportedLocale;
+  installedVersionName?: string | null;
+  now?: Date | string | number;
+}
+
 /**
- * Format an update creation timestamp into a compact, deterministic local string
- * (`YYYY-MM-DD HH:mm`), returning `null` for missing or invalid dates.
+ * Format an update creation timestamp into a compact, deterministic local string:
+ * - Same calendar year as `now`: `MM-DD HH:mm` (e.g. `12-11 21:40`)
+ * - Different calendar year from `now`: `YYYY-MM-DD HH:mm` (e.g. `2025-12-11 21:40`)
+ * Returns `null` for missing or invalid dates.
  */
 export function formatOtaTimestamp(
   createdAt: Date | string | number | null | undefined,
+  now: Date | string | number = new Date(),
 ): string | null {
   if (createdAt === null || createdAt === undefined || createdAt === '') {
     return null;
@@ -89,12 +98,28 @@ export function formatOtaTimestamp(
   if (Number.isNaN(date.getTime())) {
     return null;
   }
+  const refDate = now instanceof Date ? now : new Date(now);
+  const referenceYear = Number.isNaN(refDate.getTime())
+    ? new Date().getFullYear()
+    : refDate.getFullYear();
+
   const year = date.getFullYear();
   const month = padTwo(date.getMonth() + 1);
   const day = padTwo(date.getDate());
   const hours = padTwo(date.getHours());
   const minutes = padTwo(date.getMinutes());
+  if (year === referenceYear) {
+    return `${month}-${day} ${hours}:${minutes}`;
+  }
   return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+function normalizeVersionForCompare(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim().replace(/^v/i, '');
+  return trimmed || null;
 }
 
 export interface ExpoConfigRuntimeLike {
@@ -154,20 +179,36 @@ export function formatRuntimeBaseLabel(
  */
 export function formatOtaRuntimeInfo(
   snapshot: OtaRuntimeSnapshot,
-  locale?: SupportedLocale,
+  localeOrOptions?: SupportedLocale | FormatOtaRuntimeInfoOptions,
 ): FormattedOtaMetadata {
-  const targetLocale: SupportedLocale = locale ?? getActiveLocale();
-  const cleanRuntime =
+  const options: FormatOtaRuntimeInfoOptions =
+    typeof localeOrOptions === 'string'
+      ? {locale: localeOrOptions}
+      : (localeOrOptions ?? {});
+  const targetLocale: SupportedLocale = options.locale ?? getActiveLocale();
+  const rawRuntime =
     typeof snapshot.runtimeVersion === 'string' && snapshot.runtimeVersion.trim()
       ? snapshot.runtimeVersion.trim()
-      : t('tools.update.otaUnknownRuntime', {lng: targetLocale});
+      : null;
+  const cleanRuntime = rawRuntime ?? t('tools.update.otaUnknownRuntime', {lng: targetLocale});
   const cleanChannel =
     typeof snapshot.channel === 'string' && snapshot.channel.trim()
       ? snapshot.channel.trim()
       : null;
-  const runtimeDisplayLabel = formatRuntimeBaseLabel(cleanRuntime, cleanChannel, targetLocale);
+  const runtimeDisplayLabel = formatRuntimeBaseLabel(rawRuntime, cleanChannel, targetLocale);
+
+  const normalizedInstalled = normalizeVersionForCompare(options.installedVersionName);
+  const normalizedRuntime = normalizeVersionForCompare(rawRuntime);
+  const runtimeMismatchTag =
+    rawRuntime && normalizedInstalled && normalizedRuntime !== normalizedInstalled
+      ? t('tools.update.otaRuntimeTag', {runtime: rawRuntime, lng: targetLocale})
+      : null;
 
   if (!snapshot.isEnabled) {
+    const parts = [t('tools.update.otaDisabled', {lng: targetLocale})];
+    if (runtimeMismatchTag) {
+      parts.push(runtimeMismatchTag);
+    }
     return {
       mode: 'disabled',
       shortUpdateId: null,
@@ -175,25 +216,25 @@ export function formatOtaRuntimeInfo(
       runtimeVersion: cleanRuntime,
       channel: cleanChannel,
       runtimeDisplayLabel,
-      bundleSummaryLabel: t('tools.update.otaDisabled', {lng: targetLocale}),
+      bundleSummaryLabel: parts.join(' · '),
     };
   }
 
   const shortUpdateId = formatOtaShortId(snapshot.updateId);
-  const formattedCreatedAt = formatOtaTimestamp(snapshot.createdAt);
+  const formattedCreatedAt = formatOtaTimestamp(snapshot.createdAt, options.now);
   const isOta = !snapshot.isEmbeddedLaunch && Boolean(shortUpdateId);
 
   if (isOta && shortUpdateId) {
-    const bundleSummaryLabel = formattedCreatedAt
-      ? t('tools.update.otaActiveWithTime', {
-          id: shortUpdateId,
-          time: formattedCreatedAt,
-          lng: targetLocale,
-        })
-      : t('tools.update.otaActive', {
-          id: shortUpdateId,
-          lng: targetLocale,
-        });
+    const parts = [t('tools.update.otaActive', {id: shortUpdateId, lng: targetLocale})];
+    if (formattedCreatedAt) {
+      parts.push(formattedCreatedAt);
+    }
+    if (cleanChannel) {
+      parts.push(cleanChannel);
+    }
+    if (runtimeMismatchTag) {
+      parts.push(runtimeMismatchTag);
+    }
 
     return {
       mode: 'ota',
@@ -202,16 +243,20 @@ export function formatOtaRuntimeInfo(
       runtimeVersion: cleanRuntime,
       channel: cleanChannel,
       runtimeDisplayLabel,
-      bundleSummaryLabel,
+      bundleSummaryLabel: parts.join(' · '),
     };
   }
 
-  const bundleSummaryLabel = formattedCreatedAt
-    ? t('tools.update.otaEmbeddedWithTime', {
-        time: formattedCreatedAt,
-        lng: targetLocale,
-      })
-    : t('tools.update.otaEmbedded', {lng: targetLocale});
+  const parts = [t('tools.update.otaEmbedded', {lng: targetLocale})];
+  if (formattedCreatedAt) {
+    parts.push(formattedCreatedAt);
+  }
+  if (cleanChannel) {
+    parts.push(cleanChannel);
+  }
+  if (runtimeMismatchTag) {
+    parts.push(runtimeMismatchTag);
+  }
 
   return {
     mode: 'embedded',
@@ -220,7 +265,7 @@ export function formatOtaRuntimeInfo(
     runtimeVersion: cleanRuntime,
     channel: cleanChannel,
     runtimeDisplayLabel,
-    bundleSummaryLabel,
+    bundleSummaryLabel: parts.join(' · '),
   };
 }
 
