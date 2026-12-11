@@ -1,14 +1,6 @@
 name: Android Release
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/workflows/ios-testflight.yml'
-      - 'scripts/ios-*'
   pull_request:
     branches:
       - main
@@ -73,9 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           PUBLISH_RELEASE="false"
-          if [ "${EVENT_NAME}" = "push" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
-            PUBLISH_RELEASE="true"
-          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" != "true" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" != "true" ] && [ "${REF_NAME}" = "refs/heads/main" ]; then
             PUBLISH_RELEASE="true"
           fi
 
@@ -107,16 +97,18 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
 
       - name: Cache ccache compilation objects
         id: ccache_cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: android-ccache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: android-ccache-v2-${{ runner.os }}-${{ steps.mode.outputs.archs }}-${{ hashFiles('package-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            android-ccache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}-
-            android-ccache-${{ runner.os }}-
+            android-ccache-v2-${{ runner.os }}-${{ steps.mode.outputs.archs }}-${{ hashFiles('package-lock.json') }}-
+            android-ccache-v2-${{ runner.os }}-${{ steps.mode.outputs.archs }}-
 
       - name: Setup ccache & configure CMake compiler launcher
         run: |
@@ -127,24 +119,32 @@ jobs:
             sudo apt-get install -y -qq ccache
           fi
 
+          CCACHE_BIN="$(command -v ccache)"
           CCACHE_DIR_PATH="${HOME}/.cache/ccache"
           mkdir -p "${CCACHE_DIR_PATH}"
 
           {
             echo "CCACHE_DIR=${CCACHE_DIR_PATH}"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
             echo "CCACHE_MAXSIZE=2G"
             echo "CCACHE_COMPRESS=true"
             echo "CCACHE_NOHASHDIR=true"
-            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
-            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
-            echo "NDK_CCACHE=ccache"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,file_stat_matches"
+            echo "CMAKE_C_COMPILER_LAUNCHER=${CCACHE_BIN}"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_BIN}"
+            echo "NDK_CCACHE=${CCACHE_BIN}"
           } >> "${GITHUB_ENV}"
 
           export CCACHE_DIR="${CCACHE_DIR_PATH}"
+          export CCACHE_BASEDIR="${GITHUB_WORKSPACE}"
           export CCACHE_MAXSIZE=2G
           export CCACHE_COMPRESS=true
           export CCACHE_NOHASHDIR=true
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,file_stat_matches
 
+          echo "Using ccache: ${CCACHE_BIN} (basedir: ${GITHUB_WORKSPACE})"
           ccache --version
           ccache -z
 
@@ -303,18 +303,11 @@ jobs:
           grep -E '^(reactNativeArchitectures|android\.enableMinifyInReleaseBuilds|android\.enableShrinkResourcesInReleaseBuilds|expo\.useLegacyPackaging)=' android/gradle.properties
           grep -Fq '@screeps-mobile-release-signing:start' android/app/build.gradle
 
-      - name: Ensure required Android SDK, Build-Tools, NDK & CMake packages
+      - name: Resolve required Android SDK, Build-Tools, NDK & CMake versions
+        id: sdk_versions
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "${SDKMANAGER}" ]; then
-            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
-          fi
-          if [ -z "${SDKMANAGER}" ] || [ ! -x "${SDKMANAGER}" ]; then
-            echo "::error::Could not locate executable sdkmanager under ${SDK_ROOT}" >&2
-            exit 1
-          fi
 
           # Extract required SDK versions from Expo-generated android/build.gradle (with Expo 58 defaults).
           COMPILE_SDK="$(node -e '
@@ -337,7 +330,42 @@ jobs:
           ')"
           CMAKE_VERSION="3.22.1"
 
+          {
+            echo "sdk_root=${SDK_ROOT}"
+            echo "compile_sdk=${COMPILE_SDK}"
+            echo "build_tools=${BUILD_TOOLS}"
+            echo "ndk_version=${NDK_VERSION}"
+            echo "cmake_version=${CMAKE_VERSION}"
+          } >> "${GITHUB_OUTPUT}"
+
           echo "Required Android SDK components: compileSdk=${COMPILE_SDK}, buildTools=${BUILD_TOOLS}, ndk=${NDK_VERSION}, cmake=${CMAKE_VERSION}"
+
+      - name: Cache Android NDK & CMake packages
+        id: sdk_native_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.sdk_versions.outputs.sdk_root }}/ndk/${{ steps.sdk_versions.outputs.ndk_version }}
+            ${{ steps.sdk_versions.outputs.sdk_root }}/cmake/${{ steps.sdk_versions.outputs.cmake_version }}
+          key: android-sdk-native-v1-${{ runner.os }}-ndk-${{ steps.sdk_versions.outputs.ndk_version }}-cmake-${{ steps.sdk_versions.outputs.cmake_version }}
+
+      - name: Ensure required Android SDK, Build-Tools, NDK & CMake packages
+        env:
+          SDK_ROOT: ${{ steps.sdk_versions.outputs.sdk_root }}
+          COMPILE_SDK: ${{ steps.sdk_versions.outputs.compile_sdk }}
+          BUILD_TOOLS: ${{ steps.sdk_versions.outputs.build_tools }}
+          NDK_VERSION: ${{ steps.sdk_versions.outputs.ndk_version }}
+          CMAKE_VERSION: ${{ steps.sdk_versions.outputs.cmake_version }}
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "${SDKMANAGER}" ] || [ ! -x "${SDKMANAGER}" ]; then
+            echo "::error::Could not locate executable sdkmanager under ${SDK_ROOT}" >&2
+            exit 1
+          fi
 
           MISSING_PKGS=()
           if [ ! -d "${SDK_ROOT}/platforms/android-${COMPILE_SDK}" ] && [ ! -d "${SDK_ROOT}/platforms/android-${COMPILE_SDK}.0" ]; then
@@ -373,10 +401,19 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
+          GRADLE_LOG="${RUNNER_TEMP}/gradle-assemble-release.log"
           ./gradlew --no-daemon \
+            --build-cache \
+            -Dorg.gradle.caching=true \
+            -Dorg.gradle.parallel=true \
+            -Dorg.gradle.vfs.watch=false \
             -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.daemon.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=768m" \
-            assembleRelease
+            assembleRelease | tee "${GRADLE_LOG}"
+
+          GRADLE_TASKS_LINE="$(grep -E '^[0-9]+ actionable tasks:' "${GRADLE_LOG}" | tail -n 1 || true)"
+          echo "Gradle task summary: ${GRADLE_TASKS_LINE:-unavailable}"
+          echo "gradle_tasks_summary=${GRADLE_TASKS_LINE:-unavailable}" >> "${GITHUB_OUTPUT}"
 
           echo "=== ccache statistics (post-assembleRelease) ==="
           CCACHE_STATS_RAW="$(ccache -s 2>&1 || true)"
@@ -395,8 +432,10 @@ jobs:
           CODE: ${{ steps.meta.outputs.version_code }}
           ARCHS: ${{ steps.mode.outputs.archs }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          GRADLE_TASKS_SUMMARY: ${{ steps.build.outputs.gradle_tasks_summary }}
           CCACHE_SUMMARY: ${{ steps.build.outputs.ccache_summary }}
           CCACHE_CACHE_HIT: ${{ steps.ccache_cache.outputs.cache-hit }}
+          SDK_NATIVE_CACHE_HIT: ${{ steps.sdk_native_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
 
@@ -503,6 +542,8 @@ jobs:
 
           CCACHE_CACHE_STATUS="miss / fallback"
           [ "${CCACHE_CACHE_HIT:-}" = "true" ] && CCACHE_CACHE_STATUS="exact hit"
+          SDK_NATIVE_CACHE_STATUS="miss"
+          [ "${SDK_NATIVE_CACHE_HIT:-}" = "true" ] && SDK_NATIVE_CACHE_STATUS="exact hit"
 
           {
             echo "## Android Release Build Summary"
@@ -517,6 +558,8 @@ jobs:
             echo "| APK Size | ${APK_MB} MB (${APK_BYTES} B) |"
             echo "| APK SHA-256 | \`${APK_SHA256}\` |"
             echo "| Cert SHA-256 | \`${ACTUAL_CERT_SHA256}\` |"
+            echo "| Gradle Build Cache | \`${GRADLE_TASKS_SUMMARY:-unavailable}\` |"
+            echo "| Android NDK/CMake Cache | \`${SDK_NATIVE_CACHE_STATUS}\` |"
             echo "| Native Build Cache (ccache) | ${CCACHE_SUMMARY:-unavailable} (restore: \`${CCACHE_CACHE_STATUS}\`) |"
           } >> "${GITHUB_STEP_SUMMARY}"
 

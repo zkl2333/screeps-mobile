@@ -36,6 +36,13 @@ jobs:
     name: Build, Sign & Upload iOS TestFlight (Match + ASC)
     runs-on: xcode-27
     timeout-minutes: 45
+    outputs:
+      app_id: ${{ steps.meta.outputs.app_id }}
+      bundle_id: ${{ steps.meta.outputs.bundle_id }}
+      scheme: ${{ steps.meta.outputs.scheme }}
+      marketing_version: ${{ steps.meta.outputs.marketing_version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      head_sha_full: ${{ steps.meta.outputs.head_sha_full }}
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'FF626RNCT6' }}
       APPLE_DIST_CERT_ID: ${{ vars.APPLE_DIST_CERT_ID || '7YGJB8CG56' }}
@@ -631,20 +638,150 @@ jobs:
               --apiKey "${ASC_KEY_ID}" \
               --apiIssuer "${ASC_ISSUER_ID}"
 
+      - name: Write iOS TestFlight summary
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DISTRIBUTE_EXTERNAL: ${{ inputs.distribute_external }}
+          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
+          APP_SCHEME: ${{ steps.meta.outputs.scheme }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          APP_ID: ${{ steps.meta.outputs.app_id }}
+          ASC_CHECKED: ${{ steps.meta.outputs.asc_checked }}
+          SIGNING_READY: ${{ steps.meta.outputs.signing_ready }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+          HEAD_SHA_FULL: ${{ steps.meta.outputs.head_sha_full }}
+          CCACHE_SUMMARY: ${{ steps.archive.outputs.ccache_summary }}
+          RN_PREBUILT_CACHE_HIT: ${{ steps.rn_prebuilt_cache.outputs.cache-hit }}
+          COCOAPODS_CACHE_HIT: ${{ steps.cocoapods_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          MODE_LABEL="Release (Match Cert + ASC Profile -> altool Upload; ASC Wait Offloaded to ubuntu-latest)"
+          SIGNING_LABEL="Manual (Match cert ${APPLE_DIST_CERT_ID} + ASC auto profile)"
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            if [ "${SIGNING_READY}" = "true" ]; then
+              MODE_LABEL="Dry Run (Match Signed Archive + Export + Codesign Verify; No Upload)"
+            elif [ "${ASC_CHECKED}" = "true" ]; then
+              MODE_LABEL="Dry Run (Unsigned Archive + Read-Only ASC Check)"
+              SIGNING_LABEL="Unsigned (Match Secrets not configured)"
+            else
+              MODE_LABEL="Dry Run (Unsigned Archive Only; Secrets Not Set)"
+              SIGNING_LABEL="Unsigned (ASC & Match Secrets not configured)"
+            fi
+          fi
+
+          {
+            echo "## iOS TestFlight Build & Upload Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Mode | ${MODE_LABEL} |"
+            echo "| Signing | ${SIGNING_LABEL} |"
+            echo "| Bundle ID | \`${BUNDLE_ID}\` (scheme \`${APP_SCHEME}\`) |"
+            echo "| Marketing Version | \`${MARKETING_VERSION}\` |"
+            echo "| Build Number | \`${BUILD_NUMBER}\` |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| Commit SHA | \`${HEAD_SHA_FULL}\` |"
+            if [ -n "${PROFILE_NAME}" ]; then
+              echo "| Provisioning Profile | \`${PROFILE_NAME}\` |"
+            fi
+            if [ -n "${APP_ID}" ]; then
+              echo "| ASC App ID | \`${APP_ID}\` |"
+            fi
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              echo "| Post-Upload ASC Processing | Handed off to \`ios-testflight-asc\` (\`ubuntu-latest\`, external: \`${INPUT_DISTRIBUTE_EXTERNAL}\`) |"
+            fi
+            if [ -n "${CCACHE_SUMMARY:-}" ]; then
+              echo "| Native Build Cache (ccache) | ${CCACHE_SUMMARY} |"
+            fi
+            RN_PREBUILT_STATUS="miss / fallback"
+            [ "${RN_PREBUILT_CACHE_HIT:-}" = "true" ] && RN_PREBUILT_STATUS="exact hit"
+            COCOAPODS_STATUS="miss / fallback"
+            [ "${COCOAPODS_CACHE_HIT:-}" = "true" ] && COCOAPODS_STATUS="exact hit"
+            echo "| Prebuilt & Pods Caches | RN prebuilt: \`${RN_PREBUILT_STATUS}\`, CocoaPods: \`${COCOAPODS_STATUS}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary keychain, secrets and build artifacts
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          ORIG_KEYCHAINS: ${{ steps.signing.outputs.orig_keychains }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+        run: |
+          if [ -n "${ORIG_KEYCHAINS:-}" ]; then
+            ORIG_LIST=()
+            while IFS= read -r kc; do
+              if [ -n "${kc}" ]; then
+                ORIG_LIST+=("${kc}")
+              fi
+            done < <(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8") + "\n")' "${ORIG_KEYCHAINS}" 2>/dev/null || true)
+            if [ "${#ORIG_LIST[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${ORIG_LIST[@]}" || true
+            fi
+          fi
+
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "${KEYCHAIN_PATH}" ]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+
+          if [ -n "${PROFILE_UUID:-}" ]; then
+            rm -f \
+              "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" \
+              "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" || true
+          fi
+
+          rm -rf \
+            "${RUNNER_TEMP}/ios-secrets" \
+            "${RUNNER_TEMP}/ios-signing" \
+            "${RUNNER_TEMP}/DerivedData" \
+            "${RUNNER_TEMP}"/*.xcarchive \
+            "${RUNNER_TEMP}/export" \
+            "${RUNNER_TEMP}/ExportOptions.plist" || true
+
+  ios-testflight-asc:
+    name: Wait for ASC VALID, Update Beta Notes & Distribute
+    needs: ios-testflight
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Wait for ASC VALID, set beta notes, and optionally distribute externally
-        if: ${{ inputs.dry_run != true }}
         id: asc
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          P8_PATH: ${{ steps.meta.outputs.p8_path }}
-          APP_ID: ${{ steps.meta.outputs.app_id }}
-          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
-          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APP_ID: ${{ needs.ios-testflight.outputs.app_id }}
+          MARKETING_VERSION: ${{ needs.ios-testflight.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.ios-testflight.outputs.build_number }}
           INPUT_TEST_NOTES: ${{ inputs.test_notes }}
           INPUT_DISTRIBUTE_EXTERNAL: ${{ inputs.distribute_external }}
         run: |
           set -euo pipefail
+
+          if [ -z "${APP_ID// /}" ] || [ -z "${MARKETING_VERSION// /}" ] || [ -z "${BUILD_NUMBER// /}" ]; then
+            echo "::error::Missing upstream build metadata from ios-testflight job (app_id='${APP_ID}', marketing_version='${MARKETING_VERSION}', build_number='${BUILD_NUMBER}')." >&2
+            exit 1
+          fi
+
+          SECRETS_ROOT="${RUNNER_TEMP}/ios-asc-secrets"
+          PRIVATE_KEYS_DIR="${SECRETS_ROOT}/private_keys"
+          mkdir -p "${PRIVATE_KEYS_DIR}"
+          chmod 700 "${SECRETS_ROOT}" "${PRIVATE_KEYS_DIR}"
+
+          P8_PATH="${PRIVATE_KEYS_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+          node scripts/ios-testflight-asc.mjs write-p8 --output "${P8_PATH}" >/dev/null
 
           BUILD_ID="$(node scripts/ios-testflight-asc.mjs wait-valid \
             --key-id "${ASC_KEY_ID}" \
@@ -708,105 +845,35 @@ jobs:
             echo "external_state=${EXTERNAL_STATE}"
           } >> "${GITHUB_OUTPUT}"
 
-      - name: Write iOS TestFlight summary
+      - name: Write iOS ASC post-upload summary
         env:
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_DISTRIBUTE_EXTERNAL: ${{ inputs.distribute_external }}
-          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
-          APP_SCHEME: ${{ steps.meta.outputs.scheme }}
-          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
-          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          APP_ID: ${{ steps.meta.outputs.app_id }}
-          ASC_CHECKED: ${{ steps.meta.outputs.asc_checked }}
-          SIGNING_READY: ${{ steps.meta.outputs.signing_ready }}
-          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
-          HEAD_SHA_FULL: ${{ steps.meta.outputs.head_sha_full }}
+          BUNDLE_ID: ${{ needs.ios-testflight.outputs.bundle_id }}
+          APP_SCHEME: ${{ needs.ios-testflight.outputs.scheme }}
+          MARKETING_VERSION: ${{ needs.ios-testflight.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.ios-testflight.outputs.build_number }}
+          APP_ID: ${{ needs.ios-testflight.outputs.app_id }}
+          HEAD_SHA_FULL: ${{ needs.ios-testflight.outputs.head_sha_full }}
           BUILD_ID: ${{ steps.asc.outputs.build_id }}
           EXTERNAL_STATE: ${{ steps.asc.outputs.external_state }}
-          CCACHE_SUMMARY: ${{ steps.archive.outputs.ccache_summary }}
-          RN_PREBUILT_CACHE_HIT: ${{ steps.rn_prebuilt_cache.outputs.cache-hit }}
-          COCOAPODS_CACHE_HIT: ${{ steps.cocoapods_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          MODE_LABEL="Release (Match Cert + ASC Profile -> altool Upload + VALID)"
-          SIGNING_LABEL="Manual (Match cert ${APPLE_DIST_CERT_ID} + ASC auto profile)"
-          if [ "${INPUT_DRY_RUN}" = "true" ]; then
-            if [ "${SIGNING_READY}" = "true" ]; then
-              MODE_LABEL="Dry Run (Match Signed Archive + Export + Codesign Verify; No Upload)"
-            elif [ "${ASC_CHECKED}" = "true" ]; then
-              MODE_LABEL="Dry Run (Unsigned Archive + Read-Only ASC Check)"
-              SIGNING_LABEL="Unsigned (Match Secrets not configured)"
-            else
-              MODE_LABEL="Dry Run (Unsigned Archive Only; Secrets Not Set)"
-              SIGNING_LABEL="Unsigned (ASC & Match Secrets not configured)"
-            fi
-          fi
-
           {
-            echo "## iOS TestFlight Release Summary"
+            echo "## iOS TestFlight ASC Post-Upload Summary"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Mode | ${MODE_LABEL} |"
-            echo "| Signing | ${SIGNING_LABEL} |"
+            echo "| Runner | \`ubuntu-latest\` (decoupled from macOS build runner) |"
             echo "| Bundle ID | \`${BUNDLE_ID}\` (scheme \`${APP_SCHEME}\`) |"
             echo "| Marketing Version | \`${MARKETING_VERSION}\` |"
             echo "| Build Number | \`${BUILD_NUMBER}\` |"
-            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
             echo "| Commit SHA | \`${HEAD_SHA_FULL}\` |"
-            if [ -n "${PROFILE_NAME}" ]; then
-              echo "| Provisioning Profile | \`${PROFILE_NAME}\` |"
-            fi
-            if [ -n "${APP_ID}" ]; then
-              echo "| ASC App ID | \`${APP_ID}\` |"
-            fi
-            if [ "${INPUT_DRY_RUN}" != "true" ]; then
-              echo "| ASC Build ID | \`${BUILD_ID}\` |"
-              echo "| External Distribution | \`${EXTERNAL_STATE}\` (requested: \`${INPUT_DISTRIBUTE_EXTERNAL}\`) |"
-            fi
-            if [ -n "${CCACHE_SUMMARY:-}" ]; then
-              echo "| Native Build Cache (ccache) | ${CCACHE_SUMMARY} |"
-            fi
-            RN_PREBUILT_STATUS="miss / fallback"
-            [ "${RN_PREBUILT_CACHE_HIT:-}" = "true" ] && RN_PREBUILT_STATUS="exact hit"
-            COCOAPODS_STATUS="miss / fallback"
-            [ "${COCOAPODS_CACHE_HIT:-}" = "true" ] && COCOAPODS_STATUS="exact hit"
-            echo "| Prebuilt & Pods Caches | RN prebuilt: \`${RN_PREBUILT_STATUS}\`, CocoaPods: \`${COCOAPODS_STATUS}\` |"
+            echo "| ASC App ID | \`${APP_ID}\` |"
+            echo "| ASC Build ID | \`${BUILD_ID}\` |"
+            echo "| Beta Test Notes | Updated (\`zh-Hans\` & \`en-US\`) |"
+            echo "| External Distribution | \`${EXTERNAL_STATE}\` (requested: \`${INPUT_DISTRIBUTE_EXTERNAL}\`) |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Clean up temporary keychain, secrets and build artifacts
+      - name: Clean up temporary ASC private key
         if: always()
-        env:
-          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
-          ORIG_KEYCHAINS: ${{ steps.signing.outputs.orig_keychains }}
-          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
-        run: |
-          if [ -n "${ORIG_KEYCHAINS:-}" ]; then
-            ORIG_LIST=()
-            while IFS= read -r kc; do
-              if [ -n "${kc}" ]; then
-                ORIG_LIST+=("${kc}")
-              fi
-            done < <(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8") + "\n")' "${ORIG_KEYCHAINS}" 2>/dev/null || true)
-            if [ "${#ORIG_LIST[@]}" -gt 0 ]; then
-              security list-keychains -d user -s "${ORIG_LIST[@]}" || true
-            fi
-          fi
-
-          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "${KEYCHAIN_PATH}" ]; then
-            security delete-keychain "${KEYCHAIN_PATH}" || true
-          fi
-
-          if [ -n "${PROFILE_UUID:-}" ]; then
-            rm -f \
-              "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" \
-              "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" || true
-          fi
-
-          rm -rf \
-            "${RUNNER_TEMP}/ios-secrets" \
-            "${RUNNER_TEMP}/ios-signing" \
-            "${RUNNER_TEMP}/DerivedData" \
-            "${RUNNER_TEMP}"/*.xcarchive \
-            "${RUNNER_TEMP}/export" \
-            "${RUNNER_TEMP}/ExportOptions.plist" || true
+        run: rm -rf "${RUNNER_TEMP}/ios-asc-secrets" || true

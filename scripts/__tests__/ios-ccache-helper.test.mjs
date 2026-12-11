@@ -383,10 +383,42 @@ test('ios-testflight.yml configures ccache + RN prebuilt caches safely without b
   assert.ok(!cleanupRun.includes('Caches/ReactNative'), 'Cleanup step must not delete RN prebuilt cache');
   assert.ok(!cleanupRun.includes('Caches/CocoaPods'), 'Cleanup step must not delete CocoaPods cache');
 
-  // Verify core release guardrails remain intact
+  // Verify core release guardrails remain intact on macOS job and ASC wait is decoupled to ubuntu-latest
   assert.ok(findStepIdx('Validate release branch guard') >= 0);
   assert.ok(findStepIdx('Prepare Match certificate') >= 0);
   assert.ok(findStepIdx('Upload IPA to TestFlight via altool') >= 0);
-  assert.ok(findStepIdx('Wait for ASC VALID') >= 0);
+  assert.equal(
+    findStepIdx('Wait for ASC VALID'),
+    -1,
+    'ASC VALID wait must be offloaded from macOS xcode-27 job to downstream ubuntu-latest job',
+  );
+  assert.ok(workflow.jobs['ios-testflight'].outputs?.app_id);
+  assert.ok(workflow.jobs['ios-testflight'].outputs?.build_number);
+
+  const ascJob = workflow.jobs['ios-testflight-asc'];
+  assert.ok(ascJob, 'Missing downstream ios-testflight-asc job');
+  assert.equal(ascJob.needs, 'ios-testflight');
+  assert.equal(ascJob['runs-on'], 'ubuntu-latest');
+  assert.match(String(ascJob.if ?? ''), /inputs\.dry_run\s*!=\s*true/);
+  const ascSteps = ascJob.steps;
+  assert.ok(Array.isArray(ascSteps));
+  const ascWaitStep = ascSteps.find(s => typeof s.name === 'string' && s.name.includes('Wait for ASC VALID'));
+  const ascSummaryStep = ascSteps.find(s => typeof s.name === 'string' && s.name.includes('summary'));
+  const ascCleanupStep = ascSteps.find(s => typeof s.name === 'string' && s.name.includes('Clean up'));
+  assert.ok(ascWaitStep, 'Missing Wait for ASC VALID step in ios-testflight-asc');
+  assert.ok(ascSummaryStep, 'Missing summary step in ios-testflight-asc');
+  assert.ok(ascCleanupStep, 'Missing cleanup step in ios-testflight-asc');
+  assert.equal(ascCleanupStep.if, 'always()');
+  for (const step of [ascWaitStep, ascSummaryStep, ascCleanupStep]) {
+    const bashCheck = spawnSync('bash', ['-n'], {
+      input: step.run,
+      encoding: 'utf8',
+    });
+    assert.equal(
+      bashCheck.status,
+      0,
+      `bash -n failed for step "${step.name}": ${bashCheck.stderr}`,
+    );
+  }
   assert.match(yamlText, /dry_run/);
 });

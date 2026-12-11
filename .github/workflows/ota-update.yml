@@ -1,0 +1,328 @@
+name: EAS OTA Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Target EAS Update channel (must match native expo-channel-name header)'
+        required: true
+        default: 'production'
+        type: choice
+        options:
+          - production
+          - preview
+      platform:
+        description: 'Target platform(s) for EAS OTA bundle'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ios
+          - android
+      message:
+        description: 'Short update message (leave blank to auto-fill from latest commit / CHANGELOG)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Dry run: run checks, native guard, renderer build, and expo export without publishing to EAS'
+        required: false
+        default: false
+        type: boolean
+      allow_native_changes:
+        description: 'Emergency bypass for native-layer change guard (only use after verifying compatibility)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-update-${{ inputs.channel || 'production' }}-${{ inputs.dry_run && github.ref || 'publish' }}
+  cancel-in-progress: false
+
+jobs:
+  ota-update:
+    name: Validate & Publish EAS OTA Update
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Validate release branch & EXPO_TOKEN guard
+        if: ${{ inputs.dry_run != true }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production OTA publishing (dry_run=false) is only allowed on refs/heads/main (current ref: ${GITHUB_REF}). Re-run with dry_run=true to validate non-main branches." >&2
+            exit 1
+          fi
+          if [ -z "${EXPO_TOKEN// /}" ]; then
+            echo "::error::Missing required GitHub Secret: EXPO_TOKEN. Configure EXPO_TOKEN in repository secrets before publishing OTA updates." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run typecheck and unit tests
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm test
+
+      - name: Run native change guard
+        id: guard
+        env:
+          ALLOW_NATIVE_CHANGES: ${{ inputs.allow_native_changes }}
+        run: |
+          set -euo pipefail
+          GUARD_ARGS=(scripts/ota-native-guard.mjs)
+          if [ "${ALLOW_NATIVE_CHANGES}" = "true" ]; then
+            GUARD_ARGS+=(--allow-native-changes)
+          fi
+
+          node "${GUARD_ARGS[@]}"
+
+          GUARD_JSON="$(node "${GUARD_ARGS[@]}" --json)"
+          BASE_REF="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).baseRef || ""));' "${GUARD_JSON}")"
+          BYPASSED="$(node -e 'process.stdout.write(String(Boolean(JSON.parse(process.argv[1]).bypassed)));' "${GUARD_JSON}")"
+          VIOLATION_COUNT="$(node -e 'process.stdout.write(String((JSON.parse(process.argv[1]).violations || []).length));' "${GUARD_JSON}")"
+          {
+            echo "base_ref=${BASE_REF}"
+            echo "bypassed=${BYPASSED}"
+            echo "violation_count=${VIOLATION_COUNT}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Rebuild offline renderer asset
+        run: npm run build:renderer
+
+      - name: Resolve OTA metadata & update message
+        id: meta
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_MESSAGE: ${{ inputs.message }}
+        run: |
+          set -euo pipefail
+          RUNTIME_VERSION="$(node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            const rv = cfg?.expo?.runtimeVersion;
+            if (typeof rv !== "string" || !rv.trim()) {
+              console.error("Missing string expo.runtimeVersion in app.json");
+              process.exit(1);
+            }
+            process.stdout.write(rv.trim());
+          ')"
+
+          NATIVE_CHANNEL="$(node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            process.stdout.write(String(cfg?.expo?.updates?.requestHeaders?.["expo-channel-name"] || ""));
+          ')"
+
+          PROJECT_ID="$(node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            process.stdout.write(String(cfg?.expo?.extra?.eas?.projectId || ""));
+          ')"
+
+          if [ -z "${PROJECT_ID}" ]; then
+            echo "::error::Missing expo.extra.eas.projectId in app.json." >&2
+            exit 1
+          fi
+
+          if [ "${INPUT_CHANNEL}" = "production" ] && [ "${NATIVE_CHANNEL}" != "production" ]; then
+            echo "::error::app.json expo.updates.requestHeaders.expo-channel-name is '${NATIVE_CHANNEL}', expected 'production'." >&2
+            exit 1
+          fi
+
+          RESOLVED_MESSAGE="$(printf '%s' "${INPUT_MESSAGE}" | tr '\r\n' ' ' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+          if [ -z "${RESOLVED_MESSAGE}" ]; then
+            COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            RESOLVED_MESSAGE="${COMMIT_SUBJECT} (${SHORT_SHA})"
+          fi
+
+          {
+            echo "runtime_version=${RUNTIME_VERSION}"
+            echo "native_channel=${NATIVE_CHANNEL}"
+            echo "project_id=${PROJECT_ID}"
+            echo "message=${RESOLVED_MESSAGE}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "OTA Target: channel=${INPUT_CHANNEL} (native header=${NATIVE_CHANNEL}), platform=${INPUT_PLATFORM}, runtimeVersion=${RUNTIME_VERSION}"
+          echo "OTA Message: ${RESOLVED_MESSAGE}"
+
+      - name: Dry run export & verify bundles and offline renderer asset
+        id: dryrun
+        if: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          npx expo export --platform all
+
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const distDir = path.resolve('dist');
+          const metadataPath = path.join(distDir, 'metadata.json');
+          if (!fs.existsSync(metadataPath)) {
+            console.error('Missing dist/metadata.json after expo export');
+            process.exit(1);
+          }
+
+          const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+          const fileMeta = metadata.fileMetadata || {};
+
+          for (const plat of ['ios', 'android']) {
+            const entry = fileMeta[plat];
+            if (!entry || !entry.bundle) {
+              console.error(`Missing exported ${plat} bundle entry in dist/metadata.json`);
+              process.exit(1);
+            }
+            const bundleFullPath = path.join(distDir, entry.bundle);
+            if (!fs.existsSync(bundleFullPath)) {
+              console.error(`Missing exported ${plat} bundle file: ${entry.bundle}`);
+              process.exit(1);
+            }
+            const bundleSize = fs.statSync(bundleFullPath).size;
+            if (bundleSize <= 0) {
+              console.error(`Exported ${plat} bundle is empty: ${entry.bundle}`);
+              process.exit(1);
+            }
+            const assets = Array.isArray(entry.assets) ? entry.assets : [];
+            const htmlAsset = assets.find(asset => asset && asset.ext === 'html');
+            if (!htmlAsset || !htmlAsset.path) {
+              console.error(`Missing HTML asset (official-renderer.html) in exported ${plat} assets`);
+              process.exit(1);
+            }
+            const htmlFullPath = path.join(distDir, htmlAsset.path);
+            if (!fs.existsSync(htmlFullPath)) {
+              console.error(`Exported ${plat} HTML asset file missing on disk: ${htmlAsset.path}`);
+              process.exit(1);
+            }
+            const htmlContent = fs.readFileSync(htmlFullPath, 'utf8');
+            if (!htmlContent.includes('__SCREEPS_INLINE_RESOURCES__')) {
+              console.error(`Exported ${plat} HTML asset does not match official-renderer.html signature`);
+              process.exit(1);
+            }
+            console.log(
+              `[dry-run] Verified ${plat}: bundle=${entry.bundle} (${bundleSize} B), rendererAsset=${htmlAsset.path} (${Buffer.byteLength(htmlContent, 'utf8')} B)`,
+            );
+          }
+          NODE
+
+      - name: Publish OTA update via EAS CLI
+        id: publish
+        if: ${{ inputs.dry_run != true }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
+          UPDATE_MESSAGE: ${{ steps.meta.outputs.message }}
+        run: |
+          set -euo pipefail
+          EAS_JSON_FILE="${RUNNER_TEMP}/eas-update-result.json"
+
+          npx -y eas-cli update \
+            --channel "${CHANNEL}" \
+            --environment "${CHANNEL}" \
+            --platform "${PLATFORM}" \
+            --message "${UPDATE_MESSAGE}" \
+            --non-interactive \
+            --json > "${EAS_JSON_FILE}"
+
+          PARSED="$(node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+            const parsed = JSON.parse(raw);
+            const updates = Array.isArray(parsed) ? parsed : [parsed];
+            const groupIds = Array.from(new Set(updates.map(u => u && u.group).filter(Boolean)));
+            const branches = Array.from(new Set(updates.map(u => u && u.branch).filter(Boolean)));
+            const runtimes = Array.from(new Set(updates.map(u => u && u.runtimeVersion).filter(Boolean)));
+            const platformIds = updates
+              .filter(u => u && u.platform && u.id)
+              .map(u => `${u.platform}:${u.id}`);
+            console.log(JSON.stringify({
+              groupId: groupIds.join(", ") || "unknown",
+              branch: branches.join(", ") || "unknown",
+              runtimeVersion: runtimes.join(", ") || "unknown",
+              platformIds: platformIds.join(", ") || "none",
+            }));
+          ' "${EAS_JSON_FILE}")"
+
+          echo "EAS Update Result: ${PARSED}"
+
+          GROUP_ID="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).groupId);' "${PARSED}")"
+          EAS_BRANCH="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).branch);' "${PARSED}")"
+          EAS_RUNTIME="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).runtimeVersion);' "${PARSED}")"
+          PLATFORM_IDS="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).platformIds);' "${PARSED}")"
+
+          {
+            echo "group_id=${GROUP_ID}"
+            echo "branch=${EAS_BRANCH}"
+            echo "runtime_version=${EAS_RUNTIME}"
+            echo "platform_ids=${PLATFORM_IDS}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Write EAS OTA summary
+        if: always()
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          RUNTIME_VERSION: ${{ steps.meta.outputs.runtime_version }}
+          UPDATE_MESSAGE: ${{ steps.meta.outputs.message }}
+          BASE_REF: ${{ steps.guard.outputs.base_ref }}
+          GUARD_BYPASSED: ${{ steps.guard.outputs.bypassed }}
+          GUARD_VIOLATIONS: ${{ steps.guard.outputs.violation_count }}
+          GROUP_ID: ${{ steps.publish.outputs.group_id }}
+          EAS_BRANCH: ${{ steps.publish.outputs.branch }}
+          PLATFORM_IDS: ${{ steps.publish.outputs.platform_ids }}
+        run: |
+          set -euo pipefail
+          MODE_LABEL="Published to EAS Update"
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            MODE_LABEL="Dry Run (Local Export & Asset Verification Only)"
+          fi
+
+          GUARD_LABEL="Passed (0 native changes since ${BASE_REF:-unknown})"
+          if [ "${GUARD_BYPASSED}" = "true" ]; then
+            GUARD_LABEL="Bypassed via allow_native_changes (${GUARD_VIOLATIONS:-0} native change(s) since ${BASE_REF:-unknown})"
+          fi
+
+          {
+            echo "## EAS OTA Update Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Mode | ${MODE_LABEL} |"
+            echo "| Channel | \`${INPUT_CHANNEL}\` |"
+            echo "| Platform | \`${INPUT_PLATFORM}\` |"
+            echo "| Runtime Version | \`${RUNTIME_VERSION:-unknown}\` |"
+            echo "| Native Guard | ${GUARD_LABEL} |"
+            echo "| Message | ${UPDATE_MESSAGE:-n/a} |"
+            echo "| Commit SHA | \`${GITHUB_SHA}\` |"
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              echo "| Update Group ID | \`${GROUP_ID:-n/a}\` |"
+              echo "| EAS Branch | \`${EAS_BRANCH:-n/a}\` |"
+              echo "| Platform Update IDs | \`${PLATFORM_IDS:-n/a}\` |"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
