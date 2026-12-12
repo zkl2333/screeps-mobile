@@ -97,7 +97,7 @@ export const screens = {
     roomsUnit: ' rooms',
     creepsPill: '{{count}} creeps',
     totalStoredEnergy: 'Stored {{value}} Energy',
-    defenseOk: 'Defense OK · {{shards}} shards',
+    goRooms: 'Rooms ›',
     defenseHostile: '{{count}} attacked',
     defenseNuke: '{{count}} nuke',
     defenseLowTower: '{{count}} low tower',

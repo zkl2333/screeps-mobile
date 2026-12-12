@@ -236,12 +236,9 @@ export default function OverviewScreen() {
     [overview?.rooms],
   );
 
-  const defenseSummary = useMemo(() => {
+  const roomAlertSummary = useMemo(() => {
     if (!empireMetrics.hasCriticalAlert && !empireMetrics.hasWarningAlert) {
-      return {
-        tone: 'ok' as const,
-        label: t('screens.overview.defenseOk', {shards: empireMetrics.shardCount}),
-      };
+      return null;
     }
     const parts: string[] = [];
     if (empireMetrics.nukeRoomCount > 0) {
@@ -336,12 +333,10 @@ export default function OverviewScreen() {
   const cpuSoftColor =
     cpuRatio > 0.85 ? palette.dangerSoft : cpuRatio > 0.65 ? palette.warningSoft : palette.accentSoft;
 
-  const defenseColors =
-    defenseSummary.tone === 'danger'
+  const roomAlertColors =
+    roomAlertSummary?.tone === 'danger'
       ? {bg: palette.dangerSoft, fg: palette.danger}
-      : defenseSummary.tone === 'warning'
-        ? {bg: palette.warningSoft, fg: palette.warning}
-        : {bg: palette.successSoft, fg: palette.success};
+      : {bg: palette.warningSoft, fg: palette.warning};
 
   const renderHeader = () => (
     <View style={styles.headerSections}>
@@ -580,17 +575,32 @@ export default function OverviewScreen() {
                 </Text>
               ) : null}
             </Text>
-            <Text style={[styles.kpiStoredSub, {color: palette.textSecondary}]} numberOfLines={1}>
-              {t('screens.overview.totalStoredEnergy', {
-                value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
-              })}
-            </Text>
-            <View style={[styles.healthPill, {backgroundColor: defenseColors.bg}]}>
-              <View style={[styles.healthDot, {backgroundColor: defenseColors.fg}]} />
-              <Text style={[styles.healthText, {color: defenseColors.fg}]} numberOfLines={1}>
-                {defenseSummary.label}
-              </Text>
-            </View>
+            {roomAlertSummary ? (
+              <>
+                <Text style={[styles.kpiStoredSub, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {t('screens.overview.totalStoredEnergy', {
+                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
+                  })}
+                </Text>
+                <View style={[styles.healthPill, {backgroundColor: roomAlertColors.bg}]}>
+                  <View style={[styles.healthDot, {backgroundColor: roomAlertColors.fg}]} />
+                  <Text style={[styles.healthText, {color: roomAlertColors.fg}]} numberOfLines={1}>
+                    {roomAlertSummary.label}
+                  </Text>
+                </View>
+              </>
+            ) : (
+              <View style={styles.creditsFootRow}>
+                <Text style={[styles.creditsSubText, {color: palette.textMuted}]} numberOfLines={1}>
+                  {t('screens.overview.totalStoredEnergy', {
+                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
+                  })}
+                </Text>
+                <Text style={[styles.creditsActionText, {color: palette.accent}]} numberOfLines={1}>
+                  {t('screens.overview.goRooms')}
+                </Text>
+              </View>
+            )}
           </Pressable>
         </View>
       </View>

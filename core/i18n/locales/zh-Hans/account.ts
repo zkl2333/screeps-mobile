@@ -78,7 +78,7 @@ export const account: DeepStringRecord<typeof enAccount> = {
     powerCreepsLabel: '超能系统（Power Creeps）',
     powerCreepsValueCount: '{{count}} 台 · GPL Lv.{{level}}',
     powerCreepsValueGpl: 'GPL Lv.{{level}}',
-    cpuShardsLabel: '跨镜面 CPU 分配',
+    cpuShardsLabel: '跨 Shard CPU 分配',
     cpuShardsValueFallback: '额度分配',
     branchesLabel: '代码分支与源码',
     branchesValue: '分支管理',
