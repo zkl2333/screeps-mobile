@@ -9,7 +9,12 @@ import {
   ASC_V2_BASE_URL,
   DEFAULT_METADATA_PATH,
   buildSyncPlan,
+  executeSyncPlan,
+  fetchRemoteSnapshot,
+  formatAscErrorBody,
   loadStoreMetadata,
+  normalizeExcludedTerritories,
+  normalizeTerritoryAvailability,
   parseCliArgs,
   redactSensitiveData,
   resolveP8Path,
@@ -20,6 +25,7 @@ import {
   validateScreenshotPng,
   validateStoreMetadata,
 } from '../ios-appstore-release.mjs';
+import {ascRequestRaw} from '../ios-testflight-asc.mjs';
 
 /**
  * Build a minimal valid PNG buffer with given dimensions and colorType (2 = RGB, 6 = RGBA).
@@ -332,10 +338,11 @@ test('buildSyncPlan produces zero operations when remote already matches metadat
     appAvailability: {
       data: {id: '6845443325', attributes: {availableInNewTerritories: true}},
     },
-    territoryAvailabilities: [
-      {id: 't1', attributes: {available: true}},
-      {id: 't2', attributes: {available: true}},
-    ],
+    territoryAvailabilities: ['USA', 'CHN', 'JPN'].map(tid => ({
+      territoryId: tid,
+      availabilityId: `avail-${tid}`,
+      available: !(metadata.excludedTerritories || []).includes(tid),
+    })),
   });
 
   const plan = buildSyncPlan({
@@ -556,4 +563,448 @@ test('resolveP8Path finds AuthKey_<keyId>.p8 in ~/.appstoreconnect/private_keys 
   assert.equal(parsed.flags.build, '15');
   assert.equal(parsed.flags['dry-run'], true);
   assert.equal(parsed.flags['release-type'], 'MANUAL');
+});
+
+test('validateStoreMetadata and normalizeExcludedTerritories validate, deduplicate, and reject invalid or baseTerritory exclusions', () => {
+  const {metadata} = loadStoreMetadata(DEFAULT_METADATA_PATH);
+
+  // Optional omitted excludedTerritories is valid
+  const omitted = structuredClone(metadata);
+  delete omitted.excludedTerritories;
+  const omittedRes = validateStoreMetadata(omitted);
+  assert.equal(omittedRes.valid, true);
+  assert.deepEqual(omittedRes.excludedTerritories, []);
+
+  // Deduplicates repeated valid 3-letter uppercase ISO codes
+  const duplicated = structuredClone(metadata);
+  duplicated.baseTerritory = 'USA';
+  duplicated.excludedTerritories = ['ZZZ', 'AAA', 'ZZZ'];
+  const dupRes = validateStoreMetadata(duplicated);
+  assert.equal(dupRes.valid, true);
+  assert.deepEqual(dupRes.excludedTerritories, ['ZZZ', 'AAA']);
+  assert.deepEqual(normalizeExcludedTerritories(['ZZZ', 'AAA', 'ZZZ']), ['ZZZ', 'AAA']);
+
+  // Rejects non-array excludedTerritories
+  const notArray = structuredClone(metadata);
+  notArray.excludedTerritories = 'AAA';
+  const notArrayRes = validateStoreMetadata(notArray);
+  assert.equal(notArrayRes.valid, false);
+  assert.ok(notArrayRes.errors.some(e => e.includes('excludedTerritories must be an array')));
+
+  // Rejects lowercase, wrong-length, or non-string territory codes
+  const badCodes = structuredClone(metadata);
+  badCodes.excludedTerritories = ['aaa', 'US', 'ABCD', 123];
+  const badCodesRes = validateStoreMetadata(badCodes);
+  assert.equal(badCodesRes.valid, false);
+  assert.equal(
+    badCodesRes.errors.filter(e => e.includes('3-letter uppercase ISO territory code')).length,
+    4,
+  );
+
+  // Rejects baseTerritory in excludedTerritories
+  const excludesBase = structuredClone(metadata);
+  excludesBase.baseTerritory = 'JPN';
+  excludesBase.excludedTerritories = ['AAA', 'JPN'];
+  const baseRes = validateStoreMetadata(excludesBase);
+  assert.equal(baseRes.valid, false);
+  assert.ok(baseRes.errors.some(e => e.includes('must not include baseTerritory ("JPN")')));
+});
+
+test('buildSyncPlan handles excludedTerritories for v2 POST creation, differential PATCH, and already up-to-date skip', () => {
+  const {metadata} = loadStoreMetadata(DEFAULT_METADATA_PATH);
+  const customMetadata = structuredClone(metadata);
+  customMetadata.baseTerritory = 'USA';
+  customMetadata.availableInAllTerritories = true;
+  customMetadata.excludedTerritories = ['AAA', 'AAA'];
+
+  // 1. Creation via v2 POST sets available=false for excluded territories and true for others
+  const createRemote = makeBaseRemote({
+    appAvailability: null,
+    territories: [{id: 'USA'}, {id: 'AAA'}, {id: 'BBB'}],
+  });
+  const createPlan = buildSyncPlan({
+    metadata: customMetadata,
+    remote: createRemote,
+    options: {buildNumber: '15'},
+    env: {},
+  });
+  const availCreateOp = createPlan.operations.find(o => o.id === 'availability-create');
+  assert.ok(availCreateOp);
+  assert.equal(availCreateOp.path, `${ASC_V2_BASE_URL}/appAvailabilities`);
+  const availByTid = Object.fromEntries(
+    availCreateOp.body.included.map(item => [
+      item.relationships.territory.data.id,
+      item.attributes.available,
+    ]),
+  );
+  assert.deepEqual(availByTid, {USA: true, AAA: false, BBB: true});
+
+  // 2. Existing availability diffs only mismatched territories (disables AAA, enables BBB, skips USA)
+  const diffRemote = makeBaseRemote({
+    appAvailability: {data: {id: 'avail-root', attributes: {availableInNewTerritories: true}}},
+    territoryAvailabilities: [
+      {territoryId: 'USA', availabilityId: 'ta-usa', available: true},
+      {territoryId: 'AAA', availabilityId: 'ta-aaa', available: true},
+      {territoryId: 'BBB', availabilityId: 'ta-bbb', available: false},
+    ],
+  });
+  const diffPlan = buildSyncPlan({
+    metadata: customMetadata,
+    remote: diffRemote,
+    options: {buildNumber: '15'},
+    env: {},
+  });
+  const territoryOps = diffPlan.operations.filter(o => o.path.startsWith('/territoryAvailabilities/'));
+  assert.equal(territoryOps.length, 2);
+  assert.deepEqual(
+    territoryOps.map(o => ({
+      method: o.method,
+      path: o.path,
+      available: o.body.data.attributes.available,
+    })),
+    [
+      {method: 'PATCH', path: '/territoryAvailabilities/ta-aaa', available: false},
+      {method: 'PATCH', path: '/territoryAvailabilities/ta-bbb', available: true},
+    ],
+  );
+
+  // 3. Existing availability already matching expectations skips with Already up-to-date
+  const syncedRemote = makeBaseRemote({
+    appAvailability: {data: {id: 'avail-root', attributes: {availableInNewTerritories: true}}},
+    territoryAvailabilities: [
+      {territoryId: 'USA', availabilityId: 'ta-usa', available: true},
+      {territoryId: 'AAA', availabilityId: 'ta-aaa', available: false},
+      {territoryId: 'BBB', availabilityId: 'ta-bbb', available: true},
+    ],
+  });
+  const syncedPlan = buildSyncPlan({
+    metadata: customMetadata,
+    remote: syncedRemote,
+    options: {buildNumber: '15'},
+    env: {},
+  });
+  assert.equal(
+    syncedPlan.operations.some(o => o.path.startsWith('/territoryAvailabilities/')),
+    false,
+  );
+  assert.ok(
+    syncedPlan.skipped.some(
+      s => s.includes('Already up-to-date') && s.includes('2/3 available') && s.includes('AAA'),
+    ),
+  );
+});
+
+test('fetchRemoteSnapshot requests include=territory and normalizes territoryAvailabilities records', async () => {
+  const requestedUrls = [];
+  const fakeFetch = async url => {
+    requestedUrls.push(url);
+    if (url.endsWith('/apps/6845443325')) {
+      return new Response(JSON.stringify({data: {id: '6845443325', attributes: {}}}), {status: 200});
+    }
+    if (url.includes('/appInfos?')) {
+      return new Response(
+        JSON.stringify({
+          data: [{id: 'info-1', attributes: {appStoreState: 'PREPARE_FOR_SUBMISSION'}}],
+          included: [],
+        }),
+        {status: 200},
+      );
+    }
+    if (url.includes('/appInfoLocalizations?') || url.includes('/appStoreVersionLocalizations?')) {
+      return new Response(JSON.stringify({data: []}), {status: 200});
+    }
+    if (url.includes('/ageRatingDeclaration') || url.includes('/betaAppReviewDetail')) {
+      return new Response('', {status: 404});
+    }
+    if (url.includes('/appStoreVersions?')) {
+      return new Response(JSON.stringify({data: [], included: []}), {status: 200});
+    }
+    if (url.includes('/appPriceSchedule?')) {
+      return new Response(JSON.stringify({data: {id: 'price-1'}}), {status: 200});
+    }
+    if (url.endsWith('/apps/6845443325/appAvailabilityV2')) {
+      return new Response(
+        JSON.stringify({data: {id: 'avail-1', attributes: {availableInNewTerritories: true}}}),
+        {status: 200},
+      );
+    }
+    if (url.includes('/v2/appAvailabilities/avail-1/territoryAvailabilities')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'ta-usa',
+              type: 'territoryAvailabilities',
+              attributes: {available: true},
+              relationships: {territory: {data: {type: 'territories', id: 'USA'}}},
+            },
+            {
+              id: 'ta-aaa',
+              type: 'territoryAvailabilities',
+              attributes: {available: false},
+              relationships: {territory: {data: {type: 'territories', id: 'AAA'}}},
+            },
+          ],
+          included: [
+            {id: 'USA', type: 'territories'},
+            {id: 'AAA', type: 'territories'},
+          ],
+        }),
+        {status: 200},
+      );
+    }
+    throw new Error(`Unexpected GET ${url}`);
+  };
+
+  const snapshot = await fetchRemoteSnapshot({
+    appId: '6845443325',
+    targetVersion: '0.2.0',
+    token: 'fake-jwt',
+    fetchImpl: fakeFetch,
+  });
+
+  assert.ok(
+    requestedUrls.some(
+      u =>
+        u.includes('/v2/appAvailabilities/avail-1/territoryAvailabilities?') &&
+        u.includes('include=territory') &&
+        u.includes('limit=200'),
+    ),
+  );
+  assert.deepEqual(snapshot.territoryAvailabilities, [
+    {territoryId: 'USA', availabilityId: 'ta-usa', available: true},
+    {territoryId: 'AAA', availabilityId: 'ta-aaa', available: false},
+  ]);
+  assert.deepEqual(
+    normalizeTerritoryAvailability({
+      id: 'ta-x',
+      attributes: {available: false},
+      relationships: {territory: {data: {id: 'XXX'}}},
+    }),
+    {territoryId: 'XXX', availabilityId: 'ta-x', available: false},
+  );
+});
+
+test('formatAscErrorBody expands err.meta.associatedErrors paths and integrates with ascRequestRaw', async () => {
+  const bodyObj = {
+    errors: [
+      {
+        status: '409',
+        code: 'STATE_ERROR.ENTITY_STATE_INVALID',
+        title: 'The request cannot be fulfilled',
+        detail: 'Submit for review errors found. Please check associated errors.',
+        meta: {
+          associatedErrors: {
+            '/v1/appStoreVersions/ver-1': [
+              {
+                code: 'ENTITY_ERROR.ATTRIBUTE.REQUIRED',
+                title: 'Missing required attribute',
+                detail: 'You must provide a value for description',
+              },
+            ],
+            '/v1/apps/6845443325': [
+              {
+                code: 'STATE_ERROR',
+                title: 'Pricing required',
+                detail: 'Select a price schedule',
+              },
+            ],
+          },
+        },
+      },
+    ],
+  };
+
+  const formatted = formatAscErrorBody(JSON.stringify(bodyObj));
+  assert.match(formatted, /STATE_ERROR\.ENTITY_STATE_INVALID/);
+  assert.match(formatted, /associatedErrors:/);
+  assert.match(
+    formatted,
+    /\/v1\/appStoreVersions\/ver-1 -> ENTITY_ERROR\.ATTRIBUTE\.REQUIRED: Missing required attribute: You must provide a value for description/,
+  );
+  assert.match(
+    formatted,
+    /\/v1\/apps\/6845443325 -> STATE_ERROR: Pricing required: Select a price schedule/,
+  );
+
+  // Plain error without associatedErrors remains concise
+  const simpleFormatted = formatAscErrorBody(
+    JSON.stringify({errors: [{code: 'NOT_FOUND', title: 'Not Found', detail: 'Missing'}]}),
+  );
+  assert.equal(simpleFormatted, 'NOT_FOUND: Not Found: Missing');
+
+  // ascRequestRaw surfaces expanded associatedErrors on HTTP 409
+  await assert.rejects(
+    () =>
+      ascRequestRaw({
+        method: 'POST',
+        apiPath: '/reviewSubmissions',
+        token: 'fake-jwt',
+        body: {data: {}},
+        fetchImpl: async () => new Response(JSON.stringify(bodyObj), {status: 409}),
+        sleepImpl: async () => {},
+      }),
+    err => {
+      assert.match(err.message, /HTTP 409/);
+      assert.match(err.message, /\/v1\/appStoreVersions\/ver-1/);
+      assert.match(err.message, /You must provide a value for description/);
+      return true;
+    },
+  );
+});
+
+test('executeSyncPlan falls back to PATCH when POST /appStoreVersionLocalizations returns 409 DUPLICATE', async () => {
+  const calls = [];
+  const logs = [];
+  const fakeFetch = async (url, init) => {
+    const parsedBody = init.body ? JSON.parse(init.body) : null;
+    calls.push({method: init.method, url, body: parsedBody});
+
+    if (init.method === 'POST' && url.endsWith('/appInfoLocalizations')) {
+      return new Response(JSON.stringify({data: {id: 'infoloc-en'}}), {status: 201});
+    }
+    if (init.method === 'POST' && url.endsWith('/appStoreVersionLocalizations')) {
+      return new Response(
+        JSON.stringify({
+          errors: [
+            {
+              status: '409',
+              code: 'ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE',
+              title: 'The provided entity includes an attribute with a value that has already been used',
+              detail: 'The locale en-US already exists for this appStoreVersion.',
+            },
+          ],
+        }),
+        {status: 409},
+      );
+    }
+    if (
+      init.method === 'GET' &&
+      url.includes('/appStoreVersions/ver-1/appStoreVersionLocalizations')
+    ) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'verloc-en-auto',
+              type: 'appStoreVersionLocalizations',
+              attributes: {
+                locale: 'en-US',
+                description: null,
+                keywords: null,
+                supportUrl: null,
+              },
+            },
+          ],
+        }),
+        {status: 200},
+      );
+    }
+    if (init.method === 'PATCH' && url.endsWith('/appStoreVersionLocalizations/verloc-en-auto')) {
+      return new Response(JSON.stringify({data: {id: 'verloc-en-auto'}}), {status: 200});
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`);
+  };
+
+  const plan = {
+    operations: [
+      {
+        id: 'appinfo-loc-create-en-US',
+        label: 'Create appInfoLocalization en-US',
+        method: 'POST',
+        path: '/appInfoLocalizations',
+        body: {
+          data: {
+            type: 'appInfoLocalizations',
+            attributes: {locale: 'en-US', name: 'App', subtitle: 'Sub'},
+            relationships: {appInfo: {data: {type: 'appInfos', id: 'info-1'}}},
+          },
+        },
+      },
+      {
+        id: 'version-loc-create-en-US',
+        label: 'Create appStoreVersionLocalization en-US',
+        method: 'POST',
+        path: '/appStoreVersionLocalizations',
+        body: {
+          data: {
+            type: 'appStoreVersionLocalizations',
+            attributes: {
+              locale: 'en-US',
+              description: 'Full description',
+              keywords: 'kw1,kw2',
+              supportUrl: 'https://example.com/support',
+            },
+            relationships: {
+              appStoreVersion: {data: {type: 'appStoreVersions', id: 'ver-1'}},
+            },
+          },
+        },
+      },
+    ],
+  };
+
+  const result = await executeSyncPlan({
+    plan,
+    createToken: () => 'fake-jwt',
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+    log: line => logs.push(line),
+  });
+
+  assert.deepEqual(result.executed, [
+    {id: 'appinfo-loc-create-en-US', fallbackPatched: false},
+    {id: 'version-loc-create-en-US', fallbackPatched: true},
+  ]);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].method, 'PATCH');
+  assert.ok(calls[3].url.endsWith('/appStoreVersionLocalizations/verloc-en-auto'));
+  // PATCH payload must NOT include immutable `locale` attribute
+  assert.equal('locale' in calls[3].body.data.attributes, false);
+  assert.deepEqual(calls[3].body.data.attributes, {
+    description: 'Full description',
+    keywords: 'kw1,kw2',
+    supportUrl: 'https://example.com/support',
+  });
+  assert.ok(logs.some(line => line.includes('409 DUPLICATE -> patched existing verloc-en-auto')));
+
+  // Non-DUPLICATE 409 must still throw with formatted associatedErrors
+  const nonDupPlan = {
+    operations: [plan.operations[1]],
+  };
+  await assert.rejects(
+    () =>
+      executeSyncPlan({
+        plan: nonDupPlan,
+        createToken: () => 'fake-jwt',
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  status: '409',
+                  code: 'STATE_ERROR.ENTITY_STATE_INVALID',
+                  title: 'Invalid state',
+                  detail: 'Version is locked',
+                  meta: {
+                    associatedErrors: {
+                      '/v1/appStoreVersions/ver-1': [
+                        {code: 'STATE_ERROR', detail: 'WAITING_FOR_REVIEW'},
+                      ],
+                    },
+                  },
+                },
+              ],
+            }),
+            {status: 409},
+          ),
+        sleepImpl: async () => {},
+        log: () => {},
+      }),
+    err => {
+      assert.match(err.message, /HTTP 409/);
+      assert.match(err.message, /WAITING_FOR_REVIEW/);
+      return true;
+    },
+  );
 });

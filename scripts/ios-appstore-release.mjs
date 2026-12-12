@@ -25,10 +25,13 @@ import {
   ASC_BASE_URL,
   ascRequestRaw,
   createAscJwt,
+  formatAscErrorBody,
   inspectPngOpaque,
   normalizePemPrivateKey,
   validateMarketingVersion,
 } from './ios-testflight-asc.mjs';
+
+export {formatAscErrorBody};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -201,12 +204,74 @@ const SENSITIVE_PII_PATTERNS = [
 
 const NON_NEGATIVE_INT_RE = /^\d+$/;
 const NUMERIC_ID_RE = /^\d+$/;
+const TERRITORY_CODE_RE = /^[A-Z]{3}$/;
 const CONTACT_FIELD_KEYS = [
   'contactFirstName',
   'contactLastName',
   'contactPhone',
   'contactEmail',
 ];
+
+/**
+ * Deduplicate and validate an optional list of 3-letter uppercase ISO territory codes.
+ *
+ * @param {unknown} excludedTerritories
+ * @returns {string[]}
+ */
+export function normalizeExcludedTerritories(excludedTerritories) {
+  if (excludedTerritories === undefined || excludedTerritories === null) {
+    return [];
+  }
+  if (!Array.isArray(excludedTerritories)) {
+    throw new Error(
+      'metadata.excludedTerritories must be an array of 3-letter uppercase ISO territory codes.',
+    );
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (let i = 0; i < excludedTerritories.length; i += 1) {
+    const item = excludedTerritories[i];
+    if (typeof item !== 'string' || !TERRITORY_CODE_RE.test(item)) {
+      throw new Error(
+        `metadata.excludedTerritories[${i}] must be a 3-letter uppercase ISO territory code (got ${JSON.stringify(item)}).`,
+      );
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      normalized.push(item);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Normalize a territoryAvailability item (either raw ASC v2 JSON:API record or pre-normalized record)
+ * into `{territoryId, availabilityId, available}`.
+ *
+ * @param {any} item
+ * @returns {{territoryId: string | null, availabilityId: string, available: boolean} | null}
+ */
+export function normalizeTerritoryAvailability(item) {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+  const rawAvailId = item.availabilityId ?? item.id;
+  if (typeof rawAvailId !== 'string' || !rawAvailId.trim()) {
+    return null;
+  }
+  const rawTerritoryId = item.territoryId ?? item.relationships?.territory?.data?.id ?? null;
+  const territoryId =
+    typeof rawTerritoryId === 'string' && rawTerritoryId.trim() ? rawTerritoryId.trim() : null;
+  const available =
+    typeof item.available === 'boolean'
+      ? item.available
+      : item.attributes?.available === true;
+  return {
+    territoryId,
+    availabilityId: rawAvailId.trim(),
+    available,
+  };
+}
 
 function sleep(ms) {
   return new Promise(resolve => {
@@ -466,6 +531,39 @@ export function validateStoreMetadata(metadata) {
     errors.push('metadata.availableInAllTerritories must be a boolean.');
   }
 
+  const baseTerritory =
+    typeof metadata.baseTerritory === 'string' && metadata.baseTerritory.trim()
+      ? metadata.baseTerritory.trim()
+      : 'USA';
+  const normalizedExcludedTerritories = [];
+  if (metadata.excludedTerritories !== undefined) {
+    if (!Array.isArray(metadata.excludedTerritories)) {
+      errors.push(
+        'metadata.excludedTerritories must be an array of 3-letter uppercase ISO territory codes.',
+      );
+    } else {
+      const seenExcluded = new Set();
+      for (let i = 0; i < metadata.excludedTerritories.length; i += 1) {
+        const code = metadata.excludedTerritories[i];
+        if (typeof code !== 'string' || !TERRITORY_CODE_RE.test(code)) {
+          errors.push(
+            `metadata.excludedTerritories[${i}] must be a 3-letter uppercase ISO territory code (got ${JSON.stringify(code)}).`,
+          );
+          continue;
+        }
+        if (!seenExcluded.has(code)) {
+          seenExcluded.add(code);
+          normalizedExcludedTerritories.push(code);
+        }
+      }
+      if (normalizedExcludedTerritories.includes(baseTerritory)) {
+        errors.push(
+          `metadata.excludedTerritories must not include baseTerritory ("${baseTerritory}").`,
+        );
+      }
+    }
+  }
+
   // Ensure no personal contact fields are committed into metadata.json
   for (const forbiddenKey of CONTACT_FIELD_KEYS) {
     if (metadata[forbiddenKey] !== undefined) {
@@ -623,6 +721,7 @@ export function validateStoreMetadata(metadata) {
     errors,
     warnings,
     localeStats,
+    excludedTerritories: normalizedExcludedTerritories,
   };
 }
 
@@ -642,6 +741,9 @@ export function loadStoreMetadata(metadataPath = DEFAULT_METADATA_PATH) {
   const result = validateStoreMetadata(parsed);
   if (!result.valid) {
     throw new Error(`Invalid store metadata (${resolved}):\n- ${result.errors.join('\n- ')}`);
+  }
+  if (parsed.excludedTerritories !== undefined) {
+    parsed.excludedTerritories = result.excludedTerritories;
   }
   return {metadata: parsed, stats: result.localeStats, metadataPath: resolved};
 }
@@ -1269,6 +1371,18 @@ export function buildSyncPlan({
 
   // 10. Global territory availability (App Availability V2)
   if (metadata.availableInAllTerritories === true) {
+    const baseTerritory =
+      typeof metadata.baseTerritory === 'string' && metadata.baseTerritory.trim()
+        ? metadata.baseTerritory.trim()
+        : 'USA';
+    const excludedTerritories = normalizeExcludedTerritories(metadata.excludedTerritories);
+    const excludedSet = new Set(excludedTerritories);
+    if (excludedSet.has(baseTerritory)) {
+      throw new Error(
+        `metadata.excludedTerritories must not include baseTerritory ("${baseTerritory}").`,
+      );
+    }
+
     const existingAvail = remote.appAvailability?.data || null;
     if (!existingAvail) {
       const territories = Array.isArray(remote.territories) ? remote.territories : [];
@@ -1277,23 +1391,33 @@ export function buildSyncPlan({
       }
       const included = [];
       const relData = [];
+      let enabledCount = 0;
+      const excludedApplied = [];
       for (const territory of territories) {
         const tid = territory?.id;
         if (!tid) continue;
+        const isAvailable = !excludedSet.has(tid);
+        if (isAvailable) {
+          enabledCount += 1;
+        } else {
+          excludedApplied.push(tid);
+        }
         const tempId = `\${avail-${tid}}`;
         relData.push({type: 'territoryAvailabilities', id: tempId});
         included.push({
           type: 'territoryAvailabilities',
           id: tempId,
-          attributes: {available: true},
+          attributes: {available: isAvailable},
           relationships: {
             territory: {data: {type: 'territories', id: tid}},
           },
         });
       }
+      const excludedSuffix =
+        excludedApplied.length > 0 ? `, excluded: ${excludedApplied.join(', ')}` : '';
       operations.push({
         id: 'availability-create',
-        label: `Enable global availability across all ${relData.length} territories (+ future territories)`,
+        label: `Configure availability (${enabledCount}/${relData.length} territories available${excludedSuffix}, + future territories)`,
         method: 'POST',
         path: `${ASC_V2_BASE_URL}/appAvailabilities`,
         body: {
@@ -1311,29 +1435,61 @@ export function buildSyncPlan({
         summaryDetails: {
           availableInNewTerritories: true,
           territoryCount: relData.length,
+          availableTerritoryCount: enabledCount,
+          excludedTerritories: excludedApplied,
         },
       });
     } else {
-      const existingTerritories = Array.isArray(remote.territoryAvailabilities)
-        ? remote.territoryAvailabilities
-        : [];
-      const unavailable = existingTerritories.filter(t => t?.attributes?.available !== true);
-      if (unavailable.length === 0) {
+      const existingTerritories = (
+        Array.isArray(remote.territoryAvailabilities) ? remote.territoryAvailabilities : []
+      )
+        .map(normalizeTerritoryAvailability)
+        .filter(Boolean);
+
+      const mismatched = [];
+      let expectedAvailableCount = 0;
+      const actualExcluded = [];
+
+      for (const t of existingTerritories) {
+        if (excludedSet.size > 0 && !t.territoryId) {
+          throw new Error(
+            `Cannot reconcile excludedTerritories: territoryAvailability ${t.availabilityId} is missing territoryId (ensure ?include=territory was requested).`,
+          );
+        }
+        const expectedAvailable = t.territoryId ? !excludedSet.has(t.territoryId) : true;
+        if (expectedAvailable) {
+          expectedAvailableCount += 1;
+        } else if (t.territoryId) {
+          actualExcluded.push(t.territoryId);
+        }
+        if (t.available !== expectedAvailable) {
+          mismatched.push({
+            ...t,
+            expectedAvailable,
+          });
+        }
+      }
+
+      if (mismatched.length === 0) {
+        const excludedLabel =
+          actualExcluded.length > 0 ? `, excluded: ${actualExcluded.sort().join(', ')}` : '';
         skipped.push(
-          `appAvailabilityV2 already configured (${existingTerritories.length} territories available)`,
+          `Already up-to-date: appAvailabilityV2 (${expectedAvailableCount}/${existingTerritories.length} available${excludedLabel})`,
         );
       } else {
-        for (const t of unavailable) {
+        for (const t of mismatched) {
+          const action = t.expectedAvailable ? 'enable' : 'disable';
+          const tag = t.territoryId || t.availabilityId;
           operations.push({
-            id: `territory-enable-${t.id}`,
-            label: `Enable territoryAvailability ${t.id}`,
+            id: `territory-${action}-${tag}`,
+            label: `${t.expectedAvailable ? 'Enable' : 'Disable'} territory ${tag} (territoryAvailability ${t.availabilityId})`,
             method: 'PATCH',
-            path: `/territoryAvailabilities/${t.id}`,
+            path: `/territoryAvailabilities/${t.availabilityId}`,
             body: {
               data: {
                 type: 'territoryAvailabilities',
-                id: t.id,
-                attributes: {available: true},
+                id: t.availabilityId,
+                attributes: {available: t.expectedAvailable},
               },
             },
           });
@@ -1629,11 +1785,13 @@ export async function fetchRemoteSnapshot({
   let territoryAvailabilities = [];
   if (appAvailability?.data?.id) {
     const terrAvailResp = await ascGetAll({
-      apiPath: `${ASC_V2_BASE_URL}/appAvailabilities/${encodeURIComponent(appAvailability.data.id)}/territoryAvailabilities?limit=200`,
+      apiPath: `${ASC_V2_BASE_URL}/appAvailabilities/${encodeURIComponent(appAvailability.data.id)}/territoryAvailabilities?include=territory&limit=200`,
       token,
       fetchImpl,
     });
-    territoryAvailabilities = terrAvailResp.data;
+    territoryAvailabilities = terrAvailResp.data
+      .map(normalizeTerritoryAvailability)
+      .filter(Boolean);
   }
 
   let territories = [];
@@ -2043,6 +2201,21 @@ async function cmdStatus(flags) {
 
   const betaAttrs = snapshot.betaAppReviewDetail?.attributes || null;
   const appStoreReviewAttrs = snapshot.appStoreReviewDetail?.attributes || null;
+  const configuredExcludedTerritories = normalizeExcludedTerritories(
+    metadata.excludedTerritories,
+  );
+  const normalizedTerritoryAvailabilities = (
+    Array.isArray(snapshot.territoryAvailabilities) ? snapshot.territoryAvailabilities : []
+  )
+    .map(normalizeTerritoryAvailability)
+    .filter(Boolean);
+  const availableTerritoryCount = snapshot.appAvailability
+    ? normalizedTerritoryAvailabilities.filter(t => t.available === true).length
+    : Math.max(0, snapshot.territories.length - configuredExcludedTerritories.length);
+  const remoteExcludedTerritories = normalizedTerritoryAvailabilities
+    .filter(t => t.available !== true)
+    .map(t => t.territoryId || t.availabilityId)
+    .sort();
 
   const report = {
     metadataPath,
@@ -2088,8 +2261,13 @@ async function cmdStatus(flags) {
       availableInNewTerritories:
         snapshot.appAvailability?.data?.attributes?.availableInNewTerritories ?? null,
       territoryCount: snapshot.appAvailability
-        ? snapshot.territoryAvailabilities.length
+        ? normalizedTerritoryAvailabilities.length
         : snapshot.territories.length,
+      availableTerritoryCount,
+      excludedTerritories: snapshot.appAvailability
+        ? remoteExcludedTerritories
+        : configuredExcludedTerritories,
+      configuredExcludedTerritories,
     },
     reviewDetail: {
       appStoreReviewDetailPresent: Boolean(appStoreReviewAttrs),
@@ -2149,8 +2327,12 @@ async function cmdStatus(flags) {
   console.log(
     `  - pricing: ${report.pricing.configured ? 'configured' : `not configured (USA free pricePoint=${report.pricing.freePricePointId || 'unknown'})`}`,
   );
+  const excludedText =
+    report.availability.excludedTerritories.length > 0
+      ? `, excluded: ${report.availability.excludedTerritories.join(', ')}`
+      : '';
   console.log(
-    `  - availabilityV2: ${report.availability.configured ? `configured (${report.availability.territoryCount} territories)` : `not configured (${report.availability.territoryCount} territories available to enable)`}`,
+    `  - availabilityV2: ${report.availability.configured ? `configured (${report.availability.availableTerritoryCount}/${report.availability.territoryCount} available${excludedText})` : `not configured (${report.availability.availableTerritoryCount}/${report.availability.territoryCount} territories available to enable${excludedText})`}`,
   );
   console.log(
     `  - appStoreReviewDetail: ${report.reviewDetail.appStoreReviewDetailPresent ? `present (notes=${report.reviewDetail.appStoreNotesLength} chars)` : 'missing'} | betaContactFallback=${report.reviewDetail.betaContactFallbackAvailable ? 'available' : 'missing'}`,
@@ -2168,6 +2350,138 @@ async function cmdStatus(flags) {
       `  - ${loc.locale}: appInfo=${loc.appInfoPresent ? 'yes' : 'no'} (subtitle=${loc.hasSubtitle ? 'ok' : 'missing'}, privacy=${loc.hasPrivacyPolicyUrl ? 'ok' : 'missing'}) | versionLoc=${loc.versionLocPresent ? 'yes' : 'no'} (desc=${loc.hasDescription ? 'ok' : 'missing'}, kw=${loc.hasKeywords ? 'ok' : 'missing'}, support=${loc.hasSupportUrl ? 'ok' : 'missing'}) | screenshots=${shotText}`,
     );
   }
+}
+
+function isDuplicateAscError(respData) {
+  const errors = Array.isArray(respData?.errors) ? respData.errors : [];
+  return errors.some(err => {
+    const code = String(err?.code || '').toUpperCase();
+    const title = String(err?.title || '').toUpperCase();
+    const detail = String(err?.detail || '').toUpperCase();
+    return (
+      code.includes('DUPLICATE') ||
+      title.includes('DUPLICATE') ||
+      detail.includes('DUPLICATE') ||
+      detail.includes('ALREADY EXISTS')
+    );
+  });
+}
+
+/**
+ * Execute a built sync plan against App Store Connect.
+ *
+ * Handles the ASC quirk where `POST /appInfoLocalizations` implicitly creates the corresponding
+ * `appStoreVersionLocalization`, causing a subsequent `POST /appStoreVersionLocalizations` in the
+ * same batch to return HTTP 409 DUPLICATE: automatically re-fetches the version localizations and
+ * falls back to `PATCH /appStoreVersionLocalizations/{id}`.
+ *
+ * @param {{
+ *   plan: {operations: Array<Record<string, any>>},
+ *   createToken: () => string,
+ *   fetchImpl?: typeof fetch,
+ *   sleepImpl?: (ms: number) => Promise<void>,
+ *   log?: (line: string) => void,
+ * }} params
+ * @returns {Promise<{createdVersionId: string | null, executed: Array<{id: string, fallbackPatched: boolean}>}>}
+ */
+export async function executeSyncPlan({
+  plan,
+  createToken,
+  fetchImpl = fetch,
+  sleepImpl = sleep,
+  log = console.log,
+}) {
+  let createdVersionId = null;
+  const executed = [];
+
+  for (const op of plan.operations) {
+    const resolvedPath = createdVersionId
+      ? op.path.replaceAll('__CREATED_VERSION_ID__', createdVersionId)
+      : op.path;
+    const resolvedBody = createdVersionId
+      ? replaceVersionPlaceholder(op.body, createdVersionId)
+      : op.body;
+
+    const isVersionLocCreate =
+      op.method === 'POST' && resolvedPath === '/appStoreVersionLocalizations';
+
+    const resp = await ascRequestRaw({
+      method: op.method,
+      apiPath: resolvedPath,
+      token: createToken(),
+      body: resolvedBody,
+      allowedStatuses: isVersionLocCreate ? [409] : [],
+      fetchImpl,
+      sleepImpl,
+    });
+
+    if (isVersionLocCreate && resp.status === 409) {
+      if (!isDuplicateAscError(resp.data)) {
+        throw new Error(
+          `ASC API POST ${resolvedPath} failed with HTTP 409: ${formatAscErrorBody(resp.data)}`,
+        );
+      }
+
+      const locale = resolvedBody?.data?.attributes?.locale;
+      const versionId = resolvedBody?.data?.relationships?.appStoreVersion?.data?.id;
+      if (!locale || !versionId) {
+        throw new Error(
+          `ASC API POST ${resolvedPath} failed with HTTP 409: ${formatAscErrorBody(resp.data)}`,
+        );
+      }
+
+      const {data: latestLocs} = await ascGetAll({
+        apiPath: `/appStoreVersions/${encodeURIComponent(versionId)}/appStoreVersionLocalizations?limit=50`,
+        token: createToken(),
+        fetchImpl,
+        sleepImpl,
+      });
+      const existingLoc = latestLocs.find(l => l?.attributes?.locale === locale) || null;
+      if (!existingLoc?.id) {
+        throw new Error(
+          `ASC API POST ${resolvedPath} returned 409 DUPLICATE for locale "${locale}", but localization was not found under version ${versionId}: ${formatAscErrorBody(resp.data)}`,
+        );
+      }
+
+      const {locale: _ignoredLocale, ...desiredAttrs} = resolvedBody.data.attributes || {};
+      const existingAttrs = existingLoc.attributes || {};
+      const patchAttrs = {};
+      for (const [field, val] of Object.entries(desiredAttrs)) {
+        if ((existingAttrs[field] || '') !== val) {
+          patchAttrs[field] = val;
+        }
+      }
+
+      if (Object.keys(patchAttrs).length > 0) {
+        await ascRequestRaw({
+          method: 'PATCH',
+          apiPath: `/appStoreVersionLocalizations/${encodeURIComponent(existingLoc.id)}`,
+          token: createToken(),
+          body: {
+            data: {
+              type: 'appStoreVersionLocalizations',
+              id: existingLoc.id,
+              attributes: patchAttrs,
+            },
+          },
+          fetchImpl,
+          sleepImpl,
+        });
+      }
+
+      executed.push({id: op.id, fallbackPatched: true});
+      log(`[ok] ${op.label} (409 DUPLICATE -> patched existing ${existingLoc.id})`);
+      continue;
+    }
+
+    if (op.id === 'version-create' && resp.data?.data?.id) {
+      createdVersionId = resp.data.data.id;
+    }
+    executed.push({id: op.id, fallbackPatched: false});
+    log(`[ok] ${op.label}`);
+  }
+
+  return {createdVersionId, executed};
 }
 
 async function cmdSync(flags) {
@@ -2240,25 +2554,10 @@ async function cmdSync(flags) {
     return;
   }
 
-  let createdVersionId = null;
-  for (const op of plan.operations) {
-    const resolvedPath = createdVersionId
-      ? op.path.replaceAll('__CREATED_VERSION_ID__', createdVersionId)
-      : op.path;
-    const resolvedBody = createdVersionId
-      ? replaceVersionPlaceholder(op.body, createdVersionId)
-      : op.body;
-    const resp = await ascRequestRaw({
-      method: op.method,
-      apiPath: resolvedPath,
-      token: auth.createToken(),
-      body: resolvedBody,
-    });
-    if (op.id === 'version-create' && resp.data?.data?.id) {
-      createdVersionId = resp.data.data.id;
-    }
-    console.log(`[ok] ${op.label}`);
-  }
+  await executeSyncPlan({
+    plan,
+    createToken: auth.createToken,
+  });
 
   console.log(
     `[done] Synced ${plan.operations.length} change(s) for version ${plan.targetVersion} (NOT submitted to App Review; run "submit" explicitly when ready).`,

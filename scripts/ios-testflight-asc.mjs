@@ -826,26 +826,63 @@ function sleep(ms) {
 
 /**
  * Format an ASC HTTP error body concisely without leaking headers or tokens.
+ * Expands `err.meta.associatedErrors` entries so 409 validation failures expose exact paths/details.
  *
- * @param {string} rawBody
+ * @param {string | Record<string, any> | null | undefined} rawBody
  * @returns {string}
  */
-function formatAscErrorBody(rawBody) {
-  const trimmed = (rawBody || '').trim();
-  if (!trimmed) {
-    return '(empty response body)';
-  }
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
-      return parsed.errors
-        .map(err => [err.code, err.title, err.detail].filter(Boolean).join(': '))
-        .join(' | ');
+export function formatAscErrorBody(rawBody) {
+  let parsed = null;
+  let trimmed = '';
+
+  if (rawBody && typeof rawBody === 'object') {
+    parsed = rawBody;
+  } else {
+    trimmed = typeof rawBody === 'string' ? rawBody.trim() : '';
+    if (!trimmed) {
+      return '(empty response body)';
     }
-  } catch {
-    // Fall through to truncated raw body.
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      // Fall through to truncated raw body.
+    }
   }
-  return trimmed.length > 600 ? `${trimmed.slice(0, 600)}...` : trimmed;
+
+  if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
+    const formatted = parsed.errors
+      .map(err => {
+        const base = [err?.code, err?.title, err?.detail].filter(Boolean).join(': ');
+        const associated = err?.meta?.associatedErrors;
+        if (!associated || typeof associated !== 'object' || Array.isArray(associated)) {
+          return base;
+        }
+        const assocParts = [];
+        for (const [resourcePath, subErrors] of Object.entries(associated)) {
+          const list = Array.isArray(subErrors) ? subErrors : [subErrors];
+          const formattedSubs = list
+            .map(sub => [sub?.code, sub?.title, sub?.detail].filter(Boolean).join(': '))
+            .filter(Boolean);
+          if (formattedSubs.length > 0) {
+            assocParts.push(`${resourcePath} -> ${formattedSubs.join('; ')}`);
+          }
+        }
+        if (assocParts.length === 0) {
+          return base;
+        }
+        return `${base} [associatedErrors: ${assocParts.join(' | ')}]`;
+      })
+      .filter(Boolean);
+    if (formatted.length > 0) {
+      return formatted.join(' | ');
+    }
+  }
+
+  if (trimmed) {
+    return trimmed.length > 600 ? `${trimmed.slice(0, 600)}...` : trimmed;
+  }
+  const serialized = JSON.stringify(rawBody);
+  return serialized.length > 600 ? `${serialized.slice(0, 600)}...` : serialized;
 }
 
 /**

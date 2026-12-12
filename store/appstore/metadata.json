@@ -10,6 +10,7 @@
   "priceTier": "FREE",
   "baseTerritory": "USA",
   "availableInAllTerritories": true,
+  "excludedTerritories": ["CHN"],
   "ageRatingDeclaration": {
     "advertising": false,
     "ageAssurance": false,
