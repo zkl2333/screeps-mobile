@@ -251,11 +251,13 @@ export interface ScreepsRoomOverviewResponse {
 }
 
 export interface ScreepsRoomObjectsResponse {
+  ok?: number;
+  accessDenied?: boolean;
   confirmedEmpty?: boolean;
   visible?: boolean;
   gameTime?: number;
   objects?: Array<Record<string, any>>;
-  users?: Record<string, {username?: string}>;
+  users?: Record<string, {_id?: string; username?: string}>;
 }
 
 export interface ScreepsRoomDecorationsResponse {
@@ -549,17 +551,24 @@ export class ScreepsApiClient {
       release?.();
       throw new Error('Aborted');
     }
-    if (!budget.reserve(endpoint, !!options.prefetch, Date.now())) {
+    const requestId = Symbol();
+    if (!budget.reserve(endpoint, !!options.prefetch, Date.now(), requestId)) {
       release?.();
       throw new ScreepsApiError(429, endpoint, t('account.apiErrors.rateLimited'));
     }
     try {
       const response = await this.fetchFn(url, init);
       const now = Date.now();
-      budget.observe(endpoint, response.status, parseRateLimitHeaders(response.headers, null, now, response.status), now);
+      const limit = parseRateLimitHeaders(response.headers, null, now, response.status);
+      budget.observe(endpoint, response.status, limit, now, requestId);
       return response;
     } catch (error) {
-      budget.observe(endpoint, 0, null, Date.now());
+      // The internal deadline also rejects with AbortError. Only caller cancellation
+      // or an independent fetch abort can give the probe slot back immediately.
+      const cancelled = options.signal?.aborted ||
+        (!init.signal?.aborted && (error as Error | null)?.name === 'AbortError');
+      if (cancelled) budget.cancelProbe(requestId);
+      else budget.observe(endpoint, 0, null, Date.now(), requestId);
       throw error;
     } finally {
       release?.();

@@ -4,8 +4,24 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_WEBVIEW_MAX_RECOVERIES,
   DEFAULT_WEBVIEW_RECOVERY_WINDOW_MS,
+  roomWebViewDeadline,
   WebViewRecoveryGuard,
 } from '../webview-recovery.ts';
+
+test('room initialization and first draw have separate deadlines with no timeout during data waits', () => {
+  const initial = {htmlLoaded: true, webViewReady: false, terrain: false, trusted: false, drawn: false};
+  assert.equal(roomWebViewDeadline({...initial, htmlLoaded: false}), null);
+  assert.equal(roomWebViewDeadline(initial), 'init');
+  const ready = {...initial, webViewReady: true};
+  assert.equal(roomWebViewDeadline(ready), null);
+  assert.equal(roomWebViewDeadline({...ready, terrain: true}), null);
+  assert.equal(roomWebViewDeadline({...ready, trusted: true}), null);
+  const complete = {...ready, trusted: true, terrain: true};
+  assert.equal(roomWebViewDeadline(complete), 'draw');
+  assert.equal(roomWebViewDeadline({...complete, trusted: false}), null);
+  assert.equal(roomWebViewDeadline({...complete, drawn: true}), null);
+  assert.equal(roomWebViewDeadline({...complete, webViewReady: false}), 'init');
+});
 
 test('WebViewRecoveryGuard allows up to 2 recoveries per 60s sliding window and blocks the 3rd', () => {
   let nowMs = 100_000;

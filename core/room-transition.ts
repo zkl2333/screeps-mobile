@@ -1,3 +1,6 @@
+import type {TranslationKey} from './i18n/index.ts';
+import type {RoomVersion} from './room-frame-policy.ts';
+
 export interface RoomIdentity {
   roomKey: string;
   enterId: number;
@@ -50,4 +53,43 @@ export function stepTransition(state: Transition, id: RoomIdentity,
   const progress = reduced ? 1 : Math.min(1, Math.max(0, now - state.start) / (leaving ? 100 : 160));
   return {...state, opacity: leaving ? state.from * (1 - progress) : progress,
     phase: progress < 1 ? state.phase : leaving ? 'recycled' : 'live'};
+}
+
+export const roomFeedbackDelays = {hint: 350, simple: 1500, retry: 4000} as const;
+
+export interface RoomFeedbackInput {
+  mode: 'seamless' | 'standalone' | 'history';
+  ready?: boolean;
+  drawn: boolean;
+  terrain: boolean;
+  objects: boolean;
+  source?: RoomVersion['source'];
+}
+
+export function resolveRoomFeedback(input: RoomFeedbackInput, elapsed: number, hasError: boolean) {
+  const {mode, ready = true, drawn, terrain, objects, source} = input;
+  const history = mode === 'history';
+  const simple = !history && !drawn && elapsed >= roomFeedbackDelays.simple && terrain && objects;
+  const compact = mode === 'seamless' || drawn || simple;
+  const hidden = {label: null, simple, compact, retry: false};
+  // The route owns connection errors and the history scrubber owns chunk loading.
+  if (history && (!objects || drawn)) return hidden;
+  if (!history && hasError) return hidden;
+  if (drawn && source !== 'preview' && source !== 'http') return hidden;
+  if (mode === 'seamless' && !drawn && source !== 'preview' && elapsed < roomFeedbackDelays.hint) {
+    return hidden;
+  }
+  const retry = !history && !drawn && elapsed >= roomFeedbackDelays.retry;
+  const label = (): TranslationKey => {
+    if (retry) {
+      if (!terrain) return 'stores.liveRoom.terrain';
+      if (!objects) return 'stores.liveRoom.objects';
+      return 'stores.liveRoom.graphics';
+    }
+    if (!ready) return 'components.webviews.roomBooting';
+    if (history) return 'stores.liveRoom.graphics';
+    if (source === 'preview') return 'stores.liveRoom.recent';
+    return simple ? 'stores.liveRoom.simple' : 'stores.liveRoom.syncing';
+  };
+  return {label: label(), compact, simple, retry};
 }

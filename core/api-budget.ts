@@ -3,12 +3,15 @@ import type {RateLimitSnapshot} from './rate-limit.ts';
 
 const minute = 60_000;
 const hour = 60 * minute;
+const warmThreshold = 96 * 0.8;
+const interactiveCeiling = 180;
+const untrackedRequest = Symbol();
 
 export class ApiBudget {
   private requests: Array<{time: number; terrain: boolean; stats: boolean; warm: boolean}> = [];
   private freezeUntil = 0;
   private coldUntil = 0;
-  private probe = false;
+  private probe?: symbol;
   private active = 0;
   private speculative = 0;
   private waiters = new Set<() => void>();
@@ -72,7 +75,7 @@ export class ApiBudget {
 
   private remaining = new Map<string, {count: number; until: number}>();
 
-  reserve(endpoint: string, warm: boolean, now: number): boolean {
+  reserve(endpoint: string, warm: boolean, now: number, requestId = untrackedRequest): boolean {
     if (now < this.freezeUntil || (warm && now < this.coldUntil) || this.probe) return false;
     const terrain = endpoint === '/api/game/room-terrain';
     const stats = endpoint === '/api/game/map-stats';
@@ -81,28 +84,35 @@ export class ApiBudget {
     if (server && server.until > now && server.count <= 0) return false;
     this.requests = this.requests.filter(r => now - r.time < (r.terrain || r.stats ? hour : minute));
     const recent = this.requests.filter(r => now - r.time < minute);
-    if (warm && recent.length >= 96 * 0.8) return false;
-    if (recent.length >= 96 || (warm && recent.filter(r => r.warm).length >= 6)) return false;
+    if (recent.length >= (warm ? warmThreshold : interactiveCeiling)) return false;
+    if (warm && recent.filter(r => r.warm).length >= 6) return false;
     if (terrain && (this.requests.filter(r => r.terrain).length >= 300 ||
         (warm && this.requests.filter(r => r.warm && r.terrain).length >= 30))) return false;
     if (stats && this.requests.filter(r => r.stats).length >= 48) return false;
     if (server && server.until > now) server.count--;
     this.requests.push({time: now, warm, terrain, stats});
     this.persist();
-    if (this.freezeUntil) this.probe = true;
+    if (this.freezeUntil) this.probe = requestId;
     return true;
   }
 
-  observe(endpoint: string, status: number, limit: RateLimitSnapshot | null, now: number) {
+  // A cancelled probe leaves the expired freeze marker for the next interactive request.
+  // Older in-flight requests cannot release or complete somebody else's probe.
+  cancelProbe(requestId = untrackedRequest) {
+    if (this.probe === requestId) this.probe = undefined;
+  }
+
+  observe(endpoint: string, status: number, limit: RateLimitSnapshot | null, now: number, requestId = untrackedRequest) {
     const until = Math.max(limit?.resetAtMs ?? 0, now + (limit?.retryAfterMs ?? 0));
     const reset = until > now ? until : now + minute;
     if (status === 429 || limit?.isRateLimited) {
       this.freezeUntil = Math.max(this.freezeUntil, reset);
       this.coldUntil = Math.max(this.coldUntil, reset);
-    } else if (this.probe) {
+      this.probe = undefined;
+    } else if (this.probe && this.probe === requestId) {
       this.freezeUntil = status ? 0 : now + minute;
+      this.probe = undefined;
     }
-    this.probe = false;
     this.persist();
     if (limit?.remaining != null) {
       const previous = this.remaining.get(endpoint);

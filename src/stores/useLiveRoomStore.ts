@@ -1,5 +1,8 @@
 import {AppState} from 'react-native';
-import {httpInput, initialRoomData, PendingRoomPatches, reduceRoomInput, wsInput, type RoomInput} from '@core/room-frame-policy';
+import {
+  httpInput, initialRoomData, PendingRoomPatches, reduceRoomInput,
+  roomAccessDenied, roomChannelDenied, wsInput, type RoomInput,
+} from '@core/room-frame-policy';
 import {
   clearRoomRequests, roomCache, roomClock, roomKey, RoomConnections, snapshotRequests, terrainRequests,
 } from '@core/room-session';
@@ -412,15 +415,17 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         try {
           const res = await snapshotRequests.run(key, snapshotController.signal, signal =>
             api.getRoomObjects(cleanRoom, cleanShard || undefined, {signal}));
-          if (signal.aborted || hasBaseline() || requestId !== snapshotId) return;
-          publish(httpInput(res));
+          if (signal.aborted || restricted || requestId !== snapshotId) return;
+          if (!hasBaseline() || roomAccessDenied(res)) publish(httpInput(res));
         } catch (error) {
-          if (signal.aborted || hasBaseline() || requestId !== snapshotId) return;
-          if (error instanceof ScreepsApiError && error.status === 429) {
-            set({error: t('account.apiErrors.rateLimited')});
-          }
+          if (signal.aborted || restricted || requestId !== snapshotId) return;
           if (error instanceof ScreepsApiError && [401, 403].includes(error.status)) {
             publish({kind: 'unknown', reason: 'restricted'});
+            return;
+          }
+          if (hasBaseline()) return;
+          if (error instanceof ScreepsApiError && error.status === 429) {
+            set({error: t('account.apiErrors.rateLimited')});
           }
           restSnapshotError = error instanceof Error ? error.message : t('stores.liveRoom.snapshotFailed');
         } finally {
@@ -500,13 +505,13 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           if (currentSeq !== sessionSeq) return;
 
           if (frame?.type === 'channel_error') {
+            if (roomChannelDenied(frame.error)) {
+              publish({kind: 'unknown', reason: 'restricted'});
+              return;
+            }
             if (!triedPrivateChannelFallback && cleanShard) {
               triedPrivateChannelFallback = true;
               subscribeToRoomChannel(formatRoomChannel('', cleanRoom));
-              return;
-            }
-            if (/forbidden|denied|unauthori[sz]ed|no vision|not visible/i.test(frame.error ?? '')) {
-              publish({kind: 'unknown', reason: 'restricted'});
               return;
             }
             const channelErrMsg = frame.error || t('stores.liveRoom.subscribeFailed');

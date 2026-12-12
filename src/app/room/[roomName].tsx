@@ -999,7 +999,7 @@ export default function LiveRoomScreen() {
               </Text>
             </Pressable>
           </View>
-        ) : loading ? (
+        ) : loading && (renderEngine === 'svg' || webglFallbackBanner) ? (
           <View style={styles.bannerRow}>
             <FloatingGlass style={styles.loadingPill}>
               <View style={styles.loadingInner}>

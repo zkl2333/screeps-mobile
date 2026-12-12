@@ -1,15 +1,22 @@
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {AppState, Pressable, Text} from 'react-native';
-import {t} from '@core/i18n';
+import {ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {computeFloatingBottomOffset} from '@core/layout';
 import {
   prepareOfficialRendererPayload, type OfficialRendererInboundMessage,
   type OfficialRendererOutboundMessage, type PrepareOfficialRendererPayloadParams,
 } from '@core/official-renderer-bridge';
 import {createRoomTickDurationEstimatorState, estimateNextTickDuration} from '@core/room-tick-duration';
-import {planFrame, sameRoom, type FrameRevision} from '@core/room-transition';
+import {
+  planFrame, resolveRoomFeedback, roomFeedbackDelays, sameRoom,
+  type FrameRevision, type RoomFeedbackInput,
+} from '@core/room-transition';
 import type {NormalizedRoomDecorationItem} from '@core/room-decorations';
 import {roomKey} from '@core/room-session';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useLiveRoomStore} from '@/stores/useLiveRoomStore';
+import {RADIUS} from '@/theme/tokens';
+import {useTheme} from '@/theme/useTheme';
 
 interface Options extends PrepareOfficialRendererPayloadParams {
   active: boolean;
@@ -129,33 +136,77 @@ export function useRoomFrameBridge(options: Options) {
   return {drawn: active && options.trusted && proof === epoch, accept, epoch};
 }
 
-export function RoomFeedback({epoch, drawn, terrain, objects, source, simplified}: {
-  simplified?: React.ReactNode;
-  epoch: string; drawn: boolean; terrain: boolean; objects: boolean; source?: string | null;
-}) {
-  const [delay, setDelay] = useState(0);
+export function RoomFeedback(props: RoomFeedbackInput & {simplified?: React.ReactNode}) {
+  const {mode, drawn, simplified} = props;
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  const insets = useSafeAreaInsets();
   const retry = useLiveRoomStore(s => s.reconnect);
   const error = useLiveRoomStore(s => s.error);
+  const [delay, setDelay] = useState(0);
+
   useEffect(() => {
     setDelay(0);
-    if (drawn) return;
-    const timers = [350, 1500, 4000].map(ms => setTimeout(() => setDelay(ms), ms));
+    if (drawn || mode === 'history') return;
+    const timers = Object.values(roomFeedbackDelays).map(ms => setTimeout(() => setDelay(ms), ms));
     return () => timers.forEach(clearTimeout);
-  }, [epoch, drawn]);
-  const stalled = !drawn && delay >= 4000;
-  const preview = source === 'preview';
-  if (!preview && (drawn ? source !== 'http' : !delay)) return null;
-  const label = stalled ? error || (!terrain ? t('stores.liveRoom.terrain') :
-    !objects ? t('stores.liveRoom.objects') : t('stores.liveRoom.graphics')) :
-    preview ? t('stores.liveRoom.recent') : delay >= 1500 && terrain && objects && !drawn ?
-      t('stores.liveRoom.simple') : t('stores.liveRoom.syncing');
+  }, [drawn, mode]);
+
+  const state = resolveRoomFeedback(props, delay, !!error);
+  const {simple, compact, retry: stalled, label} = state;
+  if (!label) return simple ? simplified : null;
+  const bottom = computeFloatingBottomOffset({
+    platform: Platform.OS, bottomInset: insets.bottom, hasTabBar: mode === 'seamless',
+  });
+
   return (
     <>
-    {delay >= 1500 && !drawn && terrain && objects && simplified}
-    <Pressable disabled={!stalled} onPress={retry} style={{position: 'absolute', top: '25%',
-      alignSelf: 'center', backgroundColor: '#132033e6', padding: 10, borderRadius: 16}}>
-      <Text style={{color: '#e2e8f0'}}>{label}{stalled ? ' · ' + t('stores.liveRoom.retry') : ''}</Text>
-    </Pressable>
+      {simple && simplified}
+      <View pointerEvents="box-none" style={[
+        styles.feedback, compact ? {bottom} : styles.centered,
+      ]}>
+        <View pointerEvents="box-none" style={[
+          styles.pill, compact && styles.compact,
+          {backgroundColor: palette.bgCard, borderColor: palette.border},
+        ]}>
+          <View pointerEvents="none" style={styles.message}>
+            {!compact && !stalled && <ActivityIndicator size="small" color={palette.accent} />}
+            <Text numberOfLines={2} style={[styles.label, {color: palette.textPrimary}]}>
+              {t(label)}
+            </Text>
+          </View>
+          {stalled && (
+            <Pressable accessibilityRole="button" hitSlop={5} onPress={retry}
+              style={({pressed}) => [styles.retry, {backgroundColor: pressed ? palette.bgPressed : palette.accentSoft}]}>
+              <Text style={[styles.label, {color: palette.accent}]}>{t('stores.liveRoom.retry')}</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  feedback: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+  },
+  centered: {top: 0, bottom: 0, justifyContent: 'center'},
+  pill: {
+    maxWidth: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  compact: {paddingHorizontal: 10, paddingVertical: 5},
+  message: {flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1},
+  label: {flexShrink: 1, fontSize: 12, fontWeight: '600'},
+  retry: {paddingHorizontal: 12, minHeight: 34, justifyContent: 'center', borderRadius: RADIUS.pill},
+});

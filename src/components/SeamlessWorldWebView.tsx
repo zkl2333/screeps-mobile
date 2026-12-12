@@ -1258,8 +1258,8 @@ export const SeamlessWorldWebView = forwardRef<
         />
       ) : null}
 
-      {!!focusedLiveRoom && !engineError && isScreenFocused && (
-        <RoomFeedback epoch={bridge.epoch} drawn={bridge.drawn} terrain={!!matchedLiveTerrain}
+      {!!focusedLiveRoom && !engineError && !maskVisible && isScreenFocused && (
+        <RoomFeedback key={bridge.epoch} mode="seamless" drawn={bridge.drawn} terrain={!!matchedLiveTerrain}
           objects={trusted} source={matchedLiveRoomState.version?.source} />
       )}
       {!engineError && maskVisible ? (

@@ -14,6 +14,20 @@ export interface WebViewRecoveryDecision {
 export const DEFAULT_WEBVIEW_RECOVERY_WINDOW_MS = 60_000;
 export const DEFAULT_WEBVIEW_MAX_RECOVERIES = 2;
 
+// Only time the document handshake and a continuous wait for the first screen
+// draw of a complete room. Network latency belongs to the room's retry UI.
+export function roomWebViewDeadline(state: {
+  htmlLoaded: boolean;
+  webViewReady: boolean;
+  terrain: boolean;
+  trusted: boolean;
+  drawn: boolean;
+}): 'init' | 'draw' | null {
+  if (!state.htmlLoaded) return null;
+  if (!state.webViewReady) return 'init';
+  return state.terrain && state.trusted && !state.drawn ? 'draw' : null;
+}
+
 /**
  * Sliding-window recovery guard for WKWebView (`onContentProcessDidTerminate`) and
  * Android WebView (`onRenderProcessGone`) process terminations.

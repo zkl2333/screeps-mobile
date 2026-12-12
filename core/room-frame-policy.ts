@@ -37,25 +37,39 @@ function complete(obj: any): boolean {
 
 const incomplete = {kind: 'unknown', reason: 'incomplete'} as const;
 
+export function roomAccessDenied(payload: {visible?: unknown; accessDenied?: unknown}): boolean {
+  return payload?.visible === false || !!payload?.accessDenied;
+}
+
+export function roomChannelDenied(error: string): boolean {
+  return /forbidden|denied|unauthori[sz]ed|\b40[13]\b/i.test(error) ||
+    /no (vision|permission|access)|not (visible|allowed|authori[sz]ed)/i.test(error);
+}
+
 export function httpInput(res: ScreepsRoomObjectsResponse): RoomInput {
-  if (res?.visible === false) return {kind: 'unknown', reason: 'restricted'};
+  if (roomAccessDenied(res)) return {kind: 'unknown', reason: 'restricted'};
+  if (res?.ok !== undefined && res.ok !== 1) return incomplete;
   if (!Array.isArray(res?.objects) || !res.objects.every(complete)) return incomplete;
   const empty = !res.objects.length;
-  if (empty && !res.visible && !res.confirmedEmpty) return incomplete;
+  // The public API and compatible servers return {ok: 1, objects: []} for corridors.
+  // Servers omitting ok must explicitly confirm visibility or emptiness for an empty list.
+  if (empty && res.ok !== 1 && res.visible !== true && res.confirmedEmpty !== true) return incomplete;
   return {kind: 'snapshot', source: 'http', confirmedEmpty: empty,
     data: bootstrapRoomStateFromObjects(res.objects, res.users, res.gameTime ?? null)};
 }
 
 export function wsInput(delta: Delta, established: boolean, fullOnSubscribe: boolean): RoomInput {
-  if (delta.visible === false || delta.accessDenied) return {kind: 'unknown', reason: 'restricted'};
+  if (roomAccessDenied(delta)) return {kind: 'unknown', reason: 'restricted'};
   const objects = delta.objects;
   const explicit = delta.full === true || delta.snapshot === true;
   if (objects === undefined) return {kind: 'patch', changes: delta};
-  if (established && !explicit && !delta.confirmedEmpty) return {kind: 'patch', changes: delta};
   if (!objects || typeof objects !== 'object' || Array.isArray(objects)) return incomplete;
+  const prototype = Object.getPrototypeOf(objects);
+  if (prototype !== Object.prototype && prototype !== null) return incomplete;
+  // Only the first object dictionary is full on subscribe. Later {} patches change nothing.
+  if (established && !explicit && !delta.confirmedEmpty) return {kind: 'patch', changes: delta};
   const values = Object.values(objects);
   if ((!explicit && !fullOnSubscribe) || !values.every(complete)) return incomplete;
-  if (!values.length && !explicit && !delta.confirmedEmpty && !delta.visible) return incomplete;
   return {kind: 'snapshot', source: 'ws', data: applyRoomDelta(null, delta),
     confirmedEmpty: !values.length};
 }

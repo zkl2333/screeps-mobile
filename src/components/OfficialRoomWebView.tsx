@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import {ActivityIndicator, Animated, Platform, StyleSheet, Text, View} from 'react-native';
+import {Animated, Platform, StyleSheet, View} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
 import {
@@ -33,11 +33,11 @@ import {
 import {
   resolveShardBaselineTickSeconds,
 } from '@core/room-tick-duration';
-import {WebViewRecoveryGuard} from '@core/webview-recovery';
+import {roomWebViewDeadline, WebViewRecoveryGuard} from '@core/webview-recovery';
 import {LiveRoomCanvas, type LiveRoomCanvasHandle} from '@/components/LiveRoomCanvas';
-import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useTheme} from '@/theme/useTheme';
 import {
   getFallbackBadgeDataUri,
   getOfficialBadgeSnapshot,
@@ -48,6 +48,7 @@ import {loadRoomDecorationsForWebView} from '@/utils/official-decoration-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
 
 const INIT_TIMEOUT_MS = 6_000;
+const DRAW_TIMEOUT_MS = 6_000;
 const BASE_URL = 'https://screeps.local/';
 
 export interface OfficialRoomWebViewProps {
@@ -95,7 +96,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     },
     ref,
   ) {
-    const {t} = useAppTranslation();
+    const {palette} = useTheme();
     const webViewRef = useRef<WebView<object> | null>(null);
     const fallbackCanvasRef = useRef<LiveRoomCanvasHandle | null>(null);
 
@@ -347,14 +348,26 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       },
     });
 
-    // 6-second WebGL init timeout -> automatic smooth downgrade to SVG
+    const deadline = roomWebViewDeadline({
+      htmlLoaded: !!preparedHtml, webViewReady, terrain: !!terrainEncoded, trusted, drawn: bridge.drawn,
+    });
+    // The handshake belongs to the WebView instance, independent of room changes.
     useEffect(() => {
-      if (fallbackReason || bridge.drawn || !htmlContent) return;
+      if (fallbackReason || deadline !== 'init') return;
       const timer = setTimeout(() => {
         triggerFallback(tCore('components.webviews.roomInitTimeout'));
       }, INIT_TIMEOUT_MS);
       return () => clearTimeout(timer);
-    }, [fallbackReason, htmlContent, triggerFallback, bridge.drawn, bridge.epoch]);
+    }, [fallbackReason, deadline, triggerFallback, webViewKey]);
+
+    // Room ticks cannot restart this window. Losing a prerequisite cancels it.
+    useEffect(() => {
+      if (fallbackReason || deadline !== 'draw') return;
+      const timer = setTimeout(() => {
+        triggerFallback(tCore('components.webviews.roomDrawTimeout'));
+      }, DRAW_TIMEOUT_MS);
+      return () => clearTimeout(timer);
+    }, [fallbackReason, deadline, triggerFallback, bridge.epoch]);
 
     React.useLayoutEffect(() => {
       overlayOpacity.stopAnimation();
@@ -562,21 +575,29 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
 
         {maskVisible || !bridge.drawn ? (
           <Animated.View
-            style={[styles.loadingMask, {opacity: bridge.drawn ? overlayOpacity : 1}]}
-            pointerEvents="none">
-            <View style={styles.loadingBadge}>
-              <ActivityIndicator size="small" color="#38BDF8" />
-              <Text style={styles.loadingText}>{t('components.webviews.roomBooting')}</Text>
-            </View>
-          </Animated.View>
+            style={[StyleSheet.absoluteFill, {
+              backgroundColor: palette.bgBase,
+              opacity: bridge.drawn ? overlayOpacity : 1,
+            }]}
+            pointerEvents="none"
+          />
         ) : null}
-        {!history && <RoomFeedback epoch={bridge.epoch} drawn={bridge.drawn} terrain={!!terrainEncoded}
-          objects={trusted} source={roomState.version?.source}
-          simplified={<View pointerEvents="none" style={StyleSheet.absoluteFill}>
-            <LiveRoomCanvas roomName={roomName} terrainEncoded={terrainEncoded} normalized={normalized}
-              gameTime={gameTime} currentUserId={currentUserId} selectedTile={null} layers={layers}
-              onSelectTile={onSelectTile} />
-          </View>} />}
+        <RoomFeedback
+          key={bridge.epoch}
+          mode={history ? 'history' : 'standalone'}
+          ready={webViewReady}
+          drawn={bridge.drawn}
+          terrain={!!terrainEncoded}
+          objects={trusted}
+          source={roomState.version?.source}
+          simplified={
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <LiveRoomCanvas roomName={roomName} terrainEncoded={terrainEncoded} normalized={normalized}
+                gameTime={gameTime} currentUserId={currentUserId} selectedTile={null} layers={layers}
+                onSelectTile={onSelectTile} />
+            </View>
+          }
+        />
       </View>
     );
   },
@@ -590,31 +611,5 @@ const styles = StyleSheet.create({
   webview: {
     flex: 1,
     backgroundColor: '#0D1017',
-  },
-  loadingMask: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: '#0D1017',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loadingBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 999,
-    backgroundColor: 'rgba(24, 28, 38, 0.92)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
-  },
-  loadingText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#CBD5E1',
   },
 });

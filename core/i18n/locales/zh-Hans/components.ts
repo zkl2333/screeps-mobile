@@ -271,6 +271,7 @@ export const components: DeepStringRecord<typeof enComponents> = {
     roomWebFallback: 'Web 端使用内置矢量渲染器',
     roomOfflineLoadFailed: '离线渲染器加载失败',
     roomInitTimeout: 'WebGL 渲染器初始化超时，已自动切换为极速 SVG',
+    roomDrawTimeout: 'WebGL 房间首帧绘制超时，已自动切换为 SVG',
     roomRendererError: 'WebGL 渲染异常（{{message}}），已自动切换为极速 SVG',
     roomWebViewLoadFailed: 'WebView 加载失败',
     roomContainerError: 'WebGL 容器错误（{{desc}}），已自动切换为极速 SVG',

@@ -1,9 +1,48 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {PendingRoomPatches, httpInput, initialRoomData, reduceRoomInput, wsInput} from '../room-frame-policy.ts';
+import {
+  PendingRoomPatches, httpInput, initialRoomData, reduceRoomInput, roomChannelDenied, wsInput,
+} from '../room-frame-policy.ts';
+import {RoomPresentation} from '../../renderer-web/room-presentation.ts';
 
 const spawn = {_id: 'a', type: 'spawn', x: 1, y: 2};
 const snapshot = httpInput({objects: [spawn]});
+
+test('an empty corridor can reveal from either the successful HTTP list or the first WS dictionary', () => {
+  const users = {'2': {_id: '2', username: 'Invader'}, '3': {_id: '3', username: 'Source Keeper'}};
+  const inputs = [
+    httpInput({ok: 1, objects: [], users}),
+    wsInput({objects: {}, gameTime: 100, info: {}, users}, false, true),
+  ];
+  for (const input of inputs) {
+    assert.equal(input.kind, 'snapshot');
+    const data = reduceRoomInput(initialRoomData(), input);
+    assert.equal(data.version.source, input.source);
+    assert.ok(data.version.confirmedEmpty);
+    assert.deepEqual(Object.keys(data.objects), []);
+    const host = new RoomPresentation();
+    const terrainObjects = {wallObjects: []};
+    host.apply({...data.version, roomKey: 'shard3/W0N1', viewId: 1, enterId: 1,
+      terrainRev: 1, wallRev: 0}, terrainObjects, false);
+    assert.equal(host.advance(true, true), undefined);
+    const proof = host.lock({app: {stage: {terrainObjects}}}, Object.values(data.objects));
+    assert.ok(proof);
+    host.complete(proof);
+    assert.equal(host.advance(true, true), proof);
+    assert.equal(host.phase, 'live');
+  }
+});
+
+test('only a full empty dictionary replaces objects, metadata and incremental {} preserve them', () => {
+  const initial = reduceRoomInput(initialRoomData(), snapshot);
+  const meta = reduceRoomInput(initial, wsInput({info: {}, users: {}, gameTime: 100}, false, true));
+  assert.equal(meta.objects, initial.objects);
+  assert.equal(meta.version.source, 'http');
+  const empty = reduceRoomInput(meta, wsInput({objects: {}, gameTime: 100}, false, true));
+  assert.ok(empty.version.confirmedEmpty && empty.version.objectRev > meta.version.objectRev);
+  const next = reduceRoomInput(empty, wsInput({objects: {a: spawn}}, true, true));
+  assert.equal(reduceRoomInput(next, wsInput({objects: {}}, true, true)).objects, next.objects);
+});
 
 test('clock and metadata leave room for a same-tick HTTP baseline and atomic WS correction', () => {
   let s = reduceRoomInput(initialRoomData(), {kind: 'clock', estimate: 42});
@@ -39,16 +78,33 @@ test('same-tick moves, flags, removal of last object and repeated deltas', () =>
   assert.equal(reduceRoomInput(empty, wsInput({gameTime: 41, objects: {a: spawn}}, true, true)), empty);
 });
 
-test('unknown visibility and partial payloads cannot erase a valid snapshot', () => {
+test('private servers without a success marker or full-on-subscribe need explicit empty evidence', () => {
   const s = reduceRoomInput(initialRoomData(), snapshot);
-  for (const input of [httpInput({}), httpInput({objects: []}), httpInput({visible: false, objects: []}),
-    wsInput({objects: {a: {x: 3}}}, false, true), wsInput({objects: {}}, false, true),
-    wsInput({objects: {a: spawn}}, false, false)]) {
-    assert.equal(input.kind, 'unknown');
+  for (const input of [httpInput({ok: 1}), httpInput({objects: []}), httpInput({ok: 0, objects: []}),
+    httpInput({ok: 1, objects: [{x: 3}]}), wsInput({objects: {a: {x: 3}}}, false, true),
+    wsInput({objects: {}}, false, false), wsInput({objects: {a: spawn}}, false, false),
+    wsInput({objects: []}, false, true), wsInput({objects: new Date()}, false, true)]) {
+    assert.deepEqual(input, {kind: 'unknown', reason: 'incomplete'});
     assert.equal(reduceRoomInput(s, input), s);
   }
   assert.ok(reduceRoomInput(s, httpInput({objects: [], visible: true})).version.confirmedEmpty);
+  assert.ok(reduceRoomInput(s, httpInput({objects: [], confirmedEmpty: true})).version.confirmedEmpty);
   assert.ok(reduceRoomInput(s, wsInput({objects: {}, full: true}, false, false)).version.confirmedEmpty);
+});
+
+test('an explicit visibility denial takes precedence over a successful empty payload', () => {
+  for (const denial of [{visible: false}, {accessDenied: true}]) {
+    const restricted = {kind: 'unknown', reason: 'restricted'};
+    assert.deepEqual(httpInput({...denial, ok: 1, objects: [], confirmedEmpty: true}), restricted);
+    assert.deepEqual(wsInput({...denial, objects: {}, full: true}, false, true), restricted);
+  }
+});
+
+test('permission errors stop subscription while an unknown channel permits a private server retry', () => {
+  for (const error of ['403', '401 Unauthorized', 'Access denied', 'No vision', 'Forbidden']) {
+    assert.ok(roomChannelDenied(error));
+  }
+  assert.equal(roomChannelDenied('Unknown channel room:shard3/W0N1'), false);
 });
 
 test('a reauthenticated baseline starts from an empty table and does not sort by estimated time', () => {

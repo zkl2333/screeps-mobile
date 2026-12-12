@@ -267,7 +267,8 @@ export const components = {
   webviews: {
     roomWebFallback: 'Using built-in vector renderer on Web',
     roomOfflineLoadFailed: 'Offline renderer failed to load',
-    roomInitTimeout: 'WebGL renderer timed out; switched to fast SVG',
+    roomInitTimeout: 'WebGL startup timed out. Switched to SVG.',
+    roomDrawTimeout: 'WebGL timed out drawing the room. Switched to SVG.',
     roomRendererError: 'WebGL renderer error ({{message}}); switched to fast SVG',
     roomWebViewLoadFailed: 'WebView failed to load',
     roomContainerError: 'WebGL container error ({{desc}}); switched to fast SVG',

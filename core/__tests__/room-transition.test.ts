@@ -1,10 +1,42 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {beginTransition, planFrame, stepTransition} from '../room-transition.ts';
+import {beginTransition, planFrame, resolveRoomFeedback, stepTransition} from '../room-transition.ts';
 import {mergePendingSeamlessFrame} from '../../renderer-web/seamless-pending-frame.ts';
 
 const id = {roomKey: 'A', enterId: 3, viewId: 1};
 const rev = {...id, objectRev: 1, wallRev: 1, terrainRev: 1, clockRev: 1, flagsRev: 1, usersRev: 1};
+
+test('standalone feedback progresses from startup to one missing-data retry or a simplified view', () => {
+  const room = {mode: 'standalone', drawn: false, terrain: false, objects: false} as const;
+  const boot = resolveRoomFeedback({...room, ready: false}, 0, false);
+  assert.equal(boot.label, 'components.webviews.roomBooting');
+  assert.equal(boot.retry, false);
+  const waiting = resolveRoomFeedback(room, 700, false);
+  assert.equal(waiting.label, 'stores.liveRoom.syncing');
+  assert.equal(waiting.compact, false);
+  assert.equal(resolveRoomFeedback(room, 4500, false).label, 'stores.liveRoom.terrain');
+  const missing = resolveRoomFeedback({...room, terrain: true}, 4500, false);
+  assert.equal(missing.label, 'stores.liveRoom.objects');
+  assert.ok(missing.retry && !missing.simple);
+  const complete = {...room, terrain: true, objects: true};
+  const simple = resolveRoomFeedback(complete, 2000, false);
+  assert.ok(simple.simple && simple.compact && !simple.retry);
+  assert.equal(resolveRoomFeedback(complete, 4500, false).label, 'stores.liveRoom.graphics');
+  assert.equal(resolveRoomFeedback(room, 4500, true).label, null);
+  assert.equal(resolveRoomFeedback({...room, mode: 'history'}, 4500, false).retry, false);
+});
+
+test('seamless feedback stays compact during preview and HTTP sync and clears on WS reveal', () => {
+  const room = {mode: 'seamless', terrain: true, objects: true, drawn: false} as const;
+  assert.equal(resolveRoomFeedback(room, 100, false).label, null);
+  const preview = resolveRoomFeedback({...room, source: 'preview'}, 100, false);
+  assert.ok(preview.compact && !preview.retry);
+  assert.equal(preview.label, 'stores.liveRoom.recent');
+  const http = resolveRoomFeedback({...room, drawn: true, source: 'http'}, 9000, false);
+  assert.ok(http.compact && !http.retry);
+  assert.equal(http.label, 'stores.liveRoom.syncing');
+  assert.equal(resolveRoomFeedback({...room, drawn: true, source: 'ws'}, 9000, false).label, null);
+});
 
 test('A → B → A and webview remount reject stale proofs even at equal content versions', () => {
   const state = stepTransition(beginTransition(id, 0), id, 'applied', 10);
