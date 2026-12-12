@@ -149,9 +149,9 @@ export const stores: DeepStringRecord<typeof enStores> = {
     snapshots: {
       label: '快照与回放',
       clearTitle: '清理快照与回放缓存',
-      clearMessage: '将清理帝国总览快照与房间历史回放分片缓存。下次进入总览或回放时会重新请求最新数据，不影响登录状态。',
-      subBoth: '{{chunks}} 个回放分片 · {{overviews}} 份总览快照',
-      subChunksOnly: '{{chunks}} 个历史回放分片 · 24 小时有效',
+      clearMessage: '将清理帝国总览快照与房间历史回放数据块缓存。下次进入总览或回放时会重新请求最新数据，不影响登录状态。',
+      subBoth: '{{chunks}} 个回放数据块 · {{overviews}} 份总览快照',
+      subChunksOnly: '{{chunks}} 个历史回放数据块 · 24 小时有效',
       subOverviewsOnly: '{{overviews}} 份帝国总览快照 · 3 分钟自动更新',
       subEmpty: '暂无缓存 · 帝国总览与历史回放',
     },
