@@ -8,6 +8,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Overview data visualization upgrade, seamless room transition handoff, and UI refinements (0.2.0 OTA updates)
+- **Configurable compact number units & unified formatting**: Added a persistent 3-option **Number Units** setting (`Follow Language` / `万 · 亿` / `K · M · B`) with live preview in Account settings, unified compact large-number formatting across Overview, Market balances/prices, structure hits, and chart axes (supporting `万/亿/万亿` and `K/M/B/T` without mixing unit systems on Chinese axes), while keeping exact transaction ledger figures, file sizes (`KB/MB`), and Tick numbers unchanged.
+- **Lower power usage for live room rendering**: Capped room renderer DPR at 2×, disabled default antialiasing and shadows during regular room viewing, and suspended idle WebGL draw loops between frames/gestures to noticeably reduce device heat and battery drain.
+- **Fix rapid `powerBank` animation flicker on first frame**: Guarded zero-duration first-frame animations when patching room renderer metadata so `powerBank` objects no longer enter a rapid looping flicker.
 - **Remove client-side API quota throttling & align 429 alerts**: Removed local per-hour quota guessing and persisted freeze state in `ApiBudget` (retaining only 4-slot concurrency queuing for short map/room requests) so requests rely strictly on real server HTTP 429 responses; official-server 429s route directly to the unblock pill and auto-clear stale map errors once unlocked or expired, while private-server 429 retries display explicit `Rate limited (429) · Retry` wording.
 - **Fix unexpected scroll jump when toggling shard or list filters**: Disabled FlashList v2 default `maintainVisibleContentPosition` anchoring on filtered list screens (Overview, Market catalog, and Leaderboard) so switching shard or category filters keeps the current scroll position steady.
 - **Sanitize Demo Mode accounts & sample identities**: Replaced all real community player handles in Demo Mode (Leaderboard, World Map factions, Messages, and compose placeholders) with original fictional identifiers, unified the demo primary account name (`DemoCommander`) across all screens, and normalized demo creep names.
@@ -19,6 +22,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 总览页数据可视化升级、大地图切房状态机重构与细节打磨（0.2.0 热更新批次）
+- **大数单位三档配置与全站格式化统一**：在账号设置页新增持久化「大数单位」三档选项（`跟随语言` / `万·亿` / `K·M·B`）并附带实时示例，统一收口总览、市场余额与单价、建筑血量及图表坐标轴的大数缩写（补齐「万亿」与 `T`，消除中文坐标轴混用「万」与 `M` 的现象），同时保持资金流水明细、结余、文件大小（`KB/MB`）与 Tick 编号原样展示。
+- **降低实时房间渲染功耗与发热**：将房间渲染分辨率上限封顶为 2× DPR，常规查看默认关闭抗锯齿与阴影开销，并在无帧更新或手势空闲时暂停 WebGL 空转渲染循环，显著降低长时间看房的电量消耗。
+- **修复 `powerBank` 首帧零时长导致的快速闪烁**：修正房间渲染元数据补丁对首帧零时长动画的处理，避免 `powerBank` 动画进入高频重复闪烁。
 - **移除客户端本地限流预算并统一真实 429 提示**：砍掉 `ApiBudget` 中的本地配额计数与落盘冻结逻辑（仅保留短请求 4 并发排队），彻底消除客户端误报假 429；官方服触发真实 429 时直通「已限流 · 解除限制」并在解禁或窗口到期后自动清理陈旧错误，私服限流重试文案明确标注为「API 限流 (429) · 重试」。
 - **修复点选分片或切换筛选时列表意外跳动**：在总览页、市场目录与排行榜等筛选型列表中关闭 FlashList v2 默认的 `maintainVisibleContentPosition` 锚点补偿，切换分片或分类筛选时保持当前浏览位置不动。
 - **清理演示模式账号与示例用户名**：将演示模式排行榜、大地图派系、私信列表及私信输入提示中的真实玩家 ID 全部替换为原创虚构代号，统一各页面演示主账号为 `DemoCommander`，并规范演示 creep 命名。
