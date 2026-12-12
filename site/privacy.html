@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-Hans" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="privacy.title">隐私政策 · Terminal for Screeps</title>
+  <meta name="description" content="Terminal for Screeps 隐私政策：无开发者后端、无第三方追踪、本地系统安全存储凭据、仅直连用户选定的 Screeps 服务器。" data-i18n-attr="content:privacy.description">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img class="brand-icon" src="./assets/app-icon.png" alt="Terminal for Screeps">
+        <span class="brand-name" data-i18n="common.brand">Terminal for Screeps</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航" data-i18n-attr="aria-label:common.nav">
+        <a href="./" data-i18n="common.home">主页</a>
+        <a href="./privacy.html" class="active" aria-current="page" data-i18n="common.privacy">隐私政策</a>
+        <a href="./support.html" data-i18n="common.support">技术支持</a>
+        <a href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang-switch="zh-Hans" aria-pressed="true">中文</button>
+          <button type="button" class="lang-btn" data-lang-switch="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="doc-main">
+    <div class="container-narrow">
+      <article class="doc-sheet">
+        <h1 data-i18n="privacy.heading">隐私政策</h1>
+        <p class="doc-meta" data-i18n="privacy.updated">生效与更新日期：2026 年 12 月 12 日</p>
+
+        <p data-i18n="privacy.intro">
+          Terminal for Screeps 是一款独立的开源第三方 Screeps 移动客户端（与 Screeps, LLC 无任何隶属、授权或赞助关系）。我们重视你的隐私与账号凭据安全，本政策如实说明本应用如何处理你的数据。
+        </p>
+
+        <div class="summary-grid">
+          <div class="summary-item">
+            <span class="summary-label" data-i18n="privacy.s1Label">数据收集</span>
+            <span class="summary-value" data-i18n="privacy.s1Val">不收集、不追踪、不出售任何个人数据</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label" data-i18n="privacy.s2Label">开发者后端</span>
+            <span class="summary-value" data-i18n="privacy.s2Val">无自建服务器，不中转任何请求</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label" data-i18n="privacy.s3Label">凭据存储</span>
+            <span class="summary-value" data-i18n="privacy.s3Val">仅存本机 iOS Keychain / Android Keystore</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label" data-i18n="privacy.s4Label">第三方 SDK</span>
+            <span class="summary-value" data-i18n="privacy.s4Val">无广告、无分析统计、无行为追踪 SDK</span>
+          </div>
+        </div>
+
+        <h2 data-i18n="privacy.h1">1. 我们不收集哪些数据</h2>
+        <p data-i18n="privacy.p1">
+          Terminal for Screeps 没有开发者自建的后端服务器，也不集成任何第三方统计、广告、归因或用户画像追踪 SDK。我们不会收集、上传、共享或出售你的姓名、邮箱、账号凭据、游戏状态、设备标识符或使用行为日志。
+        </p>
+
+        <h2 data-i18n="privacy.h2">2. 登录凭据与本地存储</h2>
+        <p data-i18n="privacy.p2">
+          你在应用内输入的登录信息（包括 Screeps 官方 Auth Token、私服账号密码、自定义服务器地址与端口）以及应用偏好设置仅保存在你的设备本地：
+        </p>
+        <ul>
+          <li data-i18n-html="privacy.liStorage1"><strong>敏感凭据</strong>：通过操作系统提供的安全存储（iOS Keychain / Android Keystore）加密保存于本机。</li>
+          <li data-i18n-html="privacy.liStorage2"><strong>本地缓存与偏好</strong>：主题、语言、图层开关及贴图/地图缓存保存在应用本地沙盒目录中，你可以随时在应用内退出登录、删除服务器配置或卸载应用以彻底清除。</li>
+        </ul>
+
+        <h2 data-i18n="privacy.h3">3. 网络通信与直连说明</h2>
+        <p data-i18n="privacy.p3">
+          本应用的所有网络请求均由你的设备直接发往你在登录页主动选择或填写的目标服务器，不经过任何开发者中转服务器：
+        </p>
+        <ul>
+          <li data-i18n-html="privacy.liNet1"><strong>Screeps 官方服 / 赛季服</strong>：当你连接官方服务器时，请求直连 <code>screeps.com</code> 相关 API 与 WebSocket 端点，其数据处理受 Screeps 官方隐私政策约束。</li>
+          <li data-i18n-html="privacy.liNet2"><strong>自建私服</strong>：当你填写自定义 HTTP/HTTPS 地址时，请求仅发往你指定的私有服务器（含局域网地址）。</li>
+          <li data-i18n-html="privacy.liNet3"><strong>演示模式</strong>：点击「先用演示数据体验」后完全使用内置离线样本数据运行，不要求登录也不发起账号认证请求。</li>
+        </ul>
+
+        <h2 data-i18n="privacy.h4">4. 设备权限</h2>
+        <p data-i18n="privacy.p4">
+          本应用仅使用基础网络访问权限（及在连接局域网私服时所需的本地网络访问）。本应用不请求、也不访问你的相机、麦克风、通讯录、相册或精确地理位置。
+        </p>
+
+        <h2 data-i18n="privacy.h5">5. 数据共享与第三方披露</h2>
+        <p data-i18n="privacy.p5">
+          由于本应用不向开发者传输或存储你的任何数据，我们不存在向第三方共享、披露或出售用户数据的情形。
+        </p>
+
+        <h2 data-i18n="privacy.h6">6. 儿童隐私</h2>
+        <p data-i18n="privacy.p6">
+          本应用面向所有年龄段的 Screeps 玩家与开发者，不会有意或无意收集儿童的任何个人信息。
+        </p>
+
+        <h2 data-i18n="privacy.h7">7. 政策变更与开源透明度</h2>
+        <p data-i18n="privacy.p7">
+          Terminal for Screeps 为公开源代码项目，你可以在 GitHub 仓库中独立审查所有网络请求与存储逻辑。如本隐私政策有更新，我们将直接更新本页面内容及顶部更新日期。
+        </p>
+
+        <h2 data-i18n="privacy.h8">8. 联系我们</h2>
+        <p data-i18n="privacy.p8">如果你对本隐私政策有任何疑问或建议，请通过以下方式联系维护者：</p>
+
+        <div class="contact-grid">
+          <a class="contact-card" href="mailto:i@zkl2333.com">
+            <span class="contact-title" data-i18n="support.emailTitle">电子邮件</span>
+            <span class="contact-desc">i@zkl2333.com</span>
+          </a>
+          <a class="contact-card" href="https://github.com/zkl2333/screeps-mobile/issues" target="_blank" rel="noopener noreferrer">
+            <span class="contact-title" data-i18n="common.issues">GitHub Issues</span>
+            <span class="contact-desc">github.com/zkl2333/screeps-mobile/issues</span>
+          </a>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-i18n="common.footerMeta">Terminal for Screeps · iOS / iPadOS / Android · AGPL-3.0 开源</div>
+      <div class="footer-links">
+        <a href="./" data-i18n="common.home">主页</a>
+        <a href="./support.html" data-i18n="common.support">技术支持</a>
+        <a href="https://github.com/zkl2333/screeps-mobile/issues" target="_blank" rel="noopener noreferrer" data-i18n="common.issues">GitHub Issues</a>
+        <a href="mailto:i@zkl2333.com">i@zkl2333.com</a>
+      </div>
+      <div class="disclaimer-line" data-i18n="common.disclaimer">
+        独立开源第三方 Screeps 客户端，与 Screeps, LLC 无任何隶属、授权或赞助关系。Screeps 是 Screeps, LLC 的商标。
+      </div>
+    </div>
+  </footer>
+
+  <script src="./site.js"></script>
+</body>
+</html>

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-Hans" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="support.title">技术支持 · Terminal for Screeps</title>
+  <meta name="description" content="Terminal for Screeps 技术支持与常见问题：演示模式体验、官方服与私服连接、凭据安全、429 限流说明及问题反馈渠道。" data-i18n-attr="content:support.description">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img class="brand-icon" src="./assets/app-icon.png" alt="Terminal for Screeps">
+        <span class="brand-name" data-i18n="common.brand">Terminal for Screeps</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航" data-i18n-attr="aria-label:common.nav">
+        <a href="./" data-i18n="common.home">主页</a>
+        <a href="./privacy.html" data-i18n="common.privacy">隐私政策</a>
+        <a href="./support.html" class="active" aria-current="page" data-i18n="common.support">技术支持</a>
+        <a href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang-switch="zh-Hans" aria-pressed="true">中文</button>
+          <button type="button" class="lang-btn" data-lang-switch="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="doc-main">
+    <div class="container-narrow">
+      <article class="doc-sheet">
+        <h1 data-i18n="support.heading">技术支持与常见问题</h1>
+        <p class="doc-meta" data-i18n="support.lead">关于登录连接、演示模式、私服配置与日常排障的实用说明。</p>
+
+        <div class="callout" data-i18n="support.callout">
+          Terminal for Screeps 是独立开源第三方客户端，与 Screeps, LLC 无隶属关系。如遇 Screeps 官方账号封禁、订阅计费或服务器端故障，请联系 Screeps 官方支持。
+        </div>
+
+        <h2 data-i18n="support.faqTitle">常见问题</h2>
+
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q1">没有 Screeps 账号可以先体验应用吗？</h3>
+            <p data-i18n="support.a1">
+              可以。在登录页底部点击「先用演示数据体验」（英文界面为 Explore with Demo Data），即可立即进入完整演示模式，使用离线示例数据浏览总览仪表盘、世界大地图、实时房间渲染、控制台、市场行情、排行榜、私信与超能 Creep 页面。
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q2">如何连接 Screeps 官方服或赛季服？</h3>
+            <p data-i18n="support.a2">
+              推荐使用 Screeps 官网账户设置中生成的 Auth Token（建议按需授予读写权限）。在登录页选择官方服（MMO）或赛季服（Season），粘贴 Auth Token 即可直连。凭据仅保存在你的设备系统安全存储中。
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q3">如何连接自建私服（Private Server）？</h3>
+            <p data-i18n="support.a3">
+              在登录页切换到自定义私服标签，填写你的服务器完整地址（例如 http://192.168.1.10:21025 或 https://screeps.example.com）及该私服对应的凭据（用户名/邮箱与密码，或 Auth Token）。应用支持局域网与公网私服，且可保存多组配置随时切换。
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q4">为什么大地图或房间偶尔提示 HTTP 429 限流？</h3>
+            <p data-i18n="support.a4">
+              Screeps 官方 API 对部分接口设有每小时调用配额。当服务器返回真实 HTTP 429 时，应用顶部会显示轻量限流状态条，你可查看冷却倒计时或点击申请官方 2 小时限额解禁；限流解除或窗口过期后会自动恢复，无需重启应用。
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q5">支持哪些设备与平台？</h3>
+            <p data-i18n="support.a5">
+              支持 iPhone 与 iPad（iOS / iPadOS），并提供 Android 安装包（可在 GitHub Releases 下载）。iOS 与 iPadOS 均原生适配中英双语界面与深浅主题。
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <h3 class="faq-q" data-i18n="support.q6">如何清除本机保存的 Token 或退出账号？</h3>
+            <p data-i18n="support.a6">
+              前往「账号」页即可退出当前账号或移除已保存的服务器档案；删除后对应的 Token 与私服凭据会立即从设备系统安全存储中清除。
+            </p>
+          </div>
+        </div>
+
+        <h2 data-i18n="support.contactTitle">反馈与联系</h2>
+        <p data-i18n="support.contactLead">
+          发现 Bug、兼容问题或有功能建议？欢迎通过 GitHub Issues 提交复现信息（如设备型号、系统版本、官方服/私服类型），或直接发送邮件联系维护者。
+        </p>
+
+        <div class="contact-grid">
+          <a class="contact-card" href="mailto:i@zkl2333.com">
+            <span class="contact-title" data-i18n="support.emailTitle">电子邮件</span>
+            <span class="contact-desc">i@zkl2333.com</span>
+          </a>
+          <a class="contact-card" href="https://github.com/zkl2333/screeps-mobile/issues" target="_blank" rel="noopener noreferrer">
+            <span class="contact-title" data-i18n="support.issuesTitle">GitHub Issues（推荐提交 Bug 与建议）</span>
+            <span class="contact-desc">github.com/zkl2333/screeps-mobile/issues</span>
+          </a>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-i18n="common.footerMeta">Terminal for Screeps · iOS / iPadOS / Android · AGPL-3.0 开源</div>
+      <div class="footer-links">
+        <a href="./" data-i18n="common.home">主页</a>
+        <a href="./privacy.html" data-i18n="common.privacy">隐私政策</a>
+        <a href="https://github.com/zkl2333/screeps-mobile/issues" target="_blank" rel="noopener noreferrer" data-i18n="common.issues">GitHub Issues</a>
+        <a href="mailto:i@zkl2333.com">i@zkl2333.com</a>
+      </div>
+      <div class="disclaimer-line" data-i18n="common.disclaimer">
+        独立开源第三方 Screeps 客户端，与 Screeps, LLC 无任何隶属、授权或赞助关系。Screeps 是 Screeps, LLC 的商标。
+      </div>
+    </div>
+  </footer>
+
+  <script src="./site.js"></script>
+</body>
+</html>

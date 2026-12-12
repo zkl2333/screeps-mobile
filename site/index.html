@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-Hans" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="home.title">Terminal for Screeps · 独立开源 Screeps 移动客户端</title>
+  <meta name="description" content="面向 Screeps 开发者的原生移动客户端，支持总览监控、离线房间渲染、多 Shard 世界地图、实时控制台、市场行情与私服直连。" data-i18n-attr="content:home.description">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img class="brand-icon" src="./assets/app-icon.png" alt="Terminal for Screeps">
+        <span class="brand-name" data-i18n="common.brand">Terminal for Screeps</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航" data-i18n-attr="aria-label:common.nav">
+        <a href="./" class="active" aria-current="page" data-i18n="common.home">主页</a>
+        <a href="./privacy.html" data-i18n="common.privacy">隐私政策</a>
+        <a href="./support.html" data-i18n="common.support">技术支持</a>
+        <a href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang-switch="zh-Hans" aria-pressed="true">中文</button>
+          <button type="button" class="lang-btn" data-lang-switch="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-card">
+          <div class="hero-top">
+            <img class="hero-icon" src="./assets/app-icon.png" alt="Terminal for Screeps Icon">
+            <div>
+              <div class="eyebrow" data-i18n="home.eyebrow">OPEN-SOURCE · iOS / iPadOS / ANDROID</div>
+              <h1 data-i18n="home.heading">随身掌控你的 Screeps 帝国</h1>
+            </div>
+          </div>
+
+          <p class="hero-lead" data-i18n="home.lead">
+            Terminal for Screeps 是一款专为 Screeps 玩家与开发者打造的独立开源第三方原生客户端。直连官方服、赛季服与自建私服，在手机与 iPad 上实时监控 CPU、Bucket、房间战况、世界地图、控制台与市场挂单。
+          </p>
+
+          <div class="cta-row">
+            <a class="btn btn-primary" href="./support.html" data-i18n="home.ctaSupport">查看技术支持</a>
+            <a class="btn btn-secondary" href="./privacy.html" data-i18n="home.ctaPrivacy">阅读隐私政策</a>
+            <a class="btn btn-secondary" href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaRepo">浏览 GitHub 源码</a>
+          </div>
+
+          <div class="badge-row">
+            <span class="pill" data-i18n="home.pill1">无开发者后端</span>
+            <span class="pill" data-i18n="home.pill2">零广告与零追踪</span>
+            <span class="pill" data-i18n="home.pill3">支持离线演示模式</span>
+            <span class="pill" data-i18n="home.pill4">官方服 / 赛季服 / 私服直连</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 data-i18n="home.featuresTitle">核心能力</h2>
+          <p data-i18n="home.featuresSubtitle">为日常巡检、应急排障与跨分片运营而设计的移动端工作台。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f1Tag">OVERVIEW</span>
+            <h3 data-i18n="home.f1Title">多 Shard 总览与指标监控</h3>
+            <p data-i18n="home.f1Body">一屏查看 GCL / GPL 进度、CPU 负载与 Bucket 余量、内存占用及多分片经济趋势图，异常波动一目了然。</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f2Tag">LIVE ROOM</span>
+            <h3 data-i18n="home.f2Title">高帧率离线房间渲染与回放</h3>
+            <p data-i18n="home.f2Body">内置离线打包的 @screeps/renderer 渲染管线（ISC 许可），支持实时房间观察、对象检视抽屉、图层切换与历史 Tick 回放。</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f3Tag">WORLD MAP</span>
+            <h3 data-i18n="home.f3Title">无缝世界大地图与分片切换</h3>
+            <p data-i18n="home.f3Body">流畅缩放浏览多 Shard 与赛季服世界地图，查看领地归属、能量矿点、MapVisual 覆盖层与房间状态摘要。</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f4Tag">CONSOLE</span>
+            <h3 data-i18n="home.f4Title">实时交互控制台</h3>
+            <p data-i18n="home.f4Body">实时接收分片日志输出并直接发送游戏命令，移动端也能快速执行应急脚本或排查报错。</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f5Tag">MARKET &amp; MORE</span>
+            <h3 data-i18n="home.f5Title">市场行情、超能 Creep 与消息</h3>
+            <p data-i18n="home.f5Body">浏览跨 Shard 资源目录、订单簿与个人挂单，管理 Power Creep、代码分支、排行榜与游戏内私信。</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-tag" data-i18n="home.f6Tag">DEMO &amp; SECURITY</span>
+            <h3 data-i18n="home.f6Title">内置演示模式与本地安全存储</h3>
+            <p data-i18n="home.f6Body">无需账号即可体验完整界面；正式登录凭据仅存于系统安全存储（iOS Keychain / Android Keystore），支持多服务器快速切换。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 data-i18n="home.archTitle">隐私与架构原则</h2>
+          <p data-i18n="home.archSubtitle">客户端直连你的目标服务器，不经手第三方中转。</p>
+        </div>
+
+        <div class="info-panel">
+          <div class="info-box">
+            <h3 data-i18n="home.box1Title">完全直连，无自建后端</h3>
+            <p data-i18n="home.box1Body">本应用没有开发者自建后端服务器，不集成第三方广告或数据统计 SDK。所有请求仅由你的设备直接发往所选 Screeps 官方服、赛季服或自建私服。</p>
+          </div>
+          <div class="info-box">
+            <h3 data-i18n="home.box2Title">独立开源第三方项目</h3>
+            <p data-i18n="home.box2Body">代码以 AGPL-3.0 协议在 GitHub 公开，内置开源渲染组件 @screeps/renderer 遵循 ISC 许可。本项目与 Screeps 官方无隶属关系。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-i18n="common.footerMeta">Terminal for Screeps · iOS / iPadOS / Android · AGPL-3.0 开源</div>
+      <div class="footer-links">
+        <a href="./privacy.html" data-i18n="common.privacy">隐私政策</a>
+        <a href="./support.html" data-i18n="common.support">技术支持</a>
+        <a href="https://github.com/zkl2333/screeps-mobile/issues" target="_blank" rel="noopener noreferrer" data-i18n="common.issues">GitHub Issues</a>
+        <a href="mailto:i@zkl2333.com">i@zkl2333.com</a>
+      </div>
+      <div class="disclaimer-line" data-i18n="common.disclaimer">
+        独立开源第三方 Screeps 客户端，与 Screeps, LLC 无任何隶属、授权或赞助关系。Screeps 是 Screeps, LLC 的商标。
+      </div>
+    </div>
+  </footer>
+
+  <script src="./site.js"></script>
+</body>
+</html>
