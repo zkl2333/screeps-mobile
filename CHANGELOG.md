@@ -7,14 +7,16 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [0.2.0] - 2026-12-11
 
 ### English
-#### Season server starting-room sync, standard `appVersion` runtime baseline (`0.2.0`), and unified Expo fingerprint release pipeline
+#### Original vector resource icons, Season server starting-room sync, standard `appVersion` runtime baseline (`0.2.0`), and unified Expo fingerprint release pipeline
+- **Full-catalog original vector resource icons**: Added a complete set of original local SVG resource icons covering account items, base resources, raw minerals, debossed compressed bars, neutral commodities, all four factory chains, and tiered boost compounds with dark/light theme adaptation across Market listings, My Orders, Order Book, Resource Inventory grids, and World Map room sheets.
 - **Season server default shard & world-map start room sync**: Automatically synchronizes the default shard and world-map starting room position when switching to the Season server, keeping map navigation aligned with the active server context.
 - **Standard `appVersion` runtime baseline (`0.2.0`)**: Upgraded `expo-updates` runtime versioning to the standard `{ policy: "appVersion" }` baseline (`0.2.0`) with matching client-side runtime version resolution across iOS and Android.
 - **Accurate iOS native build number, clean Account version/patch rows, and simplified endpoint display**: Integrated `expo-application` to read the real installed `CFBundleShortVersionString` and `CFBundleVersion` on iOS (with unified native-module > `expo-application` > `expo-constants` fallback across platforms), formatted app versions cleanly as `0.2.0 (14)` with a conditional sibling **Patch** row (`<shortId> · MM-DD`) shown only when an OTA patch is active, and removed redundant WebSocket URL rows from Account Diagnostics and Login while keeping API endpoint display.
 - **Unified release workflow with Expo official fingerprinting**: Added a one-click `Release (Auto OTA / Native)` workflow powered by `expo-updates` official fingerprint and `runtimeversion:resolve` checks to automatically route JS-only changes to EAS OTA and native changes to Android/iOS builds, and enabled TestFlight external beta group distribution by default.
 
 ### 简体中文
-#### 赛季服默认起始定位同步、标准 `appVersion` 运行时基线（`0.2.0`）与官方指纹自动分流发布
+#### 全品类原创矢量资源图标、赛季服默认起始定位同步、标准 `appVersion` 运行时基线（`0.2.0`）与官方指纹自动分流发布
+- **全品类原创矢量资源图标**：新增 100% 本地原创矢量资源图标，完整覆盖账号道具、基础资源、原矿、倒角压铸矿条、中性商品、四条工厂产线与分级强化化合物，自动适配深浅双主题，并接入市场列表、我的挂单、订单簿详情、资源库存网格与世界地图房间面板。
 - **切换赛季服自动同步默认镜面与起始位置**：切换到赛季服时自动同步默认镜面（shard）与世界地图起始房间位置，避免停留在旧服镜面或空白坐标。
 - **升级标准 `appVersion` 运行时版本策略（`0.2.0`）**：将 `expo-updates` 运行时版本统一升级为标准 `{ policy: "appVersion" }` 策略（`0.2.0`），并同步完善双端客户端对对象策略配置的版本解析。
 - **修复 iOS 真实 Build 号读取、精简版本/补丁行与连接地址展示**：接入 `expo-application` 直接读取本机实际安装的 iOS `CFBundleShortVersionString` 与 `CFBundleVersion`（统一双端「原生模块 > `expo-application` > `expo-constants`」回退优先级），将版本展示统一为 `0.2.0 (14)` 常规样式并在运行热更新补丁时展示同级「补丁版本」行（`<短 ID> · MM-DD`），同时移除了账户页连接诊断与登录页中的冗余 WebSocket 地址展示并保留 API 地址显示。

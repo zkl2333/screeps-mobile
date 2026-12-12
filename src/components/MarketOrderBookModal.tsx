@@ -26,6 +26,7 @@ import {
   type NormalizedMarketHistory,
 } from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
+import {ResourceIcon} from '@/components/ResourceIcon';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -46,12 +47,6 @@ interface MarketOrderBookModalProps {
 }
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
-
-function getHeaderBadgeFontSize(symbol: string): number {
-  if (symbol.length <= 2) return 16;
-  if (symbol.length === 3) return 13;
-  return 11;
-}
 
 export function MarketOrderBookModal({
   visible,
@@ -188,16 +183,7 @@ export function MarketOrderBookModal({
 
         <View style={styles.header}>
           <View style={styles.headerIdentity}>
-            <View style={[styles.headerBadge, {backgroundColor: badge.softBg}]}>
-              <Text
-                style={[
-                  styles.headerBadgeText,
-                  {color: badge.tint, fontSize: getHeaderBadgeFontSize(badge.symbol)},
-                ]}
-                numberOfLines={1}>
-                {badge.symbol}
-              </Text>
-            </View>
+            <ResourceIcon resourceType={resourceType} size={44} />
 
             <View style={styles.headerLeft}>
               <View style={styles.titleRow}>
@@ -573,19 +559,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-  },
-  headerBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerBadgeText: {
-    fontWeight: '800',
-    fontFamily: MONO_FONT,
-    letterSpacing: -0.2,
   },
   headerLeft: {
     flex: 1,

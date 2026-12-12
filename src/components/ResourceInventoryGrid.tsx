@@ -2,7 +2,8 @@ import React from 'react';
 import {Platform, StyleSheet, Text, View} from 'react-native';
 
 import {formatNumber} from '@core/format';
-import {getMarketResourceInfo, getResourceVisualBadge} from '@core/market';
+import {getMarketResourceInfo} from '@core/market';
+import {ResourceIcon} from '@/components/ResourceIcon';
 import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -19,23 +20,12 @@ interface ResourceInventoryGridProps {
   variant?: 'glass' | 'card';
 }
 
-function getBadgeTextColor(hexColor: string): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(hexColor.trim());
-  if (!m) return '#FFFFFF';
-  const r = Number.parseInt(m[1].slice(0, 2), 16);
-  const g = Number.parseInt(m[1].slice(2, 4), 16);
-  const b = Number.parseInt(m[1].slice(4, 6), 16);
-  // Perceived luminance check so light yellow/silver badges use crisp dark ink
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.62 ? '#0F172A' : '#FFFFFF';
-}
-
 export function ResourceInventoryGrid({
   resources,
   amountMode = 'full',
   variant = 'glass',
 }: ResourceInventoryGridProps) {
-  const {palette, isDark, appearance} = useTheme();
+  const {palette, isDark} = useTheme();
 
   if (resources.length === 0) return null;
 
@@ -52,10 +42,7 @@ export function ResourceInventoryGrid({
   const nameColor = isDark ? 'rgba(235, 235, 245, 0.78)' : 'rgba(28, 28, 30, 0.74)';
 
   const renderCell = (res: ResourceInventoryItem, singleColumn: boolean) => {
-    const visual = getResourceVisualBadge(res.type, appearance);
     const info = getMarketResourceInfo(res.type);
-    const badgeInk = getBadgeTextColor(visual.tint);
-    const symbolFontSize = visual.symbol.length >= 5 ? 8.5 : visual.symbol.length === 4 ? 9 : 9.5;
 
     return (
       <View
@@ -65,20 +52,7 @@ export function ResourceInventoryGrid({
           singleColumn ? styles.cellSingle : styles.cellDouble,
           {backgroundColor: cellBg, borderColor: cellBorder},
         ]}>
-        <View
-          style={[
-            styles.symbolBadge,
-            singleColumn ? styles.symbolBadgeWide : styles.symbolBadgeCompact,
-            {backgroundColor: visual.tint},
-          ]}>
-          <Text
-            style={[styles.symbolText, {color: badgeInk, fontSize: symbolFontSize}]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.8}>
-            {visual.symbol}
-          </Text>
-        </View>
+        <ResourceIcon resourceType={res.type} size={singleColumn ? 22 : 20} />
 
         <Text style={[styles.nameText, {color: nameColor}]} numberOfLines={1} ellipsizeMode="tail">
           {info.shortName}
@@ -151,25 +125,6 @@ const styles = StyleSheet.create({
   },
   cellSpacer: {
     flex: 1,
-  },
-  symbolBadge: {
-    height: 18,
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  symbolBadgeWide: {
-    minWidth: 42,
-  },
-  symbolBadgeCompact: {
-    minWidth: 36,
-  },
-  symbolText: {
-    fontWeight: '800',
-    fontFamily: MONO_FONT,
-    letterSpacing: -0.2,
   },
   nameText: {
     flex: 1,

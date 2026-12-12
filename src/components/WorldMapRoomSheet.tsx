@@ -28,7 +28,6 @@ import type {RoomSummary} from '@core/overview';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
 import {
   getDisplayModeMeta,
-  getMineralColor,
   getMineralDensityLabel,
   getMineralLabel,
   isZoneActive,
@@ -38,6 +37,7 @@ import {
 } from '@core/world-map';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
+import {ResourceIcon} from '@/components/ResourceIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -330,12 +330,7 @@ export function WorldMapRoomCard({
         <View style={styles.metaRow}>
           {stat?.mineral ? (
             <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
-              <View
-                style={[
-                  styles.mineralDot,
-                  {backgroundColor: getMineralColor(stat.mineral.type)},
-                ]}
-              />
+              <ResourceIcon resourceType={stat.mineral.type} size={18} />
               <Text style={[styles.metaChipText, {color: palette.textPrimary}]}>
                 {getMineralLabel(stat.mineral.type, locale)} ·{' '}
                 {getMineralDensityLabel(stat.mineral.density, locale)}
@@ -758,11 +753,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: RADIUS.pill,
-  },
-  mineralDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
   },
   metaChipText: {
     fontSize: 11.5,

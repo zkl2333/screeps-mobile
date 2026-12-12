@@ -33,7 +33,6 @@ import {
   getMarketCategoryOptions,
   getMarketResourceInfo,
   getMoneyHistoryTypeLabel,
-  getResourceVisualBadge,
   isSeasonShard,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
@@ -44,6 +43,7 @@ import {GroupedSection} from '@/components/GroupedSection';
 import {MarketOrderBookModal} from '@/components/MarketOrderBookModal';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
+import {ResourceIcon} from '@/components/ResourceIcon';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
@@ -64,19 +64,6 @@ function formatHistoryDateTime(iso: string): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
   return `${mm}-${dd} ${hh}:${min}`;
-}
-
-function getBadgeFontSize(symbol: string, compact = false): number {
-  if (compact) {
-    if (symbol.length <= 2) return 12;
-    if (symbol.length === 3) return 10.5;
-    if (symbol.length === 4) return 9.5;
-    return 8.5;
-  }
-  if (symbol.length <= 2) return 14;
-  if (symbol.length === 3) return 11.5;
-  if (symbol.length === 4) return 10;
-  return 9;
 }
 
 export default function MarketScreen() {
@@ -301,7 +288,6 @@ export default function MarketScreen() {
     const isFirst = index === 0;
     const isLast = index === filteredIndexItems.length - 1;
     const info = getMarketResourceInfo(item.code, locale);
-    const badge = getResourceVisualBadge(item.code, appearance, locale);
     const cachedHistory = statsByKey[`${activeShard}:${item.code}`];
     const cachedPrice = cachedHistory?.latestPrice ?? null;
     const displayPrice = cachedPrice ?? item.avgPrice;
@@ -413,19 +399,7 @@ export default function MarketScreen() {
           isLast && styles.rowLast,
         ]}>
         <View style={styles.indexRowInner}>
-          <View style={[styles.elementTile, {backgroundColor: badge.softBg}]}>
-            <Text
-              style={[
-                styles.elementTileText,
-                {
-                  color: badge.tint,
-                  fontSize: getBadgeFontSize(badge.symbol),
-                },
-              ]}
-              numberOfLines={1}>
-              {badge.symbol}
-            </Text>
-          </View>
+          <ResourceIcon resourceType={item.code} size={38} />
 
           <View style={styles.indexMetaCol}>
             <View style={styles.indexTitleLine}>
@@ -483,7 +457,6 @@ export default function MarketScreen() {
 
   const renderMyOrderRow = (order: MarketOrderEntry, isLast: boolean) => {
     const info = getMarketResourceInfo(order.resourceType, locale);
-    const badge = getResourceVisualBadge(order.resourceType, appearance, locale);
     const total = Math.max(1, order.totalAmount || order.remainingAmount || 1);
     const remain = Math.max(0, order.remainingAmount);
     const remainPct = Math.min(100, (remain / total) * 100);
@@ -511,19 +484,7 @@ export default function MarketScreen() {
             ]}
           />
 
-          <View style={[styles.elementTileCompact, {backgroundColor: badge.softBg}]}>
-            <Text
-              style={[
-                styles.elementTileText,
-                {
-                  color: badge.tint,
-                  fontSize: getBadgeFontSize(badge.symbol, true),
-                },
-              ]}
-              numberOfLines={1}>
-              {badge.symbol}
-            </Text>
-          </View>
+          <ResourceIcon resourceType={order.resourceType} size={34} />
 
           <View style={styles.myOrderMain}>
             <View style={styles.myOrderTop}>
@@ -1261,27 +1222,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 11,
     gap: 12,
-  },
-  elementTile: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  elementTileCompact: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  elementTileText: {
-    fontWeight: '800',
-    fontFamily: MONO_FONT,
-    letterSpacing: -0.2,
   },
   indexMetaCol: {
     flex: 1,
