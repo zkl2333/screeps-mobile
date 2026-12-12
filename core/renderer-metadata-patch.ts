@@ -1,3 +1,5 @@
+import {DEFAULT_TICK_DURATION_SECONDS} from './room-tick-duration.ts';
+
 const CREEP_ENERGY_RADIUS = 20;
 const CREEP_RESOURCE_COLORS = new Set<number>([0xffffff, 0xf41f33, 0xffe56d]);
 
@@ -367,4 +369,59 @@ export function patchInvaderCoreMetadataForSafeTimers(metadata: any): boolean {
 
   invaderCore.__screepsSafeInvaderCorePatched = true;
   return patched;
+}
+
+export function computePowerBankPulseDuration(
+  tickDuration: number | undefined,
+  ratio: number,
+  baselineSeconds = DEFAULT_TICK_DURATION_SECONDS,
+): number {
+  if (tickDuration !== undefined && Number.isFinite(tickDuration) && tickDuration > 0) {
+    return tickDuration * ratio;
+  }
+  const fallback = Number.isFinite(baselineSeconds) && baselineSeconds > 0
+    ? baselineSeconds : DEFAULT_TICK_DURATION_SECONDS;
+  return fallback * ratio;
+}
+
+// The once-only draw processor captures durations at creation, often on a zero-duration room reset.
+// Action parameters are evaluated by parseExpression(stateParams) when the action is created.
+export function patchPowerBankMetadataForSafePulseDuration(
+  metadata: any,
+  {baselineSeconds}: {baselineSeconds?: number} = {},
+): boolean {
+  const bank = metadata?.objects?.powerBank;
+  if (!Array.isArray(bank?.processors) || bank.__screepsSafePulsePatched) return false;
+
+  const draw = bank.processors.find((p: any) =>
+    p?.type === 'draw' && p.once === true && p.payload?.id === 'static');
+  const repeat = draw?.actions?.[0];
+  const spawn = repeat?.params?.[0];
+  const sequences = spawn?.params?.[0];
+  if (repeat?.action !== 'Repeat' || spawn?.action !== 'Spawn' ||
+      !Array.isArray(sequences) || sequences.length !== 2) return false;
+
+  // Validate both branches before mutating either one. Preserve the metadata's original ratios.
+  const durations: {params: any[]; ratio: number}[] = [];
+  for (const [index, sequence] of sequences.entries()) {
+    const steps = sequence?.params?.[0];
+    const scale = index === 0;
+    if (sequence?.action !== 'Sequence' || !Array.isArray(steps) ||
+        steps.length !== (scale ? 2 : 3)) return false;
+    for (const step of steps) {
+      const params = step?.params;
+      if (step?.action !== (scale ? 'ScaleTo' : 'TintTo') || !Array.isArray(params) ||
+          params.length !== (scale ? 3 : 2)) return false;
+      const duration = params[params.length - 1];
+      if (duration?.$processorParam !== 'tickDuration' ||
+          !Number.isFinite(duration.koef) || duration.koef <= 0) return false;
+      durations.push({params, ratio: duration.koef});
+    }
+  }
+  for (const {params, ratio} of durations) {
+    params[params.length - 1] = ({tickDuration}: {tickDuration?: number}) =>
+      computePowerBankPulseDuration(tickDuration, ratio, baselineSeconds);
+  }
+  bank.__screepsSafePulsePatched = true;
+  return true;
 }

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import test from 'node:test';
+import vm from 'node:vm';
+
+import {DEFAULT_TICK_DURATION_SECONDS} from '../room-tick-duration.ts';
 
 import {
   DEFAULT_OFFICIAL_RENDERER_LAYERS,
@@ -11,12 +16,14 @@ import {
   computeCreepEnergyScale,
   computeCreepPowerScale,
   computeCreepResourcesTotalScale,
+  computePowerBankPulseDuration,
   computeSafeInvaderCoreTtl,
   computeSafeSpawnSpawningAngle,
   INVADER_CORE_MAX_TTL,
   patchCreepMetadataForSmoothResourceTween,
   patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
+  patchPowerBankMetadataForSafePulseDuration,
   patchSpawnMetadataForSafeSpawningAndLighting,
   SPAWN_ARC_START_ANGLE,
 } from '../renderer-metadata-patch.ts';
@@ -394,4 +401,87 @@ test('computeSafeInvaderCoreTtl and patchInvaderCoreMetadataForSafeTimers clamp 
   assert.equal(ttlCalc.func({state: {}, stateExtra: {gameTime: 50_000}}), 0);
   assert.equal(ttlCalc.func({state: {decayTime: 160_000}, stateExtra: {gameTime: 50_000}}), 75_000);
   assert.equal(ttlCalc.func({state: {decayTime: 82_345}, stateExtra: {gameTime: 50_000}}), 32_300);
+});
+
+test('powerBank pulse scales valid ticks and falls back only for invalid durations', () => {
+  for (const tick of [0, -1, NaN, undefined, Infinity, -Infinity]) {
+    assert.equal(computePowerBankPulseDuration(tick, 0.33), DEFAULT_TICK_DURATION_SECONDS * 0.33);
+    assert.equal(computePowerBankPulseDuration(tick, 0.66, 2), 2 * 0.66);
+  }
+  for (const baseline of [0, -1, NaN, Infinity]) {
+    assert.equal(computePowerBankPulseDuration(0, 0.34, baseline), DEFAULT_TICK_DURATION_SECONDS * 0.34);
+  }
+  assert.equal(computePowerBankPulseDuration(0.1, 0.66, 2), 0.1 * 0.66);
+});
+
+function loadPulseRenderer() {
+  const require = createRequire(import.meta.url);
+  const context = vm.createContext({console});
+  vm.runInContext('window = self = globalThis', context);
+  // Expose private classes in this isolated in-memory copy only. Keep the real
+  // processor lifecycle, expression parser, action constructors and clock.
+  const bundle = readFileSync(require.resolve('@screeps/renderer'), 'utf8');
+  vm.runInContext(bundle.replace('window.GameRenderer = GameRenderer;',
+    '$& Object.assign(window, {GameObject, World, ActionManager});'), context);
+  vm.runInContext(readFileSync(require.resolve('@screeps/renderer-metadata'), 'utf8'), context);
+  return context;
+}
+
+test('powerBank patch preserves the once-only processor and all non-duration action parameters', () => {
+  const {RENDERER_METADATA: metadata} = loadPulseRenderer();
+  const bank = metadata.objects.powerBank;
+  const draw = bank.processors.find((p: any) => p.type === 'draw');
+  const before = JSON.stringify(bank.processors, (_, value) =>
+    value?.$processorParam === 'tickDuration' ? value.koef * 2 : value);
+  assert.equal(patchPowerBankMetadataForSafePulseDuration(metadata, {baselineSeconds: 2}), true);
+  assert.equal(patchPowerBankMetadataForSafePulseDuration(metadata), false);
+  assert.equal(draw.once, true);
+  for (const tickDuration of [0, 2]) {
+    const after = JSON.stringify(bank.processors, (_, value) =>
+      typeof value === 'function' ? value({tickDuration}) : value);
+    assert.equal(after, before);
+  }
+});
+
+test('compiled powerBank completes the same pulse cycles at 60 and 120 Hz across repeated ticks', t => {
+  const {GameRenderer, GameObject, World, ActionManager, RENDERER_METADATA: metadata} = loadPulseRenderer();
+  assert.ok(patchPowerBankMetadataForSafePulseDuration(metadata));
+  GameRenderer.compileMetadata(metadata);
+
+  function simulate(hz: number) {
+    const actionManager = new ActionManager();
+    // Only the display objects are stand-ins. No canvas or GPU is needed.
+    const world = {
+      options: {logger: {debug() {}}}, layers: {}, stage: {actionManager},
+      createData: () => ({}),
+      runProcessor: () => ({scale: {x: 1, y: 1}, tint: 0xffffff}),
+      runActions: World.prototype.runActions,
+    };
+    const bank = new GameObject('bank', metadata.objects.powerBank, world);
+    const update = (gameTime: number, duration: number) =>
+      bank.applyState({_id: 'bank', type: 'powerBank', store: {power: 1000}, hits: 5000 - gameTime},
+        duration, {gameTime});
+    update(0, 0);
+    const handles = () => Object.values(actionManager.actions) as any[];
+    assert.equal(handles().length, 1);
+    const initial = handles()[0].actionHandle;
+    const spawn = initial.action.action;
+    // Spawn finishes once per cycle. Both finish and Repeat call reset.
+    const completions = t.mock.method(spawn, 'finish');
+    for (let frame = 1; frame <= hz * 30; frame++) {
+      actionManager.update(1 / hz);
+      if (frame % hz === 0) {
+        update(frame / hz, 1);
+        assert.equal(handles().length, 1);
+        assert.equal(handles()[0].actionHandle, initial);
+      }
+    }
+    return completions.mock.callCount();
+  }
+
+  const cycles = [simulate(60), simulate(120)];
+  t.diagnostic('Completed pulses in 30s at 60/120 Hz: ' + cycles.join('/'));
+  assert.equal(cycles[0], cycles[1]);
+  // Sequence advances at frame boundaries and uses one update to report completion.
+  assert.ok(Math.abs(cycles[0] - 30 / DEFAULT_TICK_DURATION_SECONDS) <= 1);
 });

@@ -16,6 +16,7 @@ import {
   patchCreepMetadataForSmoothResourceTween,
   patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
+  patchPowerBankMetadataForSafePulseDuration,
   patchSpawnMetadataForSafeSpawningAndLighting,
 } from '../core/renderer-metadata-patch.ts';
 import {resolveSeamlessFrameClockMode} from '../core/seamless-frame-sync.ts';
@@ -1380,6 +1381,7 @@ class OfficialRoomHost {
         patchMetadataForDynamicDisplayOptions(metadata);
         patchSpawnMetadataForSafeSpawningAndLighting(metadata);
         patchInvaderCoreMetadataForSafeTimers(metadata);
+        patchPowerBankMetadataForSafePulseDuration(metadata);
         GameRenderer.compileMetadata(metadata);
 
         const dpr = resolveDpr();
