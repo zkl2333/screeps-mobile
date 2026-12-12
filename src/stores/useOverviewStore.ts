@@ -3,7 +3,7 @@ import {create} from 'zustand';
 import {t} from '@core/i18n';
 import {
   createDemoOverviewSnapshot,
-  createDemoOverviewStatsSeries,
+  createDemoOverviewStatsRawPayload,
 } from '@core/mock-data';
 import {
   collectOfficialOverview,
@@ -110,7 +110,9 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     const snap = createDemoOverviewSnapshot();
     const statName = get().statsStatName;
     const interval = get().statsInterval;
-    const initialSeries = createDemoOverviewStatsSeries(statName, interval);
+    const rawKey = statsCacheKey(statName, interval);
+    const rawPayload = createDemoOverviewStatsRawPayload(statName, interval);
+    const initialSeries = normalizeOverviewSeries(rawPayload, statName, interval, 'all');
 
     set({
       overview: snap,
@@ -119,8 +121,8 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       error: null,
       selectedShard: 'all',
       statsSeries: initialSeries,
-      statsCache: {[statsCacheKey(statName, interval)]: initialSeries},
-      statsRawCache: {},
+      statsCache: {[`${rawKey}:all`]: initialSeries},
+      statsRawCache: {[rawKey]: rawPayload},
       statsLoading: false,
       statsError: null,
     });
@@ -226,10 +228,15 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     set({statsStatName: statName, statsInterval: interval, statsError: null});
 
     if (params.mode === 'demo') {
-      const series = createDemoOverviewStatsSeries(statName, interval);
+      const existingRaw = get().statsRawCache[rawKey];
+      const rawPayload = existingRaw && !force
+        ? existingRaw
+        : createDemoOverviewStatsRawPayload(statName, interval);
+      const series = normalizeOverviewSeries(rawPayload, statName, interval, shardFilter);
       set(state => ({
         statsSeries: series,
-        statsCache: {...state.statsCache, [rawKey]: series, [cacheKey]: series},
+        statsRawCache: {...state.statsRawCache, [rawKey]: rawPayload},
+        statsCache: {...state.statsCache, [cacheKey]: series},
         statsLoading: false,
         statsError: null,
       }));

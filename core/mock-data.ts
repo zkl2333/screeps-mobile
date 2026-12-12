@@ -31,7 +31,11 @@ import {
   type MessageThreadSummary,
 } from './messages.ts';
 import type {OverviewSnapshot, RoomSummary} from './overview.ts';
-import type {ScreepsMarketOrderRaw, ScreepsMoneyHistoryItemRaw} from './screeps-api.ts';
+import type {
+  ScreepsMarketOrderRaw,
+  ScreepsMoneyHistoryItemRaw,
+  ScreepsUserOverviewResponse,
+} from './screeps-api.ts';
 import {
   normalizeOverviewSeries,
   type NormalizedStatSeries,
@@ -704,43 +708,90 @@ export function evaluateDemoCommand(expression: string, shard: string, tick: num
 }
 
 const DEMO_STAT_BASE: Record<OfficialStatKey, {base: number; amp: number; phase: number}> = {
-  energyHarvested: {base: 148_000, amp: 24_000, phase: 0.4},
-  energyControl: {base: 62_000, amp: 14_000, phase: 1.1},
-  energyConstruction: {base: 22_000, amp: 15_000, phase: 2.2},
-  energyCreeps: {base: 34_000, amp: 7_500, phase: 0.9},
-  creepsProduced: {base: 26, amp: 9, phase: 1.7},
-  creepsLost: {base: 2, amp: 3, phase: 2.8},
-  powerProcessed: {base: 220, amp: 110, phase: 0.2},
+  energyHarvested: {base: 43_000, amp: 5_200, phase: 0.4},
+  energyControl: {base: 23_200, amp: 3_400, phase: 1.1},
+  energyConstruction: {base: 7_800, amp: 2_600, phase: 2.2},
+  energyCreeps: {base: 15_400, amp: 2_200, phase: 0.9},
+  creepsProduced: {base: 39, amp: 8, phase: 1.7},
+  creepsLost: {base: 4, amp: 3, phase: 2.8},
+  powerProcessed: {base: 820, amp: 220, phase: 0.2},
 };
+
+const DEMO_SHARD_STATS_SHARES: ReadonlyArray<{
+  shard: string;
+  rooms: string[];
+  weight: number;
+  phaseOffset: number;
+}> = [
+  {shard: 'shard0', rooms: ['W14N23', 'W15N22'], weight: 0.48, phaseOffset: 0},
+  {shard: 'shard1', rooms: ['E23S11', 'E24S12'], weight: 0.34, phaseOffset: 1.35},
+  {shard: 'shard2', rooms: ['W8S4'], weight: 0.18, phaseOffset: 2.7},
+];
+
+export function createDemoOverviewStatsRawPayload(
+  statName: OfficialStatKey,
+  interval: OverviewInterval,
+  nowMs = Date.now(),
+): ScreepsUserOverviewResponse {
+  const cfg = DEMO_STAT_BASE[statName];
+  const pointCount = interval === 8 ? 8 : interval === 180 ? 12 : 7;
+  const stepMs = interval === 8 ? 8 * 60_000 : interval === 180 ? 2 * 60 * 60_000 : 24 * 60 * 60_000;
+  const intervalScale = interval === 8 ? 1 : interval === 180 ? 18 : 168;
+
+  const shards: Record<string, {rooms: string[]; stats: Record<string, Array<{endTime: number; value: number}>>}> = {};
+  let grandTotal = 0;
+
+  for (const shardCfg of DEMO_SHARD_STATS_SHARES) {
+    const roomStats: Record<string, Array<{endTime: number; value: number}>> = {};
+    for (const roomName of shardCfg.rooms) {
+      roomStats[roomName] = [];
+    }
+    const roomCount = shardCfg.rooms.length;
+
+    for (let idx = 0; idx < pointCount; idx++) {
+      const endTime = nowMs - (pointCount - 1 - idx) * stepMs;
+      const wave =
+        Math.sin(idx * 0.72 + cfg.phase + shardCfg.phaseOffset) * 0.65 +
+        Math.cos(idx * 0.38 + cfg.phase * 1.4 + shardCfg.phaseOffset) * 0.35;
+      const shardVal = Math.max(
+        0,
+        Math.round((cfg.base + wave * cfg.amp) * shardCfg.weight * intervalScale),
+      );
+      grandTotal += shardVal;
+
+      // Distribute across the shard's rooms deterministically so multi-room aggregation is exercised
+      let remaining = shardVal;
+      shardCfg.rooms.forEach((roomName, rIdx) => {
+        const share =
+          rIdx === roomCount - 1
+            ? remaining
+            : Math.round(shardVal * (0.58 - rIdx * 0.16));
+        remaining = Math.max(0, remaining - share);
+        roomStats[roomName].push({endTime, value: share});
+      });
+    }
+
+    shards[shardCfg.shard] = {
+      rooms: [...shardCfg.rooms],
+      stats: roomStats,
+    };
+  }
+
+  return {
+    ok: 1,
+    shards,
+    totals: {[statName]: grandTotal},
+  };
+}
 
 export function createDemoOverviewStatsSeries(
   statName: OfficialStatKey,
   interval: OverviewInterval,
   nowMs = Date.now(),
+  shardFilter = 'all',
 ): NormalizedStatSeries {
-  const cfg = DEMO_STAT_BASE[statName];
-  const pointCount = interval === 8 ? 12 : interval === 180 ? 24 : 28;
-  const stepMs = interval === 8 ? 5 * 60_000 : interval === 180 ? 60 * 60_000 : 6 * 60 * 60_000;
-  const intervalScale = interval === 8 ? 1 : interval === 180 ? 12 : 72;
-
-  const series = Array.from({length: pointCount}, (_, idx) => {
-    const wave =
-      Math.sin(idx * 0.55 + cfg.phase) * 0.65 + Math.cos(idx * 0.27 + cfg.phase * 1.4) * 0.35;
-    const rawVal = Math.max(0, Math.round((cfg.base + wave * cfg.amp) * intervalScale));
-    return {
-      endTime: nowMs - (pointCount - 1 - idx) * stepMs,
-      value: rawVal,
-    };
-  });
-
-  return normalizeOverviewSeries(
-    {
-      stats: {[statName]: series},
-      totals: {[statName]: series.reduce((acc, item) => acc + item.value, 0)},
-    },
-    statName,
-    interval,
-  );
+  const payload = createDemoOverviewStatsRawPayload(statName, interval, nowMs);
+  return normalizeOverviewSeries(payload, statName, interval, shardFilter);
 }
 
 const DEMO_MARKET_BASE: Array<{code: string; count: number; basePrice: number; dailyVolume: number}> = [

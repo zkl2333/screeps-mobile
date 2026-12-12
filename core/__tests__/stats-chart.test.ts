@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {createDemoOverviewStatsSeries} from '../mock-data.ts';
 import {
   buildChartPaths,
+  buildSmoothChartPaths,
   formatChartTickLabel,
   normalizeOverviewSeries,
 } from '../stats-chart.ts';
@@ -29,6 +30,7 @@ test('normalizeOverviewSeries handles object arrays, numeric arrays, and empty p
     [100, 200, 300],
   );
   assert.equal(objSeries.total, 900);
+  assert.equal(objSeries.allShardsTotal, 900);
   assert.equal(objSeries.average, 300);
   assert.equal(objSeries.peak, 500);
   assert.equal(objSeries.min, 100);
@@ -49,7 +51,9 @@ test('normalizeOverviewSeries handles object arrays, numeric arrays, and empty p
   const emptySeries = normalizeOverviewSeries(null, 'powerProcessed', 1440);
   assert.equal(emptySeries.points.length, 0);
   assert.equal(emptySeries.total, 0);
+  assert.equal(emptySeries.allShardsTotal, 0);
   assert.equal(emptySeries.peak, 0);
+  assert.deepEqual(emptySeries.shards, []);
 });
 
 test('buildChartPaths handles multi-point, single-point, flat-zero, and empty series', () => {
@@ -88,14 +92,60 @@ test('buildChartPaths handles multi-point, single-point, flat-zero, and empty se
   assert.equal(empty.coords.length, 0);
 });
 
-test('createDemoOverviewStatsSeries varies across stats and intervals', () => {
-  const harvest1h = createDemoOverviewStatsSeries('energyHarvested', 8, 1_700_000_000_000);
-  const harvest7d = createDemoOverviewStatsSeries('energyHarvested', 1440, 1_700_000_000_000);
-  const creeps1h = createDemoOverviewStatsSeries('creepsProduced', 8, 1_700_000_000_000);
+test('buildSmoothChartPaths generates cubic curves and handles single/zero/empty edge cases', () => {
+  const multi = buildSmoothChartPaths(
+    [
+      {endTime: 1, value: 100},
+      {endTime: 2, value: 300},
+      {endTime: 3, value: 220},
+    ],
+    320,
+    166,
+  );
+  assert.equal(multi.coords.length, 3);
+  assert.ok(multi.linePath.includes('C'));
+  assert.ok(multi.areaPath.endsWith('Z'));
+  assert.ok(multi.coords[1].y < multi.coords[0].y);
+
+  const single = buildSmoothChartPaths([{endTime: 1, value: 50}], 320, 166);
+  assert.equal(single.coords.length, 1);
+  assert.ok(single.linePath.includes('L'));
+
+  const flatZero = buildSmoothChartPaths(
+    [
+      {endTime: 1, value: 0},
+      {endTime: 2, value: 0},
+    ],
+    320,
+    166,
+  );
+  assert.equal(flatZero.isFlatZero, true);
+  assert.equal(flatZero.coords[0].y, flatZero.coords[1].y);
+
+  const empty = buildSmoothChartPaths([], 320, 166);
+  assert.equal(empty.linePath, '');
+  assert.equal(empty.coords.length, 0);
+});
+
+test('createDemoOverviewStatsSeries supports multi-shard breakdown and shardFilter', () => {
+  const nowMs = 1_700_000_000_000;
+  const harvest1h = createDemoOverviewStatsSeries('energyHarvested', 8, nowMs);
+  const harvest7d = createDemoOverviewStatsSeries('energyHarvested', 1440, nowMs);
+  const creeps1h = createDemoOverviewStatsSeries('creepsProduced', 8, nowMs);
 
   assert.ok(harvest1h.points.length > 0);
   assert.ok(harvest7d.total > harvest1h.total);
   assert.ok(harvest1h.total > creeps1h.total);
+  assert.ok(harvest1h.shards.length >= 2);
+  assert.ok(harvest1h.points.every(pt => pt.byShard && Object.keys(pt.byShard).length > 0));
+
+  const shardSum = harvest1h.shards.reduce((acc, sh) => {
+    const sub = createDemoOverviewStatsSeries('energyHarvested', 8, nowMs, sh);
+    assert.equal(sub.allShardsTotal, harvest1h.total);
+    assert.ok(sub.total > 0 && sub.total < harvest1h.total);
+    return acc + sub.total;
+  }, 0);
+  assert.equal(shardSum, harvest1h.total);
 });
 
 test('normalizeOverviewSeries parses official multi-shard nested room stats and respects shardFilter', () => {
@@ -129,25 +179,133 @@ test('normalizeOverviewSeries parses official multi-shard nested room stats and 
 
   const allShards = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8);
   assert.deepEqual(allShards.points, [
-    {endTime: 3743370, value: 5620},
-    {endTime: 3743377, value: 7320},
+    {endTime: 3743370, value: 5620, byShard: {shard2: 5620}, allShardsValue: 5620},
+    {endTime: 3743377, value: 7320, byShard: {shard2: 2320, shard3: 5000}, allShardsValue: 7320},
   ]);
   assert.equal(allShards.total, 12_940);
+  assert.equal(allShards.allShardsTotal, 12_940);
+  assert.deepEqual(allShards.shards, ['shard2', 'shard3']);
   assert.equal(allShards.peak, 7320);
   assert.equal(allShards.average, 6470);
   assert.equal(allShards.latest, 7320);
 
   const shard2Only = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard2');
   assert.deepEqual(shard2Only.points, [
-    {endTime: 3743370, value: 5620},
-    {endTime: 3743377, value: 2320},
+    {endTime: 3743370, value: 5620, byShard: {shard2: 5620}, allShardsValue: 5620},
+    {endTime: 3743377, value: 2320, byShard: {shard2: 2320}, allShardsValue: 7320},
   ]);
-  // Single shard filter must NOT borrow global totals
+  // Single shard filter computes its own total while preserving allShardsTotal for share calculation
   assert.equal(shard2Only.total, 7940);
+  assert.equal(shard2Only.allShardsTotal, 12_940);
 
   const emptyShard0 = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard0');
   assert.equal(emptyShard0.points.length, 0);
   assert.equal(emptyShard0.total, 0);
+  assert.equal(emptyShard0.allShardsTotal, 12_940);
+});
+
+test('normalizeOverviewSeries aligns slightly offset epoch-ms buckets across shards without sawtooth', () => {
+  const baseMs = 1_730_000_000_000;
+  const stepMs = 8 * 60_000;
+  const payload = {
+    ok: 1,
+    shards: {
+      shard2: {
+        rooms: ['E1N1'],
+        stats: {
+          E1N1: [
+            {endTime: baseMs, value: 18_000},
+            {endTime: baseMs + stepMs, value: 19_000},
+            {endTime: baseMs + stepMs * 2, value: 17_500},
+          ],
+        },
+      },
+      shardX: {
+        rooms: ['W2S2'],
+        stats: {
+          // Offset by +95 seconds relative to shard2
+          W2S2: [
+            {endTime: baseMs + 95_000, value: 16_000},
+            {endTime: baseMs + stepMs + 95_000, value: 17_000},
+            {endTime: baseMs + stepMs * 2 + 95_000, value: 16_500},
+          ],
+        },
+      },
+      shard3: {
+        rooms: ['W8N8'],
+        stats: {
+          // Offset by +40 seconds relative to shard2
+          W8N8: [
+            {endTime: baseMs + 40_000, value: 6_000},
+            {endTime: baseMs + stepMs + 40_000, value: 5_500},
+            {endTime: baseMs + stepMs * 2 + 40_000, value: 6_200},
+          ],
+        },
+      },
+    },
+  };
+
+  const merged = normalizeOverviewSeries(payload, 'energyHarvested', 8);
+  // Must collapse into 3 aligned buckets rather than 9 interleaved sawtooth points
+  assert.equal(merged.points.length, 3);
+  assert.deepEqual(
+    merged.points.map(p => p.value),
+    [40_000, 41_500, 40_200],
+  );
+  assert.deepEqual(merged.points[0].byShard, {shard2: 18_000, shard3: 6_000, shardX: 16_000});
+  assert.equal(merged.total, 121_700);
+  assert.equal(merged.allShardsTotal, 121_700);
+
+  const shardXOnly = normalizeOverviewSeries(payload, 'energyHarvested', 8, 'shardX');
+  assert.equal(shardXOnly.points.length, 3);
+  assert.equal(shardXOnly.total, 49_500);
+  assert.equal(shardXOnly.allShardsTotal, 121_700);
+  assert.equal(shardXOnly.points[0].allShardsValue, 40_000);
+});
+
+test('normalizeOverviewSeries tail-aligns per-shard independent gameTime sequences', () => {
+  const payload = {
+    ok: 1,
+    shards: {
+      shard2: {
+        rooms: ['E1N1'],
+        stats: {
+          E1N1: [
+            {endTime: 78_720_000, value: 10_000},
+            {endTime: 78_720_200, value: 12_000},
+            {endTime: 78_720_400, value: 11_000},
+          ],
+        },
+      },
+      shardX: {
+        rooms: ['W1S1'],
+        stats: {
+          // Different gameTime magnitude and shorter history (latest 2 buckets)
+          W1S1: [
+            {endTime: 9_180_100, value: 8_000},
+            {endTime: 9_180_300, value: 9_000},
+          ],
+        },
+      },
+    },
+  };
+
+  const merged = normalizeOverviewSeries(payload, 'energyHarvested', 8);
+  assert.equal(merged.points.length, 3);
+  assert.deepEqual(
+    merged.points.map(p => p.value),
+    [10_000, 20_000, 20_000],
+  );
+  assert.deepEqual(merged.points[0].byShard, {shard2: 10_000});
+  assert.deepEqual(merged.points[1].byShard, {shard2: 12_000, shardX: 8_000});
+  assert.deepEqual(merged.points[2].byShard, {shard2: 11_000, shardX: 9_000});
+  assert.equal(merged.total, 50_000);
+
+  const shardXOnly = normalizeOverviewSeries(payload, 'energyHarvested', 8, 'shardX');
+  assert.equal(shardXOnly.points.length, 2);
+  assert.equal(shardXOnly.total, 17_000);
+  assert.equal(shardXOnly.allShardsTotal, 50_000);
+  assert.equal(shardXOnly.points[1].allShardsValue, 20_000);
 });
 
 test('normalizeOverviewSeries aggregates single-shard / private server room-keyed stats', () => {
@@ -169,6 +327,7 @@ test('normalizeOverviewSeries aggregates single-shard / private server room-keye
     {endTime: 101, value: 900},
   ]);
   assert.equal(series.total, 1400);
+  assert.equal(series.allShardsTotal, 1400);
 });
 
 test('formatChartTickLabel converts official interval bucket indices, epoch ms, and ticks', () => {

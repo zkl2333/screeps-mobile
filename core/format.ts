@@ -189,6 +189,41 @@ export function formatNumber(
     : formatCompactNumberEn(normalized);
 }
 
+export function formatAxisNumber(value: unknown, locale?: SupportedLocale): string {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  const activeLocale = locale ?? getActiveLocale();
+  if (activeLocale === 'zh-Hans') {
+    const wanUnit = '\u4e07';
+    const yiUnit = '\u4ebf';
+    if (num >= 100_000_000) {
+      return `${trimTrailingZeros((num / 100_000_000).toFixed(1))}${yiUnit}`;
+    }
+    if (num >= 1_000_000) {
+      return `${trimTrailingZeros((num / 1_000_000).toFixed(1))}M`;
+    }
+    if (num >= 10_000) {
+      const digits = num >= 100_000 ? 0 : 1;
+      return `${trimTrailingZeros((num / 10_000).toFixed(digits))}${wanUnit}`;
+    }
+    if (num >= 1_000) {
+      return `${Math.round(num / 1_000)}k`;
+    }
+    return String(Math.round(num));
+  }
+  if (num >= 1_000_000_000) {
+    return `${trimTrailingZeros((num / 1_000_000_000).toFixed(1))}B`;
+  }
+  if (num >= 1_000_000) {
+    return `${trimTrailingZeros((num / 1_000_000).toFixed(1))}M`;
+  }
+  if (num >= 1_000) {
+    const digits = num >= 10_000 ? 0 : 1;
+    return `${trimTrailingZeros((num / 1_000).toFixed(digits))}k`;
+  }
+  return String(Math.round(num));
+}
+
 export function formatHits(value: unknown, locale?: SupportedLocale): string {
   if (value === null || value === undefined) return '—';
   const num = Number(value);

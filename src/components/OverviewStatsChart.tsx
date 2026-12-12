@@ -1,12 +1,22 @@
 import * as Haptics from 'expo-haptics';
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import Svg, {Defs, Line, LinearGradient, Path, Stop} from 'react-native-svg';
+import Svg, {
+  Circle,
+  Defs,
+  Line,
+  LinearGradient,
+  Path,
+  Rect,
+  Stop,
+  Text as SvgText,
+} from 'react-native-svg';
 
-import {formatNumber, formatOfficialStatLabel} from '@core/format';
+import {formatAxisNumber, formatNumber, formatOfficialStatLabel} from '@core/format';
+import {getShardColor, getShardSoftColor} from '@core/shard-palette';
 import {
   OFFICIAL_STAT_KEYS,
-  buildChartPaths,
+  buildSmoothChartPaths,
   formatChartTickLabel,
   type NormalizedStatSeries,
   type OfficialStatKey,
@@ -18,6 +28,7 @@ import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 type IntervalKey = '8' | '180' | '1440';
+export type OverviewChartStyle = 'bar' | 'line';
 
 const INTERVAL_OPTIONS: ReadonlyArray<SegmentOption<IntervalKey>> = [
   {value: '8', label: '1h'},
@@ -25,10 +36,20 @@ const INTERVAL_OPTIONS: ReadonlyArray<SegmentOption<IntervalKey>> = [
   {value: '1440', label: '7d'},
 ];
 
+const CHART_HEIGHT = 166;
+const PAD_LEFT = 42;
+const PAD_RIGHT = 8;
+const PAD_TOP = 14;
+const PAD_BOTTOM = 22;
+
 interface OverviewStatsChartProps {
   series: NormalizedStatSeries | null;
   statName: OfficialStatKey;
   interval: OverviewInterval;
+  selectedShard?: string;
+  shardColorMap?: Readonly<Record<string, string>>;
+  shardOrder?: readonly string[];
+  chartStyle?: OverviewChartStyle;
   loading: boolean;
   error: string | null;
   onChangeStat: (statName: OfficialStatKey) => void;
@@ -39,6 +60,10 @@ export function OverviewStatsChart({
   series,
   statName,
   interval,
+  selectedShard = 'all',
+  shardColorMap,
+  shardOrder,
+  chartStyle = 'bar',
   loading,
   error,
   onChangeStat,
@@ -47,41 +72,154 @@ export function OverviewStatsChart({
   const {t, locale} = useAppTranslation();
   const {palette} = useTheme();
   const [chartWidth, setChartWidth] = useState(320);
-  const chartHeight = 148;
+  const [activeBucketIndex, setActiveBucketIndex] = useState<number | null>(null);
 
-  const paths = useMemo(
-    () =>
-      buildChartPaths(series?.points ?? [], chartWidth, chartHeight, {
-        top: 12,
-        right: 8,
-        bottom: 12,
-        left: 8,
-      }),
-    [chartHeight, chartWidth, series?.points],
+  useEffect(() => {
+    setActiveBucketIndex(null);
+  }, [interval, selectedShard, series, statName]);
+
+  const isSingleShard = selectedShard !== 'all';
+  const points = useMemo(() => series?.points ?? [], [series?.points]);
+
+  // Determine consistent shard display/stack order aligned with the shard overview card
+  const activeShards = useMemo(() => {
+    const seriesShards = series?.shards ?? [];
+    if (isSingleShard) {
+      return [selectedShard];
+    }
+    if (seriesShards.length === 0) return [];
+    if (!shardOrder || shardOrder.length === 0) return seriesShards;
+    const orderIndex = new Map<string, number>();
+    shardOrder.forEach((sh, idx) => orderIndex.set(sh, idx));
+    return [...seriesShards].sort((a, b) => {
+      const ia = orderIndex.get(a) ?? Number.MAX_SAFE_INTEGER;
+      const ib = orderIndex.get(b) ?? Number.MAX_SAFE_INTEGER;
+      return ia - ib;
+    });
+  }, [isSingleShard, selectedShard, series?.shards, shardOrder]);
+
+  const hasMultiShardBreakdown = useMemo(
+    () => !isSingleShard && activeShards.length > 0 && points.some(p => p.byShard),
+    [activeShards.length, isSingleShard, points],
   );
 
-  const startLabel = useMemo(() => {
-    const pts = series?.points ?? [];
-    if (pts.length === 0) return '—';
-    return formatChartTickLabel(pts[0].endTime, interval);
-  }, [interval, series?.points]);
+  const plotW = Math.max(10, chartWidth - PAD_LEFT - PAD_RIGHT);
+  const plotH = Math.max(10, CHART_HEIGHT - PAD_TOP - PAD_BOTTOM);
+  const peak = series?.peak ?? 0;
+  const average = series?.average ?? 0;
+  const latest = series?.latest ?? 0;
+  const maxY = Math.max(peak * 1.16, 1);
 
-  const endLabel = useMemo(() => {
-    const pts = series?.points ?? [];
-    if (pts.length === 0) return '—';
-    return formatChartTickLabel(pts[pts.length - 1].endTime, interval);
-  }, [interval, series?.points]);
+  const yOf = (val: number) => PAD_TOP + plotH - (Math.max(0, val) / maxY) * plotH;
+
+  const smoothPaths = useMemo(
+    () =>
+      buildSmoothChartPaths(
+        points,
+        chartWidth,
+        CHART_HEIGHT,
+        {top: PAD_TOP, right: PAD_RIGHT, bottom: PAD_BOTTOM, left: PAD_LEFT},
+        maxY,
+      ),
+    [chartWidth, maxY, points],
+  );
+
+  const primaryLineColor = useMemo(() => {
+    if (isSingleShard) {
+      return getShardColor(selectedShard, palette.appearance, shardColorMap);
+    }
+    return palette.accent;
+  }, [isSingleShard, palette.accent, palette.appearance, selectedShard, shardColorMap]);
+
+  const scopeBadgeStyle = useMemo(() => {
+    if (!isSingleShard) {
+      return {
+        bg: palette.bgMuted,
+        fg: palette.textSecondary,
+        label: t('components.overviewChart.scopeAll'),
+      };
+    }
+    return {
+      bg: getShardSoftColor(selectedShard, palette.appearance, shardOrder),
+      fg: getShardColor(selectedShard, palette.appearance, shardColorMap),
+      label: t('components.overviewChart.scopeSingle', {shard: selectedShard}),
+    };
+  }, [
+    isSingleShard,
+    palette.appearance,
+    palette.bgMuted,
+    palette.textSecondary,
+    selectedShard,
+    shardColorMap,
+    shardOrder,
+    t,
+  ]);
+
+  const shareSubtitle = useMemo(() => {
+    if (!series) return '';
+    if (isSingleShard && series.allShardsTotal > 0) {
+      const pct = Math.round((series.total / series.allShardsTotal) * 100);
+      return t('components.overviewChart.shareOfAccount', {pct});
+    }
+    if (interval === 8) return t('components.overviewChart.periodSum1h');
+    if (interval === 180) return t('components.overviewChart.periodSum24h');
+    return t('components.overviewChart.periodSum7d');
+  }, [interval, isSingleShard, series, t]);
+
+  const latestDelta = useMemo(() => {
+    if (!series || series.points.length === 0 || average <= 0) return null;
+    const pct = Math.round(((latest - average) / average) * 100);
+    return {
+      pct,
+      label: pct >= 0 ? `+${pct}%` : `${pct}%`,
+      isPositive: pct >= 0,
+    };
+  }, [average, latest, series]);
+
+  const activePoint =
+    activeBucketIndex !== null && points[activeBucketIndex] ? points[activeBucketIndex] : null;
+
+  const avgLineY = average > 0 ? yOf(average) : null;
+  const avgLabelText = average > 0 ? t('components.overviewChart.avgLabel', {value: formatAxisNumber(average, locale)}) : '';
+  const avgBadgeWidth = Math.max(46, Math.min(82, avgLabelText.length * 6.5 + 10));
+  const avgBadgeY = avgLineY !== null ? Math.max(2, Math.min(PAD_TOP + plotH - 14, avgLineY - 9)) : 0;
+
+  const xLabelStride = points.length <= 8 ? 1 : Math.max(2, Math.ceil(points.length / 4));
+  const slotW = points.length > 0 ? plotW / points.length : plotW;
+  const barW = Math.min(24, Math.max(7, slotW * 0.58));
+
+  const focusBgColor =
+    palette.appearance === 'light' ? 'rgba(0, 0, 0, 0.045)' : 'rgba(255, 255, 255, 0.065)';
+
+  const handleToggleBucket = (idx: number) => {
+    void Haptics.selectionAsync();
+    setActiveBucketIndex(prev => (prev === idx ? null : idx));
+  };
 
   return (
     <View style={[styles.card, {backgroundColor: palette.bgCard}]}>
       <View style={styles.topRow}>
         <View style={styles.metricSummary}>
-          <Text style={[styles.metricLabel, {color: palette.textSecondary}]}>
-            {formatOfficialStatLabel(statName, locale)}
-          </Text>
-          <Text style={[styles.metricTotal, {color: palette.textPrimary}]}>
-            {series ? formatNumber(series.total, 'compact', locale) : '—'}
-          </Text>
+          <View style={styles.labelScopeRow}>
+            <Text style={[styles.metricLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+              {formatOfficialStatLabel(statName, locale)}
+            </Text>
+            <View style={[styles.scopeChip, {backgroundColor: scopeBadgeStyle.bg}]}>
+              <Text style={[styles.scopeChipText, {color: scopeBadgeStyle.fg}]} numberOfLines={1}>
+                {scopeBadgeStyle.label}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.totalRow}>
+            <Text style={[styles.metricTotal, {color: palette.textPrimary}]} numberOfLines={1}>
+              {series ? formatNumber(series.total, 'compact', locale) : '—'}
+            </Text>
+            {shareSubtitle ? (
+              <Text style={[styles.shareNote, {color: palette.textMuted}]} numberOfLines={1}>
+                {shareSubtitle}
+              </Text>
+            ) : null}
+          </View>
         </View>
 
         <View style={styles.intervalWrap}>
@@ -130,6 +268,88 @@ export function OverviewStatsChart({
         })}
       </ScrollView>
 
+      {points.length > 0 ? (
+        <View style={[styles.inspectorBar, {backgroundColor: palette.bgMuted}]}>
+          {activePoint ? (
+            <>
+              <View style={styles.inspectorLeft}>
+                <Text style={[styles.inspectorTime, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {formatChartTickLabel(activePoint.endTime, interval)}
+                </Text>
+                <Text style={[styles.inspectorTotal, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {t('components.overviewChart.inspectorTotal', {
+                    value: formatNumber(activePoint.value, 'compact', locale),
+                  })}
+                </Text>
+              </View>
+              <View style={styles.inspectorRight}>
+                {isSingleShard ? (
+                  <View style={styles.legendItem}>
+                    <View
+                      style={[
+                        styles.legendDot,
+                        {backgroundColor: getShardColor(selectedShard, palette.appearance, shardColorMap)},
+                      ]}
+                    />
+                    <Text style={[styles.legendText, {color: palette.textSecondary}]} numberOfLines={1}>
+                      {activePoint.allShardsValue && activePoint.allShardsValue > 0
+                        ? t('components.overviewChart.inspectorShare', {
+                            pct: Math.round((activePoint.value / activePoint.allShardsValue) * 100),
+                          })
+                        : formatNumber(activePoint.value, 'compact', locale)}
+                    </Text>
+                  </View>
+                ) : hasMultiShardBreakdown ? (
+                  activeShards.map(sh => {
+                    const val = activePoint.byShard?.[sh] ?? 0;
+                    return (
+                      <View key={sh} style={styles.legendItem}>
+                        <View
+                          style={[
+                            styles.legendDot,
+                            {backgroundColor: getShardColor(sh, palette.appearance, shardColorMap)},
+                          ]}
+                        />
+                        <Text style={[styles.legendText, {color: palette.textSecondary}]} numberOfLines={1}>
+                          {formatNumber(val, 'compact', locale)}
+                        </Text>
+                      </View>
+                    );
+                  })
+                ) : null}
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={[styles.inspectorHint, {color: palette.textSecondary}]} numberOfLines={1}>
+                {isSingleShard
+                  ? t('components.overviewChart.legendHintSingle', {shard: selectedShard})
+                  : activeShards.length > 0
+                    ? t('components.overviewChart.legendHintAll')
+                    : t('components.overviewChart.legendHintPlain')}
+              </Text>
+              {activeShards.length > 0 ? (
+                <View style={styles.inspectorRight}>
+                  {activeShards.map(sh => (
+                    <View key={sh} style={styles.legendItem}>
+                      <View
+                        style={[
+                          styles.legendDot,
+                          {backgroundColor: getShardColor(sh, palette.appearance, shardColorMap)},
+                        ]}
+                      />
+                      <Text style={[styles.legendText, {color: palette.textSecondary}]} numberOfLines={1}>
+                        {sh}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </>
+          )}
+        </View>
+      ) : null}
+
       <View
         style={styles.chartBox}
         onLayout={e => {
@@ -138,80 +358,295 @@ export function OverviewStatsChart({
             setChartWidth(w);
           }
         }}>
-        {loading && !series?.points.length ? (
+        {loading && !points.length ? (
           <View style={styles.chartOverlay}>
             <ActivityIndicator size="small" color={palette.accent} />
           </View>
-        ) : error && !series?.points.length ? (
+        ) : error && !points.length ? (
           <View style={styles.chartOverlay}>
             <Text style={[styles.emptyChartText, {color: palette.danger}]}>{error}</Text>
           </View>
-        ) : !series || series.points.length === 0 ? (
+        ) : !series || points.length === 0 ? (
           <View style={styles.chartOverlay}>
             <Text style={[styles.emptyChartText, {color: palette.textMuted}]}>
               {t('components.overviewChart.emptyData')}
             </Text>
           </View>
         ) : (
-          <Svg width={chartWidth} height={chartHeight}>
-            <Defs>
-              <LinearGradient id="overviewStatArea" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={palette.accent} stopOpacity="0.28" />
-                <Stop offset="1" stopColor={palette.accent} stopOpacity="0.01" />
-              </LinearGradient>
-            </Defs>
+          <>
+            <Svg width={chartWidth} height={CHART_HEIGHT}>
+              <Defs>
+                <LinearGradient id="overviewStatArea" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0" stopColor={primaryLineColor} stopOpacity="0.28" />
+                  <Stop offset="1" stopColor={primaryLineColor} stopOpacity="0.01" />
+                </LinearGradient>
+              </Defs>
 
-            <Line
-              x1={8}
-              y1={12}
-              x2={chartWidth - 8}
-              y2={12}
-              stroke={palette.separator}
-              strokeWidth={1}
-              strokeDasharray="3 3"
-            />
-            <Line
-              x1={8}
-              y1={chartHeight / 2}
-              x2={chartWidth - 8}
-              y2={chartHeight / 2}
-              stroke={palette.separator}
-              strokeWidth={1}
-              strokeDasharray="3 3"
-            />
-            <Line
-              x1={8}
-              y1={chartHeight - 12}
-              x2={chartWidth - 8}
-              y2={chartHeight - 12}
-              stroke={palette.separator}
-              strokeWidth={1}
-            />
+              {/* Y-Axis grid lines & labels (0, 50%, 100%) */}
+              {[0, 0.5, 1].map(ratio => {
+                const val = peak > 0 ? maxY * ratio : 0;
+                const y = yOf(val);
+                return (
+                  <React.Fragment key={ratio}>
+                    <Line
+                      x1={PAD_LEFT}
+                      y1={y}
+                      x2={chartWidth - PAD_RIGHT}
+                      y2={y}
+                      stroke={palette.separator}
+                      strokeWidth={1}
+                      strokeDasharray={ratio > 0 ? '3 3' : undefined}
+                    />
+                    <SvgText
+                      x={PAD_LEFT - 6}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      fill={palette.textMuted}
+                      fontSize={10}
+                      fontWeight="600">
+                      {formatAxisNumber(val, locale)}
+                    </SvgText>
+                  </React.Fragment>
+                );
+              })}
 
-            {paths.areaPath ? <Path d={paths.areaPath} fill="url(#overviewStatArea)" /> : null}
-            {paths.linePath ? (
-              <Path
-                d={paths.linePath}
-                stroke={palette.accent}
-                strokeWidth={2.2}
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            ) : null}
-          </Svg>
+              {chartStyle === 'bar' ? (
+                points.map((pt, idx) => {
+                  const cx = PAD_LEFT + slotW * idx + slotW / 2;
+                  const x = cx - barW / 2;
+                  const isFocused = activeBucketIndex === idx;
+                  const isDim = activeBucketIndex !== null && !isFocused;
+                  const opacity = isDim ? 0.34 : 1;
+                  const showLabel =
+                    points.length <= 8 ||
+                    idx === 0 ||
+                    idx === points.length - 1 ||
+                    idx % xLabelStride === 0;
+
+                  const stackRects: React.ReactNode[] = [];
+                  if (hasMultiShardBreakdown && pt.byShard) {
+                    let currentY = PAD_TOP + plotH;
+                    const nonZeroShards = activeShards.filter(sh => (pt.byShard?.[sh] ?? 0) > 0);
+                    nonZeroShards.forEach((sh, layerIdx) => {
+                      const segVal = pt.byShard?.[sh] ?? 0;
+                      const segH = (segVal / maxY) * plotH;
+                      const gap = layerIdx > 0 ? 1.5 : 0;
+                      const drawH = Math.max(2, segH - gap);
+                      const drawY = Math.max(PAD_TOP, currentY - segH);
+                      const isTop = layerIdx === nonZeroShards.length - 1;
+                      const rx = isTop ? 4 : 1.5;
+                      stackRects.push(
+                        <Rect
+                          key={sh}
+                          x={x}
+                          y={drawY}
+                          width={barW}
+                          height={drawH}
+                          rx={rx}
+                          fill={getShardColor(sh, palette.appearance, shardColorMap)}
+                          opacity={opacity}
+                        />,
+                      );
+                      currentY = drawY;
+                    });
+                  } else if (pt.value > 0) {
+                    const h = Math.max(3, (pt.value / maxY) * plotH);
+                    const y = Math.max(PAD_TOP, PAD_TOP + plotH - h);
+                    stackRects.push(
+                      <Rect
+                        key="single"
+                        x={x}
+                        y={y}
+                        width={barW}
+                        height={h}
+                        rx={4.5}
+                        fill={primaryLineColor}
+                        opacity={opacity}
+                      />,
+                    );
+                  }
+
+                  return (
+                    <React.Fragment key={`${pt.endTime}-${idx}`}>
+                      {isFocused ? (
+                        <Rect
+                          x={cx - slotW * 0.44}
+                          y={PAD_TOP}
+                          width={slotW * 0.88}
+                          height={plotH}
+                          rx={6}
+                          fill={focusBgColor}
+                        />
+                      ) : null}
+                      {stackRects}
+                      {showLabel || isFocused ? (
+                        <SvgText
+                          x={cx}
+                          y={CHART_HEIGHT - 5}
+                          textAnchor="middle"
+                          fill={isFocused ? palette.textPrimary : palette.textMuted}
+                          fontSize={10}
+                          fontWeight={isFocused ? '700' : '500'}>
+                          {formatChartTickLabel(pt.endTime, interval)}
+                        </SvgText>
+                      ) : null}
+                    </React.Fragment>
+                  );
+                })
+              ) : (
+                <>
+                  {smoothPaths.areaPath ? (
+                    <Path d={smoothPaths.areaPath} fill="url(#overviewStatArea)" />
+                  ) : null}
+                  {smoothPaths.linePath ? (
+                    <Path
+                      d={smoothPaths.linePath}
+                      stroke={primaryLineColor}
+                      strokeWidth={2.4}
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : null}
+                  {smoothPaths.coords.map((coord, idx) => {
+                    const isFocused = activeBucketIndex === idx;
+                    const showLabel =
+                      points.length <= 8 ||
+                      idx === 0 ||
+                      idx === points.length - 1 ||
+                      idx % xLabelStride === 0;
+                    return (
+                      <React.Fragment key={`${coord.endTime}-${idx}`}>
+                        {isFocused ? (
+                          <Line
+                            x1={coord.x}
+                            y1={PAD_TOP}
+                            x2={coord.x}
+                            y2={PAD_TOP + plotH}
+                            stroke={primaryLineColor}
+                            strokeWidth={1}
+                            strokeDasharray="2 2"
+                          />
+                        ) : null}
+                        <Circle
+                          cx={coord.x}
+                          cy={coord.y}
+                          r={isFocused ? 4.8 : 2.8}
+                          fill={primaryLineColor}
+                          stroke={palette.bgCard}
+                          strokeWidth={1.5}
+                        />
+                        {showLabel || isFocused ? (
+                          <SvgText
+                            x={coord.x}
+                            y={CHART_HEIGHT - 5}
+                            textAnchor="middle"
+                            fill={isFocused ? palette.textPrimary : palette.textMuted}
+                            fontSize={10}
+                            fontWeight={isFocused ? '700' : '500'}>
+                            {formatChartTickLabel(coord.endTime, interval)}
+                          </SvgText>
+                        ) : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </>
+              )}
+
+              {/* Average dashed reference line */}
+              {avgLineY !== null ? (
+                <>
+                  <Line
+                    x1={PAD_LEFT}
+                    y1={avgLineY}
+                    x2={chartWidth - PAD_RIGHT}
+                    y2={avgLineY}
+                    stroke={palette.textSecondary}
+                    strokeOpacity={0.55}
+                    strokeWidth={1.2}
+                    strokeDasharray="4 3"
+                  />
+                  <Rect
+                    x={chartWidth - PAD_RIGHT - avgBadgeWidth}
+                    y={avgBadgeY}
+                    width={avgBadgeWidth}
+                    height={14}
+                    rx={4}
+                    fill={palette.bgCard}
+                    opacity={0.92}
+                  />
+                  <SvgText
+                    x={chartWidth - PAD_RIGHT - 4}
+                    y={avgBadgeY + 10.5}
+                    textAnchor="end"
+                    fill={palette.textSecondary}
+                    fontSize={9}
+                    fontWeight="700">
+                    {avgLabelText}
+                  </SvgText>
+                </>
+              ) : null}
+            </Svg>
+
+            {/* Native Pressable hit columns overlay: responsive taps without hijacking parent vertical scroll */}
+            <View
+              pointerEvents="box-none"
+              style={[
+                styles.touchOverlay,
+                {
+                  left: PAD_LEFT,
+                  right: PAD_RIGHT,
+                  top: PAD_TOP,
+                  bottom: 0,
+                },
+              ]}>
+              {points.map((pt, idx) => (
+                <Pressable
+                  key={`hit-${pt.endTime}-${idx}`}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: activeBucketIndex === idx}}
+                  accessibilityLabel={t('components.overviewChart.bucketA11y', {
+                    label: formatChartTickLabel(pt.endTime, interval),
+                    value: formatNumber(pt.value, 'compact', locale),
+                  })}
+                  onPress={() => handleToggleBucket(idx)}
+                  style={styles.touchColumn}
+                />
+              ))}
+            </View>
+          </>
         )}
       </View>
 
-      <View style={styles.axisRow}>
-        <Text style={[styles.axisText, {color: palette.textMuted}]}>{startLabel}</Text>
-        <Text style={[styles.axisText, {color: palette.textSecondary}]}>
-          {t('components.overviewChart.peakAvg', {
-            peak: formatNumber(series?.peak ?? 0, 'compact', locale),
-            avg: formatNumber(series?.average ?? 0, 'compact', locale),
-          })}
+      <View style={styles.footRow}>
+        <Text style={[styles.footItem, {color: palette.textMuted}]} numberOfLines={1}>
+          {t('components.overviewChart.footPeak')}{' '}
+          <Text style={[styles.footStrong, {color: palette.textSecondary}]}>
+            {formatNumber(peak, 'compact', locale)}
+          </Text>
         </Text>
-        <Text style={[styles.axisText, {color: palette.textMuted}]}>{endLabel}</Text>
+        <Text style={[styles.footItem, {color: palette.textMuted}]} numberOfLines={1}>
+          {t('components.overviewChart.footAvg')}{' '}
+          <Text style={[styles.footStrong, {color: palette.textSecondary}]}>
+            {formatNumber(average, 'compact', locale)}
+          </Text>
+        </Text>
+        <Text style={[styles.footItem, {color: palette.textMuted}]} numberOfLines={1}>
+          {t('components.overviewChart.footLatest')}{' '}
+          <Text style={[styles.footStrong, {color: palette.textSecondary}]}>
+            {formatNumber(latest, 'compact', locale)}
+          </Text>
+          {latestDelta ? (
+            <Text
+              style={[
+                styles.footDelta,
+                {color: latestDelta.isPositive ? palette.success : palette.warning},
+              ]}>
+              {' '}
+              ({latestDelta.label})
+            </Text>
+          ) : null}
+        </Text>
       </View>
     </View>
   );
@@ -221,38 +656,68 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
-    padding: SPACING.lg,
-    gap: SPACING.md,
+    paddingHorizontal: 14,
+    paddingTop: 15,
+    paddingBottom: 13,
+    gap: 11,
   },
   topRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: SPACING.md,
+    gap: 10,
   },
   metricSummary: {
     flex: 1,
     gap: 2,
+    minWidth: 0,
+  },
+  labelScopeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   metricLabel: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
+    flexShrink: 1,
+  },
+  scopeChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  scopeChipText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  totalRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+    flexWrap: 'wrap',
   },
   metricTotal: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '700',
-    letterSpacing: -0.3,
+    letterSpacing: -0.4,
+    fontVariant: ['tabular-nums'],
+  },
+  shareNote: {
+    fontSize: 11,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   intervalWrap: {
-    width: 146,
+    width: 138,
+    flexShrink: 0,
   },
   pillsRow: {
     gap: 6,
     paddingRight: SPACING.xs,
   },
   statPill: {
-    minHeight: 32,
+    minHeight: 30,
     paddingHorizontal: 11,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
@@ -262,10 +727,74 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  inspectorBar: {
+    minHeight: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  inspectorLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  inspectorTime: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  inspectorTotal: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  inspectorHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  inspectorRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 8,
+    flexShrink: 0,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legendDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  legendText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   chartBox: {
-    height: 148,
+    height: CHART_HEIGHT,
     width: '100%',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  touchOverlay: {
+    position: 'absolute',
+    flexDirection: 'row',
+  },
+  touchColumn: {
+    flex: 1,
+    height: '100%',
   },
   chartOverlay: {
     flex: 1,
@@ -276,14 +805,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: 'center',
   },
-  axisRow: {
+  footRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING.sm,
+    paddingTop: 2,
   },
-  axisText: {
+  footItem: {
     fontSize: 11,
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  footStrong: {
+    fontWeight: '600',
+  },
+  footDelta: {
+    fontWeight: '700',
   },
 });

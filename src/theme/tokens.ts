@@ -25,6 +25,8 @@ export interface ThemePalette {
   warningSoft: string;
   danger: string;
   dangerSoft: string;
+  purple: string;
+  purpleSoft: string;
   segmentedBg: string;
   segmentedActive: string;
   progressTrack: string;
@@ -60,6 +62,8 @@ export const DARK_PALETTE: ThemePalette = {
   warningSoft: 'rgba(255, 159, 10, 0.16)',
   danger: '#FF453A',
   dangerSoft: 'rgba(255, 69, 58, 0.16)',
+  purple: '#BF5AF2',
+  purpleSoft: 'rgba(191, 90, 242, 0.18)',
   segmentedBg: 'rgba(118, 118, 128, 0.24)',
   segmentedActive: '#3A3A3C',
   progressTrack: 'rgba(118, 118, 128, 0.28)',
@@ -95,6 +99,8 @@ export const LIGHT_PALETTE: ThemePalette = {
   warningSoft: 'rgba(255, 149, 0, 0.14)',
   danger: '#FF3B30',
   dangerSoft: 'rgba(255, 59, 48, 0.12)',
+  purple: '#AF52DE',
+  purpleSoft: 'rgba(175, 82, 222, 0.14)',
   segmentedBg: 'rgba(118, 118, 128, 0.12)',
   segmentedActive: '#FFFFFF',
   progressTrack: 'rgba(118, 118, 128, 0.18)',

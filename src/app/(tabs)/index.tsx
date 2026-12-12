@@ -1,14 +1,13 @@
 import {usePathname, useRouter} from 'expo-router';
-import {FlashList} from '@shopify/flash-list';
+import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
-import React, {useCallback, useEffect, useMemo, useRef} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -25,13 +24,25 @@ import {
   formatUpdated,
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
+import {
+  isRoomLowTower,
+  sortRoomsByAlertPriority,
+  summarizeEmpireRooms,
+} from '@core/overview-metrics';
 import {getServerPresets} from '@core/screeps-routing';
+import {
+  buildShardColorMap,
+  compareShardName,
+  getShardColor,
+  getShardSoftColor,
+} from '@core/shard-palette';
 import {AppIcon} from '@/components/AppIcon';
-import {OverviewStatsChart} from '@/components/OverviewStatsChart';
+import {OverviewStatsChart, type OverviewChartStyle} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {ShardOverviewCard, type ShardOverviewItem} from '@/components/ShardOverviewCard';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
@@ -83,6 +94,10 @@ export default function OverviewScreen() {
   const recordShardTimes = useConsoleStore(s => s.recordShardTimes);
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
+
+  const listRef = useRef<FlashListRef<RoomSummary> | null>(null);
+  const roomsSectionYRef = useRef(0);
+  const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
 
@@ -139,7 +154,7 @@ export default function OverviewScreen() {
     };
   }, [accountTelemetry.bucket, accountTelemetry.cpu, accountTelemetry.memory, overview?.account.cpu, shardLiveStates]);
 
-  const shardCards = useMemo(() => {
+  const shardCards = useMemo<ShardOverviewItem[]>(() => {
     const names = new Set<string>();
     for (const sh of overview?.shards ?? []) names.add(sh);
     for (const info of overview?.shardInfos ?? []) names.add(info.name);
@@ -191,20 +206,11 @@ export default function OverviewScreen() {
       };
     });
 
-    const compareShard = (a: string, b: string) => {
-      const ma = /^shard(\d+)$/i.exec(a);
-      const mb = /^shard(\d+)$/i.exec(b);
-      if (ma && mb) return Number(ma[1]) - Number(mb[1]);
-      if (ma) return -1;
-      if (mb) return 1;
-      return a.localeCompare(b);
-    };
-
     return list.sort((a, b) => {
       if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
       if (b.roomCount !== a.roomCount) return b.roomCount - a.roomCount;
       if (b.cpuAllocated !== a.cpuAllocated) return b.cpuAllocated - a.cpuAllocated;
-      return compareShard(a.shard, b.shard);
+      return compareShardName(a.shard, b.shard);
     });
   }, [
     defaultShard,
@@ -217,34 +223,45 @@ export default function OverviewScreen() {
     shardLiveStates,
   ]);
 
-  const roomTotals = useMemo(() => {
-    const rooms = overview?.rooms ?? [];
-    const shardSet = new Set(rooms.map(r => r.shard));
-    const totalCreeps = rooms.reduce((acc, r) => acc + r.creeps, 0);
-    return {
-      count: rooms.length,
-      shardCount: shardSet.size,
-      totalCreeps,
-    };
-  }, [overview?.rooms]);
+  const shardOrder = useMemo(() => shardCards.map(s => s.shard), [shardCards]);
 
-  const shardFilterOptions = useMemo(() => {
-    const rooms = overview?.rooms ?? [];
-    const counts = new Map<string, number>();
-    for (const r of rooms) {
-      counts.set(r.shard, (counts.get(r.shard) || 0) + 1);
+  const shardColorMap = useMemo(
+    () => buildShardColorMap(shardOrder, palette.appearance),
+    [palette.appearance, shardOrder],
+  );
+
+  const empireMetrics = useMemo(
+    () => summarizeEmpireRooms(overview?.rooms ?? []),
+    [overview?.rooms],
+  );
+
+  const defenseSummary = useMemo(() => {
+    if (!empireMetrics.hasCriticalAlert && !empireMetrics.hasWarningAlert) {
+      return {
+        tone: 'ok' as const,
+        label: t('screens.overview.defenseOk', {shards: empireMetrics.shardCount}),
+      };
     }
-    const items = [{shard: 'all', label: t('screens.overview.allFilterLabel', {count: rooms.length})}];
-    for (const [shard, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      items.push({shard, label: `${shard} · ${count}`});
+    const parts: string[] = [];
+    if (empireMetrics.nukeRoomCount > 0) {
+      parts.push(t('screens.overview.defenseNuke', {count: empireMetrics.nukeRoomCount}));
     }
-    return items;
-  }, [overview?.rooms, t]);
+    if (empireMetrics.hostileRoomCount > 0) {
+      parts.push(t('screens.overview.defenseHostile', {count: empireMetrics.hostileRoomCount}));
+    }
+    if (empireMetrics.lowTowerRoomCount > 0) {
+      parts.push(t('screens.overview.defenseLowTower', {count: empireMetrics.lowTowerRoomCount}));
+    }
+    return {
+      tone: empireMetrics.hasCriticalAlert ? ('danger' as const) : ('warning' as const),
+      label: parts.join(' · '),
+    };
+  }, [empireMetrics, t]);
 
   const filteredRooms = useMemo(() => {
     const rooms = overview?.rooms ?? [];
-    if (selectedShard === 'all') return rooms;
-    return rooms.filter(r => r.shard === selectedShard);
+    const scoped = selectedShard === 'all' ? rooms : rooms.filter(r => r.shard === selectedShard);
+    return sortRoomsByAlertPriority(scoped);
   }, [overview?.rooms, selectedShard]);
 
   const handleOpenLiveRoom = useCallback(
@@ -259,6 +276,17 @@ export default function OverviewScreen() {
     },
     [router],
   );
+
+  const handleOpenMarket = useCallback(() => {
+    void Haptics.selectionAsync();
+    router.navigate('/(tabs)/market');
+  }, [router]);
+
+  const handleScrollToRooms = useCallback(() => {
+    void Haptics.selectionAsync();
+    const targetOffset = Math.max(0, roomsSectionYRef.current - 8);
+    listRef.current?.scrollToOffset({offset: targetOffset, animated: true});
+  }, []);
 
   const handleRefresh = useCallback(
     async (isPullToRefresh = false, silent = false) => {
@@ -300,8 +328,18 @@ export default function OverviewScreen() {
   };
 
   const cpuRatio = cpuSummary.totalLimit > 0 ? cpuSummary.totalCpu / cpuSummary.totalLimit : 0;
+  const cpuLoadPct = Math.round(Math.max(0, cpuRatio) * 100);
   const cpuAccentColor =
     cpuRatio > 0.85 ? palette.danger : cpuRatio > 0.65 ? palette.warning : palette.accent;
+  const cpuSoftColor =
+    cpuRatio > 0.85 ? palette.dangerSoft : cpuRatio > 0.65 ? palette.warningSoft : palette.accentSoft;
+
+  const defenseColors =
+    defenseSummary.tone === 'danger'
+      ? {bg: palette.dangerSoft, fg: palette.danger}
+      : defenseSummary.tone === 'warning'
+        ? {bg: palette.warningSoft, fg: palette.warning}
+        : {bg: palette.successSoft, fg: palette.success};
 
   const renderHeader = () => (
     <View style={styles.headerSections}>
@@ -377,44 +415,80 @@ export default function OverviewScreen() {
         </View>
       ) : null}
 
+      {/* Section 1: 2x2 Account Overview KPI Grid */}
       <View style={styles.sectionBlock}>
         <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
           {t('screens.overview.accountSummary')}
         </Text>
         <View style={styles.kpiGrid}>
+          {/* Card 1: GCL / GPL Dual Progress */}
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>GCL / GPL</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+                GCL / GPL
+              </Text>
+            </View>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
               Lv.{gcl.level}
               <Text style={[styles.kpiUnit, {color: palette.textMuted}]}> · P{gpl.level}</Text>
             </Text>
-            <ProgressBar percent={gcl.progressPercent} color={palette.accent} height={4} />
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              GCL {formatPercent(gcl.progressPercent)} · GPL {formatPercent(gpl.progressPercent)}
-            </Text>
+            <View style={styles.dualBars}>
+              <View style={styles.miniBarRow}>
+                <Text style={[styles.miniBarTag, {color: palette.textMuted}]}>GCL</Text>
+                <View style={styles.miniBarTrack}>
+                  <ProgressBar percent={gcl.progressPercent} color={palette.accent} height={5} />
+                </View>
+                <Text style={[styles.miniBarPct, {color: palette.textSecondary}]}>
+                  {Math.round(gcl.progressPercent)}%
+                </Text>
+              </View>
+              <View style={styles.miniBarRow}>
+                <Text style={[styles.miniBarTag, {color: palette.textMuted}]}>GPL</Text>
+                <View style={styles.miniBarTrack}>
+                  <ProgressBar percent={gpl.progressPercent} color={palette.purple} height={5} />
+                </View>
+                <Text style={[styles.miniBarPct, {color: palette.textSecondary}]}>
+                  {Math.round(gpl.progressPercent)}%
+                </Text>
+              </View>
+            </View>
           </View>
 
+          {/* Card 2: CPU & Memory / CPU & Bucket */}
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>
-              {cpuSummary.mode === 'per-shard' ? 'CPU & Bucket' : 'CPU & Memory'}
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+                {cpuSummary.mode === 'per-shard'
+                  ? t('screens.overview.cpuAndBucket')
+                  : t('screens.overview.cpuAndMemory')}
+              </Text>
+              {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
+                <View style={[styles.kpiTagPill, {backgroundColor: cpuSoftColor}]}>
+                  <Text style={[styles.kpiTagText, {color: cpuAccentColor}]}>{cpuLoadPct}%</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+              {cpuSummary.hasLive
+                ? cpuSummary.totalCpu.toFixed(1)
+                : formatNumber(cpuSummary.accountQuota, 'full', locale)}
+              <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
+                {cpuSummary.hasLive ? ` / ${cpuSummary.totalLimit}` : ' CPU'}
+              </Text>
             </Text>
+
+            {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
+              <ProgressBar
+                percent={Math.min(100, cpuRatio * 100)}
+                color={cpuAccentColor}
+                height={5}
+              />
+            ) : null}
+
             {cpuSummary.mode === 'per-shard' ? (
-              <>
-                <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
-                  {cpuSummary.hasLive ? cpuSummary.totalCpu.toFixed(1) : '—'}
-                  <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
-                    {' '}
-                    / {cpuSummary.totalLimit}
-                  </Text>
-                </Text>
-                {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
-                  <ProgressBar
-                    percent={Math.min(100, cpuRatio * 100)}
-                    color={cpuAccentColor}
-                    height={4}
-                  />
-                ) : null}
-                <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+              <View style={styles.memFootRow}>
+                <Text style={[styles.memPrimaryText, {color: palette.textSecondary}]} numberOfLines={1}>
                   {t('screens.overview.minBucket', {
                     value:
                       cpuSummary.minBucket !== null
@@ -422,71 +496,104 @@ export default function OverviewScreen() {
                         : t('screens.overview.waitingSync'),
                   })}
                 </Text>
-              </>
-            ) : (
-              <>
-                <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
-                  {cpuSummary.hasLive
-                    ? cpuSummary.totalCpu.toFixed(1)
-                    : formatNumber(cpuSummary.accountQuota, 'full', locale)}
-                  <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
-                    {cpuSummary.hasLive ? ` / ${cpuSummary.accountQuota}` : ' CPU'}
+                {cpuSummary.accountMemory !== null ? (
+                  <Text style={[styles.memCapText, {color: palette.textMuted}]} numberOfLines={1}>
+                    {formatBytes(cpuSummary.accountMemory)}
                   </Text>
-                </Text>
-                {cpuSummary.hasLive && cpuSummary.totalLimit > 0 ? (
-                  <ProgressBar
-                    percent={Math.min(100, cpuRatio * 100)}
-                    color={cpuAccentColor}
-                    height={4}
-                  />
                 ) : null}
-                <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                  {t('screens.overview.totalQuotaMem', {
-                    quota: formatNumber(cpuSummary.accountQuota, 'full', locale),
-                    mem:
-                      cpuSummary.accountMemory !== null
-                        ? formatBytes(cpuSummary.accountMemory)
-                        : t('screens.overview.waitingPush'),
-                  })}
-                </Text>
-              </>
+              </View>
+            ) : (
+              <View style={styles.memFootRow}>
+                <View style={styles.memLeftGroup}>
+                  <View style={[styles.memDot, {backgroundColor: palette.accent}]} />
+                  <Text style={[styles.memPrimaryText, {color: palette.textSecondary}]} numberOfLines={1}>
+                    {t('screens.overview.memoryUsage', {
+                      value:
+                        cpuSummary.accountMemory !== null
+                          ? formatBytes(cpuSummary.accountMemory)
+                          : t('screens.overview.waitingPush'),
+                    })}
+                  </Text>
+                </View>
+                {cpuSummary.accountMemory !== null ? (
+                  <Text style={[styles.memCapText, {color: palette.textMuted}]} numberOfLines={1}>
+                    {t('screens.overview.memoryLimit')}
+                  </Text>
+                ) : null}
+              </View>
             )}
           </View>
 
-          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>Credits</Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
+          {/* Card 3: Credits Balance -> Navigate to Market */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.overview.creditsCardA11y')}
+            onPress={handleOpenMarket}
+            style={({pressed}) => [
+              styles.kpiCard,
+              {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
+            ]}>
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+                {t('screens.overview.creditsTitle')}
+              </Text>
+            </View>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
               {formatNumber(overview?.account.money ?? 0, 'compact', locale)}
             </Text>
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              {t('screens.overview.harvested', {
-                value: formatNumber(overview?.userOverviewTotals.energyHarvested ?? 0, 'compact', locale),
-              })}
-            </Text>
-          </View>
+            <View style={styles.creditsFootRow}>
+              <Text style={[styles.creditsSubText, {color: palette.textMuted}]} numberOfLines={1}>
+                {t('screens.overview.marketFunds')}
+              </Text>
+              <Text style={[styles.creditsActionText, {color: palette.accent}]} numberOfLines={1}>
+                {t('screens.overview.goMarket')}
+              </Text>
+            </View>
+          </Pressable>
 
-          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.kpiLabel, {color: palette.textSecondary}]}>
-              {t('screens.overview.controlledRooms')}
-            </Text>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]}>
-              {roomTotals.count}
+          {/* Card 4: Controlled Rooms + Total Stored Energy + Defense Health -> Scroll to Rooms */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.overview.roomsCardA11y')}
+            onPress={handleScrollToRooms}
+            style={({pressed}) => [
+              styles.kpiCard,
+              {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
+            ]}>
+            <View style={styles.kpiTopRow}>
+              <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+                {t('screens.overview.controlledRooms')}
+              </Text>
+              <View style={[styles.kpiTagPill, {backgroundColor: palette.bgMuted}]}>
+                <Text style={[styles.kpiTagText, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {t('screens.overview.creepsPill', {count: empireMetrics.totalCreeps})}
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+              {empireMetrics.roomCount}
               {t('screens.overview.roomsUnit') ? (
                 <Text style={[styles.kpiUnit, {color: palette.textMuted}]}>
                   {t('screens.overview.roomsUnit')}
                 </Text>
               ) : null}
             </Text>
-            <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-              {t('screens.overview.shardsAndCreeps', {
-                shards: roomTotals.shardCount,
-                creeps: roomTotals.totalCreeps,
+            <Text style={[styles.kpiStoredSub, {color: palette.textSecondary}]} numberOfLines={1}>
+              {t('screens.overview.totalStoredEnergy', {
+                value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
               })}
             </Text>
-          </View>
+            <View style={[styles.healthPill, {backgroundColor: defenseColors.bg}]}>
+              <View style={[styles.healthDot, {backgroundColor: defenseColors.fg}]} />
+              <Text style={[styles.healthText, {color: defenseColors.fg}]} numberOfLines={1}>
+                {defenseSummary.label}
+              </Text>
+            </View>
+          </Pressable>
         </View>
       </View>
 
+      {/* Section 2: Full-width Stacked Shard Allocation + Interactive Rows */}
       <View style={styles.sectionBlock}>
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
@@ -494,7 +601,7 @@ export default function OverviewScreen() {
           </Text>
           <View style={styles.shardHeaderRight}>
             <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
-              {t('screens.overview.updatedAt', {value: formatUpdated(overview?.collectedAt, locale)})}
+              {formatUpdated(overview?.collectedAt, locale)}
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -512,112 +619,45 @@ export default function OverviewScreen() {
           </View>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.shardRow}>
-          {shardCards.map(card => {
-            const hasLiveCpu = card.liveCpu !== null;
-            const barPct = hasLiveCpu
-              ? card.cpuAllocated > 0
-                ? Math.min(100, ((card.liveCpu ?? 0) / card.cpuAllocated) * 100)
-                : 0
-              : card.totalAccountCpu > 0
-                ? Math.min(100, (card.cpuAllocated / card.totalAccountCpu) * 100)
-                : 0;
-            const barColor = hasLiveCpu
-              ? barPct > 85
-                ? palette.danger
-                : barPct > 65
-                  ? palette.warning
-                  : palette.accent
-              : card.cpuAllocated > 0
-                ? palette.accent
-                : palette.textMuted;
-            const isSelected = selectedShard === card.shard;
-
-            return (
-              <Pressable
-                key={card.shard}
-                accessibilityRole="button"
-                accessibilityLabel={t('screens.overview.filterShardRoomsA11y', {shard: card.shard})}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setSelectedShard(isSelected ? 'all' : card.shard);
-                }}
-                style={({pressed}) => [
-                  styles.shardCard,
-                  {
-                    backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
-                    borderColor: isSelected ? palette.accent : 'transparent',
-                    borderWidth: isSelected ? 1.5 : 0,
-                  },
-                ]}>
-                <View style={styles.shardCardHead}>
-                  <Text style={[styles.shardName, {color: palette.textPrimary}]}>{card.shard}</Text>
-                  <Text style={[styles.shardTick, {color: palette.textMuted}]} numberOfLines={1}>
-                    {card.gameTick !== null ? `#${formatNumber(card.gameTick, 'full', locale)}` : '—'}
-                  </Text>
-                </View>
-
-                <View style={styles.shardMetricRow}>
-                  <Text style={[styles.shardMetricLabel, {color: palette.textSecondary}]}>
-                    {hasLiveCpu ? 'CPU' : t('screens.overview.quotaLabel')}
-                  </Text>
-                  <Text style={[styles.shardMetricVal, {color: palette.textPrimary}]} numberOfLines={1}>
-                    {hasLiveCpu
-                      ? `${card.liveCpu!.toFixed(1)} / ${card.cpuAllocated || '—'}`
-                      : card.totalAccountCpu > 0
-                        ? `${card.cpuAllocated} / ${card.totalAccountCpu} CPU`
-                        : `${card.cpuAllocated} CPU`}
-                  </Text>
-                </View>
-                <ProgressBar percent={barPct} color={barColor} height={4} />
-
-                <Text
-                  style={[
-                    styles.shardRoomMeta,
-                    {color: card.roomCount > 0 ? palette.textSecondary : palette.textMuted},
-                  ]}
-                  numberOfLines={1}>
-                  {card.roomCount > 0
-                    ? t('screens.overview.shardRoomsSummary', {
-                        rooms: card.roomCount,
-                        creeps: card.creepCount,
-                      })
-                    : t('screens.overview.noRooms')}
-                </Text>
-
-                <View style={styles.shardFootRow}>
-                  <Text style={[styles.shardFootText, {color: palette.textSecondary}]} numberOfLines={1}>
-                    {card.tickDurationMs !== null ? `${(card.tickDurationMs / 1000).toFixed(2)}s/t` : '—'}
-                  </Text>
-                  <Text style={[styles.shardFootText, {color: palette.textMuted}]} numberOfLines={1}>
-                    {card.liveBucket !== null
-                      ? t('screens.overview.bucketLabel', {
-                          value: formatNumber(card.liveBucket, 'full', locale),
-                        })
-                      : card.users !== null
-                        ? t('screens.overview.playersLabel', {
-                            value: formatNumber(card.users, 'full', locale),
-                          })
-                        : '—'}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        <ShardOverviewCard
+          shards={shardCards}
+          totalAccountCpu={overview?.account.cpu ?? 0}
+          selectedShard={selectedShard}
+          shardColorMap={shardColorMap}
+          onSelectShard={setSelectedShard}
+        />
       </View>
 
+      {/* Section 3: Aligned Multi-Shard Stacked Bar / Smooth Line Stats Chart */}
       <View style={styles.sectionBlock}>
-        <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
-          {t('screens.overview.intervalStats')}
-        </Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
+            {t('screens.overview.intervalStats')}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setChartStyle(prev => (prev === 'bar' ? 'line' : 'bar'));
+            }}
+            style={({pressed}) => [{opacity: pressed ? 0.6 : 1}]}>
+            <Text style={[styles.chartStyleToggleText, {color: palette.accent}]}>
+              {chartStyle === 'bar'
+                ? t('components.overviewChart.switchToLine')
+                : t('components.overviewChart.switchToBar')}
+            </Text>
+          </Pressable>
+        </View>
+
         <OverviewStatsChart
           series={statsSeries}
           statName={statsStatName}
           interval={statsInterval}
+          selectedShard={selectedShard}
+          shardColorMap={shardColorMap}
+          shardOrder={shardOrder}
+          chartStyle={chartStyle}
           loading={statsLoading}
           error={statsError}
           onChangeStat={nextStat => {
@@ -641,100 +681,110 @@ export default function OverviewScreen() {
         />
       </View>
 
-      <View style={styles.sectionBlock}>
+      {/* Section 4: Linked Controlled Rooms Header */}
+      <View
+        style={styles.sectionBlock}
+        onLayout={e => {
+          roomsSectionYRef.current = e.nativeEvent.layout.y;
+        }}>
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
-            {t('screens.overview.myRooms')}
+            {t('screens.overview.myRoomsCount', {count: filteredRooms.length})}
           </Text>
 
-          <View style={[styles.viewSwitcher, {backgroundColor: palette.segmentedBg}]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.overview.gridViewA11y')}
-              accessibilityState={{selected: roomViewMode === 'grid'}}
-              onPress={() => handleToggleViewMode('grid')}
-              style={[
-                styles.viewSwitchBtn,
-                roomViewMode === 'grid' && {backgroundColor: palette.segmentedActive},
-              ]}>
-              <AppIcon
-                sf="square.grid.2x2"
-                size={13}
-                color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
-                fallback={
-                  <LayoutGrid
-                    size={13}
-                    color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
-                  />
-                }
-              />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.overview.listViewA11y')}
-              accessibilityState={{selected: roomViewMode === 'list'}}
-              onPress={() => handleToggleViewMode('list')}
-              style={[
-                styles.viewSwitchBtn,
-                roomViewMode === 'list' && {backgroundColor: palette.segmentedActive},
-              ]}>
-              <AppIcon
-                sf="list.bullet"
-                size={13}
-                color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
-                fallback={
-                  <List
-                    size={13}
-                    color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
-                  />
-                }
-              />
-            </Pressable>
-          </View>
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterChips}>
-          {shardFilterOptions.map(opt => {
-            const active = selectedShard === opt.shard;
-            return (
+          <View style={styles.roomsHeaderRight}>
+            {selectedShard === 'all' ? (
+              <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
+                {t('screens.overview.allShardsScope')}
+              </Text>
+            ) : (
               <Pressable
-                key={opt.shard}
                 accessibilityRole="button"
-                accessibilityState={{selected: active}}
+                hitSlop={6}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  setSelectedShard(opt.shard);
+                  setSelectedShard('all');
                 }}
                 style={({pressed}) => [
-                  styles.filterChip,
+                  styles.activeScopeBadge,
                   {
-                    backgroundColor: active ? palette.accent : palette.bgMuted,
-                    opacity: pressed ? 0.78 : 1,
+                    backgroundColor: getShardSoftColor(selectedShard, palette.appearance, shardOrder),
+                    opacity: pressed ? 0.7 : 1,
                   },
                 ]}>
+                <View
+                  style={[
+                    styles.roomShardDot,
+                    {backgroundColor: getShardColor(selectedShard, palette.appearance, shardColorMap)},
+                  ]}
+                />
                 <Text
                   style={[
-                    styles.filterChipText,
-                    {color: active ? palette.accentText : palette.textPrimary},
+                    styles.activeScopeText,
+                    {color: getShardColor(selectedShard, palette.appearance, shardColorMap)},
                   ]}>
-                  {opt.label}
+                  {selectedShard} ×
                 </Text>
               </Pressable>
-            );
-          })}
-        </ScrollView>
+            )}
+
+            <View style={[styles.viewSwitcher, {backgroundColor: palette.segmentedBg}]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.overview.gridViewA11y')}
+                accessibilityState={{selected: roomViewMode === 'grid'}}
+                onPress={() => handleToggleViewMode('grid')}
+                style={[
+                  styles.viewSwitchBtn,
+                  roomViewMode === 'grid' && {backgroundColor: palette.segmentedActive},
+                ]}>
+                <AppIcon
+                  sf="square.grid.2x2"
+                  size={13}
+                  color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
+                  fallback={
+                    <LayoutGrid
+                      size={13}
+                      color={roomViewMode === 'grid' ? palette.textPrimary : palette.textSecondary}
+                    />
+                  }
+                />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.overview.listViewA11y')}
+                accessibilityState={{selected: roomViewMode === 'list'}}
+                onPress={() => handleToggleViewMode('list')}
+                style={[
+                  styles.viewSwitchBtn,
+                  roomViewMode === 'list' && {backgroundColor: palette.segmentedActive},
+                ]}>
+                <AppIcon
+                  sf="list.bullet"
+                  size={13}
+                  color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
+                  fallback={
+                    <List
+                      size={13}
+                      color={roomViewMode === 'list' ? palette.textPrimary : palette.textSecondary}
+                    />
+                  }
+                />
+              </Pressable>
+            </View>
+          </View>
+        </View>
       </View>
     </View>
   );
 
   const renderRoomGridItem = ({item, index}: {item: RoomSummary; index: number}) => {
     const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
-    const hasWarning = !hasCritical && item.towerCount > 0 && (item.towerMinEnergy ?? 999) < 300;
+    const hasLowTower = isRoomLowTower(item);
+    const hasWarning = !hasCritical && hasLowTower;
     const hasAlert = hasCritical || hasWarning;
     const colIndex = index % gridColumns;
+    const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
 
     return (
       <View
@@ -765,17 +815,32 @@ export default function OverviewScreen() {
 
           <View style={styles.gridMeta}>
             <View style={styles.gridTitleRow}>
-              <Text style={[styles.gridRoomName, {color: palette.textPrimary}]} numberOfLines={1}>
-                {item.name}
-              </Text>
+              <View style={styles.gridNameWrap}>
+                <View style={[styles.roomShardDot, {backgroundColor: shardColor}]} />
+                <Text style={[styles.gridRoomName, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {item.name}
+                </Text>
+              </View>
               <Text style={[styles.gridShard, {color: palette.textMuted}]}>{item.shard}</Text>
             </View>
-            <Text style={[styles.gridSub, {color: palette.textSecondary}]} numberOfLines={1}>
-              {t('screens.overview.gridSubSummary', {
-                energy: formatNumber(item.storageEnergy, 'compact', locale),
-                creeps: item.creeps,
-              })}
-            </Text>
+            {hasCritical ? (
+              <Text style={[styles.gridAlertSub, {color: palette.danger}]} numberOfLines={1}>
+                {item.incomingNukes.count > 0
+                  ? t('screens.overview.nukeBadge', {count: item.incomingNukes.count})
+                  : t('screens.overview.hostileBadge', {count: item.hostileCreeps})}
+              </Text>
+            ) : hasWarning ? (
+              <Text style={[styles.gridAlertSub, {color: palette.warning}]} numberOfLines={1}>
+                {t('screens.overview.lowTowerBadge', {energy: item.towerMinEnergy ?? 0})}
+              </Text>
+            ) : (
+              <Text style={[styles.gridSub, {color: palette.textSecondary}]} numberOfLines={1}>
+                {t('screens.overview.gridSubSummary', {
+                  energy: formatNumber(item.storedEnergy, 'compact', locale),
+                  creeps: item.creeps,
+                })}
+              </Text>
+            )}
           </View>
         </Pressable>
       </View>
@@ -785,8 +850,11 @@ export default function OverviewScreen() {
   const renderRoomListItem = ({item, index}: {item: RoomSummary; index: number}) => {
     const isFirst = index === 0;
     const isLast = index === filteredRooms.length - 1;
-    const hasAlert = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
+    const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
+    const hasWarning = !hasCritical && isRoomLowTower(item);
+    const hasAlert = hasCritical || hasWarning;
     const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
+    const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
 
     return (
       <Pressable
@@ -811,6 +879,7 @@ export default function OverviewScreen() {
               serverUrl={serverUrl}
               mode={mode}
               hasAlert={hasAlert}
+              alertTone={hasCritical ? 'critical' : 'warning'}
               showRclBadge={false}
               borderRadius={8}
             />
@@ -819,6 +888,7 @@ export default function OverviewScreen() {
           <View style={styles.listContentCol}>
             <View style={styles.roomTopRow}>
               <View style={styles.roomIdentity}>
+                <View style={[styles.roomShardDot, {backgroundColor: shardColor}]} />
                 <Text style={[styles.roomName, {color: palette.textPrimary}]}>{item.name}</Text>
                 <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
                   <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>{item.shard}</Text>
@@ -826,12 +896,18 @@ export default function OverviewScreen() {
                 <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
                   <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {item.rcl}</Text>
                 </View>
-                {hasAlert ? (
+                {hasCritical ? (
                   <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
                     <Text style={[styles.metaChipText, {color: palette.danger}]}>
                       {item.incomingNukes.count > 0
                         ? t('screens.overview.nukeBadge', {count: item.incomingNukes.count})
                         : t('screens.overview.hostileBadge', {count: item.hostileCreeps})}
+                    </Text>
+                  </View>
+                ) : hasWarning ? (
+                  <View style={[styles.metaChip, {backgroundColor: palette.warningSoft}]}>
+                    <Text style={[styles.metaChipText, {color: palette.warning}]}>
+                      {t('screens.overview.lowTowerBadge', {energy: item.towerMinEnergy ?? 0})}
                     </Text>
                   </View>
                 ) : null}
@@ -891,10 +967,11 @@ export default function OverviewScreen() {
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <FlashList
+        ref={listRef}
         key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${chartStyle}:${palette.appearance}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}
@@ -932,7 +1009,7 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 112 : 24,
   },
   headerSections: {
-    gap: SPACING.xl,
+    gap: 18,
     marginBottom: SPACING.sm,
   },
   largeHeader: {
@@ -1026,6 +1103,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.xs,
+    gap: SPACING.sm,
   },
   sectionHeaderText: {
     ...TYPOGRAPHY.sectionHeader,
@@ -1044,92 +1122,168 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
+  chartStyleToggleText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
   kpiGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: SPACING.sm,
+    gap: 10,
   },
   kpiCard: {
-    width: '48.7%',
+    width: '48.5%',
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
-    padding: SPACING.lg,
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 6,
+  },
+  kpiTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
   },
   kpiLabel: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
+    flexShrink: 1,
+  },
+  kpiTagPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+    flexShrink: 0,
+  },
+  kpiTagText: {
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   kpiValue: {
-    fontSize: 24,
+    fontSize: 23,
     fontWeight: '700',
-    letterSpacing: -0.4,
+    letterSpacing: -0.5,
+    lineHeight: 28,
     fontVariant: ['tabular-nums'],
   },
   kpiUnit: {
     fontSize: 14,
     fontWeight: '600',
   },
-  kpiSub: {
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
+  dualBars: {
+    gap: 5,
+    marginTop: 2,
   },
-  shardRow: {
-    gap: SPACING.sm,
-    paddingRight: SPACING.xs,
-  },
-  shardCard: {
-    width: 192,
-    borderRadius: RADIUS.lg,
-    borderCurve: 'continuous',
-    padding: SPACING.md,
-    gap: 7,
-  },
-  shardCardHead: {
+  miniBarRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 6,
   },
-  shardName: {
-    fontSize: 15,
+  miniBarTag: {
+    fontSize: 10,
     fontWeight: '700',
+    width: 22,
   },
-  shardTick: {
-    fontSize: 11.5,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
+  miniBarTrack: {
+    flex: 1,
   },
-  shardMetricRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  shardMetricLabel: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  shardMetricVal: {
-    fontSize: 12.5,
+  miniBarPct: {
+    fontSize: 10,
     fontWeight: '600',
+    width: 30,
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+  },
+  memFootRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+    marginTop: 2,
+  },
+  memLeftGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 1,
+  },
+  memDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    flexShrink: 0,
+  },
+  memPrimaryText: {
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
-  shardRoomMeta: {
-    fontSize: 11.5,
-    fontWeight: '500',
+  memCapText: {
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
-  shardFootRow: {
+  creditsFootRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 6,
+    marginTop: 'auto',
+    paddingTop: 4,
   },
-  shardFootText: {
-    fontSize: 12,
+  creditsSubText: {
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  creditsActionText: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 0,
+  },
+  kpiStoredSub: {
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
+  },
+  healthPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    marginTop: 1,
+    maxWidth: '100%',
+  },
+  healthDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    flexShrink: 0,
+  },
+  healthText: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  roomsHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  activeScopeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  activeScopeText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   viewSwitcher: {
     flexDirection: 'row',
@@ -1145,21 +1299,6 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  filterChips: {
-    gap: SPACING.sm,
-  },
-  filterChip: {
-    minHeight: 40,
-    paddingHorizontal: 15,
-    borderRadius: RADIUS.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  filterChipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
   },
   gridCell: {
     flex: 1,
@@ -1190,10 +1329,23 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 4,
   },
+  gridNameWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 1,
+  },
+  roomShardDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    flexShrink: 0,
+  },
   gridRoomName: {
     fontSize: 15,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   gridShard: {
     fontSize: 11,
@@ -1201,6 +1353,11 @@ const styles = StyleSheet.create({
   },
   gridSub: {
     fontSize: 11,
+    fontVariant: ['tabular-nums'],
+  },
+  gridAlertSub: {
+    fontSize: 11,
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   roomRow: {
