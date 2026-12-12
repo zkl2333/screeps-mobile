@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import {
+  getActiveCompactNumberStylePreference,
+  setActiveCompactNumberStylePreference,
+} from '../format.ts';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 
 import {
@@ -489,10 +493,52 @@ test('getResourceVisualBadge maps Screeps official element colors and compact 1-
     );
   }
 
-  assert.equal(formatCompactCredits(4_852_100), '4.85M');
-  assert.equal(formatCompactCredits(125_400), '125.4K');
-  assert.equal(formatCompactCredits(8_500), '8,500');
   } finally {
     setActiveLocale(prevLocale);
+  }
+});
+
+test('credits and prices carry to larger units while preserving small prices', () => {
+  assert.equal(formatCompactCredits(4_852_100, 'en'), '4.85M');
+  assert.equal(formatCompactCredits(125_400, 'en'), '125.4K');
+  assert.equal(formatCompactCredits(8_500, 'en'), '8,500');
+  assert.equal(formatCompactCredits(999_999, 'en'), '1.00M');
+  assert.equal(formatCompactCredits(99_999_999, 'en', 'zh'), '1.00亿');
+  assert.equal(formatCompactCredits(-999_999_999_999, 'en', 'zh'), '-1.00万亿');
+  assert.equal(formatCompactCredits(1.25e12, 'zh-Hans', 'en'), '1.25T');
+  assert.equal(formatCreditPrice(1_234_500, 'en', 'zh'), '123.45万');
+  assert.equal(formatCreditPrice(999_999.75, 'en', 'zh'), '999,999.75');
+  assert.equal(formatCreditPrice(0.0123, 'en', 'zh'), '0.0123');
+  assert.equal(formatCreditPrice(1e9, 'zh-Hans', 'en'), '1.00B');
+  assert.equal(formatCreditPrice(1e8, 'en', 'zh'), '1.00亿');
+});
+
+test('cached history updates unit prices independently from exact deltas and balances', () => {
+  const raw = [{
+    _id: 'trade', date: '2026-12-08', type: 'market.buy', tick: 1,
+    change: -5_640_000, balance: 2_600_000_000, market: {price: 5_640_000},
+  }];
+  const previous = getActiveCompactNumberStylePreference();
+  try {
+    const [cached] = normalizeMoneyHistory(raw, 'zh-Hans');
+    for (const [pref, credits, price] of [
+      ['en', '2.60B', '5.64M'],
+      ['zh', '26.00亿', '564万'],
+      ['auto', '26.00亿', '564万'],
+    ] as const) {
+      setActiveCompactNumberStylePreference(pref === 'en' ? 'zh' : 'en');
+      assert.equal(formatCompactCredits(raw[0].balance, 'zh-Hans', pref), credits);
+      assert.equal(formatCreditPrice(raw[0].market.price, 'zh-Hans', pref), price);
+      const [entry] = normalizeMoneyHistory(raw, 'zh-Hans', pref);
+      assert.equal(entry.detail, `@ ${price}`);
+      setActiveCompactNumberStylePreference(pref);
+      assert.equal(cached.detail, entry.detail);
+      assert.equal(formatCompactCredits(raw[0].balance, 'zh-Hans'), credits);
+      assert.equal(formatCreditsDelta(raw[0].change), '-5,640,000');
+      assert.equal(cached.formattedChange, '-5,640,000');
+      assert.equal(cached.formattedBalance, '2,600,000,000');
+    }
+  } finally {
+    setActiveCompactNumberStylePreference(previous);
   }
 });

@@ -40,14 +40,14 @@ test('Official Chinese terminology and progress helpers work accurately', () => 
   } finally {
     setActiveLocale(prevLocale);
   }
-  assert.equal(formatHits(1_500), '1,500');
-  assert.equal(formatHits(5_000), '5,000');
-  assert.equal(formatHits(99_999), '99,999');
-  assert.equal(formatHits(450_000), '450k');
-  assert.equal(formatHits(125_500), '125.5k');
-  assert.equal(formatHits(3_500_000), '3.5M');
-  assert.equal(formatHits(12_400_000), '12.4M');
-  assert.equal(formatHits(300_000_000), '300M');
+  assert.equal(formatHits(1_500, 'en', 'en'), '1,500');
+  assert.equal(formatHits(5_000, 'en', 'en'), '5,000');
+  assert.equal(formatHits(99_999, 'en', 'en'), '99,999');
+  assert.equal(formatHits(450_000, 'en', 'en'), '450k');
+  assert.equal(formatHits(125_500, 'en', 'en'), '125.5k');
+  assert.equal(formatHits(3_500_000, 'en', 'en'), '3.5M');
+  assert.equal(formatHits(12_400_000, 'en', 'en'), '12.4M');
+  assert.equal(formatHits(300_000_000, 'en', 'en'), '300M');
 
   const gcl = computeGclProgress(1_000_000);
   assert.equal(gcl.level, 2);

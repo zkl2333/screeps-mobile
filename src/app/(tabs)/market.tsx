@@ -68,7 +68,7 @@ function formatHistoryDateTime(iso: string): string {
 
 export default function MarketScreen() {
   const {palette, appearance, isDark} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const pathname = usePathname();
   const isMarketFocused = pathname === '/market';
   const [shardPickerVisible, setShardPickerVisible] = useState(false);
@@ -535,6 +535,7 @@ export default function MarketScreen() {
 
   const renderMoneyHistoryItem = ({item, index}: {item: MoneyHistoryEntry; index: number}) => {
     const isFirst = index === 0;
+    const detail = item.detail;
     const isLast = index === moneyHistory.length - 1;
     const isIn = item.direction === 'in';
     const isOut = item.direction === 'out';
@@ -576,9 +577,9 @@ export default function MarketScreen() {
             <Text style={[styles.historyType, {color: palette.textPrimary}]} numberOfLines={1}>
               {getMoneyHistoryTypeLabel(item.type, locale)}
             </Text>
-            {item.detail ? (
+            {detail ? (
               <Text style={[styles.historySub, {color: palette.textSecondary}]} numberOfLines={1}>
-                {item.detail}
+                {detail}
               </Text>
             ) : null}
             <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
@@ -792,7 +793,7 @@ export default function MarketScreen() {
         <FlashList
           data={filteredIndexItems}
           maintainVisibleContentPosition={{disabled: true}}
-          extraData={`${activeShard}:${selectedCategory}:${searchQuery}:${appearance}:${Object.keys(statsByKey).length}:${locale}`}
+          extraData={`${activeShard}:${selectedCategory}:${searchQuery}:${appearance}:${Object.keys(statsByKey).length}:${locale}:${compactNumberStylePreference}`}
           keyExtractor={item => `${activeShard}:${item.code}`}
           renderItem={renderIndexItem}
           ListHeaderComponent={indexErrorHeader}
@@ -904,7 +905,7 @@ export default function MarketScreen() {
       ) : (
         <FlashList
           data={moneyHistory}
-          extraData={`${appearance}:${locale}`}
+          extraData={`${appearance}:${locale}:${compactNumberStylePreference}`}
           keyExtractor={item => item.id}
           renderItem={renderMoneyHistoryItem}
           ListHeaderComponent={historyErrorHeader}

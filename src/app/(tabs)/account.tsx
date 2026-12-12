@@ -21,7 +21,9 @@ import {
   computeGplProgress,
   formatNumber,
   formatUpdated,
+  type CompactNumberStylePreference,
 } from '@core/format';
+import {formatCompactCredits, formatCreditPrice} from '@core/market';
 import {getIntlLocale, type LanguagePreference} from '@core/i18n';
 import {
   evaluateRateLimitAlert,
@@ -58,7 +60,7 @@ import {useTheme} from '@/theme/useTheme';
 import {measureStorageOverview} from '@/utils/cache-manager';
 
 export default function AccountScreen() {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
 
@@ -76,6 +78,15 @@ export default function AccountScreen() {
       {value: 'system', label: t('common.language.system')},
       {value: 'zh-Hans', label: t('common.language.zhHans')},
       {value: 'en', label: t('common.language.en')},
+    ],
+    [t],
+  );
+
+  const numberStyleOptions = useMemo<Array<{value: CompactNumberStylePreference; label: string}>>(
+    () => [
+      {value: 'auto', label: t('account.screen.numberStyleAuto')},
+      {value: 'zh', label: t('account.screen.numberStyleZh')},
+      {value: 'en', label: t('account.screen.numberStyleEn')},
     ],
     [t],
   );
@@ -108,6 +119,7 @@ export default function AccountScreen() {
   const overview = useOverviewStore(s => s.overview);
   const themePreference = useSettingsStore(s => s.themePreference);
   const setThemePreference = useSettingsStore(s => s.setThemePreference);
+  const setCompactNumberStylePreference = useSettingsStore(s => s.setCompactNumberStylePreference);
   const languagePreference = useSettingsStore(s => s.languagePreference);
   const setLanguagePreference = useSettingsStore(s => s.setLanguagePreference);
 
@@ -758,6 +770,23 @@ export default function AccountScreen() {
               value={languagePreference}
               onChange={pref => {
                 void setLanguagePreference(pref);
+              }}
+            />
+          </View>
+        </GroupedSection>
+
+        <GroupedSection
+          title={t('account.screen.numberStyleTitle')}
+          footer={t('account.screen.numberStylePreview', {
+            credits: formatCompactCredits(2_600_000_000, locale, compactNumberStylePreference),
+            price: formatCreditPrice(5_640_000, locale, compactNumberStylePreference),
+          })}>
+          <View style={styles.themeSegWrap}>
+            <SegmentedControl
+              options={numberStyleOptions}
+              value={compactNumberStylePreference}
+              onChange={pref => {
+                void setCompactNumberStylePreference(pref);
               }}
             />
           </View>

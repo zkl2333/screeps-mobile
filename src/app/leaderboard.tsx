@@ -34,7 +34,7 @@ const MEDAL_COLORS = ['#FFD60A', '#C7C7CC', '#D98A4E'] as const;
 
 export default function LeaderboardScreen() {
   const {palette} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
 
   const modeOptions = useMemo<ReadonlyArray<SegmentOption<LeaderboardTabMode>>>(
@@ -415,7 +415,7 @@ export default function LeaderboardScreen() {
       <FlashList
         data={filteredEntries}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}`}
+        extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}:${compactNumberStylePreference}`}
         keyExtractor={item => `${item.userId}:${item.rank}`}
         renderItem={renderItem}
         ListHeaderComponent={renderHeader}

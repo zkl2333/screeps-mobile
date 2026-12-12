@@ -1,3 +1,4 @@
+import {compactUnits} from './i18n/locale.ts';
 import {
   getActiveLocale,
   getIntlLocale,
@@ -112,129 +113,109 @@ function formatGroupedDecimal(absValue: number, maxFractionDigits: number): stri
   return fracPart ? `${groupedInt}.${fracPart}` : groupedInt;
 }
 
-function formatCompactNumberZh(num: number): string {
-  const abs = Math.abs(num);
-  const sign = num < 0 ? '-' : '';
-  const wanUnit = '\u4e07';
-  const yiUnit = '\u4ebf';
+export type CompactNumberStyle = 'zh' | 'en';
+export type CompactNumberStylePreference = 'auto' | CompactNumberStyle;
 
-  if (abs < 10_000) {
-    const rounded = Math.round(abs * 10) / 10;
-    if (rounded === 0) return '0';
-    if (rounded >= 10_000) {
-      return `${sign}1${wanUnit}`;
-    }
-    return `${sign}${formatGroupedDecimal(rounded, 1)}`;
-  }
+let activeCompactNumberStylePreference: CompactNumberStylePreference = 'auto';
 
-  if (abs < 100_000_000) {
-    const roundedWan = Math.round((abs / 10_000) * 10) / 10;
-    if (roundedWan >= 10_000) {
-      return `${sign}1${yiUnit}`;
-    }
-    return `${sign}${trimTrailingZeros(roundedWan.toFixed(1))}${wanUnit}`;
-  }
-
-  const roundedYi = Math.round((abs / 100_000_000) * 10) / 10;
-  return `${sign}${trimTrailingZeros(roundedYi.toFixed(1))}${yiUnit}`;
+export function isCompactNumberStylePreference(value: unknown): value is CompactNumberStylePreference {
+  return value === 'auto' || value === 'zh' || value === 'en';
 }
 
-function formatCompactNumberEn(num: number): string {
-  const abs = Math.abs(num);
-  const sign = num < 0 ? '-' : '';
+export function getActiveCompactNumberStylePreference(): CompactNumberStylePreference {
+  return activeCompactNumberStylePreference;
+}
 
-  if (abs < 10_000) {
-    const rounded = Math.round(abs * 10) / 10;
-    if (rounded === 0) return '0';
-    if (rounded >= 10_000) {
-      return `${sign}10k`;
-    }
-    return `${sign}${formatGroupedDecimal(rounded, 1)}`;
+export function setActiveCompactNumberStylePreference(
+  pref: CompactNumberStylePreference,
+): CompactNumberStylePreference {
+  activeCompactNumberStylePreference = pref;
+  return pref;
+}
+
+export function resolveCompactNumberStyle(
+  preference: CompactNumberStylePreference = getActiveCompactNumberStylePreference(),
+  locale?: SupportedLocale,
+): CompactNumberStyle {
+  if (preference !== 'auto') return preference;
+  return (locale ?? getActiveLocale()) === 'zh-Hans' ? 'zh' : 'en';
+}
+
+// 调用方决定起始阈值。按显示精度舍入后再检查进位，避免出现 10000万 或 1000M。
+export function formatCompactMagnitude(
+  magnitude: number,
+  style: CompactNumberStyle,
+  usage: 'number' | 'axis' | 'credits',
+): string {
+  const units = compactUnits[style];
+  let index = 0;
+  while (index + 1 < units.length && magnitude >= units[index + 1][0]) index++;
+  const [scale, suffix] = units[index];
+  const fixed = usage === 'credits' && scale >= 1_000_000;
+  let digits = 1;
+  if (usage === 'credits' && suffix !== 'k') digits = 2;
+  if (usage === 'axis' && index === 0 && magnitude >= scale * 10) digits = 0;
+
+  const factor = 10 ** digits;
+  const rounded = Math.round(magnitude / (scale / factor)) / factor;
+  const next = units[index + 1];
+  if (next && rounded >= next[0] / scale) {
+    return (usage === 'credits' ? '1.00' : '1') + next[1];
   }
-
-  if (abs < 1_000_000) {
-    const roundedK = Math.round((abs / 1_000) * 10) / 10;
-    if (roundedK >= 1_000) {
-      return `${sign}1M`;
-    }
-    return `${sign}${trimTrailingZeros(roundedK.toFixed(1))}k`;
-  }
-
-  if (abs < 1_000_000_000) {
-    const roundedM = Math.round((abs / 1_000_000) * 10) / 10;
-    if (roundedM >= 1_000) {
-      return `${sign}1B`;
-    }
-    return `${sign}${trimTrailingZeros(roundedM.toFixed(1))}M`;
-  }
-
-  const roundedB = Math.round((abs / 1_000_000_000) * 10) / 10;
-  return `${sign}${trimTrailingZeros(roundedB.toFixed(1))}B`;
+  const unit = usage === 'credits' && suffix === 'k' ? 'K' : suffix;
+  return (fixed ? rounded.toFixed(digits) : String(rounded)) + unit;
 }
 
 export function formatNumber(
   value: unknown,
   mode: 'compact' | 'full' = 'compact',
   locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
 ): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';
-  const normalized = num === 0 ? 0 : num;
-  const activeLocale = locale ?? getActiveLocale();
-  if (mode === 'full') {
-    return getNumberFormatter(activeLocale).format(normalized);
+  if (mode === 'full') return getNumberFormatter(locale).format(num === 0 ? 0 : num);
+
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs < 10_000) {
+    const rounded = Math.round(abs * 10) / 10;
+    if (rounded === 0) return '0';
+    if (rounded < 10_000) return sign + formatGroupedDecimal(rounded, 1);
   }
-  return activeLocale === 'zh-Hans'
-    ? formatCompactNumberZh(normalized)
-    : formatCompactNumberEn(normalized);
+  const style = resolveCompactNumberStyle(compactStyle, locale);
+  return sign + formatCompactMagnitude(abs, style, 'number');
 }
 
-export function formatAxisNumber(value: unknown, locale?: SupportedLocale): string {
+export function formatAxisNumber(
+  value: unknown,
+  locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
+): string {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return '0';
-  const activeLocale = locale ?? getActiveLocale();
-  if (activeLocale === 'zh-Hans') {
-    const wanUnit = '\u4e07';
-    const yiUnit = '\u4ebf';
-    if (num >= 100_000_000) {
-      return `${trimTrailingZeros((num / 100_000_000).toFixed(1))}${yiUnit}`;
-    }
-    if (num >= 1_000_000) {
-      return `${trimTrailingZeros((num / 1_000_000).toFixed(1))}M`;
-    }
-    if (num >= 10_000) {
-      const digits = num >= 100_000 ? 0 : 1;
-      return `${trimTrailingZeros((num / 10_000).toFixed(digits))}${wanUnit}`;
-    }
-    if (num >= 1_000) {
-      return `${Math.round(num / 1_000)}k`;
-    }
-    return String(Math.round(num));
-  }
-  if (num >= 1_000_000_000) {
-    return `${trimTrailingZeros((num / 1_000_000_000).toFixed(1))}B`;
-  }
-  if (num >= 1_000_000) {
-    return `${trimTrailingZeros((num / 1_000_000).toFixed(1))}M`;
-  }
-  if (num >= 1_000) {
-    const digits = num >= 10_000 ? 0 : 1;
-    return `${trimTrailingZeros((num / 1_000).toFixed(digits))}k`;
-  }
-  return String(Math.round(num));
+  const style = resolveCompactNumberStyle(compactStyle, locale);
+  if (Math.round(num) < compactUnits[style][0][0]) return String(Math.round(num));
+  return formatCompactMagnitude(num, style, 'axis');
 }
 
-export function formatHits(value: unknown, locale?: SupportedLocale): string {
+export function formatHits(
+  value: unknown,
+  locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
+): string {
   if (value === null || value === undefined) return '—';
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
-  if (num >= 1_000_000) {
-    return `${trimTrailingZeros((num / 1_000_000).toFixed(2))}M`;
+  if (num < 100_000) return getNumberFormatter(locale).format(Math.round(num));
+
+  const style = resolveCompactNumberStyle(compactStyle, locale);
+  const [[small, smallUnit], [large, largeUnit]] = compactUnits[style];
+  const rounded = Math.round(num / (small / 10)) / 10;
+  if (rounded >= large / small) {
+    return trimTrailingZeros((num / large).toFixed(2)) + largeUnit;
   }
-  if (num >= 100_000) {
-    return `${trimTrailingZeros((num / 1_000).toFixed(1))}k`;
-  }
-  return getNumberFormatter(locale).format(Math.round(num));
+  return String(rounded) + smallUnit;
 }
 
 export function formatPercent(value: unknown): string {

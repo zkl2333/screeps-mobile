@@ -37,7 +37,6 @@ const INTERVAL_OPTIONS: ReadonlyArray<SegmentOption<IntervalKey>> = [
 ];
 
 const CHART_HEIGHT = 166;
-const PAD_LEFT = 42;
 const PAD_RIGHT = 8;
 const PAD_TOP = 14;
 const PAD_BOTTOM = 22;
@@ -69,7 +68,7 @@ export function OverviewStatsChart({
   onChangeStat,
   onChangeInterval,
 }: OverviewStatsChartProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette} = useTheme();
   const [chartWidth, setChartWidth] = useState(320);
   const [activeBucketIndex, setActiveBucketIndex] = useState<number | null>(null);
@@ -103,13 +102,25 @@ export function OverviewStatsChart({
     [activeShards.length, isSingleShard, points],
   );
 
-  const plotW = Math.max(10, chartWidth - PAD_LEFT - PAD_RIGHT);
   const plotH = Math.max(10, CHART_HEIGHT - PAD_TOP - PAD_BOTTOM);
   const peak = series?.peak ?? 0;
   const average = series?.average ?? 0;
   const latest = series?.latest ?? 0;
   const maxY = Math.max(peak * 1.16, 1);
 
+  const axisTicks = useMemo(
+    () => [0, 0.5, 1].map(ratio => {
+      const value = peak > 0 ? maxY * ratio : 0;
+      const label = formatAxisNumber(value, locale, compactNumberStylePreference);
+      return {ratio, value, label};
+    }),
+    [compactNumberStylePreference, locale, maxY, peak],
+  );
+  // 10pt 轴标签中，数字约占 6pt，全宽单位约占 10pt。
+  const padLeft = Math.max(42, ...axisTicks.map(({label}) =>
+    8 + label.replace(/[^\x00-\x7f]/g, '  ').length * 6,
+  ));
+  const plotW = Math.max(10, chartWidth - padLeft - PAD_RIGHT);
   const yOf = (val: number) => PAD_TOP + plotH - (Math.max(0, val) / maxY) * plotH;
 
   const smoothPaths = useMemo(
@@ -118,10 +129,10 @@ export function OverviewStatsChart({
         points,
         chartWidth,
         CHART_HEIGHT,
-        {top: PAD_TOP, right: PAD_RIGHT, bottom: PAD_BOTTOM, left: PAD_LEFT},
+        {top: PAD_TOP, right: PAD_RIGHT, bottom: PAD_BOTTOM, left: padLeft},
         maxY,
       ),
-    [chartWidth, maxY, points],
+    [chartWidth, maxY, padLeft, points],
   );
 
   const primaryLineColor = useMemo(() => {
@@ -383,13 +394,12 @@ export function OverviewStatsChart({
               </Defs>
 
               {/* Y-Axis grid lines & labels (0, 50%, 100%) */}
-              {[0, 0.5, 1].map(ratio => {
-                const val = peak > 0 ? maxY * ratio : 0;
-                const y = yOf(val);
+              {axisTicks.map(({ratio, value, label}) => {
+                const y = yOf(value);
                 return (
                   <React.Fragment key={ratio}>
                     <Line
-                      x1={PAD_LEFT}
+                      x1={padLeft}
                       y1={y}
                       x2={chartWidth - PAD_RIGHT}
                       y2={y}
@@ -398,13 +408,13 @@ export function OverviewStatsChart({
                       strokeDasharray={ratio > 0 ? '3 3' : undefined}
                     />
                     <SvgText
-                      x={PAD_LEFT - 6}
+                      x={padLeft - 6}
                       y={y + 3.5}
                       textAnchor="end"
                       fill={palette.textMuted}
                       fontSize={10}
                       fontWeight="600">
-                      {formatAxisNumber(val, locale)}
+                      {label}
                     </SvgText>
                   </React.Fragment>
                 );
@@ -412,7 +422,7 @@ export function OverviewStatsChart({
 
               {chartStyle === 'bar' ? (
                 points.map((pt, idx) => {
-                  const cx = PAD_LEFT + slotW * idx + slotW / 2;
+                  const cx = padLeft + slotW * idx + slotW / 2;
                   const x = cx - barW / 2;
                   const isFocused = activeBucketIndex === idx;
                   const isDim = activeBucketIndex !== null && !isFocused;
@@ -557,7 +567,7 @@ export function OverviewStatsChart({
               {avgLineY !== null ? (
                 <>
                   <Line
-                    x1={PAD_LEFT}
+                    x1={padLeft}
                     y1={avgLineY}
                     x2={chartWidth - PAD_RIGHT}
                     y2={avgLineY}
@@ -594,7 +604,7 @@ export function OverviewStatsChart({
               style={[
                 styles.touchOverlay,
                 {
-                  left: PAD_LEFT,
+                  left: padLeft,
                   right: PAD_RIGHT,
                   top: PAD_TOP,
                   bottom: 0,

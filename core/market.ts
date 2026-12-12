@@ -1,4 +1,9 @@
 import {
+  formatCompactMagnitude,
+  resolveCompactNumberStyle,
+  type CompactNumberStylePreference,
+} from './format.ts';
+import {
   en,
   getActiveLocale,
   getIntlLocale,
@@ -972,11 +977,12 @@ export function buildMarketPricePaths(
 export function formatCreditPrice(
   price: number | null | undefined,
   locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
 ): string {
   if (price === null || price === undefined || !Number.isFinite(price)) return '—';
   if (price === 0) return '0';
   if (price >= 1_000_000) {
-    return `${(price / 1_000_000).toFixed(2)}M`;
+    return formatCompactMagnitude(price, resolveCompactNumberStyle(compactStyle, locale), 'credits');
   }
   if (price >= 1_000) {
     return getMarketNumberFormatter(locale).format(Math.round(price * 100) / 100);
@@ -993,18 +999,14 @@ export function formatCreditPrice(
 export function formatCompactCredits(
   amount: number | null | undefined,
   locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
 ): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '0';
   const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
-  if (abs >= 1_000_000_000) {
-    return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`;
-  }
-  if (abs >= 1_000_000) {
-    return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
-  }
-  if (abs >= 10_000) {
-    return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  if (Math.round(abs) >= 10_000) {
+    const style = resolveCompactNumberStyle(compactStyle, locale);
+    return sign + formatCompactMagnitude(abs, style, 'credits');
   }
   return `${sign}${getMarketNumberFormatter(locale).format(Math.round(abs))}`;
 }
@@ -1031,6 +1033,7 @@ export function getMoneyHistoryTypeLabel(type: string, locale?: SupportedLocale)
 function formatMoneyItemDetail(
   item: ScreepsMoneyHistoryItemRaw,
   locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
 ): string | null {
   const m = item.market;
   if (!m || typeof m !== 'object') return null;
@@ -1042,7 +1045,7 @@ function formatMoneyItemDetail(
     parts.push(`${String(m.resourceType)}${amountStr}`);
   }
   if (Number.isFinite(Number(m.price))) {
-    parts.push(`@ ${formatCreditPrice(Number(m.price), locale)}`);
+    parts.push(`@ ${formatCreditPrice(Number(m.price), locale, compactStyle)}`);
   }
   const route = [m.roomName, m.targetRoomName].filter(Boolean).join(' → ');
   if (route) parts.push(route);
@@ -1060,6 +1063,7 @@ function formatMoneyItemDetail(
 export function normalizeMoneyHistory(
   payload: ScreepsMoneyHistoryResponse | ScreepsMoneyHistoryItemRaw[] | null | undefined,
   locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
 ): MoneyHistoryEntry[] {
   const rawList = Array.isArray(payload) ? payload : payload?.list ?? [];
   const items: MoneyHistoryEntry[] = [];
@@ -1086,7 +1090,10 @@ export function normalizeMoneyHistory(
       direction: change > 0 ? 'in' : change < 0 ? 'out' : 'neutral',
       formattedChange: formatCreditsDelta(change, locale),
       formattedBalance: getMarketNumberFormatter(locale).format(Math.round(balance * 100) / 100),
-      detail: formatMoneyItemDetail(raw, locale),
+      // 分页结果会保留在 store 中，读取时才按当前偏好生成单价。
+      get detail() {
+        return formatMoneyItemDetail(raw, locale, compactStyle);
+      },
     });
   }
 

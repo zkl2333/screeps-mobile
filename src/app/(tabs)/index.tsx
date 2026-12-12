@@ -55,7 +55,7 @@ import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
   const {palette} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
   const pathname = usePathname();
   const isFocused = pathname === '/' || pathname === '/index';
@@ -972,7 +972,7 @@ export default function OverviewScreen() {
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${chartStyle}:${palette.appearance}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}

@@ -48,3 +48,8 @@ export function resolveEffectiveLocale(
 export function getIntlLocale(locale: SupportedLocale): string {
   return locale === 'zh-Hans' ? 'zh-CN' : 'en-US';
 }
+
+export const compactUnits = {
+  zh: [[1e4, '万'], [1e8, '亿'], [1e12, '万亿']],
+  en: [[1e3, 'k'], [1e6, 'M'], [1e9, 'B'], [1e12, 'T']],
+} as const;

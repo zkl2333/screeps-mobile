@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import {Platform} from 'react-native';
 
 import type {OfficialBadgeParams} from '@core/badge';
+import {isCompactNumberStylePreference, type CompactNumberStylePreference} from '@core/format';
 import {isLanguagePreference, type LanguagePreference} from '@core/i18n';
 import {
   resolveServerDefaultShard,
@@ -15,6 +16,7 @@ const LEGACY_META_KEY = 'screeps_mobile_session_meta_v1';
 const PROFILES_KEY = 'screeps_mobile_profiles_v2';
 const PROFILE_TOKEN_PREFIX = 'screeps_profile_token_';
 const THEME_KEY = 'screeps_mobile_theme_pref_v1';
+const COMPACT_NUMBER_STYLE_KEY = 'screeps_mobile_compact_number_style_v1';
 const LANGUAGE_KEY = 'screeps_mobile_language_pref_v1';
 
 export type ProfileAuthMode = 'token' | 'password';
@@ -236,4 +238,13 @@ export async function loadLanguagePreference(): Promise<LanguagePreference | nul
     return val;
   }
   return null;
+}
+
+export async function saveCompactNumberStylePreference(pref: CompactNumberStylePreference): Promise<void> {
+  await writeItem(COMPACT_NUMBER_STYLE_KEY, pref);
+}
+
+export async function loadCompactNumberStylePreference(): Promise<CompactNumberStylePreference> {
+  const val = await readItem(COMPACT_NUMBER_STYLE_KEY);
+  return isCompactNumberStylePreference(val) ? val : 'auto';
 }

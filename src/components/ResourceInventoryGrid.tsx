@@ -4,6 +4,7 @@ import {Platform, StyleSheet, Text, View} from 'react-native';
 import {formatNumber} from '@core/format';
 import {getMarketResourceInfo} from '@core/market';
 import {ResourceIcon} from '@/components/ResourceIcon';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -25,6 +26,7 @@ export function ResourceInventoryGrid({
   amountMode = 'full',
   variant = 'glass',
 }: ResourceInventoryGridProps) {
+  const {locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
 
   if (resources.length === 0) return null;
@@ -42,7 +44,7 @@ export function ResourceInventoryGrid({
   const nameColor = isDark ? 'rgba(235, 235, 245, 0.78)' : 'rgba(28, 28, 30, 0.74)';
 
   const renderCell = (res: ResourceInventoryItem, singleColumn: boolean) => {
-    const info = getMarketResourceInfo(res.type);
+    const info = getMarketResourceInfo(res.type, locale);
 
     return (
       <View
@@ -61,7 +63,7 @@ export function ResourceInventoryGrid({
         <Text
           style={[styles.amountText, {color: palette.textPrimary}]}
           numberOfLines={1}>
-          {formatNumber(res.amount, amountMode)}
+          {formatNumber(res.amount, amountMode, locale, compactNumberStylePreference)}
         </Text>
       </View>
     );
