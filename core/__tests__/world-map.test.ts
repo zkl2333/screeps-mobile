@@ -30,7 +30,6 @@ import {
   mergeMapRoomStat,
   normalizeMapStatsResponse,
   normalizeWorldMapPreferences,
-  WORLD_MAP_DISPLAY_MODES,
 } from '../world-map.ts';
 
 test('parseRoomName and formatRoomName handle quadrant zero boundaries without gaps', () => {
@@ -274,7 +273,6 @@ test('buildOfficialMapTileUrl resolves official CloudFront, dynamic season S3, a
 });
 
 test('normalizeMapStatsResponse and mergeMapRoomStat normalize official payloads cleanly', () => {
-  assert.equal(WORLD_MAP_DISPLAY_MODES.length, 7);
   const prevLocale = getActiveLocale();
   try {
     setActiveLocale('zh-Hans');

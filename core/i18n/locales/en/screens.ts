@@ -213,7 +213,7 @@ export const screens = {
     liveErrorRetry: '{{error}} · Tap to reconnect',
     syncingLiveRoom: 'Syncing {{roomName}} live stream…',
     switchShardA11y: 'Switch shard, currently {{shard}}',
-    searchPlaceholder: 'Room W14N23',
+    searchPlaceholder: 'Room or player',
     clearSearchA11y: 'Clear search',
     openLeaderboardA11y: 'Open leaderboard and player search',
     switchDisplayModeA11y: 'Switch map display mode',

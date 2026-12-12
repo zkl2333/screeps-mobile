@@ -29,6 +29,8 @@ export interface SeamlessWorldSyncState {
   shard: string;
   bounds: WorldBounds;
   displayMode: SeamlessDisplayMode;
+  shardClock?: import('./world-map-stats.ts').ShardClock | null;
+  compactStyle?: import('./format.ts').CompactNumberStyle;
   statsMax: Partial<Record<string, number>>;
   selectedRoomName: string | null;
   currentUserId: string | null;
@@ -386,6 +388,21 @@ export function computeWorldDataDelta(
     hasChanges = true;
   }
 
+  const prevClock = prevSnapshot?.shardClock ?? null;
+  const nextClock = nextState.shardClock ?? null;
+  const clockChanged =
+    prevClock?.tick !== nextClock?.tick ||
+    prevClock?.tickMs !== nextClock?.tickMs ||
+    prevClock?.sampledAt !== nextClock?.sampledAt ||
+    Boolean(prevClock) !== Boolean(nextClock);
+  if ((isInitial && nextClock !== null) || (!isInitial && clockChanged)) {
+    payload.shardClock = nextClock;
+    hasChanges = true;
+  }
+  if (nextState.compactStyle && (isInitial || prevSnapshot.compactStyle !== nextState.compactStyle)) {
+    payload.compactStyle = nextState.compactStyle;
+    hasChanges = true;
+  }
   if (isInitial || prevSnapshot.displayMode !== nextState.displayMode) {
     payload.displayMode = nextState.displayMode;
     hasChanges = true;

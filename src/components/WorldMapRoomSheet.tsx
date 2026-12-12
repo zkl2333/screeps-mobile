@@ -26,6 +26,7 @@ import type {RoomSummary} from '@core/overview';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
 import {
   getDisplayModeMeta,
+  formatZoneRemainingDuration,
   getMineralDensityLabel,
   getMineralLabel,
   isZoneActive,
@@ -33,6 +34,7 @@ import {
   type MapRoomUser,
   type WorldMapDisplayMode,
 } from '@core/world-map';
+import {isSafeModeActive, parseHeatMode, safeModeDeadline, type ShardClock} from '@core/world-map-stats';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ResourceIcon} from '@/components/ResourceIcon';
@@ -48,6 +50,7 @@ interface WorldMapRoomCardProps {
   stat: MapRoomStat | undefined;
   owner: MapRoomUser | undefined;
   displayMode: WorldMapDisplayMode;
+  shardClock?: ShardClock | null;
   currentUserId: string | null;
   serverUrl: string;
   token: string | null;
@@ -63,13 +66,20 @@ function getRoomBadges(
   roomName: string,
   stat: MapRoomStat | undefined,
   nowMs: number,
+  locale: ReturnType<typeof useAppTranslation>['locale'],
   t: ReturnType<typeof useAppTranslation>['t'],
+  clock?: ShardClock | null,
 ): Array<{label: string; bg: string; color: string}> {
   const parsed = parseRoomName(roomName);
   const sectorKind = parsed ? classifyRoomSector(parsed.wx, parsed.wy) : 'normal';
   const tags: Array<{label: string; bg: string; color: string}> = [];
 
-  if (stat?.status === 'closed') {
+  const timed = (label: string, until?: number | null) =>
+    [label, formatZoneRemainingDuration(until, nowMs, locale)].filter(Boolean).join(' · ');
+  if (isZoneActive(stat?.openTime, nowMs)) {
+    tags.push({label: timed(t('world.opening'), stat?.openTime), bg: 'rgba(56,189,248,0.18)', color: '#38BDF8'});
+  }
+  if (stat?.status === 'closed' || stat?.status === 'out of borders') {
     tags.push({
       label: t('components.worldRoomSheet.badgeClosed'),
       bg: 'rgba(142,142,147,0.22)',
@@ -118,14 +128,22 @@ function getRoomBadges(
 
   if (isZoneActive(stat?.noviceUntil, nowMs)) {
     tags.push({
-      label: t('components.worldRoomSheet.badgeNovice'),
+      label: timed(t('components.worldRoomSheet.badgeNovice'), stat?.noviceUntil),
       bg: 'rgba(52,199,89,0.2)',
       color: '#34C759',
     });
   }
   if (isZoneActive(stat?.respawnUntil, nowMs)) {
     tags.push({
-      label: t('components.worldRoomSheet.badgeRespawn'),
+      label: timed(t('components.worldRoomSheet.badgeRespawn'), stat?.respawnUntil),
+      bg: 'rgba(59,130,246,0.2)',
+      color: '#3B82F6',
+    });
+  }
+  if (stat && isSafeModeActive(stat, nowMs, clock)) {
+    const until = safeModeDeadline(stat.safeModeUntil, clock);
+    tags.push({
+      label: timed(t('world.safeMode'), until),
       bg: 'rgba(255,214,10,0.22)',
       color: '#FFD60A',
     });
@@ -140,6 +158,7 @@ export function WorldMapRoomCard({
   stat,
   owner,
   displayMode,
+  shardClock,
   currentUserId,
   serverUrl,
   token,
@@ -153,8 +172,15 @@ export function WorldMapRoomCard({
   const {t, locale} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
+  const [, refresh] = React.useReducer(n => n + 1, 0);
+  React.useEffect(() => {
+    if (!stat?.openTime && !stat?.noviceUntil && !stat?.respawnUntil && !stat?.safeModeUntil) return;
+    const timer = setInterval(refresh, 30000);
+    return () => clearInterval(timer);
+  }, [stat]);
   const nowMs = Date.now();
-  const tags = getRoomBadges(roomName, stat, nowMs, t);
+  const unavailable = stat?.status === 'closed' || stat?.status === 'out of borders' || isZoneActive(stat?.openTime, nowMs);
+  const tags = getRoomBadges(roomName, stat, nowMs, locale, t, shardClock);
   const modeMeta = getDisplayModeMeta(displayMode, locale);
   const isMe = Boolean(stat?.ownerUserId && currentUserId && stat.ownerUserId === currentUserId);
   const ownerUserId = stat?.ownerUserId ?? null;
@@ -174,20 +200,13 @@ export function WorldMapRoomCard({
       ? 'Source Keeper'
       : (resolvedOwner?.username ?? '');
 
-  const metricLabel =
-    displayMode === 'energyHarvested8'
-      ? t('components.worldRoomSheet.metricHarvest', {
-          value: formatNumber(stat?.metrics.energyHarvested8 ?? 0, 'compact', locale),
-        })
-      : displayMode === 'energyControl8'
-        ? t('components.worldRoomSheet.metricControl', {
-            value: formatNumber(stat?.metrics.energyControl8 ?? 0, 'compact', locale),
-          })
-        : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
-          ? t('components.worldRoomSheet.metricPower', {
-              value: formatNumber(stat?.metrics.power0 ?? 0, 'compact', locale),
-            })
-          : null;
+  const metricLabel = parseHeatMode(displayMode)
+    ? modeMeta.label + ' · ' + (stat?.loadedModes[displayMode]
+      ? formatNumber(stat.metrics[displayMode] ?? 0, 'compact', locale)
+      : '…')
+    : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
+      ? t('components.worldRoomSheet.metricPower', {value: formatNumber(stat?.metrics.power0, 'compact', locale)})
+      : null;
 
   const fallbackBg = isDark ? 'rgba(28, 28, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
   const innerPillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
@@ -320,8 +339,13 @@ export function WorldMapRoomCard({
       ) : null}
 
       {/* Mineral + Metric + Sign chips */}
-      {stat?.mineral || metricLabel || stat?.sign?.text ? (
+      {stat?.isPowerEnabled || stat?.mineral || metricLabel || stat?.sign?.text ? (
         <View style={styles.metaRow}>
+          {stat?.isPowerEnabled ? (
+            <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
+              <Text style={[styles.metaChipText, {color: palette.textPrimary}]}>{t('world.powerEnabled')}</Text>
+            </View>
+          ) : null}
           {stat?.mineral ? (
             <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
               <ResourceIcon resourceType={stat.mineral.type} size={18} />
@@ -378,7 +402,7 @@ export function WorldMapRoomCard({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('components.worldRoomSheet.viewHistoryA11y', {roomName})}
-            disabled={stat?.status === 'closed'}
+            disabled={unavailable}
             onPress={() => {
               void Haptics.selectionAsync();
               onEnterRoomHistory();
@@ -387,7 +411,7 @@ export function WorldMapRoomCard({
               styles.secondaryBtn,
               {
                 backgroundColor: innerPillBg,
-                opacity: pressed || stat?.status === 'closed' ? 0.65 : 1,
+                opacity: pressed || unavailable ? 0.65 : 1,
               },
             ]}>
             <AppIcon
@@ -405,7 +429,7 @@ export function WorldMapRoomCard({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('components.worldRoomSheet.enterLiveA11y', {roomName})}
-          disabled={stat?.status === 'closed'}
+          disabled={unavailable}
           onPress={() => {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             onEnterLiveRoom();
@@ -414,25 +438,25 @@ export function WorldMapRoomCard({
             styles.primaryBtn,
             {
               backgroundColor:
-                stat?.status === 'closed' ? palette.bgMuted : palette.accent,
+                unavailable ? palette.bgMuted : palette.accent,
               opacity: pressed ? 0.78 : 1,
             },
           ]}>
           <AppIcon
             sf="viewfinder"
             size={15}
-            color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
+            color={unavailable ? palette.textMuted : palette.accentText}
             fallback={
               <Eye
                 size={15}
-                color={stat?.status === 'closed' ? palette.textMuted : palette.accentText}
+                color={unavailable ? palette.textMuted : palette.accentText}
               />
             }
           />
           <Text
             style={[
               styles.primaryBtnText,
-              {color: stat?.status === 'closed' ? palette.textMuted : palette.accentText},
+              {color: unavailable ? palette.textMuted : palette.accentText},
             ]}
             numberOfLines={1}>
             {onEnterRoomHistory

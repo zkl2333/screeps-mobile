@@ -2,7 +2,8 @@ import type {OfficialBadgeParams} from './badge.ts';
 import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
-import {classifyRoomSector, parseRoomName} from './world-coords.ts';
+import {heatFill, heatMetrics, heatModes, parseHeatMode, type HeatMode} from './world-map-stats.ts';
+import {formatRoomName, getWorldBoundsFromSize, isWithinWorldBounds, classifyRoomSector, parseRoomName} from './world-coords.ts';
 
 export type WorldMapDisplayMode =
   | 'none'
@@ -10,8 +11,60 @@ export type WorldMapDisplayMode =
   | 'claim0'
   | 'minerals0'
   | 'power0'
-  | 'energyHarvested8'
-  | 'energyControl8';
+  | HeatMode;
+
+export function parseWorldSearch(input: string) {
+  const query = input.trim();
+  if (!query) return null;
+  return isValidRoomName(query.toUpperCase())
+    ? {kind: 'room' as const, query: query.toUpperCase()}
+    : {kind: 'player' as const, query};
+}
+
+export function pickRandomWorldRoom(
+  rooms: Record<string, MapRoomStat>,
+  worldSize: {width: number; height: number},
+  exclude?: string | null,
+  random = Math.random,
+  now = Date.now(),
+): string {
+  const bounds = getWorldBoundsFromSize(worldSize.width, worldSize.height);
+  const blocked = new Set([exclude]);
+  const candidates: string[] = [];
+  for (const room of Object.values(rooms)) {
+    const pos = parseRoomName(room.roomName);
+    if (!pos || !isWithinWorldBounds(pos.wx, pos.wy, bounds) || room.roomName === exclude) continue;
+    if (room.status === 'closed' || room.status === 'out of borders' || isZoneActive(room.openTime, now)) {
+      blocked.add(room.roomName);
+    } else {
+      candidates.push(room.roomName);
+    }
+  }
+  if (candidates.length) return candidates[Math.floor(random() * candidates.length)];
+  const count = bounds.width * bounds.height;
+  const start = Math.floor(random() * count);
+  let fallback = '';
+  for (let i = 0; i < count; i++) {
+    const index = (start + i) % count;
+    const name = formatRoomName(bounds.minWx + index % bounds.width, bounds.minWy + Math.floor(index / bounds.width));
+    if (!blocked.has(name)) return name;
+    if (name !== exclude) fallback = name;
+  }
+  return fallback;
+}
+
+export function formatZoneRemainingDuration(until: number | null | undefined, now: number, locale: SupportedLocale) {
+  if (!until || !Number.isFinite(until) || until <= now) return '';
+  const minutes = Math.floor((until - now) / 60000);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  const opts = {lng: locale};
+  const parts = [];
+  if (days) parts.push(t('world.duration.days', {...opts, value: days}));
+  if (hours) parts.push(t('world.duration.hours', {...opts, value: hours}));
+  if (!parts.length) parts.push(t('world.duration.minutes', {...opts, value: Math.max(1, minutes)}));
+  return t('world.duration.remaining', {...opts, value: parts.join(' ')});
+}
 
 export type MapStatName = Exclude<WorldMapDisplayMode, 'none'>;
 
@@ -95,12 +148,12 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
   {
     id: 'owner0',
     statName: 'owner0',
-    legendColors: ['#30D158', '#5AC8FA', '#34C759', '#FFD60A'],
+    legendColors: ['#30D158', '#5AC8FA', '#34C759', '#3B82F6', '#FFD60A'],
   },
   {
     id: 'claim0',
     statName: 'claim0',
-    legendColors: ['#30D158', '#FF6B6B', '#FF9F0A', '#38BDF8'],
+    legendColors: ['transparent', 'rgba(255, 50, 50, 0.20)', 'rgba(77, 15, 15, 0.50)', 'rgba(87, 255, 89, 0.10)', 'rgba(0, 110, 255, 0.15)'],
   },
   {
     id: 'minerals0',
@@ -120,59 +173,46 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
     statName: 'power0',
     legendColors: ['#FF453A', '#BF5AF2', '#FF9F0A', '#FF375F'],
   },
-  {
-    id: 'energyHarvested8',
-    statName: 'energyHarvested8',
-    legendColors: ['#453214', '#D97706', '#F59E0B', '#FDE047'],
-  },
-  {
-    id: 'energyControl8',
-    statName: 'energyControl8',
-    legendColors: ['#172554', '#2563EB', '#38BDF8', '#A5F3FC'],
-  },
-] as const;
+  ...heatModes.map(({id}) => ({
+    id,
+    statName: id,
+    legendColors: [],
+  })),
+];
 
-function buildDisplayModeMeta(
-  spec: WorldMapDisplayModeSpec,
-  locale?: SupportedLocale,
-): WorldMapDisplayModeMeta {
+function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta {
   const opts = locale ? {lng: locale} : undefined;
+  const heat = parseHeatMode(spec.id);
+  const colors = heat
+    ? [0.15, 0.43, 0.72, 1].map(ratio => heatFill(heatMetrics[heat.metric], ratio, overview))
+    : spec.legendColors;
+  const key = heat ? 'world.heat.' + heat.metric : 'world.modes.' + spec.id;
+  const suffix = heat ? ' · ' + tDynamic('world.shortPeriods.p' + heat.period, opts) : '';
   return {
     id: spec.id,
-    label: tDynamic(`world.modes.${spec.id}.label`, opts),
-    shortLabel: tDynamic(`world.modes.${spec.id}.shortLabel`, opts),
-    description: tDynamic(`world.modes.${spec.id}.description`, opts),
+    label: tDynamic(key + '.label', opts) + suffix,
+    shortLabel: tDynamic(key + '.shortLabel', opts) + suffix,
+    description: tDynamic(heat ? 'world.heat.description' : key + '.description', opts),
     statName: spec.statName,
-    legend: spec.legendColors.map((color, idx) => ({
-      label: tDynamic(`world.modes.${spec.id}.legend${idx}`, opts),
+    legend: colors.map((color, idx) => ({
+      label: tDynamic((heat ? 'world.heat' : key) + '.legend' + idx, opts),
       color,
     })),
   };
 }
 
-export function getWorldMapDisplayModes(locale?: SupportedLocale): WorldMapDisplayModeMeta[] {
-  return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale));
+export function getWorldMapDisplayModes(locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta[] {
+  return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale, overview));
 }
 
 export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] =
   WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => ({
     id: spec.id,
     statName: spec.statName,
-    get label() {
-      return tDynamic(`world.modes.${spec.id}.label`);
-    },
-    get shortLabel() {
-      return tDynamic(`world.modes.${spec.id}.shortLabel`);
-    },
-    get description() {
-      return tDynamic(`world.modes.${spec.id}.description`);
-    },
-    get legend(): readonly MapLegendItem[] {
-      return spec.legendColors.map((color, idx) => ({
-        label: tDynamic(`world.modes.${spec.id}.legend${idx}`),
-        color,
-      }));
-    },
+    get label() { return buildDisplayModeMeta(spec).label; },
+    get shortLabel() { return buildDisplayModeMeta(spec).shortLabel; },
+    get description() { return buildDisplayModeMeta(spec).description; },
+    get legend() { return buildDisplayModeMeta(spec).legend; },
   }));
 
 export function getDisplayModeMeta(
@@ -258,7 +298,7 @@ export type WorldMapPreferenceKey = keyof WorldMapPreferences;
 export const DEFAULT_WORLD_MAP_PREFERENCES: WorldMapPreferences = {
   showPlayerUnits: true,
   showMapVisuals: true,
-  highlightClaimableRooms: true,
+  highlightClaimableRooms: false,
 };
 
 export function normalizeWorldMapPreferences(
@@ -287,6 +327,9 @@ export interface MapRoomStat {
   status: 'normal' | 'closed' | 'out of borders' | string;
   noviceUntil: number | null;
   respawnUntil: number | null;
+  safeMode?: boolean;
+  safeModeUntil?: number | null;
+  isPowerEnabled?: boolean;
   openTime: number | null;
   ownerUserId: string | null;
   ownerLevel: number;
@@ -363,26 +406,6 @@ export function getMineralDensityLabel(
     default:
       return t('world.density.unknown', opts);
   }
-}
-
-export function getHeatColor(
-  value: number,
-  maxValue: number,
-  mode: 'energyHarvested8' | 'energyControl8',
-): string | null {
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const denom = Math.max(1, maxValue);
-  const ratio = Math.max(0, Math.min(1, Math.log10(value + 1) / Math.log10(denom + 1)));
-  if (mode === 'energyHarvested8') {
-    if (ratio < 0.28) return 'rgba(180, 83, 9, 0.45)';
-    if (ratio < 0.56) return 'rgba(217, 119, 6, 0.62)';
-    if (ratio < 0.82) return 'rgba(245, 158, 11, 0.78)';
-    return 'rgba(253, 224, 71, 0.88)';
-  }
-  if (ratio < 0.28) return 'rgba(29, 78, 216, 0.45)';
-  if (ratio < 0.56) return 'rgba(37, 99, 235, 0.62)';
-  if (ratio < 0.82) return 'rgba(56, 189, 248, 0.78)';
-  return 'rgba(165, 243, 252, 0.88)';
 }
 
 const SAFE_CUSTOM_SHARD_RE = /^[a-zA-Z0-9_-]+$/;
@@ -720,6 +743,8 @@ function extractRoomSkinFromMapStats(
   };
 }
 
+const metricKeys: WorldMapDisplayMode[] = ['power0', ...heatModes.map(item => item.id)];
+
 export function normalizeMapStatsResponse(
   payload: unknown,
   shard: string,
@@ -732,7 +757,7 @@ export function normalizeMapStatsResponse(
     rec.decorations && typeof rec.decorations === 'object' && !Array.isArray(rec.decorations)
       ? (rec.decorations as Record<string, unknown>)
       : {};
-  const statsMax = Number.isFinite(Number(rec.statsMax)) ? Number(rec.statsMax) : 0;
+  let statsMax = Number.isFinite(Number(rec.statsMax)) ? Number(rec.statsMax) : 0;
 
   const decorationTemplates: Record<string, Record<string, unknown>> = {};
   for (const [decoId, rawSpec] of Object.entries(rawDecorations)) {
@@ -798,11 +823,6 @@ export function normalizeMapStatsResponse(
       : null;
 
     const metrics: Partial<Record<WorldMapDisplayMode, number>> = {};
-    const metricKeys: WorldMapDisplayMode[] = [
-      'power0',
-      'energyHarvested8',
-      'energyControl8',
-    ];
     for (const key of metricKeys) {
       if (r[key] !== undefined) {
         const val = extractNumericStat(r[key]);
@@ -824,16 +844,12 @@ export function normalizeMapStatsResponse(
     if (mineral) {
       loadedModes.minerals0 = true;
     }
-    if (metrics.energyHarvested8 !== undefined) {
-      loadedModes.energyHarvested8 = true;
+    for (const key of metricKeys) {
+      if (metrics[key] !== undefined) loadedModes[key] = true;
     }
-    if (metrics.energyControl8 !== undefined) {
-      loadedModes.energyControl8 = true;
-    }
-    if (metrics.power0 !== undefined) {
-      loadedModes.power0 = true;
-    }
-
+    if (requestedMode) statsMax = Math.max(statsMax, metrics[requestedMode] ?? 0);
+    const safeModeUntil = typeof r.safeMode === 'number' ? parseTimestamp(r.safeMode) : null;
+    const power = r.isPowerEnabled ?? r.powerEnabled;
     const skin = extractRoomSkinFromMapStats(r.decorations, decorationTemplates);
 
     rooms[roomName] = {
@@ -842,6 +858,9 @@ export function normalizeMapStatsResponse(
       status,
       noviceUntil,
       respawnUntil,
+      safeMode: r.safeMode === undefined ? undefined : r.safeMode === true || !!safeModeUntil,
+      safeModeUntil,
+      isPowerEnabled: typeof power === 'boolean' ? power : undefined,
       openTime,
       ownerUserId,
       ownerLevel,
@@ -883,7 +902,7 @@ export function mergeMapRoomStat(
     ...existing.metrics,
     ...incoming.metrics,
   };
-  for (const metricMode of ['power0', 'energyHarvested8', 'energyControl8'] as const) {
+  for (const metricMode of metricKeys) {
     if (incoming.loadedModes[metricMode] && incoming.metrics[metricMode] === undefined) {
       delete nextMetrics[metricMode];
     }
@@ -892,6 +911,10 @@ export function mergeMapRoomStat(
   return {
     ...existing,
     ...incoming,
+    safeMode: incoming.safeMode ?? existing.safeMode,
+    safeModeUntil: incoming.safeMode === undefined ? existing.safeModeUntil : incoming.safeModeUntil,
+    isPowerEnabled: incoming.isPowerEnabled ?? existing.isPowerEnabled,
+    status: !hasOwnershipSnapshot && incoming.status === 'normal' ? existing.status : incoming.status,
     ownerUserId,
     ownerLevel: useIncomingOwnership ? incoming.ownerLevel : existing.ownerLevel,
     isClaimed: useIncomingOwnership ? incoming.isClaimed : existing.isClaimed,
@@ -1034,6 +1057,14 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
 ];
 
+export function getDemoWorldRooms(userId: string): Record<string, string[]> | undefined {
+  const faction = DEMO_WORLD_FACTIONS.find(item => item.id === userId);
+  if (!faction) return undefined;
+  return Object.fromEntries(Object.entries(faction.rooms).map(([shard, rooms]) => [
+    shard, rooms.filter(room => room.level > 0).map(room => room.name),
+  ]));
+}
+
 const ALL_MINERAL_TYPES = ['H', 'O', 'U', 'L', 'K', 'Z', 'X'] as const;
 
 export interface DemoWorldMapResult {
@@ -1080,8 +1111,8 @@ export function createDemoWorldMapState(
   const respawnExpire = nowMs + 1000 * 60 * 60 * 24 * 4;
 
   const nonMeFactions = DEMO_WORLD_FACTIONS.slice(1);
-  let maxHarvest = 100_000;
-  let maxControl = 100_000;
+  const statsMax = Object.fromEntries(WORLD_MAP_DISPLAY_MODE_SPECS.map(({id}) => [id, 0])) as Record<WorldMapDisplayMode, number>;
+  Object.assign(statsMax, {owner0: 8, claim0: 8, minerals0: 4, power0: 10000});
 
   for (const rawName of rooms) {
     const parsed = parseRoomName(rawName);
@@ -1159,8 +1190,23 @@ export function createDemoWorldMapState(
             ? 1_200 + (seed % 2_000)
             : 0;
 
-    if (harvested > maxHarvest) maxHarvest = harvested;
-    if (controlled > maxControl) maxControl = controlled;
+    const hourly = {
+      energyHarvested: harvested,
+      energyControl: controlled,
+      energyConstruction: harvested * 0.12,
+      energyCreeps: harvested * 0.32,
+      creepsProduced: harvested / 250,
+      creepsLost: harvested / 310,
+      powerProcessed: ownerLevel === 8 ? powerMetric : 0,
+    };
+    const metrics: MapRoomStat['metrics'] = {power0: powerMetric};
+    const loadedModes: MapRoomStat['loadedModes'] = {none: true, owner0: true, claim0: true, minerals0: true, power0: true};
+    for (const {metric, period, id} of heatModes) {
+      const value = Math.round(hourly[metric] * (period === 8 ? 1 : period === 180 ? 24 : 168));
+      metrics[id] = value;
+      loadedModes[id] = true;
+      statsMax[id] = Math.max(statsMax[id], value);
+    }
 
     outRooms[roomName] = {
       roomName,
@@ -1234,20 +1280,10 @@ export function createDemoWorldMapState(
                 },
               }
             : null,
-      metrics: {
-        power0: powerMetric,
-        energyHarvested8: harvested,
-        energyControl8: controlled,
-      },
-      loadedModes: {
-        none: true,
-        owner0: true,
-        claim0: true,
-        minerals0: true,
-        power0: true,
-        energyHarvested8: true,
-        energyControl8: true,
-      },
+      safeMode: ownerUserId === 'demo_user_001' && ownerLevel === 8,
+      isPowerEnabled: ownerLevel === 8,
+      metrics,
+      loadedModes,
     };
 
     terrains[roomName] = generateMockTerrainEncoded(roomName);
@@ -1258,14 +1294,6 @@ export function createDemoWorldMapState(
     rooms: outRooms,
     users,
     terrains,
-    statsMax: {
-      none: 0,
-      owner0: 8,
-      claim0: 8,
-      minerals0: 4,
-      power0: 10_000,
-      energyHarvested8: maxHarvest,
-      energyControl8: maxControl,
-    },
+    statsMax,
   };
 }

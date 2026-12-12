@@ -148,27 +148,7 @@ export interface SeamlessVisibleWindow {
   cellPx: number;
 }
 
-export type SeamlessDisplayMode =
-  | WorldMapDisplayMode
-  | 'energyControl180'
-  | 'energyControl1440'
-  | 'energyHarvested180'
-  | 'energyHarvested1440'
-  | 'energyConstruction8'
-  | 'energyConstruction180'
-  | 'energyConstruction1440'
-  | 'energyCreeps8'
-  | 'energyCreeps180'
-  | 'energyCreeps1440'
-  | 'creepsProduced8'
-  | 'creepsProduced180'
-  | 'creepsProduced1440'
-  | 'creepsLost8'
-  | 'creepsLost180'
-  | 'creepsLost1440'
-  | 'powerProcessed8'
-  | 'powerProcessed180'
-  | 'powerProcessed1440'
+export type SeamlessDisplayMode = WorldMapDisplayMode
   | (string & {});
 
 export interface SeamlessInitWorldPayload {
@@ -194,7 +174,6 @@ export interface SeamlessWorldRoomData extends Partial<Omit<MapRoomStat, 'metric
   metrics?: Partial<Record<string, number>>;
   loadedModes?: Partial<Record<string, boolean>>;
   statValue?: number;
-  isPowerEnabled?: boolean;
   claimable?: boolean;
 }
 
@@ -211,6 +190,8 @@ export interface SeamlessUpdateWorldDataPayload {
   shard?: string;
   bounds?: WorldBounds;
   displayMode?: SeamlessDisplayMode;
+  shardClock?: import('./world-map-stats.ts').ShardClock | null;
+  compactStyle?: import('./format.ts').CompactNumberStyle;
   statsMax?: number | Partial<Record<string, number>>;
   selectedRoomName?: string | null;
   rooms?: Record<string, MapRoomStat | SeamlessWorldRoomData>;

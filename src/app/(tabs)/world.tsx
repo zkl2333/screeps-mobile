@@ -36,7 +36,7 @@ import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
 import {computeFloatingBottomOffset} from '@core/layout';
-import type {PlayerProfileSummary} from '@core/leaderboard';
+import {normalizeUserRoomsByShard, type PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
 import {
   createEmptyLiveRoomState,
@@ -50,6 +50,7 @@ import {
   isOfficialRateLimitServer,
   shouldShowMapErrorRetryPill,
 } from '@core/rate-limit';
+import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName, resolveServerDefaultShard} from '@core/screeps-routing';
 import {
   selectSkinnedRoomsNeedingTerrain,
@@ -62,7 +63,8 @@ import {
   parseRoomName,
   type VisibleRoomWindow,
 } from '@core/world-coords';
-import {getDisplayModeMeta, type MapRoomUser} from '@core/world-map';
+import {parseHeatMode} from '@core/world-map-stats';
+import {getDemoWorldRooms, getDisplayModeMeta, parseWorldSearch, pickRandomWorldRoom, type MapRoomUser} from '@core/world-map';
 import {planSeamlessNavigationDispatch} from '@core/world-navigation';
 import {
   isShardCompatibleWithServer,
@@ -531,6 +533,12 @@ export default function WorldScreen() {
     void ensureWorldSize(mapClientParams, shard);
   }, [ensureWorldSize, mapClientParams, mode, shard]);
 
+  const shardClock = useMemo(() => {
+    const tick = overview?.shardTimes?.[shard];
+    const tickMs = overview?.shardInfos?.find(info => info.name === shard)?.tickDurationMs;
+    if (!overview || !tick || !tickMs) return null;
+    return {tick, tickMs, sampledAt: Date.parse(overview.collectedAt)};
+  }, [overview, shard]);
   const activeBounds = worldSizeByShard[shard] ?? DEFAULT_WORLD_BOUNDS;
 
   const initialFocusRoom = useMemo(() => {
@@ -1055,12 +1063,22 @@ export default function WorldScreen() {
     [displayMode, locale],
   );
 
-  const handleSearchSubmit = () => {
-    const normalized = searchInput.trim().toUpperCase();
-    if (!normalized) {
-      Keyboard.dismiss();
-      return;
-    }
+  const searchSeq = useRef(0);
+  const randomAt = useRef(0);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    setSearching(false);
+    setSearchError(null);
+    return () => { searchSeq.current++; };
+  }, [shard, serverUrl, mode, userId, isFocused, focusedLiveRoom, displayMode]);
+
+  const cancelSearch = () => {
+    searchSeq.current++;
+    setSearching(false);
+    setSearchError(null);
+  };
+
+  const focusSearchRoom = (normalized: string) => {
     const parsed = parseRoomName(normalized);
     if (!isValidRoomName(normalized) || !parsed) {
       setSearchError(t('screens.world.invalidCoord'));
@@ -1076,9 +1094,70 @@ export default function WorldScreen() {
     markUserInteracted();
     Keyboard.dismiss();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    startRoomReqSeqRef.current++;
     selectRoom(normalized);
     seamlessRef.current?.focusRoom(normalized, 104, true);
     void fetchViewportStats(mapClientParams, [normalized], {shard, displayMode});
+  };
+
+  const handleSearchSubmit = async () => {
+    cancelSearch();
+    Keyboard.dismiss();
+    const intent = parseWorldSearch(searchInput);
+    if (!intent) return;
+    if (intent.kind === 'room') return focusSearchRoom(intent.query);
+
+    const seq = searchSeq.current;
+    const query = intent.query;
+    const missing = () => setSearchError(t('stores.leaderboard.playerNotFound', {query}));
+    if (mode === 'demo') {
+      const player = Object.values(usersById).find(u => u.username.toLowerCase() === query.toLowerCase());
+      if (!player) return missing();
+      const room = getDemoWorldRooms(player.id)?.[shard]?.[0];
+      if (room) focusSearchRoom(room);
+      else handleOpenOwnerProfile(player);
+      return;
+    }
+    if (mode !== 'live') return;
+    setSearching(true);
+    try {
+      const api = new ScreepsApiClient({serverUrl, token: token ?? undefined});
+      const user = await api.findUserByUsername(query);
+      if (seq !== searchSeq.current) return;
+      if (!user.user?._id) return missing();
+      const rooms = await api.getUserRooms(user.user._id);
+      if (seq !== searchSeq.current) return;
+      const first = normalizeUserRoomsByShard(rooms, shard)[shard]?.find(isValidRoomName);
+      if (first) {
+        focusSearchRoom(first.toUpperCase());
+      } else {
+        void openPlayerProfile(
+          {serverUrl, token, username, userId, defaultShard: shard, mode},
+          {username: user.user.username, userId: user.user._id},
+          {force: true, lookup: {user, rooms}},
+        );
+      }
+    } catch (error) {
+      if (seq !== searchSeq.current) return;
+      if (error instanceof ScreepsApiError && (error.status === 404 || /not found|\u4e0d\u5b58\u5728/i.test(error.message))) {
+        missing();
+      } else {
+        setSearchError(t('world.searchFailed'));
+      }
+    } finally {
+      if (seq === searchSeq.current) setSearching(false);
+    }
+  };
+
+  const handleRandomRoom = () => {
+    const now = Date.now();
+    if (now - randomAt.current < 450) return;
+    randomAt.current = now;
+    cancelSearch();
+    const rooms = Object.fromEntries(Object.entries(roomsByKey).filter(([, room]) => room.shard === shard));
+    const room = pickRandomWorldRoom(rooms, activeBounds, selectedRoomName);
+    setSearchInput(room);
+    focusSearchRoom(room);
   };
 
   const handleJumpToOwnedRoom = (roomName: string, targetShard: string) => {
@@ -1313,6 +1392,7 @@ export default function WorldScreen() {
         mode={mode}
         currentUserId={effectiveUserId}
         bounds={activeBounds}
+        shardClock={shardClock}
         displayMode={displayMode}
         roomsByKey={roomsByKey}
         usersById={usersById}
@@ -1538,24 +1618,25 @@ export default function WorldScreen() {
                 <TextInput
                   value={searchInput}
                   onChangeText={text => {
-                    setSearchInput(text.toUpperCase());
-                    if (searchError) setSearchError(null);
+                    cancelSearch();
+                    setSearchInput(text);
                   }}
                   placeholder={t('screens.world.searchPlaceholder')}
                   placeholderTextColor={palette.textMuted}
-                  autoCapitalize="characters"
+                  autoCapitalize="none"
                   autoCorrect={false}
                   returnKeyType="search"
                   onSubmitEditing={handleSearchSubmit}
                   style={[styles.searchInput, {color: palette.textPrimary}]}
                 />
+                {searching ? <ActivityIndicator size="small" color={palette.accent} /> : null}
                 {searchInput.length > 0 ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('screens.world.clearSearchA11y')}
                     onPress={() => {
                       setSearchInput('');
-                      setSearchError(null);
+                      cancelSearch();
                     }}
                     hitSlop={8}>
                     <AppIcon
@@ -1614,6 +1695,9 @@ export default function WorldScreen() {
                 />
                 <Text style={[styles.modePillText, {color: palette.textPrimary}]}>
                   {activeModeMeta.label}
+                  {parseHeatMode(displayMode) && selectedRoomStat?.loadedModes[displayMode]
+                    ? ' · ' + formatNumber(selectedRoomStat.metrics[displayMode] ?? 0, 'compact', locale)
+                    : ''}
                 </Text>
                 {loadingStats ? (
                   <ActivityIndicator
@@ -1622,6 +1706,12 @@ export default function WorldScreen() {
                     style={styles.miniSpinner}
                   />
                 ) : null}
+              </Pressable>
+            </FloatingSurface>
+
+            <FloatingSurface style={styles.modePillSurface}>
+              <Pressable accessibilityRole="button" onPress={handleRandomRoom} style={styles.modePillBtn} hitSlop={5}>
+                <Text style={[styles.modePillText, {color: palette.accent}]}>{t('world.randomRoom')}</Text>
               </Pressable>
             </FloatingSurface>
 
@@ -1836,6 +1926,7 @@ export default function WorldScreen() {
               roomName={selectedRoomName}
               shard={shard}
               stat={selectedRoomStat}
+              shardClock={shardClock}
               owner={selectedRoomOwner}
               displayMode={displayMode}
               currentUserId={effectiveUserId}
@@ -1950,6 +2041,7 @@ export default function WorldScreen() {
       {/* World Map Display Mode Sheet */}
       <WorldMapLayerSheet
         visible={layerSheetOpen}
+        overview={lastWindowRef.current?.lod === 'overview'}
         displayMode={displayMode}
         onSelectMode={setDisplayMode}
         preferences={worldPreferences}

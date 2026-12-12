@@ -1,3 +1,4 @@
+import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive} from '../core/world-map-stats.ts';
 import {formatNumber} from '../core/format.ts';
 import {
   parseMapVisualData,
@@ -175,36 +176,6 @@ export function isRoomMap2CacheEntryValid(
       entry.currentUserId === currentUserId &&
       (entry.showPlayerUnits ?? true) === showPlayerUnits,
   );
-}
-
-interface StatModeVisualConfig {
-  accent: string;
-  rgb: [number, number, number];
-}
-
-function resolveStatModeConfig(mode: string): StatModeVisualConfig | null {
-  if (mode.startsWith('energyHarvested')) {
-    return {accent: '#F59E0B', rgb: [245, 158, 11]};
-  }
-  if (mode.startsWith('energyControl')) {
-    return {accent: '#38BDF8', rgb: [56, 189, 248]};
-  }
-  if (mode.startsWith('energyConstruction')) {
-    return {accent: '#4ADE80', rgb: [74, 222, 128]};
-  }
-  if (mode.startsWith('energyCreeps')) {
-    return {accent: '#FB923C', rgb: [251, 146, 60]};
-  }
-  if (mode.startsWith('creepsProduced')) {
-    return {accent: '#A78BFA', rgb: [167, 139, 250]};
-  }
-  if (mode.startsWith('creepsLost')) {
-    return {accent: '#F43F5E', rgb: [244, 63, 94]};
-  }
-  if (mode.startsWith('powerProcessed')) {
-    return {accent: '#EF4444', rgb: [239, 68, 68]};
-  }
-  return null;
 }
 
 function lruTouch<K, V>(map: Map<K, V>, key: K): V | undefined {
@@ -846,7 +817,9 @@ export class WorldMapRenderer {
   public showDecorations = true;
   public showPlayerUnits = true;
   public showMapVisuals = true;
-  public highlightClaimableRooms = true;
+  public highlightClaimableRooms = false;
+  private shardClock?: SeamlessUpdateWorldDataPayload['shardClock'];
+  private compactStyle?: import('../core/format.ts').CompactNumberStyle;
 
   private rooms = new Map<string, SeamlessWorldRoomData>();
   private users = new Map<string, SeamlessWorldUserData>();
@@ -1054,6 +1027,8 @@ export class WorldMapRenderer {
     if (payload.bounds) {
       this.bounds = {...payload.bounds};
     }
+    if (payload.shardClock !== undefined) this.shardClock = payload.shardClock;
+    if (payload.compactStyle) this.compactStyle = payload.compactStyle;
     if (payload.displayMode !== undefined) {
       this.displayMode = payload.displayMode;
     }
@@ -1610,7 +1585,8 @@ export class WorldMapRenderer {
       !isOverview &&
       cellPx >= ROOM_MAP2_MIN_CELL_PX &&
       visibleCount <= this.terrainCanvasMaxVisibleRooms;
-    const statConfig = resolveStatModeConfig(this.displayMode);
+    const heat = parseHeatMode(this.displayMode);
+    const statConfig = heat ? heatMetrics[heat.metric] : null;
     const statsMax = statConfig ? this.resolveStatsMax(this.displayMode) : 0;
 
     const activeTileKeys = new Set<string>();
@@ -1621,6 +1597,7 @@ export class WorldMapRenderer {
     const nextVisibleTileCandidates = new Map<string, PendingTileRequest>();
     const desiredTileCandidates: PendingTileRequest[] = [];
     const noviceOuterSegments: LineSegment[] = [];
+    const safeRooms: Array<{rx: number; ry: number}> = [];
     const respawnOuterSegments: LineSegment[] = [];
     const zoneLineWidth = cellPx >= 64 ? 2.4 : cellPx >= 28 ? 1.8 : 1.3;
     const zoneInset = Math.min(cellPx * 0.25, Math.max(0.75, zoneLineWidth * 0.5));
@@ -1664,10 +1641,11 @@ export class WorldMapRenderer {
 
         const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
         if (!isClosedRoom) {
+          if (stat && isSafeModeActive(stat, nowMs, this.shardClock)) safeRooms.push({rx, ry});
           const zoneKind = resolveRoomZoneKind(stat, nowMs);
           if (zoneKind) {
             ctx.fillStyle =
-              zoneKind === 'novice' ? 'rgba(52, 199, 89, 0.045)' : 'rgba(255, 214, 10, 0.045)';
+              zoneKind === 'novice' ? 'rgba(52, 199, 89, 0.045)' : 'rgba(59, 130, 246, 0.06)';
             ctx.fillRect(rx, ry, cellPx, cellPx);
 
             const edges = computeZoneOuterEdges(cell.wx, cell.wy, zoneKind, getNeighborZone);
@@ -1713,7 +1691,7 @@ export class WorldMapRenderer {
           }
         }
 
-        if (this.highlightClaimableRooms && this.displayMode !== 'claim0') {
+        if (showClaimMask(this.displayMode, this.highlightClaimableRooms)) {
           const claimableMaskFill = resolveOfficialClaimableMaskFill(
             cell.sectorKind,
             stat,
@@ -1733,7 +1711,6 @@ export class WorldMapRenderer {
           ry,
           cellPx,
           isOverview,
-          nowMs,
           statConfig,
           statsMax,
         );
@@ -1813,7 +1790,7 @@ export class WorldMapRenderer {
       ctx.stroke();
     }
 
-    // 3.5 Novice (green) & Respawn (yellow) outer zone perimeters
+    // 3.5 Novice (green) & Respawn (blue) outer zone perimeters
     if (noviceOuterSegments.length > 0) {
       this.drawZoneOuterSegments(
         ctx,
@@ -1827,8 +1804,8 @@ export class WorldMapRenderer {
       this.drawZoneOuterSegments(
         ctx,
         respawnOuterSegments,
-        '#FFD60A',
-        'rgba(255, 214, 10, 0.24)',
+        '#3B82F6',
+        'rgba(59, 130, 246, 0.24)',
         zoneLineWidth,
       );
     }
@@ -1841,6 +1818,19 @@ export class WorldMapRenderer {
     // 3.8 Game.map.visual continuous cross-room vector overlay
     if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
       this.drawMapVisualLayer(ctx, camera, width, height);
+    }
+
+    if (safeRooms.length) {
+      ctx.save();
+      ctx.strokeStyle = '#FFD60A';
+      ctx.lineWidth = Math.min(4, Math.max(1, cellPx * 0.045));
+      ctx.shadowColor = 'rgba(255, 214, 10, 0.22)';
+      ctx.shadowBlur = ctx.lineWidth * 2;
+      const inset = Math.min(cellPx * 0.22, 3 + ctx.lineWidth / 2);
+      for (const {rx, ry} of safeRooms) {
+        ctx.strokeRect(rx + inset, ry + inset, cellPx - 2 * inset, cellPx - 2 * inset);
+      }
+      ctx.restore();
     }
 
     // 4. Selected room highlight & live focus frame on top so borders never get clipped
@@ -2224,23 +2214,11 @@ export class WorldMapRenderer {
     ry: number,
     cellPx: number,
     isOverview: boolean,
-    nowMs: number,
-    statConfig: StatModeVisualConfig | null,
+    statConfig: string | null,
     statsMax: number,
   ): void {
     const mode = this.displayMode;
-    if (mode === 'none') {
-      return;
-    }
-
-    if (mode === 'claim0') {
-      const claimableMaskFill = resolveOfficialClaimableMaskFill(sectorKind, stat, nowMs);
-      if (claimableMaskFill) {
-        ctx.fillStyle = claimableMaskFill;
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      }
-      return;
-    }
+    if (mode === 'none' || mode === 'claim0') return;
 
     if (stat?.status === 'closed' || stat?.status === 'out of borders') {
       return;
@@ -2357,9 +2335,7 @@ export class WorldMapRenderer {
         0.15,
         Math.min(1, Math.log10(val + 1) / Math.log10(denom + 1)),
       );
-      const [r, g, b] = statConfig.rgb;
-      const alpha = (isOverview ? 0.26 : 0.18) + ratio * (isOverview ? 0.56 : 0.44);
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+      ctx.fillStyle = heatFill(statConfig, ratio, isOverview);
       ctx.fillRect(rx, ry, cellPx, cellPx);
 
       if (ownerUsername && cellPx >= 28) {
@@ -2373,7 +2349,7 @@ export class WorldMapRenderer {
           stat?.ownerUserId ?? ownerUsername,
           isMe,
           0.95,
-          statConfig.accent,
+          statConfig,
         );
       }
 
@@ -2382,7 +2358,7 @@ export class WorldMapRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const labelY = Math.min(ry + cellPx - 8, cy + Math.min(cellPx * 0.26, 22));
-        drawOutlinedText(ctx, formatNumber(val), cx, labelY, statConfig.accent, 2.8, cellPx - 6);
+        drawOutlinedText(ctx, formatNumber(val, 'compact', undefined, this.compactStyle), cx, labelY, statConfig, 2.8, cellPx - 6);
       }
     }
   }
@@ -2409,7 +2385,7 @@ export class WorldMapRenderer {
     const ringWidth = Math.max(1.4, Math.min(3, radius * 0.16));
     ctx.beginPath();
     ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
-    ctx.fillStyle = haloColor || (isMe ? '#30D158' : 'rgba(0, 0, 0, 0.88)');
+    ctx.fillStyle = haloColor || 'rgba(0, 0, 0, 0.88)';
     ctx.fill();
 
     if (badgeImg) {

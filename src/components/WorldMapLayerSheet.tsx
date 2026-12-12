@@ -10,6 +10,7 @@ import {
   type WorldMapPreferenceKey,
   type WorldMapPreferences,
 } from '@core/world-map';
+import {composeHeatMode, heatPeriods, parseHeatMode, type HeatPeriod} from '@core/world-map-stats';
 import {AppIcon} from '@/components/AppIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -17,6 +18,7 @@ import {useTheme} from '@/theme/useTheme';
 
 export interface WorldMapLayerSheetProps {
   visible: boolean;
+  overview?: boolean;
   displayMode: WorldMapDisplayMode;
   onSelectMode: (mode: WorldMapDisplayMode) => void;
   preferences?: WorldMapPreferences;
@@ -28,6 +30,7 @@ export interface WorldMapLayerSheetProps {
 
 export function WorldMapLayerSheet({
   visible,
+  overview,
   displayMode,
   onSelectMode,
   preferences,
@@ -38,7 +41,13 @@ export function WorldMapLayerSheet({
 }: WorldMapLayerSheetProps) {
   const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
-  const displayModes = getWorldMapDisplayModes(locale);
+  const heat = parseHeatMode(displayMode);
+  const [period, setPeriod] = React.useState<HeatPeriod>(heat?.period ?? 8);
+  const current = heat?.period ?? period;
+  const displayModes = React.useMemo(() => getWorldMapDisplayModes(locale, overview).filter(item => {
+    const stat = parseHeatMode(item.id);
+    return !stat || stat.period === current;
+  }), [locale, overview, current]);
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
@@ -90,70 +99,90 @@ export function WorldMapLayerSheet({
             {t('components.worldLayerSheet.subtitle')}
           </Text>
 
-          <View style={styles.modeList}>
-            {displayModes.map(item => {
-              const active = item.id === displayMode;
-              return (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="button"
-                  accessibilityState={{selected: active}}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onSelectMode(item.id);
-                    onClose();
-                  }}
-                  style={({pressed}) => [
-                    styles.modeCard,
-                    {
-                      backgroundColor: cardBg,
-                      borderColor: active ? palette.accent : palette.separator,
-                      borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
-                      opacity: pressed ? 0.8 : 1,
-                    },
-                  ]}>
-                  <View style={styles.modeTopRow}>
-                    <View style={styles.modeTitleWrap}>
-                      <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
-                        {item.label}
+          {(['baseViews', 'heatViews'] as const).map(group => (
+            <View key={group} style={styles.modeList}>
+              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>{t(`world.${group}`)}</Text>
+              {group === 'heatViews' ? (
+                <View style={[styles.periodRow, {backgroundColor: palette.bgMuted}]}>
+                  {heatPeriods.map(value => (
+                    <Pressable
+                      key={value}
+                      accessibilityRole="button"
+                      accessibilityState={{selected: value === current}}
+                      style={[styles.period, value === current && {backgroundColor: palette.accent}]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setPeriod(value);
+                        if (heat) onSelectMode(composeHeatMode(heat.metric, value));
+                      }}>
+                      <Text style={{color: value === current ? palette.accentText : palette.textPrimary}}>
+                        {t(`world.periods.p${value}`)}
                       </Text>
-                      <Text style={[styles.modeCode, {color: palette.textMuted}]}>
-                        {item.id === 'none' ? 'none' : item.statName}
-                      </Text>
-                    </View>
-                    {active ? (
-                      <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
-                        <AppIcon
-                          sf="checkmark"
-                          size={13}
-                          weight="bold"
-                          color={palette.accentText}
-                          fallback={<Check size={14} color={palette.accentText} />}
-                        />
-                      </View>
-                    ) : null}
-                  </View>
-
-                  <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
-                    {item.description}
-                  </Text>
-
-                  <View style={styles.legendRow}>
-                    {item.legend.map(entry => (
-                      <View
-                        key={`${item.id}_${entry.label}`}
-                        style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
-                        <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
-                        <Text style={[styles.legendText, {color: palette.textPrimary}]}>
-                          {entry.label}
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+              {displayModes.filter(item => !!parseHeatMode(item.id) === (group === 'heatViews')).map(item => {
+                const active = item.id === displayMode;
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="button"
+                    accessibilityState={{selected: active}}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onSelectMode(item.id);
+                      onClose();
+                    }}
+                    style={({pressed}) => [
+                      styles.modeCard,
+                      {
+                        backgroundColor: cardBg,
+                        borderColor: active ? palette.accent : palette.separator,
+                        borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
+                        opacity: pressed ? 0.8 : 1,
+                      },
+                    ]}>
+                    <View style={styles.modeTopRow}>
+                      <View style={styles.modeTitleWrap}>
+                        <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
+                          {item.label}
                         </Text>
                       </View>
-                    ))}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
+                      {active ? (
+                        <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
+                          <AppIcon
+                            sf="checkmark"
+                            size={13}
+                            weight="bold"
+                            color={palette.accentText}
+                            fallback={<Check size={14} color={palette.accentText} />}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+
+                    <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
+                      {item.description}
+                    </Text>
+
+                    <View style={styles.legendRow}>
+                      {item.legend.map(entry => (
+                        <View
+                          key={`${item.id}_${entry.label}`}
+                          style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
+                          <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
+                          <Text style={[styles.legendText, {color: palette.textPrimary}]}>
+                            {entry.label}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
 
           {preferences && onTogglePreference ? (
             <View style={styles.liveLayerSection}>
@@ -337,13 +366,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   modeLabel: {
+    flexShrink: 1,
     fontSize: 16,
     fontWeight: '700',
   },
-  modeCode: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
+  periodRow: {flexDirection: 'row', borderRadius: 12, padding: 3},
+  period: {flex: 1, alignItems: 'center', borderRadius: 10, paddingVertical: 10},
   checkCircle: {
     width: 24,
     height: 24,
@@ -361,6 +389,7 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   legendChip: {
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -374,6 +403,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   legendText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '600',
   },

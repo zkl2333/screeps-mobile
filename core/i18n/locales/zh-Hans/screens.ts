@@ -216,7 +216,7 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     liveErrorRetry: '{{error}} · 点此重连',
     syncingLiveRoom: '正在同步 {{roomName}} 实时流…',
     switchShardA11y: '切换 Shard，当前 {{shard}}',
-    searchPlaceholder: '搜房间 W14N23',
+    searchPlaceholder: '房间名或玩家名',
     clearSearchA11y: '清空搜索',
     openLeaderboardA11y: '打开排行榜与玩家搜索',
     switchDisplayModeA11y: '切换地图显示模式',
