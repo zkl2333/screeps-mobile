@@ -65,7 +65,6 @@ export const stores: DeepStringRecord<typeof enStores> = {
     restricted: '房间视野受限',
     syncing: '正在同步房间…',
     recent: '近期预览',
-    simple: '简化显示',
     terrain: '等待地形',
     objects: '等待对象数据',
     graphics: '等待图形资源',
@@ -91,9 +90,6 @@ export const stores: DeepStringRecord<typeof enStores> = {
   },
   overview: {
     refreshFailed: '刷新总览失败',
-    roomDetailRefreshFailed: '刷新房间详情失败',
-    invalidRoomName: '房间名格式无效，例如 W14N23 或 E23S11',
-    roomDetailFetchFailed: '查询房间详情失败',
     statsFetchFailed: '统计曲线拉取失败',
   },
   powerCreeps: {

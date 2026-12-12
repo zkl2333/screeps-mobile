@@ -57,9 +57,9 @@ export interface OfficialRoomWebViewProps {
   shard?: string;
   terrainEncoded: string | null;
   roomState: LiveRoomState;
-  history?: boolean;
-  seekId?: number;
-  historyReady?: boolean;
+  enterId: number;
+  seekId: number;
+  historyReady: boolean;
   normalized: NormalizedLiveRoom;
   gameTime: number | null;
   currentUserId: string | null;
@@ -81,7 +81,9 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       shard = '',
       terrainEncoded,
       roomState,
-      history = false, historyReady = false, seekId = 0,
+      enterId,
+      seekId,
+      historyReady,
       normalized,
       gameTime,
       currentUserId,
@@ -328,9 +330,9 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       [fallbackReason, injectMessage, webViewReady],
     );
 
-    const trusted = history ? historyReady : authMode === 'demo' || !!roomState.version?.source;
+    const trusted = historyReady;
     const bridge = useRoomFrameBridge({
-      active: webViewReady && !fallbackReason, server: serverUrl, mode: history ? `history:${seekId}` : authMode,
+      active: webViewReady && !fallbackReason, server: serverUrl, mode: `history:${seekId}`, enterId,
       viewId: webViewKey, roomName: resolvedRoomName, shard: resolvedShard, trusted,
       roomState, encodedTerrain: terrainEncoded, currentUserId, ownerBadgeMap,
       allowFallbackBadges: authMode !== 'live' || !serverUrl,
@@ -584,19 +586,11 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         ) : null}
         <RoomFeedback
           key={bridge.epoch}
-          mode={history ? 'history' : 'standalone'}
+          mode="history"
           ready={webViewReady}
           drawn={bridge.drawn}
           terrain={!!terrainEncoded}
           objects={trusted}
-          source={roomState.version?.source}
-          simplified={
-            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <LiveRoomCanvas roomName={roomName} terrainEncoded={terrainEncoded} normalized={normalized}
-                gameTime={gameTime} currentUserId={currentUserId} selectedTile={null} layers={layers}
-                onSelectTile={onSelectTile} />
-            </View>
-          }
         />
       </View>
     );

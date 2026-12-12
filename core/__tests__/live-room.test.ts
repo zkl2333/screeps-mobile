@@ -38,6 +38,7 @@ import {
   resolveLiveRoomWsStateChange,
   resolveRestSnapshotFinally,
   selectActiveRoomFrameData,
+  selectHistoryRoomFrameData,
 } from '../live-room-state.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
 import {
@@ -894,6 +895,86 @@ test('selectActiveRoomFrameData blocks stale room/shard terrain and state during
   assert.equal(historyMatched.isHistoryStoreMatched, true);
   assert.equal(historyMatched.terrainEncoded, terrainA);
   assert.equal(historyMatched.roomState, historyAState);
+});
+
+test('selectHistoryRoomFrameData strictly gates history terrain and state without live store dependency', () => {
+  const emptyState = createEmptyLiveRoomState();
+  const historyState = bootstrapRoomStateFromObjects(
+    [{_id: 'c1', type: 'creep', x: 12, y: 12, user: 'u1'}],
+    {},
+    10200,
+  );
+  const terrainA = '1'.repeat(2500);
+
+  const matched = selectHistoryRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard0',
+    historyActive: true,
+    historyStoreRoomName: ' w1n1 ',
+    historyStoreShard: 'shard0',
+    historyTerrainEncoded: terrainA,
+    historyRoomState: historyState,
+    emptyState,
+  });
+  assert.equal(matched.isHistoryStoreMatched, true);
+  assert.equal(matched.terrainEncoded, terrainA);
+  assert.equal(matched.roomState, historyState);
+
+  const loadingChunk = selectHistoryRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard0',
+    historyActive: true,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyTerrainEncoded: terrainA,
+    historyRoomState: null,
+    emptyState,
+  });
+  assert.equal(loadingChunk.isHistoryStoreMatched, true);
+  assert.equal(loadingChunk.terrainEncoded, terrainA);
+  assert.equal(loadingChunk.roomState, emptyState);
+
+  const switchedRoom = selectHistoryRoomFrameData({
+    activeRoomName: 'W2N1',
+    activeShard: 'shard0',
+    historyActive: true,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyTerrainEncoded: terrainA,
+    historyRoomState: historyState,
+    emptyState,
+  });
+  assert.equal(switchedRoom.isHistoryStoreMatched, false);
+  assert.equal(switchedRoom.terrainEncoded, null);
+  assert.equal(switchedRoom.roomState, emptyState);
+
+  const switchedShard = selectHistoryRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard1',
+    historyActive: true,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyTerrainEncoded: terrainA,
+    historyRoomState: historyState,
+    emptyState,
+  });
+  assert.equal(switchedShard.isHistoryStoreMatched, false);
+  assert.equal(switchedShard.terrainEncoded, null);
+  assert.equal(switchedShard.roomState, emptyState);
+
+  const inactive = selectHistoryRoomFrameData({
+    activeRoomName: 'W1N1',
+    activeShard: 'shard0',
+    historyActive: false,
+    historyStoreRoomName: 'W1N1',
+    historyStoreShard: 'shard0',
+    historyTerrainEncoded: terrainA,
+    historyRoomState: historyState,
+    emptyState,
+  });
+  assert.equal(inactive.isHistoryStoreMatched, false);
+  assert.equal(inactive.terrainEncoded, null);
+  assert.equal(inactive.roomState, emptyState);
 });
 
 test('mergeObjectPatch preserves full 50-part boosted creep body array across indexed WebSocket damage and heal deltas', () => {

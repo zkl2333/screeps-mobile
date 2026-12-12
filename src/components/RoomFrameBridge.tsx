@@ -22,6 +22,7 @@ interface Options extends PrepareOfficialRendererPayloadParams {
   active: boolean;
   server?: string | null;
   mode: string;
+  enterId?: number;
   viewId: number;
   focusId?: number;
   baseline: number;
@@ -32,7 +33,8 @@ interface Options extends PrepareOfficialRendererPayloadParams {
 }
 
 export function useRoomFrameBridge(options: Options) {
-  const enterId = useLiveRoomStore(s => s.enterId);
+  const liveEnterId = useLiveRoomStore(s => s.enterId);
+  const enterId = options.enterId ?? liveEnterId;
   const {roomName, roomState, viewId, server, currentUserId, shard, active, mode, send, focusId = 0} = options;
   const key = React.useMemo(() => roomKey(server || 'https://screeps.com', currentUserId ?? '',
     shard ?? '', roomName, mode), [server, currentUserId, shard, roomName, mode]);
@@ -136,8 +138,8 @@ export function useRoomFrameBridge(options: Options) {
   return {drawn: active && options.trusted && proof === epoch, accept, epoch};
 }
 
-export function RoomFeedback(props: RoomFeedbackInput & {simplified?: React.ReactNode}) {
-  const {mode, drawn, simplified} = props;
+export function RoomFeedback(props: RoomFeedbackInput) {
+  const {mode, drawn} = props;
   const {palette} = useTheme();
   const {t} = useAppTranslation();
   const insets = useSafeAreaInsets();
@@ -152,38 +154,35 @@ export function RoomFeedback(props: RoomFeedbackInput & {simplified?: React.Reac
     return () => timers.forEach(clearTimeout);
   }, [drawn, mode]);
 
-  const state = resolveRoomFeedback(props, delay, !!error);
-  const {simple, compact, retry: stalled, label} = state;
-  if (!label) return simple ? simplified : null;
+  const state = resolveRoomFeedback(props, delay, mode === 'seamless' && !!error);
+  const {compact, retry: stalled, label} = state;
+  if (!label) return null;
   const bottom = computeFloatingBottomOffset({
     platform: Platform.OS, bottomInset: insets.bottom, hasTabBar: mode === 'seamless',
   });
 
   return (
-    <>
-      {simple && simplified}
+    <View pointerEvents="box-none" style={[
+      styles.feedback, compact ? {bottom} : styles.centered,
+    ]}>
       <View pointerEvents="box-none" style={[
-        styles.feedback, compact ? {bottom} : styles.centered,
+        styles.pill, compact && styles.compact,
+        {backgroundColor: palette.bgCard, borderColor: palette.border},
       ]}>
-        <View pointerEvents="box-none" style={[
-          styles.pill, compact && styles.compact,
-          {backgroundColor: palette.bgCard, borderColor: palette.border},
-        ]}>
-          <View pointerEvents="none" style={styles.message}>
-            {!compact && !stalled && <ActivityIndicator size="small" color={palette.accent} />}
-            <Text numberOfLines={2} style={[styles.label, {color: palette.textPrimary}]}>
-              {t(label)}
-            </Text>
-          </View>
-          {stalled && (
-            <Pressable accessibilityRole="button" hitSlop={5} onPress={retry}
-              style={({pressed}) => [styles.retry, {backgroundColor: pressed ? palette.bgPressed : palette.accentSoft}]}>
-              <Text style={[styles.label, {color: palette.accent}]}>{t('stores.liveRoom.retry')}</Text>
-            </Pressable>
-          )}
+        <View pointerEvents="none" style={styles.message}>
+          {!compact && !stalled && <ActivityIndicator size="small" color={palette.accent} />}
+          <Text numberOfLines={2} style={[styles.label, {color: palette.textPrimary}]}>
+            {t(label)}
+          </Text>
         </View>
+        {stalled && (
+          <Pressable accessibilityRole="button" hitSlop={5} onPress={retry}
+            style={({pressed}) => [styles.retry, {backgroundColor: pressed ? palette.bgPressed : palette.accentSoft}]}>
+            <Text style={[styles.label, {color: palette.accent}]}>{t('stores.liveRoom.retry')}</Text>
+          </Pressable>
+        )}
       </View>
-    </>
+    </View>
   );
 }
 

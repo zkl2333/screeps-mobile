@@ -6,36 +6,53 @@ import {mergePendingSeamlessFrame} from '../../renderer-web/seamless-pending-fra
 const id = {roomKey: 'A', enterId: 3, viewId: 1};
 const rev = {...id, objectRev: 1, wallRev: 1, terrainRev: 1, clockRev: 1, flagsRev: 1, usersRev: 1};
 
-test('standalone feedback progresses from startup to one missing-data retry or a simplified view', () => {
-  const room = {mode: 'standalone', drawn: false, terrain: false, objects: false} as const;
-  const boot = resolveRoomFeedback({...room, ready: false}, 0, false);
-  assert.equal(boot.label, 'components.webviews.roomBooting');
-  assert.equal(boot.retry, false);
-  const waiting = resolveRoomFeedback(room, 700, false);
-  assert.equal(waiting.label, 'stores.liveRoom.syncing');
-  assert.equal(waiting.compact, false);
-  assert.equal(resolveRoomFeedback(room, 4500, false).label, 'stores.liveRoom.terrain');
-  const missing = resolveRoomFeedback({...room, terrain: true}, 4500, false);
-  assert.equal(missing.label, 'stores.liveRoom.objects');
-  assert.ok(missing.retry && !missing.simple);
-  const complete = {...room, terrain: true, objects: true};
-  const simple = resolveRoomFeedback(complete, 2000, false);
-  assert.ok(simple.simple && simple.compact && !simple.retry);
-  assert.equal(resolveRoomFeedback(complete, 4500, false).label, 'stores.liveRoom.graphics');
-  assert.equal(resolveRoomFeedback(room, 4500, true).label, null);
-  assert.equal(resolveRoomFeedback({...room, mode: 'history'}, 4500, false).retry, false);
+test('history feedback stays silent while chunk loads, shows booting/graphics until drawn, and never retries', () => {
+  const base = {mode: 'history', drawn: false, terrain: false, objects: false} as const;
+  assert.equal(resolveRoomFeedback({...base, ready: false}, 0, false).label, null);
+  assert.equal(resolveRoomFeedback(base, 4500, false).label, null);
+
+  const loaded = {...base, terrain: true, objects: true};
+  const booting = resolveRoomFeedback({...loaded, ready: false}, 0, false);
+  assert.equal(booting.label, 'components.webviews.roomBooting');
+  assert.equal(booting.compact, false);
+  assert.equal(booting.retry, false);
+
+  const drawing = resolveRoomFeedback(loaded, 4500, true);
+  assert.equal(drawing.label, 'stores.liveRoom.graphics');
+  assert.equal(drawing.compact, false);
+  assert.equal(drawing.retry, false);
+
+  assert.equal(resolveRoomFeedback({...loaded, drawn: true}, 4500, false).label, null);
 });
 
-test('seamless feedback stays compact during preview and HTTP sync and clears on WS reveal', () => {
-  const room = {mode: 'seamless', terrain: true, objects: true, drawn: false} as const;
+test('seamless feedback stays compact during preview/sync, escalates to missing-data retry, and clears on WS reveal', () => {
+  const room = {mode: 'seamless', terrain: false, objects: false, drawn: false} as const;
   assert.equal(resolveRoomFeedback(room, 100, false).label, null);
-  const preview = resolveRoomFeedback({...room, source: 'preview'}, 100, false);
+
+  const syncing = resolveRoomFeedback(room, 700, false);
+  assert.equal(syncing.label, 'stores.liveRoom.syncing');
+  assert.ok(syncing.compact && !syncing.retry);
+
+  const missingTerrain = resolveRoomFeedback(room, 4500, false);
+  assert.equal(missingTerrain.label, 'stores.liveRoom.terrain');
+  assert.ok(missingTerrain.compact && missingTerrain.retry);
+
+  const missingObjects = resolveRoomFeedback({...room, terrain: true}, 4500, false);
+  assert.equal(missingObjects.label, 'stores.liveRoom.objects');
+  assert.ok(missingObjects.retry);
+
+  const waitingGraphics = resolveRoomFeedback({...room, terrain: true, objects: true}, 4500, false);
+  assert.equal(waitingGraphics.label, 'stores.liveRoom.graphics');
+  assert.ok(waitingGraphics.retry);
+  assert.equal(resolveRoomFeedback(room, 4500, true).label, null);
+
+  const preview = resolveRoomFeedback({...room, terrain: true, objects: true, source: 'preview'}, 100, false);
   assert.ok(preview.compact && !preview.retry);
   assert.equal(preview.label, 'stores.liveRoom.recent');
-  const http = resolveRoomFeedback({...room, drawn: true, source: 'http'}, 9000, false);
+  const http = resolveRoomFeedback({...room, terrain: true, objects: true, drawn: true, source: 'http'}, 9000, false);
   assert.ok(http.compact && !http.retry);
   assert.equal(http.label, 'stores.liveRoom.syncing');
-  assert.equal(resolveRoomFeedback({...room, drawn: true, source: 'ws'}, 9000, false).label, null);
+  assert.equal(resolveRoomFeedback({...room, terrain: true, objects: true, drawn: true, source: 'ws'}, 9000, false).label, null);
 });
 
 test('A → B → A and webview remount reject stale proofs even at equal content versions', () => {

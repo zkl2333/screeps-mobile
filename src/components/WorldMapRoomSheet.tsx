@@ -1,7 +1,6 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import {
-  BarChart3,
   ChevronRight,
   Crosshair,
   Eye,
@@ -11,7 +10,6 @@ import {
 } from 'lucide-react-native';
 import React from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -54,11 +52,9 @@ interface WorldMapRoomCardProps {
   serverUrl: string;
   token: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
-  detailLoading: boolean;
   onCenterRoom: () => void;
   onEnterLiveRoom: () => void;
   onEnterRoomHistory?: () => void;
-  onOpenRoomDetail: () => void;
   onOpenPlayerProfile: (owner: MapRoomUser) => void;
   onClose: () => void;
 }
@@ -148,11 +144,9 @@ export function WorldMapRoomCard({
   serverUrl,
   token,
   mode,
-  detailLoading,
   onCenterRoom,
   onEnterLiveRoom,
   onEnterRoomHistory,
-  onOpenRoomDetail,
   onOpenPlayerProfile,
   onClose,
 }: WorldMapRoomCardProps) {
@@ -378,38 +372,6 @@ export function WorldMapRoomCard({
             color={palette.textPrimary}
             fallback={<Crosshair size={16} color={palette.textPrimary} />}
           />
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('components.worldRoomSheet.openStatsA11y', {roomName})}
-          disabled={detailLoading || stat?.status === 'closed'}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            onOpenRoomDetail();
-          }}
-          style={({pressed}) => [
-            styles.secondaryBtn,
-            {
-              backgroundColor: innerPillBg,
-              opacity: pressed || detailLoading || stat?.status === 'closed' ? 0.65 : 1,
-            },
-          ]}>
-          {detailLoading ? (
-            <ActivityIndicator size="small" color={palette.accent} />
-          ) : (
-            <>
-              <AppIcon
-                sf="chart.bar.fill"
-                size={14}
-                color={palette.textPrimary}
-                fallback={<BarChart3 size={14} color={palette.textPrimary} />}
-              />
-              <Text style={[styles.secondaryBtnText, {color: palette.textPrimary}]} numberOfLines={1}>
-                {t('components.worldRoomSheet.statsBtn')}
-              </Text>
-            </>
-          )}
         </Pressable>
 
         {onEnterRoomHistory ? (

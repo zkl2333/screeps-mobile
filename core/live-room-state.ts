@@ -1467,3 +1467,43 @@ export function selectActiveRoomFrameData(
     roomState,
   };
 }
+
+export interface SelectHistoryRoomFrameInput {
+  activeRoomName: string;
+  activeShard: string;
+  historyActive: boolean;
+  historyStoreRoomName: string | null;
+  historyStoreShard: string | null;
+  historyTerrainEncoded: string | null;
+  historyRoomState: LiveRoomState | null;
+  emptyState: LiveRoomState;
+}
+
+export interface SelectedHistoryRoomFrame {
+  isHistoryStoreMatched: boolean;
+  terrainEncoded: string | null;
+  roomState: LiveRoomState;
+}
+
+/**
+ * Select terrain and frame state strictly for the standalone history replay page.
+ * Returns null terrain and emptyState whenever the history store still holds another room/shard.
+ */
+export function selectHistoryRoomFrameData(
+  input: SelectHistoryRoomFrameInput,
+): SelectedHistoryRoomFrame {
+  const isHistoryStoreMatched =
+    input.historyActive &&
+    isRoomStoreMatchingActive({
+      activeRoomName: input.activeRoomName,
+      activeShard: input.activeShard,
+      storeRoomName: input.historyStoreRoomName,
+      storeShard: input.historyStoreShard,
+    });
+
+  return {
+    isHistoryStoreMatched,
+    terrainEncoded: isHistoryStoreMatched ? input.historyTerrainEncoded : null,
+    roomState: isHistoryStoreMatched ? (input.historyRoomState ?? input.emptyState) : input.emptyState,
+  };
+}

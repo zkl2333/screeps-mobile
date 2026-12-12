@@ -55,6 +55,7 @@ import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -166,10 +167,12 @@ export default function PowerCreepsScreen() {
     if (!creep.room || !creep.shard) return;
     void Haptics.selectionAsync();
     setSelectedCreepId(null);
-    router.push({
-      pathname: '/room/[roomName]',
-      params: {roomName: creep.room, shard: creep.shard},
+    useWorldMapStore.getState().requestSeamlessRoomNavigation({
+      shard: creep.shard,
+      roomName: creep.room,
+      enterLive: true,
     });
+    router.navigate('/(tabs)/world');
   };
 
   const handleSubmitCreate = () => {

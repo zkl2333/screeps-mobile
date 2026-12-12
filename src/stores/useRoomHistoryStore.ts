@@ -21,14 +21,17 @@ import {
   type HistorySeekOutcome,
   type HistoryTickResolveDirection,
 } from '@core/room-history';
+import {roomCache, roomKey, terrainRequests} from '@core/room-session';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {
   getCachedHistoryChunk,
+  getCachedTerrain,
   getCachedUserDirectoryEntry,
   getCachedUsersForServer,
   registerCacheClearHook,
   setCachedHistoryChunk,
+  setCachedTerrain,
   setCachedUserDirectoryEntry,
 } from '@/utils/cache-manager';
 
@@ -60,6 +63,7 @@ let sessionEpoch = 0;
 let loadReqSeq = 0;
 let playbackEpoch = 0;
 let playbackTimer: ReturnType<typeof setTimeout> | null = null;
+let terrainAbortController: AbortController | null = null;
 let activeParams: RoomHistoryConnectionParams | null = null;
 let activeDemoSession: DemoHistorySession | null = null;
 
@@ -117,12 +121,21 @@ function clearPlaybackTimer(): void {
   }
 }
 
+function abortTerrainFetch(): void {
+  if (terrainAbortController) {
+    terrainAbortController.abort();
+    terrainAbortController = null;
+  }
+}
+
 interface RoomHistoryStoreState {
+  enterId: number;
   seekId: number;
   active: boolean;
   isDemo: boolean;
   roomName: string | null;
   shard: string | null;
+  terrainEncoded: string | null;
   chunkSize: number;
   currentGameTime: number | null;
   latestTick: number | null;
@@ -143,6 +156,7 @@ interface RoomHistoryStoreState {
     roomName: string,
     shard?: string,
     initialTick?: number | null,
+    seedTerrain?: string | null,
   ) => Promise<void>;
   seekToTick: (tick: number) => Promise<boolean>;
   stepTick: (delta: number) => Promise<boolean>;
@@ -597,11 +611,13 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
   };
 
   return {
+    enterId: 0,
     active: false,
     seekId: 0,
     isDemo: false,
     roomName: null,
     shard: null,
+    terrainEncoded: null,
     chunkSize: HISTORY_CHUNK_SIZE,
     currentGameTime: null,
     latestTick: null,
@@ -617,11 +633,12 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     roomState: null,
     usersCache: {},
 
-    enterHistory: async (params, rawRoomName, rawShard, initialTick = null) => {
+    enterHistory: async (params, rawRoomName, rawShard, initialTick = null, seedTerrain = null) => {
       const cleanRoom = String(rawRoomName ?? '').trim().toUpperCase();
       const cleanShard = typeof rawShard === 'string' ? rawShard.trim() : '';
 
       clearPlaybackTimer();
+      abortTerrainFetch();
       sessionEpoch += 1;
       loadReqSeq += 1;
       playbackEpoch += 1;
@@ -631,10 +648,12 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
       if (!isValidRoomName(cleanRoom)) {
         set({
+          enterId: myEpoch,
           active: true,
           isDemo: params.mode === 'demo',
           roomName: cleanRoom || null,
           shard: cleanShard || 'shard0',
+          terrainEncoded: null,
           playing: false,
           loading: false,
           error: t('stores.roomHistory.invalidRoomCoord'),
@@ -644,10 +663,12 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
       if (params.mode === 'unauthenticated') {
         set({
+          enterId: myEpoch,
           active: true,
           isDemo: false,
           roomName: cleanRoom,
           shard: cleanShard || 'shard0',
+          terrainEncoded: null,
           playing: false,
           loading: false,
           error: t('stores.roomHistory.signInRequired'),
@@ -690,10 +711,12 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
             : defaultTick;
 
         set({
+          enterId: myEpoch,
           active: true,
           isDemo: true,
           roomName: cleanRoom,
           shard: resolvedShard,
+          terrainEncoded: demoSession.terrainEncoded,
           chunkSize: demoSession.chunkSize,
           currentGameTime: demoSession.latestTick + 1,
           latestTick: demoSession.latestTick,
@@ -713,12 +736,21 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         return;
       }
 
-      // Live Mode: fetch gameTime (and optional version historyChunkSize) first
+      const terrainKey = roomKey(params.serverUrl, params.userId ?? '', cleanShard, cleanRoom, 'live');
+      const cachedSession = roomCache.read(terrainKey, Date.now());
+      const cachedTerrain =
+        getCachedTerrain(params.serverUrl, cleanShard, cleanRoom) ??
+        cachedSession?.terrain ??
+        (seedTerrain && /^[0-3]{2500}$/.test(seedTerrain) ? seedTerrain : null);
+
+      // Live Mode: fetch terrain (if uncached) & gameTime/version in parallel without opening a room WS
       set({
+        enterId: myEpoch,
         active: true,
         isDemo: false,
         roomName: cleanRoom,
         shard: cleanShard,
+        terrainEncoded: cachedTerrain,
         chunkSize: HISTORY_CHUNK_SIZE,
         currentGameTime: null,
         latestTick: null,
@@ -741,6 +773,22 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         serverUrl: params.serverUrl,
         token: params.token ?? undefined,
       });
+
+      if (!cachedTerrain) {
+        const controller = new AbortController();
+        terrainAbortController = controller;
+        const {signal} = controller;
+        void terrainRequests
+          .run(terrainKey, signal, reqSignal =>
+            api.getRoomTerrainEncoded(cleanRoom, cleanShard, {signal: reqSignal}),
+          )
+          .then(encoded => {
+            if (!encoded || signal.aborted || myEpoch !== sessionEpoch) return;
+            setCachedTerrain(params.serverUrl, cleanShard, cleanRoom, encoded);
+            set({terrainEncoded: encoded});
+          })
+          .catch(() => {});
+      }
 
       try {
         const [timeRes, versionRes] = await Promise.all([
@@ -917,6 +965,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
     exitHistory: () => {
       clearPlaybackTimer();
+      abortTerrainFetch();
       sessionEpoch += 1;
       loadReqSeq += 1;
       playbackEpoch += 1;
@@ -927,6 +976,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         isDemo: false,
         roomName: null,
         shard: null,
+        terrainEncoded: null,
         currentGameTime: null,
         latestTick: null,
         currentTick: null,
@@ -943,6 +993,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
     reset: () => {
       clearPlaybackTimer();
+      abortTerrainFetch();
       sessionEpoch += 1;
       loadReqSeq += 1;
       playbackEpoch += 1;
@@ -956,6 +1007,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         isDemo: false,
         roomName: null,
         shard: null,
+        terrainEncoded: null,
         chunkSize: HISTORY_CHUNK_SIZE,
         currentGameTime: null,
         latestTick: null,

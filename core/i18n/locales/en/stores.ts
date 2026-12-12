@@ -62,7 +62,6 @@ export const stores = {
     restricted: 'Room visibility restricted',
     syncing: 'Syncing room…',
     recent: 'Recent preview',
-    simple: 'Simplified view',
     terrain: 'Waiting for terrain',
     objects: 'Waiting for objects',
     graphics: 'Waiting for graphics',
@@ -88,9 +87,6 @@ export const stores = {
   },
   overview: {
     refreshFailed: 'Failed to refresh overview',
-    roomDetailRefreshFailed: 'Failed to refresh room details',
-    invalidRoomName: 'Invalid room name format, e.g. W14N23 or E23S11',
-    roomDetailFetchFailed: 'Failed to load room details',
     statsFetchFailed: 'Failed to load stats chart',
   },
   powerCreeps: {

@@ -31,7 +31,6 @@ import {OverviewStatsChart} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
-import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -39,6 +38,7 @@ import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -66,9 +66,6 @@ export default function OverviewScreen() {
   const error = useOverviewStore(s => s.error);
   const selectedShard = useOverviewStore(s => s.selectedShard);
   const roomViewMode = useOverviewStore(s => s.roomViewMode);
-  const selectedRoom = useOverviewStore(s => s.selectedRoom);
-  const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
-  const roomDetailError = useOverviewStore(s => s.roomDetailError);
   const statsSeries = useOverviewStore(s => s.statsSeries);
   const statsStatName = useOverviewStore(s => s.statsStatName);
   const statsInterval = useOverviewStore(s => s.statsInterval);
@@ -77,10 +74,7 @@ export default function OverviewScreen() {
 
   const setSelectedShard = useOverviewStore(s => s.setSelectedShard);
   const setRoomViewMode = useOverviewStore(s => s.setRoomViewMode);
-  const openRoomDetail = useOverviewStore(s => s.openRoomDetail);
-  const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
   const refreshOverview = useOverviewStore(s => s.refreshOverview);
-  const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
   const fetchStatsSeries = useOverviewStore(s => s.fetchStatsSeries);
 
   const wsStatus = useConsoleStore(s => s.wsStatus);
@@ -253,12 +247,18 @@ export default function OverviewScreen() {
     return rooms.filter(r => r.shard === selectedShard);
   }, [overview?.rooms, selectedShard]);
 
-  const activeDetailRoom = useMemo(() => {
-    if (!selectedRoom || !overview) return null;
-    return (
-      overview.rooms.find(r => r.name === selectedRoom.name && r.shard === selectedRoom.shard) ?? null
-    );
-  }, [overview, selectedRoom]);
+  const handleOpenLiveRoom = useCallback(
+    (roomName: string, shard: string) => {
+      void Haptics.selectionAsync();
+      useWorldMapStore.getState().requestSeamlessRoomNavigation({
+        shard,
+        roomName,
+        enterLive: true,
+      });
+      router.navigate('/(tabs)/world');
+    },
+    [router],
+  );
 
   const handleRefresh = useCallback(
     async (isPullToRefresh = false, silent = false) => {
@@ -744,10 +744,7 @@ export default function OverviewScreen() {
         ]}>
         <Pressable
           accessibilityRole="button"
-          onPress={() => {
-            void Haptics.selectionAsync();
-            openRoomDetail(item.name, item.shard);
-          }}
+          onPress={() => handleOpenLiveRoom(item.name, item.shard)}
           style={({pressed}) => [
             styles.gridCard,
             {
@@ -794,10 +791,7 @@ export default function OverviewScreen() {
     return (
       <Pressable
         accessibilityRole="button"
-        onPress={() => {
-          void Haptics.selectionAsync();
-          openRoomDetail(item.name, item.shard);
-        }}
+        onPress={() => handleOpenLiveRoom(item.name, item.shard)}
         style={({pressed}) => [
           styles.roomRow,
           {
@@ -923,23 +917,6 @@ export default function OverviewScreen() {
             tintColor={palette.accent}
           />
         }
-      />
-
-      <RoomDetailModal
-        visible={isFocused && Boolean(activeDetailRoom)}
-        room={activeDetailRoom}
-        loading={roomDetailLoading}
-        error={roomDetailError}
-        onClose={closeRoomDetail}
-        onRefresh={() => {
-          if (activeDetailRoom && mode !== 'unauthenticated') {
-            void refreshRoomDetail(
-              {serverUrl, token: token ?? '', mode},
-              activeDetailRoom.name,
-              activeDetailRoom.shard,
-            );
-          }
-        }}
       />
     </SafeAreaView>
   );

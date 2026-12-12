@@ -55,10 +55,10 @@ export function stepTransition(state: Transition, id: RoomIdentity,
     phase: progress < 1 ? state.phase : leaving ? 'recycled' : 'live'};
 }
 
-export const roomFeedbackDelays = {hint: 350, simple: 1500, retry: 4000} as const;
+export const roomFeedbackDelays = {hint: 350, retry: 4000} as const;
 
 export interface RoomFeedbackInput {
-  mode: 'seamless' | 'standalone' | 'history';
+  mode: 'seamless' | 'history';
   ready?: boolean;
   drawn: boolean;
   terrain: boolean;
@@ -69,9 +69,8 @@ export interface RoomFeedbackInput {
 export function resolveRoomFeedback(input: RoomFeedbackInput, elapsed: number, hasError: boolean) {
   const {mode, ready = true, drawn, terrain, objects, source} = input;
   const history = mode === 'history';
-  const simple = !history && !drawn && elapsed >= roomFeedbackDelays.simple && terrain && objects;
-  const compact = mode === 'seamless' || drawn || simple;
-  const hidden = {label: null, simple, compact, retry: false};
+  const compact = mode === 'seamless' || drawn;
+  const hidden = {label: null, compact, retry: false};
   // The route owns connection errors and the history scrubber owns chunk loading.
   if (history && (!objects || drawn)) return hidden;
   if (!history && hasError) return hidden;
@@ -89,7 +88,7 @@ export function resolveRoomFeedback(input: RoomFeedbackInput, elapsed: number, h
     if (!ready) return 'components.webviews.roomBooting';
     if (history) return 'stores.liveRoom.graphics';
     if (source === 'preview') return 'stores.liveRoom.recent';
-    return simple ? 'stores.liveRoom.simple' : 'stores.liveRoom.syncing';
+    return 'stores.liveRoom.syncing';
   };
-  return {label: label(), compact, simple, retry};
+  return {label: label(), compact, retry};
 }

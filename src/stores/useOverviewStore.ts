@@ -7,13 +7,9 @@ import {
 } from '@core/mock-data';
 import {
   collectOfficialOverview,
-  collectRoomDetail,
-  createPlaceholderRoomSummary,
   type OverviewSnapshot,
-  type RoomSummary,
 } from '@core/overview';
 import {ScreepsApiClient, type ScreepsUserOverviewResponse} from '@core/screeps-api';
-import {isValidRoomName} from '@core/screeps-routing';
 import type {
   NormalizedStatSeries,
   OfficialStatKey,
@@ -40,10 +36,6 @@ interface OverviewState {
   error: string | null;
   selectedShard: string;
   roomViewMode: RoomViewMode;
-  selectedRoom: {name: string; shard: string} | null;
-  lookupRoom: RoomSummary | null;
-  roomDetailLoading: boolean;
-  roomDetailError: string | null;
   statsStatName: OfficialStatKey;
   statsInterval: OverviewInterval;
   statsSeries: NormalizedStatSeries | null;
@@ -54,8 +46,6 @@ interface OverviewState {
 
   setSelectedShard: (shard: string) => void;
   setRoomViewMode: (mode: RoomViewMode) => void;
-  openRoomDetail: (name: string, shard: string) => void;
-  closeRoomDetail: () => void;
   loadDemoOverview: () => void;
   refreshOverview: (
     params: {
@@ -67,16 +57,6 @@ interface OverviewState {
     },
     options?: {isPullToRefresh?: boolean; force?: boolean},
   ) => Promise<void>;
-  refreshRoomDetail: (
-    params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
-    name: string,
-    shard: string,
-  ) => Promise<void>;
-  lookupAndOpenRoom: (
-    params: {serverUrl: string; token: string; userId?: string | null; mode: 'live' | 'demo'},
-    rawRoomName: string,
-    shard: string,
-  ) => Promise<boolean>;
   fetchStatsSeries: (
     params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
     statName?: OfficialStatKey,
@@ -98,10 +78,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   error: null,
   selectedShard: 'all',
   roomViewMode: 'grid',
-  selectedRoom: null,
-  lookupRoom: null,
-  roomDetailLoading: false,
-  roomDetailError: null,
   statsStatName: 'energyHarvested',
   statsInterval: 8,
   statsSeries: null,
@@ -129,20 +105,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     }),
 
   setRoomViewMode: roomViewMode => set({roomViewMode}),
-
-  openRoomDetail: (name, shard) =>
-    set({
-      selectedRoom: {name, shard},
-      roomDetailError: null,
-    }),
-
-  closeRoomDetail: () =>
-    set({
-      selectedRoom: null,
-      lookupRoom: null,
-      roomDetailLoading: false,
-      roomDetailError: null,
-    }),
 
   loadDemoOverview: () => {
     const snap = createDemoOverviewSnapshot();
@@ -253,129 +215,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
     }
   },
 
-  refreshRoomDetail: async (params, name, shard) => {
-    if (params.mode === 'demo') return;
-    const current = get().overview;
-    if (!current) return;
-
-    set({roomDetailLoading: true, roomDetailError: null});
-    try {
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token,
-      });
-      const tick = current.shardTimes[shard] ?? current.gameTime ?? 0;
-      const updatedRoom: RoomSummary = await collectRoomDetail(
-        api,
-        name,
-        shard,
-        current.account.id,
-        tick,
-      );
-      set(state => {
-        if (!state.overview) return {roomDetailLoading: false};
-        const existsInOwned = state.overview.rooms.some(
-          r => r.name === name && r.shard === shard,
-        );
-        const nextRooms = existsInOwned
-          ? state.overview.rooms.map(r => (r.name === name && r.shard === shard ? updatedRoom : r))
-          : state.overview.rooms;
-        const nextOverview = {...state.overview, rooms: nextRooms};
-        if (existsInOwned && lastLiveOverviewContext) {
-          setCachedOverviewSnapshot(
-            lastLiveOverviewContext.serverUrl,
-            lastLiveOverviewContext.profileId,
-            nextOverview,
-          );
-        }
-        return {
-          overview: nextOverview,
-          lookupRoom: existsInOwned ? state.lookupRoom : updatedRoom,
-          roomDetailLoading: false,
-          roomDetailError: null,
-        };
-      });
-    } catch (err: any) {
-      set({
-        roomDetailLoading: false,
-        roomDetailError: err?.message
-          ? String(err.message)
-          : t('stores.overview.roomDetailRefreshFailed'),
-      });
-    }
-  },
-
-  lookupAndOpenRoom: async (params, rawRoomName, shard) => {
-    const roomName = rawRoomName.trim().toUpperCase();
-    if (!isValidRoomName(roomName)) {
-      set({roomDetailError: t('stores.overview.invalidRoomName')});
-      return false;
-    }
-
-    const ownedMatch = get().overview?.rooms.find(
-      r => r.name === roomName && r.shard === shard,
-    );
-    if (ownedMatch) {
-      set({
-        lookupRoom: null,
-        selectedRoom: {name: roomName, shard},
-        roomDetailError: null,
-      });
-      return true;
-    }
-
-    if (params.mode === 'demo') {
-      const mockRoom = {
-        ...createPlaceholderRoomSummary(roomName, shard),
-        owned: false,
-        partial: false,
-        sources: 2,
-        rcl: 0,
-      };
-      set({
-        lookupRoom: mockRoom,
-        selectedRoom: {name: roomName, shard},
-        roomDetailLoading: false,
-        roomDetailError: null,
-      });
-      return true;
-    }
-
-    const placeholder = createPlaceholderRoomSummary(roomName, shard);
-    placeholder.owned = false;
-    set({
-      lookupRoom: placeholder,
-      selectedRoom: {name: roomName, shard},
-      roomDetailLoading: true,
-      roomDetailError: null,
-    });
-
-    try {
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token,
-      });
-      const current = get().overview;
-      const tick = current?.shardTimes[shard] ?? current?.gameTime ?? 0;
-      const userId = params.userId ?? current?.account.id ?? '';
-      const detail = await collectRoomDetail(api, roomName, shard, userId, tick);
-      set({
-        lookupRoom: detail,
-        roomDetailLoading: false,
-        roomDetailError: null,
-      });
-      return true;
-    } catch (err: any) {
-      set({
-        roomDetailLoading: false,
-        roomDetailError: err?.message
-          ? String(err.message)
-          : t('stores.overview.roomDetailFetchFailed'),
-      });
-      return false;
-    }
-  },
-
   fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
     const statName = nextStatName ?? get().statsStatName;
     const interval = nextInterval ?? get().statsInterval;
@@ -482,10 +321,6 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
       refreshing: false,
       error: null,
       selectedShard: 'all',
-      selectedRoom: null,
-      lookupRoom: null,
-      roomDetailLoading: false,
-      roomDetailError: null,
       statsSeries: null,
       statsCache: {},
       statsRawCache: {},

@@ -2,7 +2,6 @@ import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import {usePathname, useRouter} from 'expo-router';
 import {
-  BarChart3,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -71,7 +70,6 @@ import {AppIcon} from '@/components/AppIcon';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RateLimitPill} from '@/components/RateLimitPill';
-import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {
   SeamlessWorldWebView,
@@ -168,13 +166,6 @@ export default function WorldScreen() {
   const effectiveUserId = mode === 'demo' ? 'demo_user_001' : userId;
 
   const overview = useOverviewStore(s => s.overview);
-  const selectedDetailRoom = useOverviewStore(s => s.selectedRoom);
-  const lookupRoom = useOverviewStore(s => s.lookupRoom);
-  const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
-  const roomDetailError = useOverviewStore(s => s.roomDetailError);
-  const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
-  const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
-  const lookupAndOpenRoom = useOverviewStore(s => s.lookupAndOpenRoom);
 
   const playerProfileOpen = useLeaderboardStore(s => s.playerProfileOpen);
   const playerProfile = useLeaderboardStore(s => s.playerProfile);
@@ -520,7 +511,6 @@ export default function WorldScreen() {
     setLiveLayerModalOpen(false);
     setMyRoomsOpen(false);
     setShardPickerOpen(false);
-    closeRoomDetail();
     closePlayerProfile();
 
     if (plan.kind === 'switch_shard') {
@@ -560,7 +550,6 @@ export default function WorldScreen() {
   }, [
     clearPendingNavigation,
     closePlayerProfile,
-    closeRoomDetail,
     isFocused,
     markUserInteracted,
     pendingNavigation,
@@ -996,22 +985,6 @@ export default function WorldScreen() {
     t,
   ]);
 
-  const activeDetailRoom = useMemo(() => {
-    if (!selectedDetailRoom) return null;
-    const owned = overview?.rooms.find(
-      r => r.name === selectedDetailRoom.name && r.shard === selectedDetailRoom.shard,
-    );
-    if (owned) return owned;
-    if (
-      lookupRoom &&
-      lookupRoom.name === selectedDetailRoom.name &&
-      lookupRoom.shard === selectedDetailRoom.shard
-    ) {
-      return lookupRoom;
-    }
-    return null;
-  }, [lookupRoom, overview?.rooms, selectedDetailRoom]);
-
   const selectedRoomStat = selectedRoomName
     ? roomsByKey[mapRoomKey(shard, selectedRoomName)]
     : undefined;
@@ -1152,16 +1125,6 @@ export default function WorldScreen() {
     [effectiveDefaultShard, fetchWorldStartRoom, mapClientParams, mode, setShard],
   );
 
-  const handleOpenRoomStatsDetail = async (targetRoom: string | null) => {
-    if (!targetRoom || mode === 'unauthenticated') return;
-    void Haptics.selectionAsync();
-    await lookupAndOpenRoom(
-      {serverUrl, token: token ?? '', userId, mode},
-      targetRoom,
-      shard,
-    );
-  };
-
   const handleOpenOwnerProfile = (owner: MapRoomUser) => {
     if (
       mode === 'unauthenticated' ||
@@ -1242,7 +1205,7 @@ export default function WorldScreen() {
     releaseWorldLiveSessionBeforeRoute();
     router.push({
       pathname: '/room/[roomName]',
-      params: {roomName: targetRoom, shard, mode: 'history'},
+      params: {roomName: targetRoom, shard},
     });
   };
 
@@ -1425,21 +1388,6 @@ export default function WorldScreen() {
                     size={16}
                     color={palette.textPrimary}
                     fallback={<History size={16} color={palette.textPrimary} />}
-                  />
-                </Pressable>
-
-                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('screens.world.openRoomStatsA11y')}
-                  onPress={() => void handleOpenRoomStatsDetail(focusedLiveRoom)}
-                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
-                  <AppIcon
-                    sf="chart.bar.fill"
-                    size={15}
-                    color={palette.textPrimary}
-                    fallback={<BarChart3 size={16} color={palette.textPrimary} />}
                   />
                 </Pressable>
               </View>
@@ -1811,7 +1759,6 @@ export default function WorldScreen() {
               serverUrl={serverUrl}
               token={token}
               mode={mode}
-              detailLoading={roomDetailLoading}
               onCenterRoom={() => {
                 seamlessRef.current?.focusRoom(selectedRoomName, 112, true);
               }}
@@ -1820,7 +1767,6 @@ export default function WorldScreen() {
                 seamlessRef.current?.fitLiveRoom(selectedRoomName, true);
               }}
               onEnterRoomHistory={() => handleEnterRoomHistory(selectedRoomName)}
-              onOpenRoomDetail={() => void handleOpenRoomStatsDetail(selectedRoomName)}
               onOpenPlayerProfile={handleOpenOwnerProfile}
               onClose={() => selectRoom(null)}
             />
@@ -1948,24 +1894,6 @@ export default function WorldScreen() {
         currentShard={shard}
         onSelectRoom={handleJumpToOwnedRoom}
         onClose={() => setMyRoomsOpen(false)}
-      />
-
-      {/* Official Room Detail Modal (gated via usePathname) */}
-      <RoomDetailModal
-        visible={isFocused && Boolean(activeDetailRoom)}
-        room={activeDetailRoom}
-        loading={roomDetailLoading}
-        error={roomDetailError}
-        onClose={closeRoomDetail}
-        onRefresh={() => {
-          if (activeDetailRoom && mode !== 'unauthenticated') {
-            void refreshRoomDetail(
-              {serverUrl, token: token ?? '', mode},
-              activeDetailRoom.name,
-              activeDetailRoom.shard,
-            );
-          }
-        }}
       />
 
       {/* Official Player Profile Sheet (gated via usePathname) */}

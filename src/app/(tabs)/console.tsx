@@ -1,4 +1,4 @@
-import {usePathname} from 'expo-router';
+import {useRouter} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -38,12 +38,12 @@ import {formatNumber, formatTimeShort} from '@core/format';
 import {computeFloatingBottomOffset} from '@core/layout';
 import {AppIcon} from '@/components/AppIcon';
 import {RateLimitPill} from '@/components/RateLimitPill';
-import {RoomDetailModal} from '@/components/RoomDetailModal';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -78,8 +78,7 @@ const CHANNEL_TONE_COLORS: Record<'dark' | 'light', Record<ChannelTone, string>>
 export default function ConsoleScreen() {
   const {palette, isDark, appearance} = useTheme();
   const {t, locale} = useAppTranslation();
-  const pathname = usePathname();
-  const isFocused = pathname === '/console';
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlashListRef<DisplayLogItem> | null>(null);
 
@@ -89,12 +88,6 @@ export default function ConsoleScreen() {
   const defaultShard = useAuthStore(s => s.defaultShard);
 
   const overview = useOverviewStore(s => s.overview);
-  const selectedRoom = useOverviewStore(s => s.selectedRoom);
-  const roomDetailLoading = useOverviewStore(s => s.roomDetailLoading);
-  const roomDetailError = useOverviewStore(s => s.roomDetailError);
-  const openRoomDetail = useOverviewStore(s => s.openRoomDetail);
-  const closeRoomDetail = useOverviewStore(s => s.closeRoomDetail);
-  const refreshRoomDetail = useOverviewStore(s => s.refreshRoomDetail);
 
   const logs = useConsoleStore(s => s.logs);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
@@ -169,13 +162,6 @@ export default function ConsoleScreen() {
     });
   }, [errorOnly, filterShard, logs, searchQuery]);
 
-  const activeDetailRoom = useMemo(() => {
-    if (!selectedRoom || !overview) return null;
-    return (
-      overview.rooms.find(r => r.name === selectedRoom.name && r.shard === selectedRoom.shard) ?? null
-    );
-  }, [overview, selectedRoom]);
-
   useEffect(() => {
     if (!autoScroll || displayLogs.length === 0) return;
     const timer = setTimeout(() => {
@@ -200,17 +186,22 @@ export default function ConsoleScreen() {
   };
 
   const handleRoomPress = (roomName: string, shardHint: string | null, fallbackShard: string) => {
+    const normalizedRoom = roomName.trim().toUpperCase();
+    if (!normalizedRoom) return;
     void Haptics.selectionAsync();
-    const target = shardHint || fallbackShard || defaultShard;
+    const explicitShard = shardHint?.trim() || '';
+    const preferredShard = explicitShard || fallbackShard?.trim() || defaultShard;
     const match =
-      overview?.rooms.find(r => r.name === roomName && r.shard === target) ??
-      overview?.rooms.find(r => r.name === roomName);
+      overview?.rooms.find(r => r.name === normalizedRoom && r.shard === preferredShard) ??
+      (explicitShard ? null : overview?.rooms.find(r => r.name === normalizedRoom));
+    const targetShard = explicitShard || match?.shard || preferredShard;
 
-    if (match) {
-      openRoomDetail(match.name, match.shard);
-      return;
-    }
-    showToast(t('screens.console.roomNotOwned', {roomName}));
+    useWorldMapStore.getState().requestSeamlessRoomNavigation({
+      shard: targetShard,
+      roomName: normalizedRoom,
+      enterLive: true,
+    });
+    router.navigate('/(tabs)/world');
   };
 
   const handleSend = async () => {
@@ -668,23 +659,6 @@ export default function ConsoleScreen() {
           </View>
         </View>
       </KeyboardAvoidingView>
-
-      <RoomDetailModal
-        visible={isFocused && Boolean(activeDetailRoom)}
-        room={activeDetailRoom}
-        loading={roomDetailLoading}
-        error={roomDetailError}
-        onClose={closeRoomDetail}
-        onRefresh={() => {
-          if (activeDetailRoom && mode !== 'unauthenticated') {
-            void refreshRoomDetail(
-              {serverUrl, token: token ?? '', mode},
-              activeDetailRoom.name,
-              activeDetailRoom.shard,
-            );
-          }
-        }}
-      />
     </SafeAreaView>
   );
 }
