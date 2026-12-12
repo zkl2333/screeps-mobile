@@ -47,6 +47,8 @@ import {RateLimitPill} from '@/components/RateLimitPill';
 import {ResourceIcon} from '@/components/ResourceIcon';
 import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
+import {resolveActiveShardAccountKey, sortMarketShards} from '@core/active-shard';
+import {setSharedActiveShard} from '@/stores/activeShard';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useMarketStore, type MarketTabKey} from '@/stores/useMarketStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
@@ -97,11 +99,11 @@ export default function MarketScreen() {
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
-  const defaultShard = useAuthStore(s => s.defaultShard);
+  const accountKey = resolveActiveShardAccountKey(mode, profileId);
   const overview = useOverviewStore(s => s.overview);
 
   const activeTab = useMarketStore(s => s.activeTab);
-  const selectedShard = useMarketStore(s => s.selectedShard);
+  const activeShard = useMarketStore(s => s.selectedShard);
   const searchQuery = useMarketStore(s => s.searchQuery);
   const selectedCategory = useMarketStore(s => s.selectedCategory);
   const indexByShard = useMarketStore(s => s.indexByShard);
@@ -123,7 +125,6 @@ export default function MarketScreen() {
   const moneyHistoryError = useMarketStore(s => s.moneyHistoryError);
 
   const setActiveTab = useMarketStore(s => s.setActiveTab);
-  const setSelectedShard = useMarketStore(s => s.setSelectedShard);
   const setSearchQuery = useMarketStore(s => s.setSearchQuery);
   const setSelectedCategory = useMarketStore(s => s.setSelectedCategory);
   const fetchMarketIndex = useMarketStore(s => s.fetchMarketIndex);
@@ -135,14 +136,10 @@ export default function MarketScreen() {
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
-  const availableShards = useMemo(() => {
-    const list = overview?.shards?.length ? overview.shards : [defaultShard || 'shard0'];
-    return [...new Set(list)];
-  }, [defaultShard, overview?.shards]);
-
-  const activeShard = availableShards.includes(selectedShard)
-    ? selectedShard
-    : availableShards[0] ?? 'shard0';
+  const availableShards = useMemo(
+    () => sortMarketShards([...(overview?.shards ?? []), activeShard], overview?.rooms),
+    [activeShard, overview?.rooms, overview?.shards],
+  );
 
   const hasMultipleShards = availableShards.length > 1;
 
@@ -165,11 +162,11 @@ export default function MarketScreen() {
   const handleSelectShard = useCallback(
     (shard: string) => {
       setShardPickerVisible(false);
+      setSharedActiveShard(accountKey, shard, {manual: true});
       if (shard === activeShard) return;
       void Haptics.selectionAsync();
-      setSelectedShard(shard);
     },
-    [activeShard, setSelectedShard],
+    [accountKey, activeShard],
   );
 
   const handleRefreshCurrent = useCallback(() => {
@@ -988,7 +985,7 @@ export default function MarketScreen() {
               <Text style={[styles.popoverTitle, {color: palette.textMuted}]}>
                 {t('screens.market.selectMarketShard')}
               </Text>
-              {availableShards.map((shard, idx) => {
+              {availableShards.map(({shard, roomCount}, idx) => {
                 const selected = shard === activeShard;
                 const shardInfo = overview?.shardInfos?.find(s => s.name === shard);
                 return (
@@ -1014,6 +1011,11 @@ export default function MarketScreen() {
                           ]}>
                           {shard}
                         </Text>
+                        {roomCount > 0 ? (
+                          <Text style={[styles.popoverItemSub, {color: palette.textSecondary}]}>
+                            {t('screens.market.ownedRoomsCount', {count: roomCount})}
+                          </Text>
+                        ) : null}
                         {shardInfo?.users ? (
                           <Text style={[styles.popoverItemSub, {color: palette.textMuted}]}>
                             {t('screens.market.playersCount', {count: shardInfo.users})}

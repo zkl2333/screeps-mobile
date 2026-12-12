@@ -197,6 +197,7 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     loadMoreHistory: '加载更多流水',
     allHistoryLoaded: '已展示全部资金流水',
     selectMarketShard: '选择市场 Shard',
+    ownedRoomsCount: '我的房间 · {{count}}',
     playersCount: '{{count}} 位玩家',
   },
   world: {

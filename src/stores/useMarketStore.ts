@@ -67,7 +67,7 @@ interface MarketState extends AccountState<MarketBucket> {
   orderBookByKey: Record<string, MarketOrderBookSummary>;
   statsByKey: Record<string, NormalizedMarketHistory>;
   setActiveTab: (tab: MarketTabKey) => void;
-  setSelectedShard: (shard: string) => void;
+  applySharedShard: (shard: string) => void;
   setSearchQuery: (query: string) => void;
   setSelectedCategory: (category: MarketResourceCategory) => void;
 
@@ -124,7 +124,7 @@ export const useMarketStore = create<MarketState>((write, read) => {
     statsByKey: {},
 
     setActiveTab: activeTab => scope()?.set({activeTab}),
-    setSelectedShard: selectedShard => scope()?.set({selectedShard}),
+    applySharedShard: selectedShard => scope()?.set({selectedShard}),
     setSearchQuery: searchQuery => scope()?.set({searchQuery}),
     setSelectedCategory: selectedCategory => scope()?.set({selectedCategory}),
 
@@ -132,12 +132,9 @@ export const useMarketStore = create<MarketState>((write, read) => {
       const account = scope(params);
       if (!account) return;
       const {get, set, current} = account;
-      account.start('fetchMarketIndex');
-      if (params.mode === 'unauthenticated') return;
       const shard = shardOverride ?? get().selectedShard;
-      if (shardOverride && get().selectedShard !== shardOverride) {
-        set({selectedShard: shardOverride});
-      }
+      if (params.mode === 'unauthenticated' || shard !== get().selectedShard) return;
+      account.start('fetchMarketIndex');
       const key = marketCacheKey(params, shard);
       const cached = read().indexByShard[key];
       if (!force && cached) {

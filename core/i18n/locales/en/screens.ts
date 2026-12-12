@@ -194,6 +194,7 @@ export const screens = {
     loadMoreHistory: 'Load More History',
     allHistoryLoaded: 'All transaction history loaded',
     selectMarketShard: 'Select Market Shard',
+    ownedRoomsCount: 'My rooms · {{count}}',
     playersCount: '{{count}} players',
   },
   world: {
