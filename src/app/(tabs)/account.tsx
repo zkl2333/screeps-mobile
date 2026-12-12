@@ -15,7 +15,7 @@ import {
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatAppVersion} from '@core/app-update';
-import {formatOtaRuntimeInfo} from '@core/ota-update';
+import {formatOtaRuntimeInfo, getPlatformUpdateUiPolicy} from '@core/ota-update';
 import {
   computeGclProgress,
   computeGplProgress,
@@ -148,6 +148,10 @@ export default function AccountScreen() {
       }),
     [otaCreatedAt, otaIsEmbeddedLaunch, otaIsEnabled, otaUpdateId],
   );
+
+  const updateUiPolicy = getPlatformUpdateUiPolicy(Platform.OS);
+  const showManualUpdateCheck = updateUiPolicy.showManualUpdateCheck;
+  const hasPatchRow = Boolean(otaRuntimeMeta.patchDisplayLabel);
 
   const isUpdateBusy =
     updateCheckPhase === 'checking' ||
@@ -776,7 +780,12 @@ export default function AccountScreen() {
           />
         </GroupedSection>
 
-        <GroupedSection title={t('account.screen.versionSectionTitle')}>
+        <GroupedSection
+          title={
+            showManualUpdateCheck
+              ? t('account.screen.versionSectionTitle')
+              : t('account.screen.versionSectionTitleStatic')
+          }>
           <GroupedRow
             label={t('account.screen.currentVersionLabel')}
             value={formatAppVersion(installedVersionName, installedVersionCode)}
@@ -792,6 +801,7 @@ export default function AccountScreen() {
               ) : undefined
             }
             showChevron={hasAvailableAndroidUpdate}
+            isLast={!showManualUpdateCheck && !hasPatchRow}
             onPress={
               hasAvailableAndroidUpdate
                 ? () => {
@@ -805,51 +815,54 @@ export default function AccountScreen() {
             <GroupedRow
               label={t('account.screen.patchVersionLabel')}
               value={otaRuntimeMeta.patchDisplayLabel}
+              isLast={!showManualUpdateCheck}
             />
           ) : null}
-          <GroupedRow
-            label={updateActionRowMeta.label}
-            value={updateActionRowMeta.value}
-            subtitle={updateActionRowMeta.subtitle}
-            subtitleFullWidth={Boolean(updateActionRowMeta.subtitle)}
-            accent={updateActionRowMeta.accent}
-            right={
-              isUpdateBusy ? (
-                <ActivityIndicator size="small" color={palette.accent} />
-              ) : updateActionRowMeta.badgeLabel ? (
-                <View
-                  style={[
-                    styles.updateBadge,
-                    {backgroundColor: updateActionRowMeta.badgeBg ?? palette.accentSoft},
-                  ]}>
-                  <Text
+          {showManualUpdateCheck ? (
+            <GroupedRow
+              label={updateActionRowMeta.label}
+              value={updateActionRowMeta.value}
+              subtitle={updateActionRowMeta.subtitle}
+              subtitleFullWidth={Boolean(updateActionRowMeta.subtitle)}
+              accent={updateActionRowMeta.accent}
+              right={
+                isUpdateBusy ? (
+                  <ActivityIndicator size="small" color={palette.accent} />
+                ) : updateActionRowMeta.badgeLabel ? (
+                  <View
                     style={[
-                      styles.updateBadgeText,
-                      {color: updateActionRowMeta.badgeColor ?? palette.accent},
+                      styles.updateBadge,
+                      {backgroundColor: updateActionRowMeta.badgeBg ?? palette.accentSoft},
                     ]}>
-                    {updateActionRowMeta.badgeLabel}
-                  </Text>
-                </View>
-              ) : undefined
-            }
-            showChevron={!isUpdateBusy}
-            isLast
-            onPress={() => {
-              if (isUpdateBusy) {
-                return;
+                    <Text
+                      style={[
+                        styles.updateBadgeText,
+                        {color: updateActionRowMeta.badgeColor ?? palette.accent},
+                      ]}>
+                      {updateActionRowMeta.badgeLabel}
+                    </Text>
+                  </View>
+                ) : undefined
               }
-              void Haptics.selectionAsync();
-              if (otaPhase === 'ready') {
-                void reloadToApplyUpdate();
-                return;
-              }
-              if (hasAvailableAndroidUpdate) {
-                openUpdateModal();
-                return;
-              }
-              void checkAllUpdates({manual: true});
-            }}
-          />
+              showChevron={!isUpdateBusy}
+              isLast
+              onPress={() => {
+                if (isUpdateBusy) {
+                  return;
+                }
+                void Haptics.selectionAsync();
+                if (otaPhase === 'ready') {
+                  void reloadToApplyUpdate();
+                  return;
+                }
+                if (hasAvailableAndroidUpdate) {
+                  openUpdateModal();
+                  return;
+                }
+                void checkAllUpdates({manual: true});
+              }}
+            />
+          ) : null}
         </GroupedSection>
 
         <GroupedSection

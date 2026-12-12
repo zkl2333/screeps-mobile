@@ -8,6 +8,7 @@ import {t} from '@core/i18n';
 import {
   decideUpdateOrchestration,
   formatOtaShortId,
+  getPlatformUpdateUiPolicy,
   resolveConfiguredRuntimeVersion,
   shouldCheckNativePackageFirst,
   type NativeUpdateCheckOutcome,
@@ -174,7 +175,7 @@ export const useOtaUpdateStore = create<OtaUpdateState>((set, get) => ({
       return current.phase;
     }
     if (current.phase === 'ready') {
-      if (manual) {
+      if (manual && getPlatformUpdateUiPolicy(Platform.OS).showOtaReadyBanner) {
         set({bannerVisible: true});
       }
       return 'ready';
@@ -206,7 +207,7 @@ export const useOtaUpdateStore = create<OtaUpdateState>((set, get) => ({
           extractManifestUpdateId(checkResult.manifest);
         set({
           phase: 'ready',
-          bannerVisible: true,
+          bannerVisible: getPlatformUpdateUiPolicy(Platform.OS).showOtaReadyBanner,
           pendingUpdateId: formatOtaShortId(fetchedId),
           lastCheckedAt: Date.now(),
           errorMessage: null,

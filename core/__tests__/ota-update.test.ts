@@ -6,6 +6,7 @@ import {
   formatOtaDate,
   formatOtaRuntimeInfo,
   formatOtaShortId,
+  getPlatformUpdateUiPolicy,
   resolveConfiguredRuntimeVersion,
   shouldCheckNativePackageFirst,
 } from '../ota-update.ts';
@@ -252,4 +253,19 @@ test('decideUpdateOrchestration prioritizes native APK on Android and checks OTA
     }),
     {shouldCheckOta: false, reason: 'unsupported-platform'},
   );
+});
+
+test('getPlatformUpdateUiPolicy keeps iOS updates silent and enables interactive UI on Android', () => {
+  assert.deepEqual(getPlatformUpdateUiPolicy('ios'), {
+    showManualUpdateCheck: false,
+    showOtaReadyBanner: false,
+  });
+  assert.deepEqual(getPlatformUpdateUiPolicy('android'), {
+    showManualUpdateCheck: true,
+    showOtaReadyBanner: true,
+  });
+  assert.deepEqual(getPlatformUpdateUiPolicy('web'), {
+    showManualUpdateCheck: true,
+    showOtaReadyBanner: true,
+  });
 });

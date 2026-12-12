@@ -48,6 +48,13 @@ export interface UpdateOrchestrationDecision {
   reason: UpdateOrchestrationReason;
 }
 
+export interface PlatformUpdateUiPolicy {
+  /** Whether to expose manual in-app update controls in Account. */
+  showManualUpdateCheck: boolean;
+  /** Whether to present an interactive restart banner when an OTA update finishes downloading. */
+  showOtaReadyBanner: boolean;
+}
+
 /**
  * Extract a concise, human-readable short identifier from an EAS Update UUID.
  */
@@ -180,6 +187,27 @@ export function formatOtaRuntimeInfo(
     shortUpdateId,
     formattedDate,
     patchDisplayLabel: null,
+  };
+}
+
+/**
+ * Determine platform-appropriate update UI behavior:
+ * - On iOS: keep OTA updates completely silent (background fetch only, applied automatically on
+ *   next launch) without surfacing manual "Check for Updates" controls or restart prompts.
+ * - On Android / other platforms: allow manual update checks and the non-blocking restart banner.
+ */
+export function getPlatformUpdateUiPolicy(
+  platform: UpdatePlatform,
+): PlatformUpdateUiPolicy {
+  if (platform === 'ios') {
+    return {
+      showManualUpdateCheck: false,
+      showOtaReadyBanner: false,
+    };
+  }
+  return {
+    showManualUpdateCheck: true,
+    showOtaReadyBanner: true,
   };
 }
 

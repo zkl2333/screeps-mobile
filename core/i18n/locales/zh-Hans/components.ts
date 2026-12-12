@@ -21,12 +21,12 @@ export const components: DeepStringRecord<typeof enComponents> = {
     openInBrowser: '浏览器打开 GitHub Release 下载',
   },
   otaBanner: {
-    title: '新热更新已就绪',
-    subtitle: '点击立即重启应用，或留待下次冷启动自动生效',
+    title: '更新已就绪',
+    subtitle: '点击立即重启生效，或下次打开时自动生效',
     actionLater: '稍后',
     actionRestart: '立即重启',
-    dismissA11y: '稍后应用热更新',
-    restartA11y: '立即重启应用以生效新热更新',
+    dismissA11y: '稍后应用更新',
+    restartA11y: '立即重启应用以应用更新',
   },
   inspectorSheet: {
     terrainWall: '天然墙壁',

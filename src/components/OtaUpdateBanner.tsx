@@ -1,9 +1,10 @@
 import * as Haptics from 'expo-haptics';
 import {RefreshCw} from 'lucide-react-native';
 import React from 'react';
-import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
+import {getPlatformUpdateUiPolicy} from '@core/ota-update';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useOtaUpdateStore} from '@/stores/useOtaUpdateStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
@@ -20,7 +21,7 @@ export function OtaUpdateBanner() {
   const dismissBanner = useOtaUpdateStore(s => s.dismissBanner);
   const reloadToApplyUpdate = useOtaUpdateStore(s => s.reloadToApplyUpdate);
 
-  if (!bannerVisible || phase !== 'ready') {
+  if (!getPlatformUpdateUiPolicy(Platform.OS).showOtaReadyBanner || !bannerVisible || phase !== 'ready') {
     return null;
   }
 

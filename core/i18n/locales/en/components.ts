@@ -18,12 +18,12 @@ export const components = {
     openInBrowser: 'Download from GitHub Release in Browser',
   },
   otaBanner: {
-    title: 'New Update Ready',
-    subtitle: 'Tap Restart to apply now, or it will take effect on next launch.',
+    title: 'Update Ready',
+    subtitle: 'Restart now to apply, or it will take effect on next launch.',
     actionLater: 'Later',
     actionRestart: 'Restart Now',
     dismissA11y: 'Dismiss update banner',
-    restartA11y: 'Restart app to apply downloaded update',
+    restartA11y: 'Restart app to apply update',
   },
   inspectorSheet: {
     terrainWall: 'Natural Wall',

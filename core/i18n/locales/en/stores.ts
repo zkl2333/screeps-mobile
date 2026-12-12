@@ -21,8 +21,8 @@ export const stores = {
     cannotOpenBrowserMessage: 'Please visit manually:\n{{url}}',
   },
   otaUpdate: {
-    checkFailed: 'Failed to check for OTA updates',
-    reloadFailed: 'Failed to restart app to apply update',
+    checkFailed: 'Failed to check for updates',
+    reloadFailed: 'Failed to restart app. Please reopen manually.',
   },
   auth: {
     emptyToken: 'Please enter a Screeps Auth Token',

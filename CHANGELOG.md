@@ -10,6 +10,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### Overview data visualization upgrade, seamless room transition handoff, and UI refinements (0.2.0 OTA updates)
 - **Fix unexpected scroll jump when toggling shard or list filters**: Disabled FlashList v2 default `maintainVisibleContentPosition` anchoring on filtered list screens (Overview, Market catalog, and Leaderboard) so switching shard or category filters keeps the current scroll position steady.
 - **Sanitize Demo Mode accounts & sample identities**: Replaced all real community player handles in Demo Mode (Leaderboard, World Map factions, Messages, and compose placeholders) with original fictional identifiers, unified the demo primary account name (`DemoCommander`) across all screens, and normalized demo creep names.
+- **Refine update copy & silent iOS background updates**: Removed developer jargon from in-app update prompts across Chinese and English locales, and made iOS apply background updates silently on next launch without surfacing manual update-check rows or restart banners while keeping Android's in-app updater intact.
 - **Overview three-tier data visualization & multi-shard chart alignment**: Redesigned the 2×2 account summary cards (dual GCL/GPL progress bars, CPU load badge with full memory readout, tappable Credits card, and empire storage/defense health summary), replaced the truncated horizontal shard strip with a full-width stacked CPU allocation bar and interactive shard filter list, and upgraded the interval stats chart to stacked shard bars with smooth-line toggle, Y-axis scale, average line, touch breakdown bar, and aligned multi-shard time buckets.
 - **Larger proportional creep body dots & deduplicated map rate-limit pill**: Scaled creep body part dots proportionally with uniform spacing across live and spawning panels, deduplicated the rate-limit indicator pill on the World Map, and unified rate-limit terminology across Chinese and English locales.
 - **Remove legacy room detail modal & focus room route on history replay**: Removed the redundant room detail modal across Overview, World Map, Console, and Power Creeps flows, and streamlined the standalone room route into a dedicated room history replay view.
@@ -19,6 +20,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### 总览页数据可视化升级、大地图切房状态机重构与细节打磨（0.2.0 热更新批次）
 - **修复点选分片或切换筛选时列表意外跳动**：在总览页、市场目录与排行榜等筛选型列表中关闭 FlashList v2 默认的 `maintainVisibleContentPosition` 锚点补偿，切换分片或分类筛选时保持当前浏览位置不动。
 - **清理演示模式账号与示例用户名**：将演示模式排行榜、大地图派系、私信列表及私信输入提示中的真实玩家 ID 全部替换为原创虚构代号，统一各页面演示主账号为 `DemoCommander`，并规范演示 creep 命名。
+- **优化更新提示文案与 iOS 端静默更新体验**：清理中英双语界面中的开发者术语，在 iOS 端隐藏手动检查更新入口与重启提示横幅（改为后台静默拉取并在下次打开时自动生效），Android 端保留完整的应用内更新体验。
 - **总览页三层数据可视化升级与多分片统计对齐**：重构顶部 2×2 账号概况卡片（GCL/GPL 双进度条、CPU 负载百分比与完整内存展示、Credits 点击直达市场、控制房间汇总总储能与防线状态），将横滑截断的分片区升级为全宽多色堆叠配额条与联动筛选列表，并将分时段统计图升级为支持平滑趋势线切换的分片堆叠柱状图，修复多分片时间桶错位锯齿并补齐 Y 轴刻度、均值虚线与触控明细栏。
 - **身体部件圆点比例优化与大地图限流提示去重**：按标准比例放大并等距排版 creep 与母巢面板中的身体部件圆点，去除大地图顶部重复出现的限流胶囊，并统一中英双语的速率限制文案。
 - **移除房间详情弹窗并收口独立房间页为纯历史回放**：清理总览、大地图、控制台与超能 creep 流程中的冗余房间详情弹窗，将独立房间路由收口为纯粹的历史回放页面。
