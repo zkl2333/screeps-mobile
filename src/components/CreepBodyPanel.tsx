@@ -1,7 +1,11 @@
 import {Sparkles} from 'lucide-react-native';
-import React from 'react';
-import {Platform, StyleSheet, Text, View} from 'react-native';
+import React, {useCallback, useMemo, useState} from 'react';
+import {type LayoutChangeEvent, Platform, StyleSheet, Text, View} from 'react-native';
 
+import {
+  BODY_MATRIX_COLS,
+  computeCreepBodyMatrixMetrics,
+} from '@core/creep-body-layout';
 import {formatNumber} from '@core/format';
 import type {CreepBodyPartSlot, CreepBodySummary} from '@core/live-room-inspector';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -9,7 +13,7 @@ import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
-export const BODY_MATRIX_COLS = 10;
+export {BODY_MATRIX_COLS};
 
 function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPartSlot[][] {
   const rows: CreepBodyPartSlot[][] = [];
@@ -41,13 +45,32 @@ export function CreepBodyPanel({
   const borderCol =
     cardBorderCol ?? (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)');
   const rows = chunkBodySlots(body.orderedParts, BODY_MATRIX_COLS);
-  // Matches official Screeps client CSS (app.css):
-  // base dot 13px, boosted dot 17px (13px inner color + 2px solid white border, no gap).
-  // Embedded spawn panel scales proportionally: 12px base / 15px boosted (1.5px border).
-  const baseDotSize = isEmbedded ? 12 : 13;
-  const boostBorderWidth = isEmbedded ? 1.5 : 2;
-  const boostDotSize = baseDotSize + boostBorderWidth * 2;
-  const deadOverlayRadius = (baseDotSize - 2) / 2;
+  const [matrixWidth, setMatrixWidth] = useState<number | undefined>(undefined);
+  const handleMatrixLayout = useCallback((event: LayoutChangeEvent) => {
+    const measured = Math.floor(event.nativeEvent.layout.width);
+    if (measured <= 0) return;
+    setMatrixWidth(prev => (prev !== undefined && Math.abs(prev - measured) < 1 ? prev : measured));
+  }, []);
+
+  const metrics = useMemo(
+    () =>
+      computeCreepBodyMatrixMetrics(matrixWidth, {
+        cols: BODY_MATRIX_COLS,
+        embedded: isEmbedded,
+      }),
+    [isEmbedded, matrixWidth],
+  );
+  const {
+    baseDotSize,
+    boostBorderWidth,
+    boostDotSize,
+    cellSize,
+    cellGap,
+    rowGap,
+    totalWidth,
+    deadOverlayInset,
+    deadOverlayRadius,
+  } = metrics;
 
   const content = (
     <>
@@ -92,90 +115,104 @@ export function CreepBodyPanel({
         </View>
       ) : null}
 
-      {/* Official 10-column circular body parts matrix (front-to-back damage order) */}
-      <View style={[styles.bodyMatrixWrap, isEmbedded && styles.bodyMatrixWrapCompact]}>
-        {rows.map((row, rowIdx) => (
-          <View
-            key={`body_row_${rowIdx}`}
-            style={[styles.bodyMatrixRow, isEmbedded && styles.bodyMatrixRowCompact]}>
-            {row.map(slot => {
-              const isBoosted = Boolean(slot.boost);
-              const isWhiteTough = slot.type === 'tough';
-              const deadPercent =
-                slot.hits < slot.maxHits
-                  ? Math.max(0, Math.min(100, Math.round(100 - slot.healthPercent)))
-                  : 0;
+      {/* 10-column circular body parts matrix (front-to-back damage order) */}
+      <View
+        onLayout={handleMatrixLayout}
+        style={[
+          styles.bodyMatrixContainer,
+          isEmbedded && styles.bodyMatrixContainerEmbedded,
+        ]}>
+        <View
+          style={[
+            styles.bodyMatrixWrap,
+            {width: totalWidth, gap: rowGap},
+          ]}>
+          {rows.map((row, rowIdx) => (
+            <View
+              key={`body_row_${rowIdx}`}
+              style={[styles.bodyMatrixRow, {gap: cellGap}]}>
+              {row.map(slot => {
+                const isBoosted = Boolean(slot.boost);
+                const isWhiteTough = slot.type === 'tough';
+                const deadPercent =
+                  slot.hits < slot.maxHits
+                    ? Math.max(0, Math.min(100, Math.round(100 - slot.healthPercent)))
+                    : 0;
 
-              const a11yLabel = t('components.inspectorSheet.bodySlotA11y', {
-                index: slot.index + 1,
-                label: slot.label,
-                hits: slot.hits,
-                maxHits: slot.maxHits,
-                boost: slot.boost
-                  ? t('components.inspectorSheet.bodySlotBoostSuffix', {
-                      boost: slot.boost,
-                    })
-                  : '',
-              });
+                const a11yLabel = t('components.inspectorSheet.bodySlotA11y', {
+                  index: slot.index + 1,
+                  label: slot.label,
+                  hits: slot.hits,
+                  maxHits: slot.maxHits,
+                  boost: slot.boost
+                    ? t('components.inspectorSheet.bodySlotBoostSuffix', {
+                        boost: slot.boost,
+                      })
+                    : '',
+                });
 
-              const outerSize = isBoosted ? boostDotSize : baseDotSize;
-              const outerRadius = outerSize / 2;
-              const needsLightOutline = !isDark && (isBoosted || isWhiteTough);
+                const outerSize = isBoosted ? boostDotSize : baseDotSize;
+                const outerRadius = outerSize / 2;
+                const needsLightOutline = !isDark && (isBoosted || isWhiteTough);
 
-              return (
-                <View
-                  key={`part_${slot.index}`}
-                  style={[styles.bodyDotCell, {height: boostDotSize}]}>
+                return (
                   <View
-                    accessibilityLabel={a11yLabel}
+                    key={`part_${slot.index}`}
                     style={[
-                      styles.bodyDotBase,
-                      isDark ? styles.bodyDotShadowDark : needsLightOutline && styles.bodyDotShadowLight,
-                      {
-                        width: outerSize,
-                        height: outerSize,
-                        borderRadius: outerRadius,
-                        backgroundColor: slot.color,
-                        borderWidth: isBoosted
-                          ? boostBorderWidth
-                          : isWhiteTough && !isDark
-                            ? 1
-                            : 0,
-                        borderColor: isBoosted
-                          ? '#FFFFFF'
-                          : isWhiteTough && !isDark
-                            ? 'rgba(15, 23, 42, 0.26)'
-                            : 'transparent',
-                      },
+                      styles.bodyDotCell,
+                      {width: cellSize, height: cellSize},
                     ]}>
-                    {deadPercent > 0 ? (
-                      <View
-                        style={[
-                          styles.deadOverlay,
-                          {borderRadius: deadOverlayRadius},
-                        ]}>
+                    <View
+                      accessibilityLabel={a11yLabel}
+                      style={[
+                        styles.bodyDotBase,
+                        isDark
+                          ? styles.bodyDotShadowDark
+                          : needsLightOutline && styles.bodyDotShadowLight,
+                        {
+                          width: outerSize,
+                          height: outerSize,
+                          borderRadius: outerRadius,
+                          backgroundColor: slot.color,
+                          borderWidth: isBoosted
+                            ? boostBorderWidth
+                            : isWhiteTough && !isDark
+                              ? 1
+                              : 0,
+                          borderColor: isBoosted
+                            ? '#FFFFFF'
+                            : isWhiteTough && !isDark
+                              ? 'rgba(15, 23, 42, 0.26)'
+                              : 'transparent',
+                        },
+                      ]}>
+                      {deadPercent > 0 ? (
                         <View
                           style={[
-                            styles.deadOverlayFill,
-                            {height: `${deadPercent}%`},
-                          ]}
-                        />
-                      </View>
-                    ) : null}
+                            styles.deadOverlay,
+                            {
+                              top: deadOverlayInset,
+                              left: deadOverlayInset,
+                              right: deadOverlayInset,
+                              bottom: deadOverlayInset,
+                              borderRadius: deadOverlayRadius,
+                            },
+                          ]}>
+                          <View
+                            style={[
+                              styles.deadOverlayFill,
+                              {height: `${deadPercent}%`},
+                            ]}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
-                </View>
-              );
-            })}
-            {row.length < BODY_MATRIX_COLS
-              ? Array.from({length: BODY_MATRIX_COLS - row.length}).map((_, padIdx) => (
-                  <View
-                    key={`body_pad_${rowIdx}_${padIdx}`}
-                    style={[styles.bodyDotCell, {height: boostDotSize}]}
-                  />
-                ))
-              : null}
-          </View>
-        ))}
+                );
+              })}
+            </View>
+          ))}
+        </View>
       </View>
 
       {/* Damaged / destroyed part callout strip (only shown when non-intact parts exist) */}
@@ -360,23 +397,23 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '700',
   },
-  bodyMatrixWrap: {
-    gap: 6,
+  bodyMatrixContainer: {
+    width: '100%',
+    alignItems: 'center',
     paddingVertical: 1,
   },
-  bodyMatrixWrapCompact: {
-    gap: 5,
+  bodyMatrixContainerEmbedded: {
+    alignItems: 'flex-start',
+  },
+  bodyMatrixWrap: {
+    alignItems: 'flex-start',
   },
   bodyMatrixRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  bodyMatrixRowCompact: {
-    gap: 5,
+    justifyContent: 'flex-start',
   },
   bodyDotCell: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -398,10 +435,6 @@ const styles = StyleSheet.create({
   },
   deadOverlay: {
     position: 'absolute',
-    top: 1,
-    left: 1,
-    right: 1,
-    bottom: 1,
     overflow: 'hidden',
   },
   deadOverlayFill: {
