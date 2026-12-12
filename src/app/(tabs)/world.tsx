@@ -194,6 +194,7 @@ export default function WorldScreen() {
   const loadingStats = useWorldMapStore(s => s.loadingStats);
   const mapError = useWorldMapStore(s => s.error);
   const mapErrorIsRateLimited = useWorldMapStore(s => s.errorIsRateLimited);
+  const clearMapError = useWorldMapStore(s => s.clearError);
   const setShard = useWorldMapStore(s => s.setShard);
   const setDisplayMode = useWorldMapStore(s => s.setDisplayMode);
   const toggleWorldPreference = useWorldMapStore(s => s.togglePreference);
@@ -230,28 +231,46 @@ export default function WorldScreen() {
   const rateLimitEndpoints = useRateLimitStore(s => s.endpoints);
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
+  const lastExpiredBlockedAtRef = useRef<number | null>(null);
+  const [rateLimitNowMs, setRateLimitNowMs] = useState(() => Date.now());
+
+  const isOfficialRateLimitEligible =
+    rateLimitEligible &&
+    mode === 'live' &&
+    Boolean(token?.trim()) &&
+    isOfficialRateLimitServer(serverUrl, serverPreset);
+
+  const hasRateLimitActiveWindow =
+    isOfficialRateLimitEligible &&
+    (rateLimitLastBlocked !== null || Object.keys(rateLimitEndpoints).length > 0);
+
+  useEffect(() => {
+    if (!hasRateLimitActiveWindow) return;
+    setRateLimitNowMs(Date.now());
+    const timer = setInterval(() => {
+      setRateLimitNowMs(Date.now());
+    }, 5_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [hasRateLimitActiveWindow, rateLimitEndpoints, rateLimitLastBlocked, rateLimitNoUntilMs]);
 
   const isRateLimitPillVisible = useMemo(() => {
-    const eligible =
-      rateLimitEligible &&
-      mode === 'live' &&
-      Boolean(token?.trim()) &&
-      isOfficialRateLimitServer(serverUrl, serverPreset);
-    return evaluateRateLimitAlert({
-      eligible,
-      noRatelimitUntilMs: rateLimitNoUntilMs,
-      lastBlocked: rateLimitLastBlocked,
-      endpoints: rateLimitEndpoints,
-    }).shouldShowPill;
+    return evaluateRateLimitAlert(
+      {
+        eligible: isOfficialRateLimitEligible,
+        noRatelimitUntilMs: rateLimitNoUntilMs,
+        lastBlocked: rateLimitLastBlocked,
+        endpoints: rateLimitEndpoints,
+      },
+      rateLimitNowMs,
+    ).shouldShowPill;
   }, [
-    mode,
-    rateLimitEligible,
+    isOfficialRateLimitEligible,
     rateLimitEndpoints,
     rateLimitLastBlocked,
     rateLimitNoUntilMs,
-    serverPreset,
-    serverUrl,
-    token,
+    rateLimitNowMs,
   ]);
 
   const showMapErrorRetryPill = shouldShowMapErrorRetryPill({
@@ -1219,6 +1238,9 @@ export default function WorldScreen() {
     if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
     lastHandledUnlockEpochRef.current = rateLimitUnlockEpoch;
     if (mode !== 'live') return;
+    if (mapErrorIsRateLimited) {
+      clearMapError();
+    }
     if (!isFocused && !mapError && !liveError) return;
 
     if (lastWindowRef.current && lastWindowRef.current.rooms.length > 0) {
@@ -1228,13 +1250,42 @@ export default function WorldScreen() {
       reconnectLiveRoom();
     }
   }, [
+    clearMapError,
     focusedLiveRoom,
     isFocused,
     liveError,
     mapError,
+    mapErrorIsRateLimited,
     mode,
     rateLimitUnlockEpoch,
     reconnectLiveRoom,
+    scheduleViewportFetch,
+  ]);
+
+  useEffect(() => {
+    if (
+      !isOfficialRateLimitEligible ||
+      !mapErrorIsRateLimited ||
+      isRateLimitPillVisible ||
+      !rateLimitLastBlocked
+    ) {
+      return;
+    }
+    if (rateLimitLastBlocked.resetAtMs > rateLimitNowMs) return;
+    if (lastExpiredBlockedAtRef.current === rateLimitLastBlocked.atMs) return;
+    lastExpiredBlockedAtRef.current = rateLimitLastBlocked.atMs;
+    clearMapError();
+    if (isFocused && lastWindowRef.current && lastWindowRef.current.rooms.length > 0) {
+      scheduleViewportFetch(lastWindowRef.current, true);
+    }
+  }, [
+    clearMapError,
+    isFocused,
+    isOfficialRateLimitEligible,
+    isRateLimitPillVisible,
+    mapErrorIsRateLimited,
+    rateLimitLastBlocked,
+    rateLimitNowMs,
     scheduleViewportFetch,
   ]);
 

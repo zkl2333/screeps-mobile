@@ -1,5 +1,4 @@
-import {budgetFor, releaseBudget} from '@core/api-budget';
-import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
+import {releaseBudget} from '@core/api-budget';
 import {create} from 'zustand';
 
 import {
@@ -698,17 +697,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 }));
 
-// Only local profile identifiers name quota files. No credentials or response bodies are persisted.
 useAuthStore.subscribe((state, prev) => {
-  const {activeProfileId, token, serverUrl} = state;
+  const {token, serverUrl} = state;
   if (prev.serverUrl !== serverUrl || prev.token !== token) {
     if (prev.token) releaseBudget(prev.serverUrl, prev.token);
     useLiveRoomStore.getState().reset(state.defaultShard);
   }
-  if (!activeProfileId || !token || state.mode !== 'live' ||
-      (prev.activeProfileId === activeProfileId && prev.token === token && prev.serverUrl === serverUrl)) return;
-  const id = encodeURIComponent(activeProfileId);
-  budgetFor(serverUrl, token).restore(createPlatformJsonStorage({
-    fileName: `api-budget-${id}.json`, webKey: `api_budget_${id}`,
-  }));
 });

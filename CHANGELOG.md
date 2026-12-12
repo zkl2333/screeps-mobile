@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Overview data visualization upgrade, seamless room transition handoff, and UI refinements (0.2.0 OTA updates)
+- **Remove client-side API quota throttling & align 429 alerts**: Removed local per-hour quota guessing and persisted freeze state in `ApiBudget` (retaining only 4-slot concurrency queuing for short map/room requests) so requests rely strictly on real server HTTP 429 responses; official-server 429s route directly to the unblock pill and auto-clear stale map errors once unlocked or expired, while private-server 429 retries display explicit `Rate limited (429) · Retry` wording.
 - **Fix unexpected scroll jump when toggling shard or list filters**: Disabled FlashList v2 default `maintainVisibleContentPosition` anchoring on filtered list screens (Overview, Market catalog, and Leaderboard) so switching shard or category filters keeps the current scroll position steady.
 - **Sanitize Demo Mode accounts & sample identities**: Replaced all real community player handles in Demo Mode (Leaderboard, World Map factions, Messages, and compose placeholders) with original fictional identifiers, unified the demo primary account name (`DemoCommander`) across all screens, and normalized demo creep names.
 - **Refine update copy & silent iOS background updates**: Removed developer jargon from in-app update prompts across Chinese and English locales, and made iOS apply background updates silently on next launch without surfacing manual update-check rows or restart banners while keeping Android's in-app updater intact.
@@ -18,6 +19,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 总览页数据可视化升级、大地图切房状态机重构与细节打磨（0.2.0 热更新批次）
+- **移除客户端本地限流预算并统一真实 429 提示**：砍掉 `ApiBudget` 中的本地配额计数与落盘冻结逻辑（仅保留短请求 4 并发排队），彻底消除客户端误报假 429；官方服触发真实 429 时直通「已限流 · 解除限制」并在解禁或窗口到期后自动清理陈旧错误，私服限流重试文案明确标注为「API 限流 (429) · 重试」。
 - **修复点选分片或切换筛选时列表意外跳动**：在总览页、市场目录与排行榜等筛选型列表中关闭 FlashList v2 默认的 `maintainVisibleContentPosition` 锚点补偿，切换分片或分类筛选时保持当前浏览位置不动。
 - **清理演示模式账号与示例用户名**：将演示模式排行榜、大地图派系、私信列表及私信输入提示中的真实玩家 ID 全部替换为原创虚构代号，统一各页面演示主账号为 `DemoCommander`，并规范演示 creep 命名。
 - **优化更新提示文案与 iOS 端静默更新体验**：清理中英双语界面中的开发者术语，在 iOS 端隐藏手动检查更新入口与重启提示横幅（改为后台静默拉取并在下次打开时自动生效），Android 端保留完整的应用内更新体验。

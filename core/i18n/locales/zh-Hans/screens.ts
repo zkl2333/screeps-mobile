@@ -220,7 +220,7 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     clearSearchA11y: '清空搜索',
     openLeaderboardA11y: '打开排行榜与玩家搜索',
     switchDisplayModeA11y: '切换地图显示模式',
-    mapLoadLimited: '加载受限 · 重试',
+    mapLoadLimited: 'API 限流 (429) · 重试',
     mapLoadFailed: '加载失败 · 重试',
     zoomInRoomA11y: '放大房间视角',
     zoomOutRoomA11y: '缩小房间视角',

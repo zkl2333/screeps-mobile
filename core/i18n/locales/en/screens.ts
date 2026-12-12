@@ -217,7 +217,7 @@ export const screens = {
     clearSearchA11y: 'Clear search',
     openLeaderboardA11y: 'Open leaderboard and player search',
     switchDisplayModeA11y: 'Switch map display mode',
-    mapLoadLimited: 'Rate limited · Retry',
+    mapLoadLimited: 'Rate limited (429) · Retry',
     mapLoadFailed: 'Load failed · Retry',
     zoomInRoomA11y: 'Zoom in room view',
     zoomOutRoomA11y: 'Zoom out room view',

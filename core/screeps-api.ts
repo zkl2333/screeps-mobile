@@ -541,35 +541,17 @@ export class ScreepsApiClient {
   }
 
   private async send(endpoint: string, url: string, init: RequestInit, options: RequestOptions) {
-    const budget = budgetFor(this.serverUrl, this.token);
-    if (budget.ready) await budget.ready;
     if (options.signal?.aborted) throw new Error('Aborted');
     const short = /^\/api\/game\/(room-terrain|room-objects|time|map-stats)$/.test(endpoint);
-    const slot = short ? budget.claim(!!options.prefetch, init.signal) : undefined;
+    const budget = short ? budgetFor(this.serverUrl, this.token) : undefined;
+    const slot = budget ? budget.claim(!!options.prefetch, init.signal) : undefined;
     const release = slot instanceof Promise ? await slot : slot;
     if (init.signal?.aborted) {
       release?.();
       throw new Error('Aborted');
     }
-    const requestId = Symbol();
-    if (!budget.reserve(endpoint, !!options.prefetch, Date.now(), requestId)) {
-      release?.();
-      throw new ScreepsApiError(429, endpoint, t('account.apiErrors.rateLimited'));
-    }
     try {
-      const response = await this.fetchFn(url, init);
-      const now = Date.now();
-      const limit = parseRateLimitHeaders(response.headers, null, now, response.status);
-      budget.observe(endpoint, response.status, limit, now, requestId);
-      return response;
-    } catch (error) {
-      // The internal deadline also rejects with AbortError. Only caller cancellation
-      // or an independent fetch abort can give the probe slot back immediately.
-      const cancelled = options.signal?.aborted ||
-        (!init.signal?.aborted && (error as Error | null)?.name === 'AbortError');
-      if (cancelled) budget.cancelProbe(requestId);
-      else budget.observe(endpoint, 0, null, Date.now(), requestId);
-      throw error;
+      return await this.fetchFn(url, init);
     } finally {
       release?.();
     }
@@ -657,9 +639,6 @@ export class ScreepsApiClient {
         nowMs,
         response.status,
       );
-      if (rateLimit?.isRateLimited) {
-        budgetFor(this.serverUrl, this.token).observe(endpoint, response.status, rateLimit, nowMs);
-      }
       if (rateLimit) {
         emitApiRateLimitEvent({
           serverUrl: this.serverUrl,
