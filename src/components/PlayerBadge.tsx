@@ -147,7 +147,14 @@ export function PlayerBadge({
         {backgroundColor: isDark ? '#1C1C1E' : palette.bgTertiary},
         style,
       ]}>
-      {activeXml ? <SvgXml xml={activeXml} width={size} height={size} /> : null}
+      {activeXml ? (
+        <SvgXml
+          key={`${cleanServerUrl}|${queryName}|${presentation.kind}`}
+          xml={activeXml}
+          width={size}
+          height={size}
+        />
+      ) : null}
     </View>
   );
 }

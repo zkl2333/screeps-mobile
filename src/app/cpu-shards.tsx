@@ -61,6 +61,7 @@ export default function CpuShardsScreen() {
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const userId = useAuthStore(s => s.userId);
   const activeProfileId = useAuthStore(s => s.activeProfileId);
 
   const overview = useOverviewStore(s => s.overview);
@@ -275,6 +276,7 @@ export default function CpuShardsScreen() {
         token: token ?? undefined,
       });
       await api.setCpuShards(payload);
+      applyLocalCpuShards(payload, Date.now(), activeProfileId);
       setSaving(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await Promise.all([
@@ -285,6 +287,7 @@ export default function CpuShardsScreen() {
             token: token ?? '',
             defaultShard,
             profileId: activeProfileId,
+            userId,
             mode: 'live',
           },
           {force: true},

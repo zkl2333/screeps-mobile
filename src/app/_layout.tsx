@@ -7,6 +7,7 @@ import {ActivityIndicator, AppState, Appearance, Platform, StyleSheet, View} fro
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 
+import {normalizeCacheServerUrl} from '@core/cache-keys';
 import {i18n} from '@core/i18n';
 import {registerApiRateLimitObserver} from '@core/screeps-api';
 import {
@@ -83,7 +84,9 @@ function RootNavigator() {
   }, [checkAllUpdates, hydrated]);
 
   useEffect(() => {
-    return registerApiRateLimitObserver(event => {
+    return registerApiRateLimitObserver((event, matchesToken) => {
+      const auth = useAuthStore.getState();
+      if (!matchesToken(auth.token) || normalizeCacheServerUrl(auth.serverUrl) !== event.serverUrl) return;
       recordApiRateLimitEvent(event);
     });
   }, [recordApiRateLimitEvent]);
@@ -97,6 +100,8 @@ function RootNavigator() {
       token,
       profileId: activeProfileId,
     };
+    const auth = useAuthStore.getState();
+    if (auth.mode !== mode || auth.activeProfileId !== activeProfileId || auth.token !== token) return;
     const eligible = syncRateLimitAccount(params);
     if (eligible) {
       void syncRateLimitTokenStatus(params);

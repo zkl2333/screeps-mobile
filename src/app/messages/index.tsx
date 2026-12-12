@@ -47,9 +47,10 @@ export default function MessagesInboxScreen() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [recipientInput, setRecipientInput] = useState('');
 
+  const profileId = useAuthStore(s => s.activeProfileId);
   const clientParams = useMemo(
-    () => ({serverUrl, token, userId, mode}),
-    [mode, serverUrl, token, userId],
+    () => ({profileId, serverUrl, token, userId, mode}),
+    [mode, profileId, serverUrl, token, userId],
   );
 
   useEffect(() => {

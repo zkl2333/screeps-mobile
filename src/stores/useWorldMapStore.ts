@@ -279,8 +279,14 @@ interface WorldMapState {
     shard: string,
     enabled: boolean,
   ) => void;
-  reset: (initialShard?: string) => void;
+  reset: (initialShard?: string, server?: string) => void;
 }
+
+type SharedWorld = Pick<WorldMapState,
+  'worldSizeByShard' | 'roomsByKey' | 'usersById' | 'terrainsByKey' | 'roomMap2ByKey'
+>;
+const worlds = new Map<string, SharedWorld>();
+let currentServer: string | undefined;
 
 export const useWorldMapStore = create<WorldMapState>((set, get) => {
   const flushPendingRoomMap2 = (expectedEpoch: number) => {
@@ -1084,7 +1090,13 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       void wsClient.start();
     },
 
-    reset: initialShard => {
+    reset: (initialShard, server) => {
+      if (currentServer) {
+        const {worldSizeByShard, roomsByKey, usersById, terrainsByKey, roomMap2ByKey} = get();
+        worlds.set(currentServer, {worldSizeByShard, roomsByKey, usersById, terrainsByKey, roomMap2ByKey});
+      }
+      currentServer = server;
+      const shared = server ? worlds.get(server) : undefined;
       const nextShard =
         typeof initialShard === 'string' && initialShard.trim() ? initialShard.trim() : 'shard0';
       sessionEpoch += 1;
@@ -1104,6 +1116,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         usersById: {},
         terrainsByKey: {},
         roomMap2ByKey: {},
+        ...shared,
         roomMap2Connected: false,
         mapVisualByShard: {},
         statsMaxByMode: {},
@@ -1147,9 +1160,11 @@ registerCacheClearHook('terrain', () => {
   for (const queue of fallbackQueueByShard.values()) {
     queue.failedKeys.clear();
   }
+  for (const world of worlds.values()) world.terrainsByKey = {};
   useWorldMapStore.setState({terrainsByKey: {}});
 });
 
 registerCacheClearHook('profiles', () => {
+  for (const world of worlds.values()) world.usersById = {};
   useWorldMapStore.setState({usersById: {}});
 });

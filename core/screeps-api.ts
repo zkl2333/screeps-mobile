@@ -27,7 +27,10 @@ export interface ApiRateLimitEvent {
   nowMs: number;
 }
 
-export type ApiRateLimitObserver = (event: ApiRateLimitEvent) => void;
+export type ApiRateLimitObserver = (
+  event: ApiRateLimitEvent,
+  matchesToken: (token: string | null) => boolean,
+) => void;
 
 const rateLimitObservers = new Set<ApiRateLimitObserver>();
 
@@ -38,11 +41,11 @@ export function registerApiRateLimitObserver(observer: ApiRateLimitObserver): ()
   };
 }
 
-function emitApiRateLimitEvent(event: ApiRateLimitEvent): void {
+function emitApiRateLimitEvent(token: string | undefined, event: ApiRateLimitEvent): void {
   if (rateLimitObservers.size === 0) return;
   for (const observer of rateLimitObservers) {
     try {
-      observer(event);
+      observer(event, candidate => candidate === token);
     } catch {
       // Never allow an observer failure to break API requests
     }
@@ -640,7 +643,7 @@ export class ScreepsApiClient {
         response.status,
       );
       if (rateLimit) {
-        emitApiRateLimitEvent({
+        emitApiRateLimitEvent(this.token, {
           serverUrl: this.serverUrl,
           endpoint,
           method,
@@ -884,7 +887,7 @@ export class ScreepsApiClient {
             response.status,
           );
           if (rateLimit) {
-            emitApiRateLimitEvent({
+            emitApiRateLimitEvent(this.token, {
               serverUrl: this.serverUrl,
               endpoint: targetUrl,
               method: 'GET',
@@ -898,7 +901,7 @@ export class ScreepsApiClient {
         }
         const okRateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
         if (okRateLimit) {
-          emitApiRateLimitEvent({
+          emitApiRateLimitEvent(this.token, {
             serverUrl: this.serverUrl,
             endpoint: targetUrl,
             method: 'GET',
@@ -999,7 +1002,7 @@ export class ScreepsApiClient {
       const nowMs = Date.now();
       const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
       if (rateLimit) {
-        emitApiRateLimitEvent({
+        emitApiRateLimitEvent(this.token, {
           serverUrl: this.serverUrl,
           endpoint: '/api/user/badge-svg',
           method: 'GET',

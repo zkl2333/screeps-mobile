@@ -118,16 +118,7 @@ export default function LeaderboardScreen() {
   };
 
   const handleMessagePlayer = (profile: PlayerProfileSummary) => {
-    useMessagesStore.setState(state => ({
-      respondentMeta: {
-        ...state.respondentMeta,
-        [profile.userId]: {
-          userId: profile.userId,
-          username: profile.username,
-          badge: profile.badge,
-        },
-      },
-    }));
+    useMessagesStore.getState().rememberRespondent(profile);
     closePlayerProfile();
     router.push({
       pathname: '/messages/[respondentId]',

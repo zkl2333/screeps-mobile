@@ -1,3 +1,4 @@
+import {createAccountBuckets, isOverviewMatchingAccount, type AccountState} from '@core/account-buckets';
 import {create} from 'zustand';
 
 import {t} from '@core/i18n';
@@ -29,13 +30,13 @@ function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): s
   return `${statName}:${interval}`;
 }
 
-interface OverviewState {
+interface OverviewBucket {
   overview: OverviewSnapshot | null;
   loading: boolean;
   refreshing: boolean;
   error: string | null;
   selectedShard: string;
-  roomViewMode: RoomViewMode;
+  lastLiveContext: {serverUrl: string; profileId: string} | null;
   statsStatName: OfficialStatKey;
   statsInterval: OverviewInterval;
   statsSeries: NormalizedStatSeries | null;
@@ -43,7 +44,10 @@ interface OverviewState {
   statsRawCache: Record<string, ScreepsUserOverviewResponse>;
   statsLoading: boolean;
   statsError: string | null;
+}
 
+interface OverviewState extends AccountState<OverviewBucket> {
+  roomViewMode: RoomViewMode;
   setSelectedShard: (shard: string) => void;
   setRoomViewMode: (mode: RoomViewMode) => void;
   loadDemoOverview: () => void;
@@ -53,31 +57,27 @@ interface OverviewState {
       token: string;
       defaultShard: string;
       profileId?: string | null;
+      userId?: string | null;
       mode: 'live' | 'demo';
     },
     options?: {isPullToRefresh?: boolean; force?: boolean},
-  ) => Promise<void>;
+  ) => Promise<OverviewSnapshot | null>;
   fetchStatsSeries: (
-    params: {serverUrl: string; token: string; mode: 'live' | 'demo'},
+    params: {profileId?: string | null; serverUrl: string; token: string; mode: 'live' | 'demo'},
     statName?: OfficialStatKey,
     interval?: OverviewInterval,
     force?: boolean,
   ) => Promise<void>;
-  applyLocalCpuShards: (cpuShard: Record<string, number>, updatedTime?: number) => void;
-  reset: () => void;
+  applyLocalCpuShards: (cpuShard: Record<string, number>, updatedTime?: number, profileId?: string | null) => void;
 }
 
-let statsRequestSeq = 0;
-let overviewRequestSeq = 0;
-let lastLiveOverviewContext: {serverUrl: string; profileId: string} | null = null;
-
-export const useOverviewStore = create<OverviewState>((set, get) => ({
+const emptyBucket = (): OverviewBucket => ({
   overview: null,
   loading: false,
   refreshing: false,
   error: null,
   selectedShard: 'all',
-  roomViewMode: 'grid',
+  lastLiveContext: null,
   statsStatName: 'energyHarvested',
   statsInterval: 8,
   statsSeries: null,
@@ -85,259 +85,263 @@ export const useOverviewStore = create<OverviewState>((set, get) => ({
   statsRawCache: {},
   statsLoading: false,
   statsError: null,
+});
 
-  setSelectedShard: shard =>
-    set(state => {
-      const key = statsCacheKey(state.statsStatName, state.statsInterval);
-      const raw = state.statsRawCache[key];
-      if (!raw) return {selectedShard: shard};
-      const nextSeries = normalizeOverviewSeries(
-        raw,
-        state.statsStatName,
-        state.statsInterval,
-        shard,
-      );
-      return {
-        selectedShard: shard,
-        statsSeries: nextSeries,
-        statsCache: {...state.statsCache, [`${key}:${shard}`]: nextSeries},
-      };
-    }),
+export const useOverviewStore = create<OverviewState>((write, read) => {
+  const {initial, scope} = createAccountBuckets(emptyBucket, read, write);
+  return {
+    ...initial,
+    roomViewMode: 'grid',
 
-  setRoomViewMode: roomViewMode => set({roomViewMode}),
+    setSelectedShard: shard =>
+      scope()?.set(state => {
+        const key = statsCacheKey(state.statsStatName, state.statsInterval);
+        const raw = state.statsRawCache[key];
+        if (!raw) return {selectedShard: shard};
+        const nextSeries = normalizeOverviewSeries(
+          raw,
+          state.statsStatName,
+          state.statsInterval,
+          shard,
+        );
+        return {
+          selectedShard: shard,
+          statsSeries: nextSeries,
+          statsCache: {...state.statsCache, [`${key}:${shard}`]: nextSeries},
+        };
+      }),
 
-  loadDemoOverview: () => {
-    const snap = createDemoOverviewSnapshot();
-    const statName = get().statsStatName;
-    const interval = get().statsInterval;
-    const rawKey = statsCacheKey(statName, interval);
-    const rawPayload = createDemoOverviewStatsRawPayload(statName, interval);
-    const initialSeries = normalizeOverviewSeries(rawPayload, statName, interval, 'all');
+    setRoomViewMode: roomViewMode => write({roomViewMode}),
 
-    set({
-      overview: snap,
-      loading: false,
-      refreshing: false,
-      error: null,
-      selectedShard: 'all',
-      statsSeries: initialSeries,
-      statsCache: {[`${rawKey}:all`]: initialSeries},
-      statsRawCache: {[rawKey]: rawPayload},
-      statsLoading: false,
-      statsError: null,
-    });
-  },
+    loadDemoOverview: () => {
+      const account = scope({mode: 'demo'});
+      if (!account) return;
+      const {get, set} = account;
+      const snap = createDemoOverviewSnapshot();
+      const statName = get().statsStatName;
+      const interval = get().statsInterval;
+      const rawKey = statsCacheKey(statName, interval);
+      const rawPayload = createDemoOverviewStatsRawPayload(statName, interval);
+      const initialSeries = normalizeOverviewSeries(rawPayload, statName, interval, 'all');
 
-  refreshOverview: async (params, options = {}) => {
-    const {isPullToRefresh = false, force = false} = options;
-    const reqSeq = ++overviewRequestSeq;
-    if (params.mode === 'demo') {
-      if (isPullToRefresh) set({refreshing: true});
-      get().loadDemoOverview();
-      return;
-    }
+      set({
+        overview: snap,
+        loading: false,
+        refreshing: false,
+        error: null,
+        selectedShard: 'all',
+        statsSeries: initialSeries,
+        statsCache: {[`${rawKey}:all`]: initialSeries},
+        statsRawCache: {[rawKey]: rawPayload},
+        statsLoading: false,
+        statsError: null,
+      });
+    },
 
-    const profileKey =
-      params.profileId?.trim() || get().overview?.account.id || params.defaultShard || 'default';
-    lastLiveOverviewContext = {serverUrl: params.serverUrl, profileId: profileKey};
+    refreshOverview: async (params, options = {}) => {
+      const account = scope(params);
+      if (!account) return null;
+      const {get, set, current} = account;
+      account.start('overview');
+      const {isPullToRefresh = false, force = false} = options;
 
-    let seededFromCache = false;
-    if (!isPullToRefresh && !force) {
-      if (!overviewSnapshotCache.isHydrated()) {
-        await overviewSnapshotCache.hydrate();
-        if (reqSeq !== overviewRequestSeq) return;
+      if (params.mode === 'demo') {
+        if (isPullToRefresh) set({refreshing: true});
+        read().loadDemoOverview();
+        return get().overview;
       }
-      const cached = getCachedOverviewSnapshot(params.serverUrl, profileKey);
-      if (cached) {
-        seededFromCache = true;
+
+      const profileKey = account.key;
+      set({lastLiveContext: {serverUrl: params.serverUrl, profileId: profileKey}});
+
+      let seededFromCache = false;
+      try {
+        if (!isPullToRefresh && !force) {
+          if (!overviewSnapshotCache.isHydrated()) {
+            await overviewSnapshotCache.hydrate();
+            if (!current()) return null;
+          }
+          const cached = getCachedOverviewSnapshot(params.serverUrl, profileKey);
+          if (cached && isOverviewMatchingAccount(cached.value, params)) {
+            seededFromCache = true;
+            set({
+              overview: cached.value,
+              loading: false,
+              refreshing: false,
+              error: null,
+            });
+            if (!cached.isStale) {
+              if (!get().statsSeries) {
+                void read().fetchStatsSeries(
+                  {...params, profileId: profileKey},
+                  get().statsStatName,
+                  get().statsInterval,
+                  false,
+                );
+              }
+              return cached.value;
+            }
+          }
+        }
+
+        if (!seededFromCache) {
+          set({
+            loading: !get().overview && !isPullToRefresh,
+            refreshing: isPullToRefresh,
+            error: null,
+          });
+        }
+
+        const api = new ScreepsApiClient({
+          serverUrl: params.serverUrl,
+          token: params.token,
+        });
+        const snapshot = await collectOfficialOverview(api, params.defaultShard);
+        if (!current()) return null;
+
+        if (!isOverviewMatchingAccount(snapshot, params)) {
+          throw new Error(t('stores.overview.refreshFailed'));
+        }
+        setCachedOverviewSnapshot(params.serverUrl, profileKey, snapshot);
+
         set({
-          overview: cached.value,
+          overview: snapshot,
           loading: false,
           refreshing: false,
           error: null,
         });
-        if (!cached.isStale) {
-          if (!get().statsSeries) {
-            void get().fetchStatsSeries(
-              {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
-              get().statsStatName,
-              get().statsInterval,
-              false,
-            );
-          }
-          return;
+
+        void read().fetchStatsSeries(
+          {...params, profileId: profileKey},
+          get().statsStatName,
+          get().statsInterval,
+          true,
+        );
+        return snapshot;
+      } catch (err: any) {
+        if (!current()) return null;
+        if (seededFromCache) {
+          // Keep stale snapshot visible on background revalidation error
+          return null;
         }
+        set({
+          loading: false,
+          refreshing: false,
+          error: err?.message ? String(err.message) : t('stores.overview.refreshFailed'),
+        });
+        return null;
       }
-    }
+    },
 
-    if (!seededFromCache) {
-      set({
-        loading: !get().overview && !isPullToRefresh,
-        refreshing: isPullToRefresh,
-        error: null,
-      });
-    }
+    fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
+      const account = scope(params);
+      if (!account) return;
+      const {get, set, current} = account;
+      account.start('stats');
+      const statName = nextStatName ?? get().statsStatName;
+      const interval = nextInterval ?? get().statsInterval;
+      const shardFilter = get().selectedShard;
+      const rawKey = statsCacheKey(statName, interval);
+      const cacheKey = `${rawKey}:${shardFilter}`;
 
-    try {
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token,
-      });
-      const snapshot = await collectOfficialOverview(api, params.defaultShard);
-      if (reqSeq !== overviewRequestSeq) return;
+      set({statsStatName: statName, statsInterval: interval, statsError: null});
 
-      const resolvedProfileKey = params.profileId?.trim() || snapshot.account.id || profileKey;
-      lastLiveOverviewContext = {serverUrl: params.serverUrl, profileId: resolvedProfileKey};
-      setCachedOverviewSnapshot(params.serverUrl, resolvedProfileKey, snapshot);
-
-      set({
-        overview: snapshot,
-        loading: false,
-        refreshing: false,
-        error: null,
-      });
-
-      void get().fetchStatsSeries(
-        {serverUrl: params.serverUrl, token: params.token, mode: 'live'},
-        get().statsStatName,
-        get().statsInterval,
-        true,
-      );
-    } catch (err: any) {
-      if (reqSeq !== overviewRequestSeq) return;
-      if (seededFromCache) {
-        // Keep stale snapshot visible on background revalidation error
-        return;
-      }
-      set({
-        loading: false,
-        refreshing: false,
-        error: err?.message ? String(err.message) : t('stores.overview.refreshFailed'),
-      });
-    }
-  },
-
-  fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
-    const statName = nextStatName ?? get().statsStatName;
-    const interval = nextInterval ?? get().statsInterval;
-    const shardFilter = get().selectedShard;
-    const rawKey = statsCacheKey(statName, interval);
-    const cacheKey = `${rawKey}:${shardFilter}`;
-    const seq = ++statsRequestSeq;
-
-    set({statsStatName: statName, statsInterval: interval, statsError: null});
-
-    if (params.mode === 'demo') {
-      const existingRaw = get().statsRawCache[rawKey];
-      const rawPayload = existingRaw && !force
-        ? existingRaw
-        : createDemoOverviewStatsRawPayload(statName, interval);
-      const series = normalizeOverviewSeries(rawPayload, statName, interval, shardFilter);
-      set(state => ({
-        statsSeries: series,
-        statsRawCache: {...state.statsRawCache, [rawKey]: rawPayload},
-        statsCache: {...state.statsCache, [cacheKey]: series},
-        statsLoading: false,
-        statsError: null,
-      }));
-      return;
-    }
-
-    const cachedRaw = get().statsRawCache[rawKey];
-    if (cachedRaw && !force) {
-      const normalized = normalizeOverviewSeries(cachedRaw, statName, interval, shardFilter);
-      set(state => ({
-        statsSeries: normalized,
-        statsCache: {...state.statsCache, [cacheKey]: normalized},
-        statsLoading: false,
-        statsError: null,
-      }));
-      return;
-    }
-
-    const cached = get().statsCache[cacheKey];
-    if (cached && !force) {
-      set({statsSeries: cached, statsLoading: false, statsError: null});
-      return;
-    }
-
-    set({statsLoading: true, statsError: null});
-    try {
-      const api = new ScreepsApiClient({
-        serverUrl: params.serverUrl,
-        token: params.token,
-      });
-      const payload = await api.getUserOverview(interval, statName);
-      const activeShardFilter = get().selectedShard;
-      const normalized = normalizeOverviewSeries(payload, statName, interval, activeShardFilter);
-      const activeCacheKey = `${rawKey}:${activeShardFilter}`;
-      set(state => {
-        const nextRawCache = {...state.statsRawCache, [rawKey]: payload};
-        const nextCache = {...state.statsCache, [activeCacheKey]: normalized};
-        if (seq !== statsRequestSeq) {
-          return {statsRawCache: nextRawCache, statsCache: nextCache};
-        }
-        return {
-          statsSeries: normalized,
-          statsRawCache: nextRawCache,
-          statsCache: nextCache,
+      if (params.mode === 'demo') {
+        const existingRaw = get().statsRawCache[rawKey];
+        const rawPayload = existingRaw && !force
+          ? existingRaw
+          : createDemoOverviewStatsRawPayload(statName, interval);
+        const series = normalizeOverviewSeries(rawPayload, statName, interval, shardFilter);
+        set(state => ({
+          statsSeries: series,
+          statsRawCache: {...state.statsRawCache, [rawKey]: rawPayload},
+          statsCache: {...state.statsCache, [cacheKey]: series},
           statsLoading: false,
           statsError: null,
+        }));
+        return;
+      }
+
+      const cachedRaw = get().statsRawCache[rawKey];
+      if (cachedRaw && !force) {
+        const normalized = normalizeOverviewSeries(cachedRaw, statName, interval, shardFilter);
+        set(state => ({
+          statsSeries: normalized,
+          statsCache: {...state.statsCache, [cacheKey]: normalized},
+          statsLoading: false,
+          statsError: null,
+        }));
+        return;
+      }
+
+      const cached = get().statsCache[cacheKey];
+      if (cached && !force) {
+        set({statsSeries: cached, statsLoading: false, statsError: null});
+        return;
+      }
+
+      set({statsLoading: true, statsError: null});
+      try {
+        const api = new ScreepsApiClient({
+          serverUrl: params.serverUrl,
+          token: params.token,
+        });
+        const payload = await api.getUserOverview(interval, statName);
+        if (!current()) return;
+        const activeShardFilter = get().selectedShard;
+        const normalized = normalizeOverviewSeries(payload, statName, interval, activeShardFilter);
+        const activeCacheKey = `${rawKey}:${activeShardFilter}`;
+        set(state => {
+          const nextRawCache = {...state.statsRawCache, [rawKey]: payload};
+          const nextCache = {...state.statsCache, [activeCacheKey]: normalized};
+          return {
+            statsSeries: normalized,
+            statsRawCache: nextRawCache,
+            statsCache: nextCache,
+            statsLoading: false,
+            statsError: null,
+          };
+        });
+      } catch (err: any) {
+        set({
+          statsLoading: false,
+          statsError: err?.message ? String(err.message) : t('stores.overview.statsFetchFailed'),
+        });
+      }
+    },
+
+    applyLocalCpuShards: (cpuShard, updatedTime = Date.now(), profileId) => {
+      scope(profileId ? {mode: 'live', profileId} : undefined)?.set(state => {
+        const {lastLiveContext} = state;
+        if (!state.overview) return state;
+        const nextOverview: OverviewSnapshot = {
+          ...state.overview,
+          account: {
+            ...state.overview.account,
+            cpuShard: {...cpuShard},
+            cpuShardUpdatedTime: updatedTime,
+          },
+        };
+        if (lastLiveContext) {
+          setCachedOverviewSnapshot(
+            lastLiveContext.serverUrl,
+            lastLiveContext.profileId,
+            nextOverview,
+          );
+        }
+        return {
+          overview: nextOverview,
         };
       });
-    } catch (err: any) {
-      if (seq !== statsRequestSeq) return;
-      set({
-        statsLoading: false,
-        statsError: err?.message ? String(err.message) : t('stores.overview.statsFetchFailed'),
-      });
-    }
-  },
-
-  applyLocalCpuShards: (cpuShard, updatedTime = Date.now()) => {
-    set(state => {
-      if (!state.overview) return state;
-      const nextOverview: OverviewSnapshot = {
-        ...state.overview,
-        account: {
-          ...state.overview.account,
-          cpuShard: {...cpuShard},
-          cpuShardUpdatedTime: updatedTime,
-        },
-      };
-      if (lastLiveOverviewContext) {
-        setCachedOverviewSnapshot(
-          lastLiveOverviewContext.serverUrl,
-          lastLiveOverviewContext.profileId,
-          nextOverview,
-        );
-      }
-      return {
-        overview: nextOverview,
-      };
-    });
-  },
-
-  reset: () => {
-    overviewRequestSeq += 1;
-    statsRequestSeq += 1;
-    lastLiveOverviewContext = null;
-    set({
-      overview: null,
-      loading: false,
-      refreshing: false,
-      error: null,
-      selectedShard: 'all',
-      statsSeries: null,
-      statsCache: {},
-      statsRawCache: {},
-      statsLoading: false,
-      statsError: null,
-    });
-  },
-}));
+    },
+  };
+});
 
 registerCacheClearHook('snapshots', () => {
-  // Persisted overview cache is cleared by CacheManager; keep current screen rendered smoothly
-  lastLiveOverviewContext = null;
+  useOverviewStore.setState(state => ({
+    lastLiveContext: null,
+    buckets: Object.fromEntries(Object.entries(state.buckets).map(([key, bucket]) =>
+      [key, {...bucket, lastLiveContext: null}],
+    )),
+  }));
 });

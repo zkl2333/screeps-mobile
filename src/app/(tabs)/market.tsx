@@ -1,3 +1,4 @@
+import {marketCacheKey} from '@core/cache-keys';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {usePathname} from 'expo-router';
@@ -92,6 +93,7 @@ export default function MarketScreen() {
     [t],
   );
 
+  const profileId = useAuthStore(s => s.activeProfileId);
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
@@ -115,6 +117,7 @@ export default function MarketScreen() {
   const myOrdersError = useMarketStore(s => s.myOrdersError);
   const moneyHistory = useMarketStore(s => s.moneyHistory);
   const moneyHistoryHasMore = useMarketStore(s => s.moneyHistoryHasMore);
+  const moneyHistoryLoaded = useMarketStore(s => s.moneyHistoryLoaded);
   const moneyHistoryLoading = useMarketStore(s => s.moneyHistoryLoading);
   const moneyHistoryLoadingMore = useMarketStore(s => s.moneyHistoryLoadingMore);
   const moneyHistoryError = useMarketStore(s => s.moneyHistoryError);
@@ -144,8 +147,8 @@ export default function MarketScreen() {
   const hasMultipleShards = availableShards.length > 1;
 
   const clientParams = useMemo(
-    () => ({serverUrl, token, mode, defaultShard: activeShard}),
-    [activeShard, mode, serverUrl, token],
+    () => ({profileId, serverUrl, token, mode, defaultShard: activeShard}),
+    [activeShard, mode, profileId, serverUrl, token],
   );
 
   useEffect(() => {
@@ -154,10 +157,10 @@ export default function MarketScreen() {
       void fetchMarketIndex(clientParams, activeShard);
     } else if (activeTab === 'my') {
       void fetchMyOrders(clientParams);
-    } else {
+    } else if (!moneyHistoryLoaded) {
       void fetchMoneyHistory(clientParams);
     }
-  }, [activeShard, activeTab, clientParams, fetchMarketIndex, fetchMoneyHistory, fetchMyOrders, mode]);
+  }, [activeShard, activeTab, clientParams, fetchMarketIndex, fetchMoneyHistory, fetchMyOrders, mode, moneyHistoryLoaded]);
 
   const handleSelectShard = useCallback(
     (shard: string) => {
@@ -217,8 +220,8 @@ export default function MarketScreen() {
   ]);
 
   const rawIndexItems = useMemo(
-    () => indexByShard[activeShard] ?? [],
-    [activeShard, indexByShard],
+    () => indexByShard[marketCacheKey(clientParams, activeShard)] ?? [],
+    [activeShard, clientParams, indexByShard],
   );
 
   const hasAccountItems = useMemo(
@@ -271,7 +274,7 @@ export default function MarketScreen() {
   }, [myOrderGroups]);
 
   const activeDetailKey = selectedResource
-    ? `${selectedResource.shard}:${selectedResource.resourceType}`
+    ? marketCacheKey(clientParams, selectedResource.shard, selectedResource.resourceType)
     : '';
   const activeOrderBook = activeDetailKey ? orderBookByKey[activeDetailKey] ?? null : null;
   const activeHistory = activeDetailKey ? statsByKey[activeDetailKey] ?? null : null;
@@ -288,7 +291,7 @@ export default function MarketScreen() {
     const isFirst = index === 0;
     const isLast = index === filteredIndexItems.length - 1;
     const info = getMarketResourceInfo(item.code, locale);
-    const cachedHistory = statsByKey[`${activeShard}:${item.code}`];
+    const cachedHistory = statsByKey[marketCacheKey(clientParams, activeShard, item.code)];
     const cachedPrice = cachedHistory?.latestPrice ?? null;
     const displayPrice = cachedPrice ?? item.avgPrice;
     const periodDelta = cachedHistory?.periodChangePercent ?? null;

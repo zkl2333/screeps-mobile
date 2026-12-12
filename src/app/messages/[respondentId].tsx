@@ -50,9 +50,10 @@ export default function MessageConversationScreen() {
   const [draft, setDraft] = useState('');
   const listRef = useRef<FlashListRef<ChatTimelineItem> | null>(null);
 
+  const profileId = useAuthStore(s => s.activeProfileId);
   const clientParams = useMemo(
-    () => ({serverUrl, token, userId, mode}),
-    [mode, serverUrl, token, userId],
+    () => ({profileId, serverUrl, token, userId, mode}),
+    [mode, profileId, serverUrl, token, userId],
   );
 
   const meta = respondentId ? respondentMeta[respondentId] : undefined;

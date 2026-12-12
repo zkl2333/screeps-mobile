@@ -88,9 +88,10 @@ export default function CodeBranchesScreen() {
   const [cloneNewName, setCloneNewName] = useState('');
   const [actionBranch, setActionBranch] = useState<BranchSummary | null>(null);
 
+  const profileId = useAuthStore(s => s.activeProfileId);
   const clientParams = useMemo(
-    () => ({serverUrl, token, mode}),
-    [mode, serverUrl, token],
+    () => ({profileId, serverUrl, token, mode}),
+    [mode, profileId, serverUrl, token],
   );
 
   useEffect(() => {

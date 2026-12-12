@@ -413,8 +413,8 @@ test('extractServerMapTileBaseUrl and getServerMapTileBaseUrl parse map-url-repl
 
 test('ScreepsApiClient observes X-RateLimit-* headers on 200 and attaches rateLimit on 429 errors', async () => {
   const observed: ApiRateLimitEvent[] = [];
-  const unsubscribe = registerApiRateLimitObserver(event => {
-    observed.push(event);
+  const unsubscribe = registerApiRateLimitObserver((event, matchesToken) => {
+    if (matchesToken('tok-xyz') && !matchesToken('other-account')) observed.push(event);
   });
 
   try {

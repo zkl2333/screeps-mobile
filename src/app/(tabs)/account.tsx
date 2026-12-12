@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import {useFocusEffect, useRouter} from 'expo-router';
 import {Check, MoreHorizontal, Plus} from 'lucide-react-native';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
+import {isOverviewMatchingAccount} from '@core/account-buckets';
 import {formatAppVersion} from '@core/app-update';
 import {formatOtaRuntimeInfo, getPlatformUpdateUiPolicy} from '@core/ota-update';
 import {
@@ -116,7 +117,10 @@ export default function AccountScreen() {
   const enterDemoMode = useAuthStore(s => s.enterDemoMode);
   const logout = useAuthStore(s => s.logout);
 
-  const overview = useOverviewStore(s => s.overview);
+  const snapshot = useOverviewStore(s => s.overview);
+  const overview = isOverviewMatchingAccount(snapshot, {mode, userId}) ? snapshot : null;
+  const activeGcl = overview?.account.gcl ?? profiles.find(p => p.id === activeProfileId)?.gcl ?? 0;
+  const latestSwitch = useRef<symbol | null>(null);
   const themePreference = useSettingsStore(s => s.themePreference);
   const setThemePreference = useSettingsStore(s => s.setThemePreference);
   const setCompactNumberStylePreference = useSettingsStore(s => s.setCompactNumberStylePreference);
@@ -400,7 +404,7 @@ export default function AccountScreen() {
 
   const apiRoot = useMemo(() => resolveApiRoot(defaultShard, serverUrl), [defaultShard, serverUrl]);
 
-  const gcl = useMemo(() => computeGclProgress(overview?.account.gcl ?? 0), [overview?.account.gcl]);
+  const gcl = useMemo(() => computeGclProgress(activeGcl), [activeGcl]);
   const gpl = useMemo(() => computeGplProgress(overview?.account.power ?? 0), [overview?.account.power]);
 
   const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
@@ -419,16 +423,20 @@ export default function AccountScreen() {
   };
 
   const handleSwitchToProfile = async (profile: AccountProfile) => {
-    if (mode === 'live' && activeProfileId === profile.id) {
+    if (!latestSwitch.current && mode === 'live' && activeProfileId === profile.id) {
       return;
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const click = Symbol();
+    latestSwitch.current = click;
     setSwitchingId(profile.id);
-    const ok = await switchProfile(profile.id);
+    const result = await switchProfile(profile.id);
+    if (latestSwitch.current !== click) return;
+    latestSwitch.current = null;
     setSwitchingId(null);
-    if (!ok) {
+    if (result === 'loginRequired') {
       router.push('/login');
-    } else {
+    } else if (result === 'switched') {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
   };

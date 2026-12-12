@@ -41,3 +41,12 @@ export function normalizePlayerProfileCacheKey(rawKey: string): string | null {
   if (parts.length !== 3) return null;
   return buildPlayerProfileCacheKey(parts[0], parts[2], parts[1]);
 }
+
+export function marketCacheKey(
+  {serverUrl, mode}: {serverUrl: string; mode: string},
+  shard: string,
+  resourceType?: string,
+): string {
+  const server = mode === 'demo' ? 'demo' : normalizeCacheServerUrl(serverUrl);
+  return JSON.stringify([server, shard, resourceType]);
+}

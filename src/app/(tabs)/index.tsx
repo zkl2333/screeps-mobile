@@ -65,6 +65,7 @@ export default function OverviewScreen() {
   const serverPreset = useAuthStore(s => s.serverPreset);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const userId = useAuthStore(s => s.userId);
   const activeProfileId = useAuthStore(s => s.activeProfileId);
   const token = useAuthStore(s => s.token);
   const username = useAuthStore(s => s.username);
@@ -294,22 +295,23 @@ export default function OverviewScreen() {
       if (!isPullToRefresh && !silent) {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
-      await refreshOverview(
+      const snap = await refreshOverview(
         {
           serverUrl,
           token: token ?? '',
           defaultShard,
           profileId: activeProfileId,
+          userId,
           mode,
         },
         {isPullToRefresh, force: true},
       );
-      const snap = useOverviewStore.getState().overview;
-      if (snap?.shardTimes) {
+      const auth = useAuthStore.getState();
+      if (snap?.shardTimes && auth.mode === mode && auth.activeProfileId === activeProfileId) {
         recordShardTimes(snap.shardTimes);
       }
     },
-    [activeProfileId, defaultShard, mode, recordShardTimes, refreshOverview, serverUrl, token],
+    [activeProfileId, defaultShard, mode, recordShardTimes, refreshOverview, serverUrl, token, userId],
   );
 
   useEffect(() => {
@@ -663,7 +665,7 @@ export default function OverviewScreen() {
           onChangeStat={nextStat => {
             if (mode !== 'unauthenticated') {
               void fetchStatsSeries(
-                {serverUrl, token: token ?? '', mode},
+                {profileId: activeProfileId, serverUrl, token: token ?? '', mode},
                 nextStat,
                 statsInterval,
               );
@@ -672,7 +674,7 @@ export default function OverviewScreen() {
           onChangeInterval={nextInterval => {
             if (mode !== 'unauthenticated') {
               void fetchStatsSeries(
-                {serverUrl, token: token ?? '', mode},
+                {profileId: activeProfileId, serverUrl, token: token ?? '', mode},
                 statsStatName,
                 nextInterval,
               );

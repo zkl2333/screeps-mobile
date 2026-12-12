@@ -61,6 +61,7 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+let contextEpoch = 0;
 let inFlightSyncKey: string | null = null;
 let inFlightSyncPromise: Promise<QueryTokenStatus | null> | null = null;
 let pendingPostBrowserVerify = false;
@@ -114,18 +115,19 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
     expectedAccountKey: string,
     onUnlocked?: () => void,
   ): Promise<boolean> => {
+    const epoch = contextEpoch;
     let status = await get().syncTokenStatus(params, {force: true});
-    if (get().activeAccountKey !== expectedAccountKey) {
+    if (epoch !== contextEpoch || get().activeAccountKey !== expectedAccountKey) {
       return false;
     }
 
     if (!status?.isNoRateLimitActive) {
       await sleep(POST_BROWSER_RETRY_DELAY_MS);
-      if (get().activeAccountKey !== expectedAccountKey) {
+      if (epoch !== contextEpoch || get().activeAccountKey !== expectedAccountKey) {
         return false;
       }
       status = await get().syncTokenStatus(params, {force: true});
-      if (get().activeAccountKey !== expectedAccountKey) {
+      if (epoch !== contextEpoch || get().activeAccountKey !== expectedAccountKey) {
         return false;
       }
     }
@@ -154,6 +156,7 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
     unlockEpoch: 0,
 
     reset: () => {
+      contextEpoch++;
       inFlightSyncKey = null;
       inFlightSyncPromise = null;
       clearPendingBrowserFlow();
@@ -167,6 +170,7 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
       const eligible = accountKey !== null;
       const state = get();
       if (state.activeAccountKey !== accountKey || state.eligible !== eligible) {
+        contextEpoch++;
         inFlightSyncKey = null;
         inFlightSyncPromise = null;
         clearPendingBrowserFlow();
@@ -240,8 +244,9 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
     },
 
     syncTokenStatus: async (params, options = {}) => {
-      const eligible = get().syncAccountContext(params);
-      const accountKey = get().activeAccountKey;
+      const epoch = contextEpoch;
+      const accountKey = buildRateLimitAccountKey(params);
+      const eligible = accountKey === get().activeAccountKey;
       const token = params.token?.trim() ?? '';
       if (!eligible || !accountKey || !token) {
         return null;
@@ -271,7 +276,7 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
             timeoutMs: 12_000,
           });
           const status = await client.queryToken();
-          if (get().activeAccountKey !== accountKey) {
+          if (epoch !== contextEpoch || get().activeAccountKey !== accountKey) {
             return null;
           }
 
@@ -294,12 +299,12 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
           }
           return status;
         } catch {
-          if (get().activeAccountKey === accountKey) {
+          if (epoch === contextEpoch && get().activeAccountKey === accountKey) {
             set({checking: false});
           }
           return null;
         } finally {
-          if (inFlightSyncKey === accountKey) {
+          if (epoch === contextEpoch && inFlightSyncKey === accountKey) {
             inFlightSyncKey = null;
             inFlightSyncPromise = null;
           }
@@ -312,8 +317,9 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
     },
 
     openNoRateLimitFlow: async params => {
-      const eligible = get().syncAccountContext(params);
-      const accountKey = get().activeAccountKey;
+      const epoch = contextEpoch;
+      const accountKey = buildRateLimitAccountKey(params);
+      const eligible = accountKey === get().activeAccountKey;
       const token = params.token?.trim() ?? '';
       if (!eligible || !accountKey || !token || get().openingBrowser) {
         return false;
@@ -339,17 +345,19 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
           enableBarCollapsing: true,
         });
       } catch {
+        if (epoch !== contextEpoch) return false;
         clearPendingBrowserFlow();
-        if (get().activeAccountKey === accountKey) {
+        if (epoch === contextEpoch && get().activeAccountKey === accountKey) {
           set({openingBrowser: false});
         }
         return false;
       }
 
-      if (get().activeAccountKey === accountKey) {
+      if (epoch === contextEpoch && get().activeAccountKey === accountKey) {
         set({openingBrowser: false});
       }
 
+      if (epoch !== contextEpoch) return false;
       // On Android Chrome Custom Tabs, openBrowserAsync resolves immediately with type === 'opened';
       // keep pendingPostBrowserVerify armed so AppState foreground return verifies automatically.
       if (result?.type === WebBrowser.WebBrowserResultType.OPENED) {
@@ -362,8 +370,8 @@ export const useRateLimitStore = create<RateLimitState>((set, get) => {
     },
 
     handleAppForeground: async params => {
-      const eligible = get().syncAccountContext(params);
-      const accountKey = get().activeAccountKey;
+      const accountKey = buildRateLimitAccountKey(params);
+      const eligible = accountKey === get().activeAccountKey;
       if (!eligible || !accountKey) {
         return;
       }

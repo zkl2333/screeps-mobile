@@ -119,9 +119,10 @@ export default function PowerCreepsScreen() {
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
+  const profileId = useAuthStore(s => s.activeProfileId);
   const clientParams = useMemo(
-    () => ({serverUrl, token, mode}),
-    [mode, serverUrl, token],
+    () => ({profileId, serverUrl, token, mode}),
+    [mode, profileId, serverUrl, token],
   );
 
   useEffect(() => {

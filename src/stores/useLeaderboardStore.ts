@@ -198,8 +198,14 @@ interface LeaderboardState {
   closePlayerProfile: () => void;
   syncPlayerProfileRoomMap2: (params: ProfileRoomMap2SyncParams) => void;
   stopPlayerProfileRoomMap2: (ownerId: string) => void;
-  reset: () => void;
+  reset: (serverShard?: string) => void;
 }
+
+type PublicRanking = Pick<LeaderboardState,
+  'tabMode' | 'seasons' | 'selectedSeason' | 'entries' | 'totalCount' | 'hasMore'
+>;
+const rankings = new Map<string, PublicRanking>();
+let currentRankingKey: string | undefined;
 
 export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
   const flushPendingProfileMap2 = (expectedEpoch: number) => {
@@ -294,6 +300,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     }
 
     if (!force && get().seasons.length > 0 && get().entries.length > 0) {
+      if (!get().myRank) await get().fetchMyRank(params);
       return;
     }
 
@@ -873,7 +880,14 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
     }, PROFILE_ROOM_MAP2_DELAY_MS);
   },
 
-  reset: () => {
+  reset: serverShard => {
+    if (currentRankingKey) {
+      const {tabMode, seasons, selectedSeason, entries, totalCount, hasMore, listLoading} = get();
+      if (!listLoading && entries.length) {
+        rankings.set(currentRankingKey, {tabMode, seasons, selectedSeason, entries, totalCount, hasMore});
+      }
+    }
+    currentRankingKey = serverShard;
     initReqSeq += 1;
     listReqSeq += 1;
     myRankReqSeq += 1;
@@ -887,6 +901,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       entries: [],
       totalCount: 0,
       hasMore: false,
+      ...(serverShard ? rankings.get(serverShard) : undefined),
       listLoading: false,
       loadingMore: false,
       listError: null,

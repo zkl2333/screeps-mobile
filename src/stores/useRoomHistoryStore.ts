@@ -1,3 +1,4 @@
+import {normalizeCacheServerUrl} from '@core/cache-keys';
 import {create} from 'zustand';
 
 import type {OfficialBadgeParams} from '@core/badge';
@@ -67,13 +68,14 @@ let terrainAbortController: AbortController | null = null;
 let activeParams: RoomHistoryConnectionParams | null = null;
 let activeDemoSession: DemoHistorySession | null = null;
 
-// LRU chunk cache: key = `${shard}:${roomName}:${baseTick}`
+// Shared across profiles on the same server.
 const chunkLruCache = new Map<string, HistoryChunkFrameCache>();
 const inFlightPrefetchKeys = new Set<string>();
 const inFlightUserLookups = new Set<string>();
 
-function chunkCacheKey(shard: string, roomName: string, baseTick: number): string {
-  return `${shard}:${roomName}:${baseTick}`;
+function chunkCacheKey(params: RoomHistoryConnectionParams | null, shard: string, roomName: string, baseTick: number): string {
+  const server = params?.mode === 'live' ? normalizeCacheServerUrl(params.serverUrl) : 'demo';
+  return `${server}|${shard}:${roomName}:${baseTick}`;
 }
 
 function getCachedChunk(
@@ -275,7 +277,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     shard: string,
     baseTick: number,
   ): Promise<HistoryChunkFrameCache> => {
-    const key = chunkCacheKey(shard, roomName, baseTick);
+    const key = chunkCacheKey(params, shard, roomName, baseTick);
     const cached = getCachedChunk(
       key,
       params.mode === 'live'
@@ -327,7 +329,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const nextBase = chunkBase + chunkSize;
     if (latestTick !== null && nextBase > latestTick) return;
 
-    const key = chunkCacheKey(shard, roomName, nextBase);
+    const key = chunkCacheKey(params, shard, roomName, nextBase);
     if (
       chunkLruCache.has(key) ||
       (params.mode === 'live' && getCachedHistoryChunk(params.serverUrl, shard, roomName, nextBase)) ||
@@ -437,7 +439,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const shard = state.shard ?? '';
     const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
     const targetBase = getHistoryChunkBase(targetTick, chunkSize);
-    const key = chunkCacheKey(shard, roomName, targetBase);
+    const key = chunkCacheKey(activeParams, shard, roomName, targetBase);
 
     const resumePlaybackIfNeeded = () => {
       if (source !== 'manual' || myEpoch !== sessionEpoch) return;
@@ -548,7 +550,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const chunkBase = state.chunkBase ?? getHistoryChunkBase(cur, chunkSize);
     const maxTick =
       state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
-    const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+    const cached = getCachedChunk(chunkCacheKey(activeParams, state.shard ?? '', state.roomName, chunkBase));
     const nextTick = resolveNextPlaybackTick(
       cached?.recordedTicks ?? [],
       cur,
@@ -859,7 +861,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
 
       if (numericDelta === 1) {
-        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const cached = getCachedChunk(chunkCacheKey(activeParams, state.shard ?? '', state.roomName, chunkBase));
         const nextTick = resolveNextPlaybackTick(
           cached?.recordedTicks ?? [],
           cur,
@@ -873,7 +875,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       }
 
       if (numericDelta === -1) {
-        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const cached = getCachedChunk(chunkCacheKey(activeParams, state.shard ?? '', state.roomName, chunkBase));
         const prevTick = resolvePreviousPlaybackTick(
           cached?.recordedTicks ?? [],
           cur,
@@ -912,7 +914,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         const chunkBase = state.chunkBase ?? getHistoryChunkBase(state.currentTick, chunkSize);
         const maxTick =
           state.isDemo && activeDemoSession ? activeDemoSession.latestTick : state.latestTick;
-        const cached = getCachedChunk(chunkCacheKey(state.shard ?? '', state.roomName, chunkBase));
+        const cached = getCachedChunk(chunkCacheKey(activeParams, state.shard ?? '', state.roomName, chunkBase));
         const nextPlayable = resolveNextPlaybackTick(
           cached?.recordedTicks ?? [],
           state.currentTick,
@@ -999,7 +1001,6 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       playbackEpoch += 1;
       activeParams = null;
       activeDemoSession = null;
-      chunkLruCache.clear();
       inFlightPrefetchKeys.clear();
       inFlightUserLookups.clear();
       set({
