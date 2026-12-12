@@ -485,15 +485,26 @@ test('extractChangelogSection matches exact Android builds, iOS latest build, se
   assert.equal(b2.label, '0.1.0-b2');
   assert.match(b2.body, /zero-GMS in-app updater/);
 
-  const topBuildMatch = realChangelog.match(/^## \[(0\.1\.0-b\d+)\]/m);
-  assert.ok(topBuildMatch);
-  const iosLatest = extractChangelogSection(realChangelog, {
+  const iosLatestFixture = [
+    '# Changelog',
+    '',
+    '## [0.1.0-b10] - 2026-12-11',
+    '',
+    '#### Latest build',
+    '- **OTA foundation**: Integrated runtime updates.',
+    '',
+    '## [0.1.0-b9] - 2026-12-11',
+    '',
+    '#### Previous build',
+    '- **Icons**: Refreshed icons.',
+  ].join('\n');
+  const iosLatest = extractChangelogSection(iosLatestFixture, {
     platform: 'ios',
     versionName: '0.1.0',
   });
   assert.ok(iosLatest);
   assert.equal(iosLatest.matchType, 'latest-build');
-  assert.equal(iosLatest.label, topBuildMatch[1]);
+  assert.equal(iosLatest.label, '0.1.0-b10');
 
   const syntheticChangelog = [
     '# Changelog',

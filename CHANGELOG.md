@@ -4,6 +4,22 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 本文件采用单文件双语分节格式（每个版本下包含 `### English` 与 `### 简体中文` 两个子节）记录 **Terminal for Screeps** 的用户可见变更。发版流水线会自动按平台与语言分流：GitHub Release 保留完整中英对照正文；Android `android-latest.json` 写入 `localizedNotes`（并在 `notes` 保留英文以兼容旧版客户端），App 内更新弹窗仅展示当前语种；iOS TestFlight 分别写入 `en-US` 与 `zh-Hans` 两份测试说明。
 
+## [Unreleased]
+
+### English
+#### Overview data visualization upgrade, seamless room transition handoff, and UI refinements (0.2.0 OTA updates)
+- **Overview three-tier data visualization & multi-shard chart alignment**: Redesigned the 2×2 account summary cards (dual GCL/GPL progress bars, CPU load badge with full memory readout, tappable Credits card, and empire storage/defense health summary), replaced the truncated horizontal shard strip with a full-width stacked CPU allocation bar and interactive shard filter list, and upgraded the interval stats chart to stacked shard bars with smooth-line toggle, Y-axis scale, average line, touch breakdown bar, and aligned multi-shard time buckets.
+- **Larger proportional creep body dots & deduplicated map rate-limit pill**: Scaled creep body part dots proportionally with uniform spacing across live and spawning panels, deduplicated the rate-limit indicator pill on the World Map, and unified rate-limit terminology across Chinese and English locales.
+- **Remove legacy room detail modal & focus room route on history replay**: Removed the redundant room detail modal across Overview, World Map, Console, and Power Creeps flows, and streamlined the standalone room route into a dedicated room history replay view.
+- **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
+
+### 简体中文
+#### 总览页数据可视化升级、大地图切房状态机重构与细节打磨（0.2.0 热更新批次）
+- **总览页三层数据可视化升级与多分片统计对齐**：重构顶部 2×2 账号概况卡片（GCL/GPL 双进度条、CPU 负载百分比与完整内存展示、Credits 点击直达市场、控制房间汇总总储能与防线状态），将横滑截断的分片区升级为全宽多色堆叠配额条与联动筛选列表，并将分时段统计图升级为支持平滑趋势线切换的分片堆叠柱状图，修复多分片时间桶错位锯齿并补齐 Y 轴刻度、均值虚线与触控明细栏。
+- **身体部件圆点比例优化与大地图限流提示去重**：按标准比例放大并等距排版 creep 与母巢面板中的身体部件圆点，去除大地图顶部重复出现的限流胶囊，并统一中英双语的速率限制文案。
+- **移除房间详情弹窗并收口独立房间页为纯历史回放**：清理总览、大地图、控制台与超能 creep 流程中的冗余房间详情弹窗，将独立房间路由收口为纯粹的历史回放页面。
+- **重构大地图与实时房切换状态机并修复空房基线误判**：按对象版本、连接代号与主屏首帧绘制结果统一两条 WebView 路径的切房交接，引入共享预热请求、短期租约、限流窗口与装饰解码预算，并修复官方服空房间有效基线及首帧降级误判问题。
+
 ## [0.2.0] - 2026-12-11
 
 ### English
