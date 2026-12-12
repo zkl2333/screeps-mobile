@@ -1,3 +1,4 @@
+import {getDemoWorldRooms} from './world-map.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
 import {t} from './i18n/index.ts';
@@ -1447,7 +1448,7 @@ export function createDemoPlayerProfile(query: string, season?: string | null): 
       score: target.powerScore,
       season: activeSeason,
     },
-    roomsPayload: {shards: target.rooms},
+    roomsPayload: {shards: getDemoWorldRooms(target.userId) ?? target.rooms},
     season: activeSeason,
   });
 }

@@ -33,7 +33,7 @@ import {
   normalizeRoomMap2Payload,
   type RoomMap2Data,
 } from '@core/room-map2';
-import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
+import {ScreepsApiClient, ScreepsApiError, type ScreepsUserFindResponse, type ScreepsUserRoomsResponse} from '@core/screeps-api';
 import {inferServerPreset} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
 import type {MapRoomStat} from '@core/world-map';
@@ -193,7 +193,7 @@ interface LeaderboardState {
   openPlayerProfile: (
     params: LeaderboardClientParams,
     query: {username?: string; userId?: string},
-    options?: {force?: boolean},
+    options?: {force?: boolean; lookup?: {user: ScreepsUserFindResponse; rooms: ScreepsUserRoomsResponse}},
   ) => Promise<void>;
   closePlayerProfile: () => void;
   syncPlayerProfileRoomMap2: (params: ProfileRoomMap2SyncParams) => void;
@@ -583,9 +583,9 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
         token: params.token ?? undefined,
       });
 
-      const userPayload = cleanUsername
+      const userPayload = options.lookup?.user ?? (cleanUsername
         ? await api.findUserByUsername(cleanUsername)
-        : await api.findUserById(cleanUserId!);
+        : await api.findUserById(cleanUserId!));
       if (isStale()) return;
 
       const user = userPayload?.user;
@@ -602,7 +602,7 @@ export const useLeaderboardStore = create<LeaderboardState>((set, get) => {
       }
 
       const [roomsPayload, worldFindPayload, powerFindPayload] = await Promise.all([
-        api.getUserRooms(user._id).catch(() => null),
+        options.lookup?.rooms ?? api.getUserRooms(user._id).catch(() => null),
         api.findLeaderboardRank('world', season, user.username).catch(() => null),
         api.findLeaderboardRank('power', season, user.username).catch(() => null),
       ]);

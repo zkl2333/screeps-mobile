@@ -552,15 +552,16 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             const key = mapRoomKey(targetShard, roomName);
             nextMap2[key] = createDemoRoomMap2(roomName, stat, demo.terrains[roomName]);
           }
+          const statsMaxByMode = {...state.statsMaxByMode};
+          for (const key of Object.keys(demo.statsMax) as WorldMapDisplayMode[]) {
+            statsMaxByMode[key] = Math.max(statsMaxByMode[key] ?? 0, demo.statsMax[key]);
+          }
           return {
             roomsByKey: nextRooms,
             usersById: {...state.usersById, ...demo.users},
             terrainsByKey: trimRecordCache(nextTerrains, MAX_CACHED_TERRAINS),
             roomMap2ByKey: trimRecordCache(nextMap2, MAX_CACHED_ROOM_MAP2),
-            statsMaxByMode: {
-              ...state.statsMaxByMode,
-              ...demo.statsMax,
-            },
+            statsMaxByMode,
             loadingStats: false,
             error: null,
             errorIsRateLimited: false,

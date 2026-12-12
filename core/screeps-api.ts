@@ -229,6 +229,10 @@ export interface ScreepsWorldSizeResponse {
 }
 
 export interface ScreepsMapStatsRoomRaw {
+  safeMode?: boolean | number;
+  isPowerEnabled?: boolean;
+  powerEnabled?: boolean;
+  power0?: number;
   status?: string;
   novice?: number;
   respawnArea?: number;

@@ -157,7 +157,7 @@ export const components = {
     showMapVisuals: 'Show Map Visuals',
     showMapVisualsDesc: 'Subscribe to and render Game.map.visual overlays across rooms',
     highlightClaimableRooms: 'Highlight Claimable Rooms',
-    highlightClaimableRoomsDesc: 'Tint unclaimable rooms dark red so claimable rooms stand out cleanly',
+    highlightClaimableRoomsDesc: 'Red marks unavailable rooms. This mask is always on in Claimable Areas.',
     liveRoomSectionTitle: 'Skins & Decorations',
     showDecorations: 'Decorations & Room Skins',
     showDecorationsDesc: 'Controls official room skins and graffiti on the world map and in live rooms',
@@ -227,7 +227,7 @@ export const components = {
     latestChunkChip: 'Latest Chunk',
   },
   worldRoomSheet: {
-    badgeClosed: 'Closed',
+    badgeClosed: 'Not open',
     badgeHighway: 'Highway',
     badgePortal: 'Center Portal',
     badgeSk: 'Keeper Room (SK)',

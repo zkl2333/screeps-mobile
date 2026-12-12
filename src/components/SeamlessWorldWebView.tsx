@@ -62,6 +62,7 @@ import {
 } from '@core/seamless-world-sync';
 import {WebViewRecoveryGuard} from '@core/webview-recovery';
 import {formatRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
+import {resolveCompactNumberStyle} from '@core/format';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useLiveRoomStore, type LiveRoomLayerOptions, type LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
@@ -153,6 +154,7 @@ export interface SeamlessWorldWebViewProps {
   mode: 'live' | 'demo' | 'unauthenticated';
   currentUserId: string | null;
   bounds: WorldBounds;
+  shardClock?: SeamlessWorldSyncState['shardClock'];
   displayMode: WorldMapDisplayMode;
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
@@ -200,6 +202,7 @@ export const SeamlessWorldWebView = forwardRef<
     currentUserId,
     bounds,
     displayMode,
+    shardClock,
     roomsByKey,
     usersById,
     terrainsByKey,
@@ -208,7 +211,7 @@ export const SeamlessWorldWebView = forwardRef<
     selectedRoomName,
     showPlayerUnits = true,
     showMapVisuals = true,
-    highlightClaimableRooms = true,
+    highlightClaimableRooms = false,
     mapVisual = null,
     initialFocusRoom,
     initialCellPx = SEAMLESS_DEFAULT_CELL_PX,
@@ -233,7 +236,8 @@ export const SeamlessWorldWebView = forwardRef<
   },
   ref,
 ) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
+  const compactStyle = resolveCompactNumberStyle(compactNumberStylePreference, locale);
   const webViewRef = useRef<WebView<object> | null>(null);
 
   const [htmlContent, setHtmlContent] = useState<string | null>(null);
@@ -668,6 +672,8 @@ export const SeamlessWorldWebView = forwardRef<
       shard,
       bounds,
       displayMode,
+      compactStyle,
+      shardClock,
       statsMax: statsMaxByMode,
       selectedRoomName,
       currentUserId,
@@ -710,6 +716,8 @@ export const SeamlessWorldWebView = forwardRef<
     showMapVisuals,
     showPlayerUnits,
     statsMaxByMode,
+    compactStyle,
+    shardClock,
     terrainsByKey,
     tileBaseUrl,
     usersById,
