@@ -8,9 +8,11 @@ import {
   evaluateRateLimitAlert,
   formatRateLimitDuration,
   isOfficialRateLimitServer,
+  isRateLimitApiError,
   normalizeRateLimitEndpoint,
   parseQueryTokenResponse,
   parseRateLimitHeaders,
+  shouldShowMapErrorRetryPill,
   type RateLimitEndpointRecord,
 } from '../rate-limit.ts';
 
@@ -283,6 +285,31 @@ test('evaluateRateLimitAlert switches accurately between normal, low, limited, u
   assert.equal(limited.blockedEndpoint, '/api/game/map-stats');
   assert.equal(limited.blockedRemainingMs, 50_000);
 
+  // Remaining === 0 before a 429 response is also treated as limited instead of low "0 left"
+  const zeroRemaining = evaluateRateLimitAlert(
+    {
+      eligible: true,
+      noRatelimitUntilMs: null,
+      lastBlocked: null,
+      endpoints: {
+        'POST /api/game/map-stats': {
+          endpoint: '/api/game/map-stats',
+          method: 'POST',
+          limit: 60,
+          remaining: 0,
+          resetAtMs: nowMs + 42_000,
+          updatedAtMs: nowMs,
+        },
+      },
+    },
+    nowMs,
+  );
+  assert.equal(zeroRemaining.level, 'limited');
+  assert.equal(zeroRemaining.shouldShowPill, true);
+  assert.equal(zeroRemaining.blockedEndpoint, '/api/game/map-stats');
+  assert.equal(zeroRemaining.blockedRemainingMs, 42_000);
+  assert.equal(zeroRemaining.lowRemaining, 0);
+
   // Active noRatelimitUntil takes highest precedence -> unblocked & hides pill
   const unblocked = evaluateRateLimitAlert(
     {
@@ -331,4 +358,50 @@ test('formatRateLimitDuration and rate-limit i18n keys work accurately in zh-Han
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('isRateLimitApiError and shouldShowMapErrorRetryPill deduplicate official rate-limit pills', () => {
+  assert.equal(isRateLimitApiError({status: 429}), true);
+  assert.equal(isRateLimitApiError({status: 200, rateLimit: {isRateLimited: true}}), true);
+  assert.equal(isRateLimitApiError({status: 502}), false);
+  assert.equal(isRateLimitApiError(new Error('network timeout')), false);
+
+  // Official rate-limit error hides redundant map retry pill when RateLimitPill is already visible
+  assert.equal(
+    shouldShowMapErrorRetryPill({
+      mapError: 'HTTP 429',
+      mapErrorIsRateLimited: true,
+      rateLimitPillVisible: true,
+    }),
+    false,
+  );
+
+  // Non-rate-limit errors (e.g. offline / 502) still show retry pill even if quota is low
+  assert.equal(
+    shouldShowMapErrorRetryPill({
+      mapError: 'Network request failed',
+      mapErrorIsRateLimited: false,
+      rateLimitPillVisible: true,
+    }),
+    true,
+  );
+
+  // Rate-limit error on servers without official RateLimitPill (e.g. private server) keeps retry pill
+  assert.equal(
+    shouldShowMapErrorRetryPill({
+      mapError: 'HTTP 429',
+      mapErrorIsRateLimited: true,
+      rateLimitPillVisible: false,
+    }),
+    true,
+  );
+
+  assert.equal(
+    shouldShowMapErrorRetryPill({
+      mapError: null,
+      mapErrorIsRateLimited: false,
+      rateLimitPillVisible: false,
+    }),
+    false,
+  );
 });

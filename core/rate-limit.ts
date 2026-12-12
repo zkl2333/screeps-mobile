@@ -376,6 +376,20 @@ export function evaluateRateLimitAlert(
   }
 
   if (mostUrgent) {
+    if (mostUrgent.remaining === 0) {
+      return {
+        ...empty,
+        level: 'limited',
+        shouldShowPill: true,
+        blockedRemainingMs:
+          mostUrgent.resetAtMs !== null ? Math.max(0, mostUrgent.resetAtMs - nowMs) : null,
+        blockedEndpoint: mostUrgent.endpoint,
+        lowRemaining: 0,
+        lowLimit: mostUrgent.limit,
+        lowResetAtMs: mostUrgent.resetAtMs,
+        lowEndpoint: mostUrgent.endpoint,
+      };
+    }
     return {
       ...empty,
       level: 'low',
@@ -388,6 +402,27 @@ export function evaluateRateLimitAlert(
   }
 
   return empty;
+}
+
+export function isRateLimitApiError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    status?: unknown;
+    rateLimit?: {isRateLimited?: unknown} | null;
+  };
+  if (candidate.status === 429) return true;
+  if (candidate.rateLimit && candidate.rateLimit.isRateLimited === true) return true;
+  return false;
+}
+
+export function shouldShowMapErrorRetryPill(params: {
+  mapError: string | null;
+  mapErrorIsRateLimited: boolean;
+  rateLimitPillVisible: boolean;
+}): boolean {
+  if (!params.mapError) return false;
+  if (params.mapErrorIsRateLimited && params.rateLimitPillVisible) return false;
+  return true;
 }
 
 export function formatRateLimitDuration(ms: number, locale?: SupportedLocale): string {

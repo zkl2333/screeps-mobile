@@ -45,6 +45,11 @@ import {
   normalizeRoomObjects,
   selectActiveRoomFrameData,
 } from '@core/live-room-state';
+import {
+  evaluateRateLimitAlert,
+  isOfficialRateLimitServer,
+  shouldShowMapErrorRetryPill,
+} from '@core/rate-limit';
 import {isValidRoomName, resolveServerDefaultShard} from '@core/screeps-routing';
 import {
   selectSkinnedRoomsNeedingTerrain,
@@ -188,6 +193,7 @@ export default function WorldScreen() {
   const pendingNavigation = useWorldMapStore(s => s.pendingNavigation);
   const loadingStats = useWorldMapStore(s => s.loadingStats);
   const mapError = useWorldMapStore(s => s.error);
+  const mapErrorIsRateLimited = useWorldMapStore(s => s.errorIsRateLimited);
   const setShard = useWorldMapStore(s => s.setShard);
   const setDisplayMode = useWorldMapStore(s => s.setDisplayMode);
   const toggleWorldPreference = useWorldMapStore(s => s.togglePreference);
@@ -218,8 +224,41 @@ export default function WorldScreen() {
   const setLiveSwampTexture = useLiveRoomStore(s => s.setSwampTexture);
   const resetLiveLayers = useLiveRoomStore(s => s.resetLayers);
   const reconnectLiveRoom = useLiveRoomStore(s => s.reconnect);
+  const rateLimitEligible = useRateLimitStore(s => s.eligible);
+  const rateLimitNoUntilMs = useRateLimitStore(s => s.noRatelimitUntilMs);
+  const rateLimitLastBlocked = useRateLimitStore(s => s.lastBlocked);
+  const rateLimitEndpoints = useRateLimitStore(s => s.endpoints);
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
+
+  const isRateLimitPillVisible = useMemo(() => {
+    const eligible =
+      rateLimitEligible &&
+      mode === 'live' &&
+      Boolean(token?.trim()) &&
+      isOfficialRateLimitServer(serverUrl, serverPreset);
+    return evaluateRateLimitAlert({
+      eligible,
+      noRatelimitUntilMs: rateLimitNoUntilMs,
+      lastBlocked: rateLimitLastBlocked,
+      endpoints: rateLimitEndpoints,
+    }).shouldShowPill;
+  }, [
+    mode,
+    rateLimitEligible,
+    rateLimitEndpoints,
+    rateLimitLastBlocked,
+    rateLimitNoUntilMs,
+    serverPreset,
+    serverUrl,
+    token,
+  ]);
+
+  const showMapErrorRetryPill = shouldShowMapErrorRetryPill({
+    mapError,
+    mapErrorIsRateLimited,
+    rateLimitPillVisible: isRateLimitPillVisible,
+  });
 
   const seamlessRef = useRef<SeamlessWorldWebViewHandle | null>(null);
   const lastWindowRef = useRef<VisibleRoomWindow | null>(null);
@@ -1548,13 +1587,15 @@ export default function WorldScreen() {
               <View style={[styles.errorPill, {backgroundColor: palette.danger}]}>
                 <Text style={styles.errorPillText}>{searchError}</Text>
               </View>
-            ) : mapError ? (
+            ) : showMapErrorRetryPill ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={handleForceRefresh}
                 style={[styles.errorPill, {backgroundColor: palette.warning}]}>
                 <Text style={styles.errorPillText} numberOfLines={1}>
-                  {t('screens.world.mapLoadLimited')}
+                  {mapErrorIsRateLimited
+                    ? t('screens.world.mapLoadLimited')
+                    : t('screens.world.mapLoadFailed')}
                 </Text>
               </Pressable>
             ) : null}

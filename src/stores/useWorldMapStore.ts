@@ -3,6 +3,7 @@ import {create} from 'zustand';
 
 import {t} from '@core/i18n';
 import {formatMapVisualChannel} from '@core/map-visual';
+import {isRateLimitApiError} from '@core/rate-limit';
 import {
   createDemoRoomMap2,
   formatRoomMap2Channel,
@@ -238,6 +239,7 @@ interface WorldMapState {
   pendingNavigation: PendingSeamlessNavigation | null;
   loadingStats: boolean;
   error: string | null;
+  errorIsRateLimited: boolean;
 
   setShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
@@ -332,6 +334,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     pendingNavigation: null,
     loadingStats: false,
     error: null,
+    errorIsRateLimited: false,
 
     setShard: nextShard => {
       if (!nextShard || nextShard === get().shard) return;
@@ -346,6 +349,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         loadingStats: false,
         roomMap2Connected: false,
         error: null,
+        errorIsRateLimited: false,
       });
     },
 
@@ -356,6 +360,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         displayMode: nextMode,
         loadingStats: false,
         error: null,
+        errorIsRateLimited: false,
       });
     },
 
@@ -403,7 +408,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       set({pendingNavigation: null});
     },
 
-    clearError: () => set({error: null}),
+    clearError: () => set({error: null, errorIsRateLimited: false}),
 
     ensureWorldSize: async (params, shard) => {
       const existing = get().worldSizeByShard[shard];
@@ -552,6 +557,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             },
             loadingStats: false,
             error: null,
+            errorIsRateLimited: false,
           };
         });
         return;
@@ -565,7 +571,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         get().shard !== targetShard ||
         get().displayMode !== targetMode;
 
-      set({loadingStats: true, error: null});
+      set({loadingStats: true, error: null, errorIsRateLimited: false});
 
       try {
         const api = new ScreepsApiClient({
@@ -646,6 +652,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
                 : state.statsMaxByMode,
             loadingStats: false,
             error: null,
+            errorIsRateLimited: false,
           };
         });
       } catch (err: any) {
@@ -653,6 +660,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         set({
           loadingStats: false,
           error: err?.message ? String(err.message) : t('stores.worldMap.fetchFailed'),
+          errorIsRateLimited: isRateLimitApiError(err),
         });
       }
     },
@@ -1103,6 +1111,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         pendingNavigation: null,
         loadingStats: false,
         error: null,
+        errorIsRateLimited: false,
       });
     },
   };

@@ -255,11 +255,11 @@ export const components = {
     worldRetryBtn: 'Retry Engine',
   },
   rateLimitPill: {
-    limited: 'Limited · Unlock',
-    limitedCompact: 'Limited',
-    low: '{{remaining}} left · Unlock',
+    limited: 'Rate limited · Turn off',
+    limitedCompact: 'Rate limited',
+    low: '{{remaining}} left · Turn off',
     lowCompact: '{{remaining}} left',
-    limitedA11y: 'Official API rate limited, tap to open 2-hour unblock page',
-    lowA11y: 'Official API quota low ({{remaining}} left), tap to open 2-hour unblock page',
+    limitedA11y: 'Official API rate limited, tap to turn off rate limiting for 2 hours',
+    lowA11y: 'Official API quota low ({{remaining}} left), tap to turn off rate limiting for 2 hours',
   },
 } as const;
