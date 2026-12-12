@@ -60,6 +60,8 @@ export interface OfficialRoomWebViewProps {
   enterId: number;
   seekId: number;
   historyReady: boolean;
+  playing: boolean;
+  isFocused: boolean;
   normalized: NormalizedLiveRoom;
   gameTime: number | null;
   currentUserId: string | null;
@@ -84,6 +86,8 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       enterId,
       seekId,
       historyReady,
+      playing,
+      isFocused,
       normalized,
       gameTime,
       currentUserId,
@@ -332,7 +336,8 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
 
     const trusted = historyReady;
     const bridge = useRoomFrameBridge({
-      active: webViewReady && !fallbackReason, server: serverUrl, mode: `history:${seekId}`, enterId,
+      hostReady: webViewReady && !fallbackReason, isFocused, paused: !playing,
+      active: webViewReady && !fallbackReason && isFocused, server: serverUrl, mode: `history:${seekId}`, enterId,
       viewId: webViewKey, roomName: resolvedRoomName, shard: resolvedShard, trusted,
       roomState, encodedTerrain: terrainEncoded, currentUserId, ownerBadgeMap,
       allowFallbackBadges: authMode !== 'live' || !serverUrl,
@@ -364,12 +369,12 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
 
     // Room ticks cannot restart this window. Losing a prerequisite cancels it.
     useEffect(() => {
-      if (fallbackReason || deadline !== 'draw') return;
+      if (!isFocused || fallbackReason || deadline !== 'draw') return;
       const timer = setTimeout(() => {
         triggerFallback(tCore('components.webviews.roomDrawTimeout'));
       }, DRAW_TIMEOUT_MS);
       return () => clearTimeout(timer);
-    }, [fallbackReason, deadline, triggerFallback, bridge.epoch]);
+    }, [isFocused, fallbackReason, deadline, triggerFallback, bridge.epoch]);
 
     React.useLayoutEffect(() => {
       overlayOpacity.stopAnimation();

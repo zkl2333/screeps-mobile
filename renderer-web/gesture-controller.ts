@@ -69,6 +69,7 @@ export function clampCameraState(
 
 export interface GestureController {
   animateTo: (target: CameraState, durationMs?: number) => void;
+  isInteracting: () => boolean;
   cancelMotion: () => void;
   destroy: () => void;
 }
@@ -498,7 +499,13 @@ export function attachRoomGestures(
 
   return {
     animateTo,
-    cancelMotion: cancelAnimation,
+    isInteracting: () => animRafId !== null || inertiaRafId !== null ||
+      mode === 'pinch' || ((mode === 'pan' || mouseDown) && panMoved),
+    cancelMotion: () => {
+      mode = 'idle';
+      mouseDown = false;
+      cancelAnimation();
+    },
     destroy: () => {
       cancelAnimation();
       cancelPendingTap();

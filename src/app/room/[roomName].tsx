@@ -1,6 +1,6 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
-import {useFocusEffect, useLocalSearchParams, usePathname, useRouter} from 'expo-router';
+import {useFocusEffect, useIsFocused, useLocalSearchParams, usePathname, useRouter} from 'expo-router';
 import {
   ArrowLeft,
   ArrowRight,
@@ -123,6 +123,7 @@ export default function RoomHistoryScreen() {
   const {t, locale} = useAppTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const pathname = usePathname();
 
   const renderEngineOptions = useMemo(
@@ -463,6 +464,8 @@ export default function RoomHistoryScreen() {
           enterId={historyEnterId}
           seekId={seekId}
           historyReady={historyReady}
+          playing={historyPlaying}
+          isFocused={isFocused}
           roomName={`${activeShard}:${activeRoomName}`}
           rawRoomName={activeRoomName}
           shard={activeShard}

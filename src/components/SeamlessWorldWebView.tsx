@@ -64,7 +64,7 @@ import {WebViewRecoveryGuard} from '@core/webview-recovery';
 import {formatRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
 import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
-import type {LiveRoomLayerOptions, LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
+import {useLiveRoomStore, type LiveRoomLayerOptions, type LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
 import {
@@ -301,7 +301,7 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Live room sync refs
   const lastSentLiveRoomKeyRef = useRef<string | null>(null);
-  const hadActiveLiveStageRef = useRef(false);
+  const paused = useLiveRoomStore(s => s.paused);
   const lastSentLiveBadgeMapRef = useRef<Record<string, string>>({});
   const liveDecorationGuardRef = useRef(new RoomDecorationRequestGuard());
   const loadedLiveDecorationsRef = useRef<{
@@ -403,7 +403,6 @@ export const SeamlessWorldWebView = forwardRef<
     lastVisibleGridSigRef.current = '';
     suppressVisibleWindowInteraction(1000);
     lastSentLiveRoomKeyRef.current = null;
-    hadActiveLiveStageRef.current = false;
     lastSentLiveBadgeMapRef.current = {};
     liveDecorationGuardRef.current.invalidate();
     loadedLiveDecorationsRef.current = null;
@@ -855,21 +854,19 @@ export const SeamlessWorldWebView = forwardRef<
   useEffect(() => {
     if (engineError || !worldReady) return;
 
-    if (!focusedLiveRoom || !isScreenFocused) {
-      if (hadActiveLiveStageRef.current || lastSentLiveRoomKeyRef.current !== null) {
-        hadActiveLiveStageRef.current = false;
-        lastSentLiveRoomKeyRef.current = null;
-        lastSentLiveBadgeMapRef.current = {};
-        injectMessage({
-          type: 'pauseLiveStage',
-          payload: {reason: !focusedLiveRoom ? 'zoom_out' : 'tab_blur'},
-        });
-      }
+    if (!isScreenFocused || (!focusedLiveRoom && lastSentLiveRoomKeyRef.current !== null)) {
+      lastSentLiveRoomKeyRef.current = null;
+      lastSentLiveBadgeMapRef.current = {};
+      injectMessage({
+        type: 'pauseLiveStage',
+        payload: {reason: !isScreenFocused ? 'tab_blur' : 'zoom_out'},
+      });
     }
   }, [engineError, worldReady, focusedLiveRoom, isScreenFocused, injectMessage]);
 
   const trusted = mode === 'demo' || !!matchedLiveRoomState.version?.source;
   const bridge = useRoomFrameBridge({
+    hostReady: worldReady && !engineError, isFocused: isScreenFocused, paused,
     active: !!(worldReady && focusedLiveRoom && isScreenFocused && isLiveStoreMatched && !engineError),
     roomName: focusedLiveRoom ?? '', shard, server: serverUrl, mode, viewId: retryKey, focusId,
     roomState: matchedLiveRoomState, encodedTerrain: matchedLiveTerrain, currentUserId, trusted,
@@ -879,7 +876,6 @@ export const SeamlessWorldWebView = forwardRef<
     sent: reset => {
       if (!focusedLiveRoom) return;
       const key = `${shard}:${focusedLiveRoom}`;
-      hadActiveLiveStageRef.current = true;
       lastSentLiveRoomKeyRef.current = key;
       if (!reset) return;
       lastSentLiveBadgeMapRef.current = {...liveOwnerBadgeMap};

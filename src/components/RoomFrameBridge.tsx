@@ -20,6 +20,9 @@ import {useTheme} from '@/theme/useTheme';
 
 interface Options extends PrepareOfficialRendererPayloadParams {
   active: boolean;
+  hostReady: boolean;
+  isFocused: boolean;
+  paused: boolean;
   server?: string | null;
   mode: string;
   enterId?: number;
@@ -55,19 +58,26 @@ export function useRoomFrameBridge(options: Options) {
     if (!options.trusted) setProof('');
   }, [options.trusted]);
 
-  useEffect(() => {
+  // A prewarmed host can own a ticker before there is a room frame to send.
+  const {hostReady, isFocused, paused} = options;
+  useLayoutEffect(() => {
+    if (!hostReady) return;
+    const sync = () => send({
+      type: 'foreground', payload: isFocused && AppState.currentState === 'active', paused,
+    });
+    sync();
+    const sub = AppState.addEventListener('change', sync);
+    return () => sub.remove();
+  }, [hostReady, isFocused, paused, send, viewId]);
+
+  useLayoutEffect(() => {
     if (!active) {
       previous.current = null;
       inFlight.current = null;
       queued.current = false;
       setProof('');
-      return;
     }
-    const sync = () => send({type: 'foreground', payload: AppState.currentState === 'active'});
-    sync();
-    const sub = AppState.addEventListener('change', sync);
-    return () => sub.remove();
-  }, [active, send]);
+  }, [active]);
 
   useLayoutEffect(() => {
     if (!active) return;

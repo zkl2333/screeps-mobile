@@ -170,7 +170,7 @@ export interface OfficialRendererSetDecorationsPayload {
 export type OfficialRendererInboundMessage =
   | {type: 'roomClock'; payload: {revision: FrameRevision; seq: number; focusId: number; visual: string;
       gameTime: number | null; tickDuration: number}}
-  | {type: 'foreground'; payload: boolean}
+  | {type: 'foreground'; payload: boolean; paused?: boolean}
   | {type: 'init'; payload: OfficialRendererFramePayload}
   | {type: 'setRoom'; payload: OfficialRendererFramePayload}
   | {type: 'updateFrame'; payload: OfficialRendererFramePayload}

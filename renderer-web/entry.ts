@@ -1,3 +1,4 @@
+import {clampRoomDpr, roomRenderFPS, roomRenderMode} from '../core/room-render-policy.ts';
 import {DecorationStage} from './decoration-stage.ts';
 import {planFrame, sameRoom} from '../core/room-transition.ts';
 import {observeDraw} from './room-draw-proof.ts';
@@ -94,7 +95,6 @@ type HostMode = 'singleRoom' | 'seamlessWorld';
 
 const SCREEPS_CELL_SIZE = 100;
 const SCREEPS_VIEW_BOX = 5000;
-const MAX_DPR = 3;
 const WEBGL_PREWARM_DELAY_MS = 350;
 
 const ACTION_EFFECT_KEYS = [
@@ -126,9 +126,7 @@ function postToRN(msg: Record<string, unknown>): void {
 }
 
 function resolveDpr(): number {
-  const raw = Number(window.devicePixelRatio || 1);
-  if (!Number.isFinite(raw) || raw <= 1) return 1;
-  return Math.min(raw, MAX_DPR);
+  return clampRoomDpr(window.devicePixelRatio);
 }
 
 function detectInitialHostMode(): HostMode {
@@ -214,7 +212,11 @@ class OfficialRoomHost {
   private webglPrewarmRafId: number | null = null;
   private webglPrewarmTimerId: ReturnType<typeof setTimeout> | null = null;
   private lastWebGLPrewarmError: string | null = null;
-  private webglPaused = false;
+  private webglPaused = true;
+  private paused = false;
+  private targetMaxFPS = 0;
+  private pendingTextures = new WeakSet<object>();
+  private textureDrawRaf: number | null = null;
   private failed = false;
   private destroyed = false;
   private pixiExtensionsRegistered = false;
@@ -244,6 +246,7 @@ class OfficialRoomHost {
   private lastSeamlessCameraNotifyAt = 0;
   private worldRenderCount = 0;
   private worldRenderSkippedCount = 0;
+  private screenDrawCount = 0;
   private manualWebGLRenderCount = 0;
 
   // Shared live room state
@@ -374,9 +377,11 @@ class OfficialRoomHost {
 
     if (this.renderer?.app?.ticker && this.beforeRenderHookRegistered) {
       this.renderer.app.ticker.remove?.(this.handleBeforeWebGLRender);
+      this.renderer.app.ticker.remove?.(this.handleAfterWebGLRender);
       this.beforeRenderHookRegistered = false;
     }
     this.unobserve?.();
+    if (this.textureDrawRaf !== null) cancelAnimationFrame(this.textureDrawRaf);
     clearTimeout(this.focusTimer);
     this.preview?.remove();
     this.pauseLiveWebGL();
@@ -420,6 +425,14 @@ class OfficialRoomHost {
       viewport: {width: this.viewportW, height: this.viewportH},
       webglReady: this.webglReady,
       webglPaused: this.webglPaused,
+      renderPaused: this.webglPaused,
+      foreground: this.foreground,
+      paused: this.paused,
+      targetMaxFPS: this.targetMaxFPS,
+      appTickerMaxFPS: this.renderer?.app?.ticker?.maxFPS,
+      sharedTickerStarted: Boolean(this.PIXI?.Ticker?.shared?.started),
+      animateCheckerActive: !!this.renderer?.animateCheckerTimer,
+      dpr: resolveDpr(),
       webglBootInFlight: Boolean(this.webglBootPromise && !this.webglReady),
       webglPrewarmScheduled: Boolean(
         this.webglPrewarmRafId !== null || this.webglPrewarmTimerId !== null,
@@ -440,6 +453,7 @@ class OfficialRoomHost {
         : null,
       worldRenderCount: this.worldRenderCount,
       worldRenderSkippedCount: this.worldRenderSkippedCount,
+      screenDrawCount: this.screenDrawCount,
       manualWebGLRenderCount: this.manualWebGLRenderCount,
       worldCanvasBackingSize: {
         width: this.worldCanvasEl.width,
@@ -482,6 +496,7 @@ class OfficialRoomHost {
       getCamera: () => this.camera,
       getViewportSize: () => ({width: this.viewportW, height: this.viewportH}),
       setCamera: next => {
+        this.syncRenderLoop(false, true);
         this.camera = next;
         this.syncCameraToRenderer();
         this.drawOverlay();
@@ -502,6 +517,7 @@ class OfficialRoomHost {
       getFocusedRoom: () => this.focusedRoom,
       shouldUseExternalFrameClock: () => this.isLiveTickerDrivingFrame(),
       setCamera: (next, reason, options) => {
+        this.syncRenderLoop(false, true);
         this.applySeamlessCamera(next, reason, options);
       },
       onWorldRoomTap: (roomName, wx, wy) => {
@@ -544,7 +560,8 @@ class OfficialRoomHost {
     const prevW = this.viewportW;
     const prevH = this.viewportH;
     this.measureViewport();
-    if (prevW === this.viewportW && prevH === this.viewportH) return;
+    if (prevW === this.viewportW && prevH === this.viewportH &&
+        this.renderer?.app?.renderer?.resolution === resolveDpr()) return;
 
     this.syncRendererSurface();
 
@@ -554,13 +571,13 @@ class OfficialRoomHost {
         {width: this.viewportW, height: this.viewportH},
         this.worldRenderer.bounds,
       );
-      this.flushSeamlessRender();
+      this.flushSeamlessRender({forceStaticWebGLRender: this.webglPaused});
       return;
     }
 
     this.camera = clampCameraState(this.camera, this.viewportW, this.viewportH);
     this.syncCameraToRenderer();
-    this.drawOverlay();
+    this.requestRoomDraw();
   };
 
   private syncRendererSurface(): void {
@@ -880,6 +897,7 @@ class OfficialRoomHost {
           : new this.PIXI.ImageResource(img);
         tex.baseTexture.setResource(resource);
         tex.baseTexture.update();
+        if (this.webglPaused) this.requestRoomDraw();
       })
       .catch(() => {
         if (this.badgeLoadedUriByUsername.get(username) === targetUri) {
@@ -1121,6 +1139,7 @@ class OfficialRoomHost {
       this.activeDecorations = items;
       this.activeDecorationsRoomKey = key;
       this.applyDecorationsToRenderer(items, {forceRefresh: true});
+      this.requestRoomDraw();
     }).catch(() => {});
   }
 
@@ -1183,14 +1202,6 @@ class OfficialRoomHost {
     if (changed.some(item => ['creep', 'object'].includes(item.decoration.type))) {
       cancelGameObjectDecorationActions(this.renderer);
       this.applyLatestStateToWebGL(0);
-    }
-
-    if (this.mode === 'seamlessWorld' && this.liveStageVisible && this.focusedRoom) {
-      if (this.isLiveTickerDrivingFrame()) {
-        this.scheduleSeamlessRender();
-      } else {
-        this.syncSeamlessLiveTransform({forceStaticWebGLRender: true});
-      }
     }
   }
 
@@ -1270,22 +1281,10 @@ class OfficialRoomHost {
       }
     }
 
-    if (this.mode === 'seamlessWorld') {
-      if (decorationsChanged) {
-        this.worldRenderer.showDecorations = next.showDecorations;
-      }
-      if (this.liveStageVisible && this.focusedRoom) {
-        if (this.isLiveTickerDrivingFrame()) {
-          this.scheduleSeamlessRender();
-        } else {
-          this.syncSeamlessLiveTransform();
-        }
-      } else if (decorationsChanged && this.worldInitialized) {
-        this.scheduleSeamlessRender();
-      }
-    } else {
-      this.drawOverlay();
+    if (this.mode === 'seamlessWorld' && decorationsChanged) {
+      this.worldRenderer.showDecorations = next.showDecorations;
     }
+    this.requestRoomDraw();
   }
 
   private cancelWebGLPrewarm(): void {
@@ -1491,7 +1490,6 @@ class OfficialRoomHost {
         }
 
         this.webglReady = true;
-        this.webglPaused = false;
         this.lastWebGLPrewarmError = null;
         if (this.webglBootPromise === bootPromise) {
           this.webglBootPromise = null;
@@ -1503,10 +1501,12 @@ class OfficialRoomHost {
             const highPriority = this.PIXI?.UPDATE_PRIORITY?.HIGH ?? 25;
             this.beforeRenderHookRegistered = true;
             ticker.add(this.handleBeforeWebGLRender, undefined, highPriority);
+            ticker.add(this.handleAfterWebGLRender, undefined, (this.PIXI?.UPDATE_PRIORITY?.LOW ?? -25) - 1);
           }
         }
         this.unobserve?.();
         this.unobserve = observeDraw(renderer.app, () => {
+          this.screenDrawCount++;
           if (this.destroyed || this.renderer !== renderer || !this.webglReady || this.webglPaused ||
               !this.foreground || document.hidden || (this.mode === 'seamlessWorld' && !this.stageInView)) return null;
           return this.presentation.lock(renderer, this.latestObjects);
@@ -1515,7 +1515,7 @@ class OfficialRoomHost {
           this.presentation.complete(proof);
           this.liveStageRenderedFrames++;
         }, this.presentation.baseDrawn);
-        if (!this.foreground) this.pauseLiveWebGL();
+        this.pauseLiveWebGL();
 
         if (this.mode === 'singleRoom') {
           const bounds = computeCameraBounds(this.viewportW, this.viewportH);
@@ -1538,7 +1538,6 @@ class OfficialRoomHost {
         } else {
           // In seamlessWorld mode, stay paused/hidden unless a room is actively focused
           if (!this.focusedRoom) {
-            this.pauseLiveWebGL();
             this.liveStageVisible = false;
             this.stageClipEl.style.visibility = 'hidden';
             this.stageClipEl.style.clipPath = 'inset(50%)';
@@ -1555,18 +1554,13 @@ class OfficialRoomHost {
               this.stageDecorations(pendingDeco.roomKey, pendingDeco.decorations);
             }
           } else {
-            this.resumeLiveWebGL();
             this.scheduleSeamlessRender();
           }
         }
       } catch (err: any) {
         if (this.renderer) {
           try {
-            if (this.renderer.animateCheckerTimer) {
-              clearTimeout(this.renderer.animateCheckerTimer);
-              this.renderer.animateCheckerTimer = null;
-            }
-            this.renderer.app?.ticker?.stop?.();
+            this.pauseLiveWebGL();
           } catch {
             // ignore cleanup errors after partial init failure
           }
@@ -1604,42 +1598,96 @@ class OfficialRoomHost {
     return bootPromise;
   }
 
-  private pauseLiveWebGL(): void {
-    if (!this.renderer) {
-      this.webglPaused = true;
-      if (!this.destroyed) {
-        this.seamlessGestures?.syncMotionClock();
-        if (this.seamlessRenderDirty && !this.inBeforeWebGLRender) {
-          this.scheduleSeamlessRender();
-        }
-      }
-      return;
+  // LOW - 1 runs after Application.render. Keep the final camera/proof/fade frame.
+  private handleAfterWebGLRender = (): void => {
+    if (this.targetMaxFPS === 60) this.syncRenderLoop();
+  };
+
+  private syncRenderLoop(dirty = false, cameraChanged = false) {
+    if (!this.webglReady || this.destroyed) return;
+    const mode = roomRenderMode({
+      foreground: this.foreground, paused: this.paused, dirty, phase: this.presentation.phase,
+      interacting: cameraChanged || !!this.gestures?.isInteracting() || !!this.seamlessGestures?.isInteracting(),
+    });
+    const fps = roomRenderFPS(mode);
+    if (fps !== this.targetMaxFPS) {
+      if (fps) this.resumeLiveWebGL(fps);
+      else this.pauseLiveWebGL();
     }
-    if (this.renderer.animateCheckerTimer) {
-      clearTimeout(this.renderer.animateCheckerTimer);
-      this.renderer.animateCheckerTimer = null;
-    }
-    this.renderer.app?.ticker?.stop?.();
-    this.webglPaused = true;
-    if (!this.destroyed) {
-      this.seamlessGestures?.syncMotionClock();
-      if (this.seamlessRenderDirty && !this.inBeforeWebGLRender) {
-        this.scheduleSeamlessRender();
-      }
+    return mode;
+  }
+
+  // Terrain SVGs (including the mask) can finish after a static layer change.
+  // Coalesce their load completions without polling or restarting the ticker.
+  private watchPendingTextures(): void {
+    const cache = this.PIXI?.utils?.BaseTextureCache;
+    if (!cache || !this.foreground || this.presentation.phase !== 'live') return;
+    for (const base of Object.values(cache) as any[]) {
+      if (base.valid || base.destroyed || this.pendingTextures.has(base)) continue;
+      this.pendingTextures.add(base);
+      base.once('loaded', () => {
+        if (this.destroyed || !this.webglPaused || !this.foreground || this.textureDrawRaf !== null) return;
+        this.textureDrawRaf = requestAnimationFrame(() => {
+          this.textureDrawRaf = null;
+          if (this.webglPaused && this.presentation.phase === 'live') this.requestRoomDraw();
+        });
+      });
     }
   }
 
-  private resumeLiveWebGL(): void {
-    if (!this.foreground) return;
-    if (!this.renderer || !this.webglReady) return;
-    const alreadyRunning = !this.webglPaused && Boolean(this.renderer.app?.ticker?.started);
-    if (!alreadyRunning) {
-      this.syncRendererSurface();
-      this.renderer.app?.ticker?.start?.();
-      if (!this.renderer.animateCheckerTimer && typeof this.renderer.animateChecker === 'function') {
-        this.renderer.animateChecker();
+  private requestRoomDraw(): void {
+    const mode = this.syncRenderLoop(true);
+    if (!this.foreground || this.destroyed) return;
+    if (mode === 'oneShot') this.watchPendingTextures();
+    if (this.mode === 'seamlessWorld') {
+      if (mode === 'oneShot') this.flushSeamlessRender({forceStaticWebGLRender: true});
+      else this.scheduleSeamlessRender();
+    } else {
+      if (mode === 'oneShot') {
+        this.manualWebGLRenderCount++;
+        this.renderer.app.render();
       }
+      this.drawOverlay();
+    }
+  }
+
+  private pauseLiveWebGL(): void {
+    this.targetMaxFPS = 0;
+    if (this.renderer?.animateCheckerTimer != null) {
+      clearTimeout(this.renderer.animateCheckerTimer);
+      this.renderer.animateCheckerTimer = null;
+    }
+    this.renderer?.app?.ticker?.stop();
+    const shared = this.PIXI?.Ticker?.shared;
+    if (shared) {
+      // A terrain rebuild can add swamp callbacks while paused. Leave Ticker.system alone.
+      shared.autoStart = false;
+      shared.stop();
+    }
+    this.webglPaused = true;
+    if (!this.destroyed) {
+      this.watchPendingTextures();
+      this.seamlessGestures?.syncMotionClock();
+      if (this.seamlessRenderDirty && !this.inBeforeWebGLRender) this.scheduleSeamlessRender();
+    }
+  }
+
+  private resumeLiveWebGL(fps: number): void {
+    const ticker = this.renderer.app.ticker;
+    const shared = this.PIXI.Ticker.shared;
+    this.targetMaxFPS = fps;
+    ticker.maxFPS = fps;
+    shared.maxFPS = fps;
+    shared.autoStart = true;
+    if (shared.count > 0) shared.start();
+    if (this.webglPaused || !ticker.started) {
+      // GameRenderer.animateChecker and ActionManager both measure wall time.
+      const now = Date.now();
+      this.renderer.lastAnimationRun = now;
+      if (this.renderer.actionManager) this.renderer.actionManager._last = now;
       this.webglPaused = false;
+      ticker.start();
+      if (this.renderer.animateCheckerTimer == null) this.renderer.animateChecker();
     }
     this.handoffPendingRenderToTickerIfNeeded();
     this.seamlessGestures?.syncMotionClock();
@@ -1716,19 +1764,23 @@ class OfficialRoomHost {
         }
       }
       current.clockRev = revision.clockRev;
-      if (this.mode === 'singleRoom') this.drawOverlay();
-      else this.scheduleSeamlessRender();
+      this.requestRoomDraw();
       return;
     }
     if (msg?.type === 'foreground') {
+      const wasForeground = this.foreground;
       this.foreground = msg.payload;
+      this.paused = msg.paused ?? this.paused;
       this.presentation.setForeground(this.foreground);
       if (!this.foreground) {
+        this.gestures?.cancelMotion();
         this.seamlessGestures?.cancelMotion();
         this.pauseLiveWebGL();
-      } else if (this.mode === 'singleRoom' || this.focusedRoom || this.leavingRoom) {
-        this.resumeLiveWebGL();
-        this.scheduleSeamlessRender();
+      } else if (!wasForeground) {
+        this.syncRendererSurface();
+        this.requestRoomDraw();
+      } else {
+        this.syncRenderLoop();
       }
       return;
     }
@@ -1783,13 +1835,7 @@ class OfficialRoomHost {
             break;
           case 'setSelection':
             this.selectedTile = msg.payload ?? null;
-            if (this.liveStageVisible && this.focusedRoom) {
-              if (this.isLiveTickerDrivingFrame()) {
-                this.scheduleSeamlessRender();
-              } else {
-                this.syncSeamlessLiveTransform();
-              }
-            }
+            this.requestRoomDraw();
             break;
           case 'setLayers':
             this.handleSetLayers(msg.payload);
@@ -1823,6 +1869,7 @@ class OfficialRoomHost {
         case 'init':
         case 'setRoom':
           this.applyRoomPayload(msg.payload as RoomFramePayload, true, true);
+          this.requestRoomDraw();
           break;
         case 'updateFrame':
           this.applyRoomPayload(
@@ -1830,10 +1877,11 @@ class OfficialRoomHost {
             Boolean(msg.payload?.isReset),
             true,
           );
+          this.requestRoomDraw();
           break;
         case 'setSelection':
           this.selectedTile = msg.payload ?? null;
-          this.drawOverlay();
+          this.requestRoomDraw();
           break;
         case 'setLayers':
           this.handleSetLayers(msg.payload);
@@ -2143,6 +2191,7 @@ class OfficialRoomHost {
     if (!normalized && previous && this.presentation.opacity > 0 && reason !== 'shard') {
       this.leavingRoom = previous;
       this.presentation.exit();
+      this.syncRenderLoop();
       this.flushSeamlessRender();
     } else {
       this.clearLiveWebGLRoom();
@@ -2153,7 +2202,7 @@ class OfficialRoomHost {
       else {
         this.cancelWebGLPrewarm();
         if (!this.webglReady) void this.ensureWebGLBooted({isPrewarm: false});
-        else this.resumeLiveWebGL();
+        else this.syncRenderLoop();
       }
     }
     const notify = () => {
@@ -2190,14 +2239,9 @@ class OfficialRoomHost {
       return;
     }
 
-    this.resumeLiveWebGL();
     this.applyRoomPayload(payload, forceRoomReset, false);
     this.liveStageReadyForFocusedRoom = !!this.presentation.revision?.terrainRev && this.hasAppliedLiveObjects;
-    if (this.isLiveTickerDrivingFrame()) {
-      this.scheduleSeamlessRender();
-    } else {
-      this.flushSeamlessRender();
-    }
+    this.requestRoomDraw();
   }
 
   private emitVisibleWindowIfChanged(visibleWindow: SeamlessVisibleWindow): void {
@@ -2285,7 +2329,7 @@ class OfficialRoomHost {
           clip.isVisible &&
           this.liveStageReadyForFocusedRoom &&
           this.webglReady &&
-          !this.webglPaused,
+          this.foreground,
       );
 
       this.stageInView = canRenderWebGL;
@@ -2301,7 +2345,7 @@ class OfficialRoomHost {
         if (
           canRenderWebGL &&
           typeof this.renderer.app.render === 'function' &&
-          (!tickerRunning || Boolean(options?.forceStaticWebGLRender))
+          !tickerRunning && options?.forceStaticWebGLRender
         ) {
           this.manualWebGLRenderCount += 1;
           this.renderer.app.render();
@@ -2541,7 +2585,6 @@ class OfficialRoomHost {
       return;
     }
     if (!isRoomSwitch && plan === 'skip') {
-      if (resetSingleRoomCamera) this.drawOverlay();
       return;
     }
     this.latestObjects = incomingObjects;
@@ -2575,9 +2618,6 @@ class OfficialRoomHost {
     ) {
       this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
     }
-    if (resetSingleRoomCamera) {
-      this.drawOverlay();
-    }
   }
 
   private applyLatestStateToWebGL(tickDuration: number): void {
@@ -2604,7 +2644,7 @@ class OfficialRoomHost {
         users: this.latestUsers,
         gameTime: this.lastGameTime ?? 0,
       },
-      tickDuration,
+      this.paused ? 0 : tickDuration,
     );
     this.terrainCleanup.record(this.renderer, this.PIXI);
   }

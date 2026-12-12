@@ -51,6 +51,7 @@ export interface SeamlessGestureController {
   hasActiveMotion: () => boolean;
   stepMotion: (now?: number) => boolean;
   syncMotionClock: () => void;
+  isInteracting: () => boolean;
   cancelMotion: () => void;
   destroy: () => void;
 }
@@ -536,10 +537,15 @@ export function attachSeamlessGestures(
 
   return {
     animateTo,
+    isInteracting: () => !!activeMotion || mode === 'pinch' || (mode === 'pan' && panMoved),
     hasActiveMotion,
     stepMotion,
     syncMotionClock,
-    cancelMotion,
+    cancelMotion: () => {
+      mode = 'idle';
+      activePointerId = null;
+      cancelMotion();
+    },
     destroy: () => {
       cancelMotion();
       cancelPendingTap();
