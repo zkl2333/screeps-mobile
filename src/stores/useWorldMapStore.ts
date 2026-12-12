@@ -1,3 +1,4 @@
+import {roomKey, terrainRequests} from '@core/room-session';
 import {create} from 'zustand';
 
 import {t} from '@core/i18n';
@@ -106,6 +107,7 @@ let roomMap2WsIdentity = '';
 let roomMap2UseShardlessChannel = false;
 const roomMap2UnsubsByRoom = new Map<string, () => void>();
 const pendingRoomMap2Updates = new Map<string, RoomMap2Data>();
+let roomFocused = false;
 let roomMap2FlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearRoomMap2FlushTimer(): void {
@@ -268,6 +270,7 @@ interface WorldMapState {
     shard: string,
     rooms: readonly string[],
     enabled: boolean,
+    focused?: boolean,
   ) => void;
   syncMapVisualSubscription: (
     params: WorldMapClientParams,
@@ -309,7 +312,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     if (!roomMap2FlushTimer) {
       roomMap2FlushTimer = setTimeout(() => {
         flushPendingRoomMap2(expectedEpoch);
-      }, ROOM_MAP2_FLUSH_INTERVAL_MS);
+      }, roomFocused ? 500 : ROOM_MAP2_FLUSH_INTERVAL_MS);
     }
   };
 
@@ -783,10 +786,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             activeTerrainReqs.add(mapRoomKey(shard, roomName));
           }
 
-          await mapLimited(batch, FALLBACK_TERRAIN_BATCH_CONCURRENCY, async roomName => {
+          await mapLimited(batch, roomFocused ? 1 : FALLBACK_TERRAIN_BATCH_CONCURRENCY, async roomName => {
             const key = mapRoomKey(shard, roomName);
             try {
-              const encoded = await api.getRoomTerrainEncoded(roomName, shard);
+              const requestKey = roomKey(activeParams.serverUrl, activeParams.userId ?? '', shard, roomName, 'live');
+              const encoded = await terrainRequests.run(requestKey, new AbortController().signal,
+                signal => api.getRoomTerrainEncoded(roomName, shard, {signal}));
               if (encoded) {
                 setCachedTerrain(activeParams.serverUrl, shard, roomName, encoded);
                 if (expectedSessionEpoch === sessionEpoch) {
@@ -815,7 +820,8 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       }
     },
 
-    syncRoomMap2Subscriptions: (params, shard, rooms, enabled) => {
+    syncRoomMap2Subscriptions: (params, shard, rooms, enabled, focused = false) => {
+      roomFocused = focused;
       if (!enabled || params.mode === 'unauthenticated' || rooms.length === 0) {
         teardownRoomMap2Ws();
         if (get().roomMap2Connected) {
@@ -874,7 +880,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         rooms,
         state.roomsByKey,
         shard,
-        MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS,
+        focused ? 9 : MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS,
       );
 
       if (targetRooms.length === 0) {

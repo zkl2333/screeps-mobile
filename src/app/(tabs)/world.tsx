@@ -85,9 +85,11 @@ import {
 } from '@/components/WorldMapRoomSheet';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
+import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {
   useLiveRoomStore,
+  warmRoom,
   type LiveRoomTileCoord,
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
@@ -211,7 +213,6 @@ export default function WorldScreen() {
   const liveStoreShard = useLiveRoomStore(s => s.shard);
   const liveStatus = useLiveRoomStore(s => s.status);
   const livePaused = useLiveRoomStore(s => s.paused);
-  const liveLoading = useLiveRoomStore(s => s.loading);
   const liveError = useLiveRoomStore(s => s.error);
   const liveTerrainEncoded = useLiveRoomStore(s => s.terrainEncoded);
   const liveRoomState = useLiveRoomStore(s => s.roomState);
@@ -236,7 +237,7 @@ export default function WorldScreen() {
   const prevServerUrlRef = useRef(serverUrl);
   const shardRef = useRef(shard);
   shardRef.current = shard;
-  const worldOpenedLiveRoomKeyRef = useRef<string | null>(null);
+  const worldLeaseRef = useRef<number | null>(null);
 
   const accountSessionKey =
     mode === 'unauthenticated'
@@ -625,8 +626,7 @@ export default function WorldScreen() {
           ? useWorldMapStore.getState().terrainsByKey[key] ?? null
           : null;
 
-      worldOpenedLiveRoomKeyRef.current = key;
-      useLiveRoomStore.getState().openRoom(
+      worldLeaseRef.current = useLiveRoomStore.getState().openRoom(
         {serverUrl, token, mode, userId},
         decision.roomName,
         decision.shard,
@@ -635,36 +635,27 @@ export default function WorldScreen() {
       return;
     }
 
-    if (worldOpenedLiveRoomKeyRef.current !== null) {
-      const store = useLiveRoomStore.getState();
-      const activeStoreKey = store.roomName ? mapRoomKey(store.shard, store.roomName) : null;
-      if (isFocused || activeStoreKey === worldOpenedLiveRoomKeyRef.current) {
-        store.closeRoom();
-      }
-      worldOpenedLiveRoomKeyRef.current = null;
+    if (worldLeaseRef.current !== null) {
+      useLiveRoomStore.getState().closeRoom(worldLeaseRef.current);
+      worldLeaseRef.current = null;
     }
   }, [focusedLiveRoom, isFocused, mode, serverUrl, shard, token, userId]);
 
-  // Clean up live room session if WorldScreen itself unmounts
-  useEffect(() => {
-    return () => {
-      if (worldOpenedLiveRoomKeyRef.current !== null) {
-        const store = useLiveRoomStore.getState();
-        const activeStoreKey = store.roomName ? mapRoomKey(store.shard, store.roomName) : null;
-        if (activeStoreKey === worldOpenedLiveRoomKeyRef.current) {
-          store.closeRoom();
-        }
-        worldOpenedLiveRoomKeyRef.current = null;
-      }
-    };
-  }, []);
-
   const releaseWorldLiveSessionBeforeRoute = useCallback(() => {
-    if (worldOpenedLiveRoomKeyRef.current !== null) {
-      useLiveRoomStore.getState().closeRoom();
-      worldOpenedLiveRoomKeyRef.current = null;
+    if (worldLeaseRef.current !== null) {
+      useLiveRoomStore.getState().closeRoom(worldLeaseRef.current);
+      worldLeaseRef.current = null;
     }
   }, []);
+  useEffect(() => releaseWorldLiveSessionBeforeRoute, [releaseWorldLiveSessionBeforeRoute]);
+
+  const online = useConsoleStore(s => s.wsStatus.authenticated);
+  useEffect(() => {
+    if (!isFocused || !selectedRoomName || focusedLiveRoom || !online) return;
+    const cancel = warmRoom(mapClientParams, shard, selectedRoomName);
+    // Let the focus effect claim shared requests before dropping the card subscription.
+    return () => { if (cancel) queueMicrotask(cancel); };
+  }, [isFocused, selectedRoomName, focusedLiveRoom, online, mapClientParams, shard]);
 
   const scheduleViewportFetch = useCallback(
     (win: VisibleRoomWindow, force = false) => {
@@ -717,7 +708,7 @@ export default function WorldScreen() {
       scheduleViewportFetch(win, false);
       const shouldStreamMap2 =
         isFocused && mode !== 'unauthenticated' && win.lod !== 'overview' && win.rooms.length > 0;
-      syncRoomMap2Subscriptions(mapClientParams, shard, win.rooms, shouldStreamMap2);
+      syncRoomMap2Subscriptions(mapClientParams, shard, win.rooms, shouldStreamMap2, !!focusedLiveRoomRef.current);
     },
     [isFocused, mapClientParams, mode, scheduleViewportFetch, shard, syncRoomMap2Subscriptions],
   );
@@ -796,11 +787,12 @@ export default function WorldScreen() {
       mapClientParams,
       shard,
       shouldStreamMap2 && win ? win.rooms : [],
-      shouldStreamMap2,
+      shouldStreamMap2, !!focusedLiveRoom,
     );
-    return () => {
-      syncRoomMap2Subscriptions(mapClientParams, shard, [], false);
-    };
+  }, [isFocused, mapClientParams, mode, shard, syncRoomMap2Subscriptions, focusedLiveRoom]);
+
+  useEffect(() => () => {
+    syncRoomMap2Subscriptions(mapClientParams, shard, [], false);
   }, [isFocused, mapClientParams, mode, shard, syncRoomMap2Subscriptions]);
 
   // Sync on-demand mapVisual WebSocket subscription (auto-unsubscribe when disabled, unfocused, or switching shard/account)
@@ -1246,6 +1238,7 @@ export default function WorldScreen() {
 
   const handleEnterRoomHistory = (targetRoom: string) => {
     void Haptics.selectionAsync();
+    selectRoom(null);
     releaseWorldLiveSessionBeforeRoute();
     router.push({
       pathname: '/room/[roomName]',
@@ -1295,7 +1288,6 @@ export default function WorldScreen() {
         liveStoreShard={liveStoreShard}
         liveTerrainEncoded={liveTerrainEncoded}
         liveRoomState={liveRoomState}
-        liveGameTime={liveRoomState.gameTime}
         liveSelectedTile={effectiveSelectedTile}
         liveLayers={liveLayers}
         onVisibleWindowChange={handleVisibleWindowChange}
@@ -1472,18 +1464,6 @@ export default function WorldScreen() {
                   {t('screens.world.liveErrorRetry', {error: liveError})}
                 </Text>
               </Pressable>
-              <RateLimitPill floating />
-            </View>
-          ) : liveLoading ? (
-            <View style={styles.statusSubRow} pointerEvents="box-none">
-              <FloatingSurface style={styles.modePillSurface}>
-                <View style={styles.modePillBtn}>
-                  <ActivityIndicator size="small" color={palette.accent} style={styles.miniSpinner} />
-                  <Text style={[styles.modePillText, {color: palette.textSecondary}]}>
-                    {t('screens.world.syncingLiveRoom', {roomName: focusedLiveRoom})}
-                  </Text>
-                </View>
-              </FloatingSurface>
               <RateLimitPill floating />
             </View>
           ) : (

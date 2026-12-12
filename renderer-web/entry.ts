@@ -1,4 +1,9 @@
+import {DecorationStage} from './decoration-stage.ts';
+import {planFrame, sameRoom} from '../core/room-transition.ts';
+import {observeDraw} from './room-draw-proof.ts';
+import {RoomPresentation} from './room-presentation.ts';
 import {
+  buildOfficialTerrainObjects,
   DEFAULT_OFFICIAL_RENDERER_LAYERS,
   normalizeOfficialRendererLayerOptions,
   type OfficialRendererInboundMessage,
@@ -74,6 +79,7 @@ declare global {
     PIXI?: any;
     GameRenderer?: any;
     RENDERER_METADATA?: any;
+    __SCREEPS_VIEW_ID__?: number;
     __SCREEPS_HOST_MODE__?: 'singleRoom' | 'seamlessWorld';
     __SCREEPS_INLINE_RESOURCES__?: Record<string, string>;
     __SCREEPS_RECEIVE__?: (message: OfficialRendererInboundMessage) => void;
@@ -90,7 +96,6 @@ const SCREEPS_CELL_SIZE = 100;
 const SCREEPS_VIEW_BOX = 5000;
 const MAX_DPR = 3;
 const WEBGL_PREWARM_DELAY_MS = 350;
-const MAX_DECORATION_TEXTURE_CACHE = 64;
 
 const ACTION_EFFECT_KEYS = [
   'attack',
@@ -114,7 +119,7 @@ const ACTION_EFFECT_KEYS = [
 
 function postToRN(msg: Record<string, unknown>): void {
   try {
-    window.ReactNativeWebView?.postMessage(JSON.stringify(msg));
+    window.ReactNativeWebView?.postMessage(JSON.stringify({...msg, hostViewId: window.__SCREEPS_VIEW_ID__}));
   } catch {
     // ignore postMessage errors in standalone browser preview
   }
@@ -139,26 +144,6 @@ function detectInitialHostMode(): HostMode {
     // ignore URL parsing errors
   }
   return 'singleRoom';
-}
-
-function buildTerrainObjectsFromEncoded(
-  terrainEncoded: string | null | undefined,
-  roomName: string,
-): TerrainTileObject[] {
-  if (typeof terrainEncoded !== 'string' || terrainEncoded.length !== 2500) return [];
-  const list: TerrainTileObject[] = [];
-  for (let y = 0; y < 50; y++) {
-    const rowOff = y * 50;
-    for (let x = 0; x < 50; x++) {
-      const code = terrainEncoded.charCodeAt(rowOff + x) - 48;
-      if (code & 1) {
-        list.push({type: 'wall', x, y, room: roomName});
-      } else if (code & 2) {
-        list.push({type: 'swamp', x, y, room: roomName});
-      }
-    }
-  }
-  return list;
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -283,7 +268,7 @@ class OfficialRoomHost {
     roomKey: string;
     decorations: NormalizedRoomDecorationItem[];
   } | null = null;
-  private decorationTextureLru: string[] = [];
+  private decorationStage = new DecorationStage();
 
   private badgeDataUriByUsername = new Map<string, string>();
   private badgeLoadedUriByUsername = new Map<string, string>();
@@ -292,8 +277,16 @@ class OfficialRoomHost {
   private queuedSingleRoomMessages: OfficialRendererInboundMessage[] = [];
   private lastCameraNotifyAt = 0;
   private beforeRenderHookRegistered = false;
-  private tickerHookRegistered = false;
-  private postRenderHookRegistered = false;
+  private readonly presentation = new RoomPresentation();
+  private readonly motionPreference = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  private unobserve?: () => void;
+  private foreground = true;
+  private focusId = 0;
+  private focusTimer?: ReturnType<typeof setTimeout>;
+  private leavingRoom: string | null = null;
+  private preview?: HTMLCanvasElement;
+  private previewRevision = -1;
+  private stageInView = false;
 
   constructor() {
     const vp = document.getElementById('viewport');
@@ -383,14 +376,9 @@ class OfficialRoomHost {
       this.renderer.app.ticker.remove?.(this.handleBeforeWebGLRender);
       this.beforeRenderHookRegistered = false;
     }
-    if (this.renderer?.app?.ticker && this.tickerHookRegistered) {
-      this.renderer.app.ticker.remove?.(this.handleRendererTick);
-      this.tickerHookRegistered = false;
-    }
-    if (this.renderer?.app?.renderer && this.postRenderHookRegistered) {
-      this.renderer.app.renderer.off?.('postrender', this.handleWebGLPostRender);
-      this.postRenderHookRegistered = false;
-    }
+    this.unobserve?.();
+    clearTimeout(this.focusTimer);
+    this.preview?.remove();
     this.pauseLiveWebGL();
   }
 
@@ -440,6 +428,8 @@ class OfficialRoomHost {
       tickerStarted: Boolean(this.renderer?.app?.ticker?.started),
       liveStageReadyForFocusedRoom: this.liveStageReadyForFocusedRoom,
       liveStageRenderedFrames: this.liveStageRenderedFrames,
+      objectRev: this.presentation.revision?.objectRev, appliedObjectCount: this.latestObjects.length,
+      roomPhase: this.presentation.phase, roomTimings: {...this.presentation.metrics},
       liveStageVisible: this.liveStageVisible,
       seamlessRenderPending: this.seamlessRenderRafId !== null,
       seamlessRenderDirty: this.seamlessRenderDirty,
@@ -498,7 +488,7 @@ class OfficialRoomHost {
         this.maybeNotifyCamera();
       },
       onTileTap: (x, y) => {
-        postToRN({type: 'tileTap', x, y});
+        if (this.presentation.phase === 'live') postToRN({type: 'tileTap', x, y});
       },
     });
   }
@@ -521,7 +511,7 @@ class OfficialRoomHost {
         postToRN({type: 'worldRoomDoubleTap', roomName, wx, wy});
       },
       onRoomTileTap: (roomName, x, y) => {
-        postToRN({type: 'tileTap', x, y, roomName});
+        if (this.presentation.phase === 'live') postToRN({type: 'tileTap', x, y, roomName});
       },
     });
   }
@@ -677,7 +667,20 @@ class OfficialRoomHost {
    * Guarantees zero-frame-lag alignment between 2D world map, #stage-clip, overlay, and WebGL.
    */
   private handleBeforeWebGLRender = (): void => {
-    if (this.destroyed || this.mode !== 'seamlessWorld' || !this.worldInitialized) return;
+    if (this.destroyed || !this.foreground || this.webglPaused) return;
+    const single = this.mode === 'singleRoom';
+    const phase = this.presentation.phase;
+    const proof = this.presentation.advance(single, !!this.motionPreference?.matches);
+    if (proof) postToRN({type: 'firstFrameDrawn', ...proof, focusId: this.focusId});
+    if (single || !this.worldInitialized) return;
+    if (this.presentation.phase === 'recycled') {
+      this.handlePauseLiveStage();
+      return;
+    }
+    if (proof || phase === 'fading_in' || phase === 'retained' ||
+        (phase === 'drawing_hidden' && !this.preview && performance.now() - (this.presentation.metrics.T_enter ?? 0) >= 1500)) {
+      this.seamlessRenderDirty = true;
+    }
 
     this.inBeforeWebGLRender = true;
     try {
@@ -698,28 +701,39 @@ class OfficialRoomHost {
     }
   };
 
-  private handleWebGLPostRender = (): void => {
-    if (this.destroyed || !this.webglReady) return;
-    if (
-      this.mode === 'seamlessWorld' &&
-      this.focusedRoom &&
-      this.liveStageReadyForFocusedRoom &&
-      !this.webglPaused
-    ) {
-      const wasFirstFrame = this.liveStageRenderedFrames === 0;
-      this.liveStageRenderedFrames += 1;
-      if (wasFirstFrame && !this.inSyncSeamlessLiveTransform) {
-        this.syncSeamlessLiveTransform();
-      }
+  private syncPreview(rect: SeamlessRoomScreenRect | null) {
+    const rev = this.presentation.revision;
+    const retain = this.preview && this.presentation.phase === 'fading_in';
+    if (!rect || !rev || (!retain && this.presentation.phase !== 'drawing_hidden') ||
+        performance.now() - (this.presentation.metrics.T_enter ?? 0) < 1500) {
+      this.preview?.remove();
+      this.preview = undefined;
+      return;
     }
-  };
-
-  private handleRendererTick = (): void => {
-    if (!this.webglReady) return;
-    if (!this.postRenderHookRegistered) {
-      this.handleWebGLPostRender();
+    if (!this.preview) {
+      this.preview = document.createElement('canvas');
+      this.preview.width = this.preview.height = 250;
+      this.preview.style.cssText = 'position:absolute;pointer-events:none';
+      this.viewportEl.insertBefore(this.preview, this.stageClipEl);
+      this.previewRevision = -1;
     }
-  };
+    Object.assign(this.preview.style, {left: rect.x + 'px', top: rect.y + 'px',
+      width: rect.width + 'px', height: rect.height + 'px'});
+    if (this.previewRevision === rev.objectRev) return;
+    const ctx = this.preview.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#27282a';
+    ctx.fillRect(0, 0, 250, 250);
+    for (const tile of this.lastTerrainObjects) {
+      ctx.fillStyle = tile.type === 'wall' ? '#111' : '#364328';
+      ctx.fillRect(tile.x * 5, tile.y * 5, 5, 5);
+    }
+    for (const obj of this.latestObjects) {
+      ctx.fillStyle = obj.type === 'road' ? '#777' : obj.user === this.currentUserId ? '#73ed88' : '#ddd';
+      ctx.fillRect(obj.x * 5, obj.y * 5, 4, 4);
+    }
+    this.previewRevision = rev.objectRev;
+  }
 
   private drawOverlay(
     clipRect?: {x: number; y: number; width: number; height: number} | null,
@@ -1097,53 +1111,21 @@ class OfficialRoomHost {
     return uris;
   }
 
-  private evictUnusedDecorationTextures(activeItems: readonly NormalizedRoomDecorationItem[]): void {
-    const activeUris = this.collectDecorationDataUris(activeItems);
-    for (const uri of activeUris) {
-      const idx = this.decorationTextureLru.indexOf(uri);
-      if (idx >= 0) {
-        this.decorationTextureLru.splice(idx, 1);
-      }
-      this.decorationTextureLru.push(uri);
-    }
-
-    if (this.decorationTextureLru.length <= MAX_DECORATION_TEXTURE_CACHE) {
-      return;
-    }
-
-    const textureCache = this.PIXI?.utils?.TextureCache;
-    const baseTextureCache = this.PIXI?.utils?.BaseTextureCache;
-    let cursor = 0;
-    while (
-      this.decorationTextureLru.length > MAX_DECORATION_TEXTURE_CACHE &&
-      cursor < this.decorationTextureLru.length
-    ) {
-      const candidate = this.decorationTextureLru[cursor];
-      if (activeUris.has(candidate)) {
-        cursor += 1;
-        continue;
-      }
-      this.decorationTextureLru.splice(cursor, 1);
-      try {
-        const tex = textureCache?.[candidate];
-        if (tex && !tex.destroyed) {
-          tex.destroy?.(true);
-        }
-      } catch {
-        // ignore texture cache eviction error
-      }
-      try {
-        const baseTex = baseTextureCache?.[candidate];
-        if (baseTex && !baseTex.destroyed) {
-          baseTex.destroy?.();
-        }
-      } catch {
-        // ignore base texture cache eviction error
-      }
-    }
+  private stageDecorations(key: string, items: NormalizedRoomDecorationItem[]) {
+    const rev = this.presentation.revision;
+    if (!rev || key !== this.activeRoomKey) return;
+    const pinned = this.collectDecorationDataUris(this.activeDecorations);
+    void this.decorationStage.prepare(this.PIXI, this.collectDecorationDataUris(items), pinned).then(ok => {
+      if (!ok || this.destroyed || !this.presentation.revision ||
+          !sameRoom(this.presentation.revision, rev) || this.activeRoomKey !== key) return;
+      this.activeDecorations = items;
+      this.activeDecorationsRoomKey = key;
+      this.applyDecorationsToRenderer(items, {forceRefresh: true});
+    }).catch(() => {});
   }
 
   private resetDecorationsOnStage(): void {
+    this.decorationStage.invalidate();
     if (!this.renderer) return;
     if (this.renderer.app?.stage?.terrainObjects?.decorationFloorLandscape) {
       this.destroyFloorObjectsOnly();
@@ -1168,43 +1150,39 @@ class OfficialRoomHost {
       return;
     }
 
-    const prevFloorDeco = terrainObjects?.decorationFloorLandscape;
-    const nextFloorDeco = effective.find(
-      item =>
-        item?.decoration &&
-        (item.decoration.type === 'landscape' || item.decoration.type === 'floorLandscape'),
-    );
-    const floorChanged = prevFloorDeco !== nextFloorDeco;
-
-    clearDecorationsContainerSafely(this.renderer);
-    cancelGameObjectDecorationActions(this.renderer);
-
+    const world = this.renderer.world;
+    const previous = world.decorations ?? [];
+    if (JSON.stringify(previous) === JSON.stringify(effective) && world.decorationsContainer) return;
+    const oldContainer = world.decorationsContainer;
+    world.decorationsContainer = null;
     try {
       this.renderer.setDecorations(effective);
     } catch {
-      // Never allow a single malformed decoration entry to break room rendering
       clearDecorationsContainerSafely(this.renderer);
-      if (this.renderer.world) {
-        this.renderer.world.decorations = [];
-      }
-    }
-    ensureWallMaskHidden(this.renderer);
-
-    this.evictUnusedDecorationTextures(effective);
-
-    if (!options.forceRefresh) {
+      world.decorationsContainer = oldContainer;
+      world.decorations = previous;
       return;
     }
+    const nextContainer = world.decorationsContainer;
+    world.decorationsContainer = oldContainer;
+    clearDecorationsContainerSafely(this.renderer);
+    world.decorationsContainer = nextContainer;
+    ensureWallMaskHidden(this.renderer);
+    if (!options.forceRefresh) return;
 
-    if (floorChanged) {
+    const changed = [...previous, ...effective] as NormalizedRoomDecorationItem[];
+    const landscape = changed.some(item => /landscape/i.test(item.decoration.type));
+    if (landscape) {
       this.destroySwampObjectsOnly();
-    }
-
-    if (this.hasAppliedLiveObjects || this.latestObjects.length > 0) {
-      this.applyLatestStateToWebGL(0);
-    } else if (this.lastTerrainObjects.length > 0 || this.appliedTerrainSig) {
-      this.renderer.setTerrain(this.lastTerrainObjects);
+      // Run terrain preprocessors once for both landscape layers without restarting movement.
+      world.applyState({objects: this.latestObjects, users: this.latestUsers, gameTime: this.lastGameTime}, 0, false);
       this.terrainCleanup.record(this.renderer, this.PIXI);
+      this.presentation.syncWalls(terrainObjects);
+      ensureWallMaskHidden(this.renderer);
+    }
+    if (changed.some(item => ['creep', 'object'].includes(item.decoration.type))) {
+      cancelGameObjectDecorationActions(this.renderer);
+      this.applyLatestStateToWebGL(0);
     }
 
     if (this.mode === 'seamlessWorld' && this.liveStageVisible && this.focusedRoom) {
@@ -1238,12 +1216,7 @@ class OfficialRoomHost {
       if (this.activeRoomKey && this.activeRoomKey !== roomKey) {
         return;
       }
-      this.activeDecorations = decorations;
-      this.activeDecorationsRoomKey = roomKey;
-      const hasActiveStage = Boolean(
-        this.liveStageReadyForFocusedRoom || this.appliedTerrainSig || this.hasAppliedLiveObjects,
-      );
-      this.applyDecorationsToRenderer(decorations, {forceRefresh: hasActiveStage});
+      this.stageDecorations(roomKey, decorations);
       return;
     }
 
@@ -1251,10 +1224,7 @@ class OfficialRoomHost {
     if (this.activeRoomKey && roomKey && roomKey !== this.activeRoomKey) {
       return;
     }
-    this.activeDecorations = decorations;
-    this.activeDecorationsRoomKey = roomKey;
-    const hasActiveStage = Boolean(this.appliedTerrainSig || this.hasAppliedLiveObjects);
-    this.applyDecorationsToRenderer(decorations, {forceRefresh: hasActiveStage});
+    if (roomKey) this.stageDecorations(roomKey, decorations);
   }
 
   private handleSetLayers(patch: Partial<OfficialRendererLayerOptions> | undefined): void {
@@ -1534,20 +1504,18 @@ class OfficialRoomHost {
             this.beforeRenderHookRegistered = true;
             ticker.add(this.handleBeforeWebGLRender, undefined, highPriority);
           }
-          if (!this.tickerHookRegistered) {
-            this.tickerHookRegistered = true;
-            ticker.add(this.handleRendererTick);
-          }
         }
-        const pixiRenderer = renderer.app?.renderer;
-        if (
-          pixiRenderer &&
-          typeof pixiRenderer.on === 'function' &&
-          !this.postRenderHookRegistered
-        ) {
-          this.postRenderHookRegistered = true;
-          pixiRenderer.on('postrender', this.handleWebGLPostRender);
-        }
+        this.unobserve?.();
+        this.unobserve = observeDraw(renderer.app, () => {
+          if (this.destroyed || this.renderer !== renderer || !this.webglReady || this.webglPaused ||
+              !this.foreground || document.hidden || (this.mode === 'seamlessWorld' && !this.stageInView)) return null;
+          return this.presentation.lock(renderer, this.latestObjects);
+        }, proof => {
+          if (this.renderer !== renderer || this.destroyed || !this.webglReady) return;
+          this.presentation.complete(proof);
+          this.liveStageRenderedFrames++;
+        }, this.presentation.baseDrawn);
+        if (!this.foreground) this.pauseLiveWebGL();
 
         if (this.mode === 'singleRoom') {
           const bounds = computeCameraBounds(this.viewportW, this.viewportH);
@@ -1566,7 +1534,7 @@ class OfficialRoomHost {
           for (const msg of pending) {
             this.handleMessage(msg);
           }
-          postToRN({type: 'ready'});
+          postToRN({type: 'ready', protocol: 2});
         } else {
           // In seamlessWorld mode, stay paused/hidden unless a room is actively focused
           if (!this.focusedRoom) {
@@ -1584,9 +1552,7 @@ class OfficialRoomHost {
             ) {
               const pendingDeco = this.pendingSeamlessDecorations;
               this.pendingSeamlessDecorations = null;
-              this.activeDecorations = pendingDeco.decorations;
-              this.activeDecorationsRoomKey = pendingDeco.roomKey;
-              this.applyDecorationsToRenderer(pendingDeco.decorations, {forceRefresh: true});
+              this.stageDecorations(pendingDeco.roomKey, pendingDeco.decorations);
             }
           } else {
             this.resumeLiveWebGL();
@@ -1608,8 +1574,7 @@ class OfficialRoomHost {
         }
         this.stageHostEl.innerHTML = '';
         this.beforeRenderHookRegistered = false;
-        this.tickerHookRegistered = false;
-        this.postRenderHookRegistered = false;
+        this.unobserve?.();
         this.webglReady = false;
 
         const message = err instanceof Error ? err.message : String(err || 'Renderer init failed');
@@ -1665,6 +1630,7 @@ class OfficialRoomHost {
   }
 
   private resumeLiveWebGL(): void {
+    if (!this.foreground) return;
     if (!this.renderer || !this.webglReady) return;
     const alreadyRunning = !this.webglPaused && Boolean(this.renderer.app?.ticker?.started);
     if (!alreadyRunning) {
@@ -1680,6 +1646,10 @@ class OfficialRoomHost {
   }
 
   private clearLiveWebGLRoom(): void {
+    this.leavingRoom = null;
+    this.presentation.clear();
+    this.stageInView = false;
+    this.syncPreview(null);
     this.activeRoomKey = null;
     this.appliedTerrainSig = null;
     this.lastTerrainObjects = [];
@@ -1712,7 +1682,7 @@ class OfficialRoomHost {
   public async bootstrap(): Promise<void> {
     if (this.mode === 'seamlessWorld') {
       // Lazy WebGL boot: world map works immediately with zero WebGL overhead
-      postToRN({type: 'ready'});
+      postToRN({type: 'ready', protocol: 2});
       return;
     }
     await this.ensureWebGLBooted();
@@ -1720,7 +1690,48 @@ class OfficialRoomHost {
 
   public handleMessage(msg: OfficialRendererInboundMessage): void {
     if (this.destroyed || this.failed || !msg || typeof msg !== 'object') return;
-
+    if (msg?.type === 'roomClock' || msg?.type === 'setRoom' || msg?.type === 'init' || msg?.type === 'updateFrame') {
+      const {revision, seq} = msg.payload;
+      if (window.__SCREEPS_VIEW_ID__ !== undefined && revision?.viewId !== window.__SCREEPS_VIEW_ID__) return;
+      if (revision && seq) postToRN({type: 'frameReceived', seq, viewId: revision.viewId});
+    }
+    if (msg?.type === 'roomClock') {
+      const {revision, focusId, visual, gameTime, tickDuration} = msg.payload;
+      if (focusId !== this.focusId) return;
+      const pending = this.pendingSeamlessFrame?.payload;
+      if (pending?.revision && sameRoom(pending.revision, revision)) {
+        Object.assign(pending, {revision, visual, gameTime, tickDuration});
+        return;
+      }
+      const current = this.presentation.revision;
+      if (!current || !sameRoom(current, revision) || current.objectRev !== revision.objectRev) return;
+      this.latestVisualStr = visual;
+      if (gameTime !== null && gameTime !== this.lastGameTime && this.hasAppliedLiveObjects) {
+        this.lastGameTime = gameTime;
+        try {
+          this.applyLatestStateToWebGL(tickDuration);
+        } catch (error) {
+          postToRN({type: 'rendererError', message: String(error)});
+          return;
+        }
+      }
+      current.clockRev = revision.clockRev;
+      if (this.mode === 'singleRoom') this.drawOverlay();
+      else this.scheduleSeamlessRender();
+      return;
+    }
+    if (msg?.type === 'foreground') {
+      this.foreground = msg.payload;
+      this.presentation.setForeground(this.foreground);
+      if (!this.foreground) {
+        this.seamlessGestures?.cancelMotion();
+        this.pauseLiveWebGL();
+      } else if (this.mode === 'singleRoom' || this.focusedRoom || this.leavingRoom) {
+        this.resumeLiveWebGL();
+        this.scheduleSeamlessRender();
+      }
+      return;
+    }
     // Hot-swap badge textures immediately in-place without calling renderer.applyState
     if (msg.type === 'updateBadges') {
       this.syncUserBadgeMap(msg.payload);
@@ -1746,7 +1757,7 @@ class OfficialRoomHost {
             this.handleWorldCameraCommand(msg.payload);
             break;
           case 'pauseLiveStage':
-            this.handlePauseLiveStage();
+            if (msg.payload?.reason === 'tab_blur' || (!this.leavingRoom && !this.focusedRoom)) this.handlePauseLiveStage();
             break;
         }
       } catch (err: any) {
@@ -2100,8 +2111,12 @@ class OfficialRoomHost {
       viewport,
       bounds,
     });
-    if (nextFocus !== this.focusedRoom) {
-      this.setSeamlessFocus(nextFocus, reason);
+    const target = options?.target ? resolveSeamlessZoomFocus({
+      currentFocusRoom: this.focusedRoom, camera: options.target, viewport, bounds,
+    }) : nextFocus;
+    const candidate = target ?? nextFocus;
+    if (candidate !== this.focusedRoom) {
+      this.setSeamlessFocus(candidate, options?.target ? 'command' : reason);
     }
 
     if (
@@ -2121,37 +2136,38 @@ class OfficialRoomHost {
     const normalized = nextRoom ? nextRoom.trim().toUpperCase() : null;
     if (normalized === this.focusedRoom) return;
 
+    const previous = this.focusedRoom;
     this.focusedRoom = normalized;
-
-    // Immediately hide WebGL stage & clear old room artifacts to guarantee zero wall-stacking and zero flash-black
-    this.clearLiveWebGLRoom();
-    this.stageClipEl.style.visibility = 'hidden';
-    this.stageClipEl.style.clipPath = 'inset(50%)';
-    this.clearOverlayCanvas();
-
-    if (!normalized) {
-      this.pauseLiveWebGL();
+    clearTimeout(this.focusTimer);
+    const focusId = ++this.focusId;
+    if (!normalized && previous && this.presentation.opacity > 0 && reason !== 'shard') {
+      this.leavingRoom = previous;
+      this.presentation.exit();
+      this.flushSeamlessRender();
     } else {
-      this.cancelWebGLPrewarm();
-      if (!this.webglReady) {
-        void this.ensureWebGLBooted({isPrewarm: false});
-      } else {
-        this.resumeLiveWebGL();
+      this.clearLiveWebGLRoom();
+      this.stageClipEl.style.visibility = 'hidden';
+      this.stageClipEl.style.clipPath = 'inset(50%)';
+      this.clearOverlayCanvas();
+      if (!normalized) this.pauseLiveWebGL();
+      else {
+        this.cancelWebGLPrewarm();
+        if (!this.webglReady) void this.ensureWebGLBooted({isPrewarm: false});
+        else this.resumeLiveWebGL();
       }
     }
-
-    postToRN({
-      type: 'seamlessFocusChanged',
-      focusedRoom: normalized,
-      shard: this.worldRenderer.shard,
-      cellPx: Number(this.seamlessCamera.cellPx.toFixed(2)),
-      reason,
-    });
+    const notify = () => {
+      if (focusId !== this.focusId || this.destroyed) return;
+      postToRN({type: 'seamlessFocusChanged', focusId, focusedRoom: normalized,
+        shard: this.worldRenderer.shard, cellPx: Number(this.seamlessCamera.cellPx.toFixed(2)), reason});
+    };
+    if (normalized && reason === 'pan') this.focusTimer = setTimeout(notify, 80);
+    else notify();
   }
 
   private applySeamlessRoomFrame(payload: RoomFramePayload, forceRoomReset: boolean): void {
-    if (!payload) return;
-    if (!this.focusedRoom) return;
+    if (!payload || !this.focusedRoom || payload.focusId !== this.focusId ||
+        payload.shard !== this.worldRenderer.shard) return;
 
     const payloadRoom = String(payload.roomName ?? '').trim().toUpperCase();
     if (payloadRoom && payloadRoom !== this.focusedRoom) {
@@ -2176,7 +2192,7 @@ class OfficialRoomHost {
 
     this.resumeLiveWebGL();
     this.applyRoomPayload(payload, forceRoomReset, false);
-    this.liveStageReadyForFocusedRoom = true;
+    this.liveStageReadyForFocusedRoom = !!this.presentation.revision?.terrainRev && this.hasAppliedLiveObjects;
     if (this.isLiveTickerDrivingFrame()) {
       this.scheduleSeamlessRender();
     } else {
@@ -2213,7 +2229,7 @@ class OfficialRoomHost {
     const canSkipWorldRender = Boolean(
       liveSync.liveStageVisible &&
         this.liveStageReadyForFocusedRoom &&
-        this.liveStageRenderedFrames > 0 &&
+        this.presentation.phase === 'live' &&
         isRoomRectCoveringViewport(liveSync.roomRect, viewport, 1),
     );
 
@@ -2250,7 +2266,8 @@ class OfficialRoomHost {
     this.inSyncSeamlessLiveTransform = true;
     try {
       const viewport = {width: this.viewportW, height: this.viewportH};
-      if (!this.focusedRoom) {
+      const displayRoom = this.focusedRoom ?? this.leavingRoom;
+      if (!displayRoom) {
         this.liveStageVisible = false;
         this.stageClipEl.style.visibility = 'hidden';
         this.stageClipEl.style.clipPath = 'inset(50%)';
@@ -2259,7 +2276,7 @@ class OfficialRoomHost {
         return {roomRect: null, liveStageVisible: false};
       }
 
-      const roomRect = computeRoomScreenRect(this.focusedRoom, this.seamlessCamera);
+      const roomRect = computeRoomScreenRect(displayRoom, this.seamlessCamera);
       const clip = computeClipPathInsets(roomRect, viewport);
       this.stageClipEl.style.clipPath = clip.css;
 
@@ -2271,6 +2288,8 @@ class OfficialRoomHost {
           !this.webglPaused,
       );
 
+      this.stageInView = canRenderWebGL;
+      this.syncPreview(roomRect);
       if (roomRect && this.webglReady && this.renderer?.app?.stage) {
         this.renderer.zoomLevel = roomRect.width / 50 / SCREEPS_CELL_SIZE;
         this.renderer.app.stage.position.x = roomRect.x;
@@ -2289,7 +2308,9 @@ class OfficialRoomHost {
         }
       }
 
-      const shouldShowWebGL = Boolean(canRenderWebGL && this.liveStageRenderedFrames > 0);
+      const opacity = this.presentation.opacity;
+      this.stageClipEl.style.opacity = this.overlayCanvasEl.style.opacity = String(opacity);
+      const shouldShowWebGL = Boolean(canRenderWebGL && opacity > 0);
       this.liveStageVisible = shouldShowWebGL;
       this.stageClipEl.style.visibility = shouldShowWebGL ? 'visible' : 'hidden';
 
@@ -2377,7 +2398,14 @@ class OfficialRoomHost {
     forceRoomReset: boolean,
     resetSingleRoomCamera: boolean,
   ): void {
-    if (!payload || !this.renderer) return;
+    if (!payload?.revision || !this.renderer) return;
+    const rev = payload.revision;
+    const previous = this.presentation.revision;
+    if (previous && (rev.viewId !== previous.viewId || rev.enterId < previous.enterId ||
+        (!forceRoomReset && !sameRoom(previous, rev)))) return;
+    const plan = planFrame(previous, rev);
+    if (previous && sameRoom(previous, rev) && !forceRoomReset &&
+        (previous.objectRev > rev.objectRev || previous.terrainRev > rev.terrainRev)) return;
 
     const roomName = String(payload.roomName ?? '').trim().toUpperCase();
     let shard = typeof payload.shard === 'string' ? payload.shard.trim() : '';
@@ -2424,14 +2452,21 @@ class OfficialRoomHost {
     }
 
     if (isRoomSwitch) {
+      if (previous || resetSingleRoomCamera) this.presentation.clear();
+      if (!resetSingleRoomCamera) {
+        this.stageClipEl.style.visibility = 'hidden';
+        this.clearOverlayCanvas();
+      }
+      this.latestObjects = [];
+      this.latestUsers = {};
       this.activeRoomKey = roomKey;
       this.appliedTerrainSig = null;
       this.lastTerrainObjects = [];
       this.lastGameTime = null;
       this.hasAppliedLiveObjects = false;
       this.liveStageRenderedFrames = 0;
-      this.activeDecorations = Array.isArray(payload.decorations) ? payload.decorations : [];
-      this.activeDecorationsRoomKey = this.activeDecorations.length > 0 ? roomKey : null;
+      this.activeDecorations = [];
+      this.activeDecorationsRoomKey = null;
       this.resetDecorationsOnStage();
       this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
       try {
@@ -2451,14 +2486,20 @@ class OfficialRoomHost {
         };
         this.syncCameraToRenderer();
       }
-    } else if (Array.isArray(payload.decorations)) {
+    }
+
+    // Already resident styles can participate in the first terrain pass.
+    const resident = isRoomSwitch && this.layers.showDecorations && payload.decorations?.length &&
+      this.decorationStage.resident(this.PIXI, this.collectDecorationDataUris(payload.decorations));
+    if (resident && payload.decorations) {
       this.activeDecorations = payload.decorations;
       this.activeDecorationsRoomKey = roomKey;
+      this.renderer.world.decorations = payload.decorations;
     }
 
     // Apply terrain if provided and changed
     const hasEncodedTerrain =
-      typeof payload.terrainEncoded === 'string' && payload.terrainEncoded.length === 2500;
+      typeof payload.terrainEncoded === 'string' && /^[0-3]{2500}$/.test(payload.terrainEncoded);
     const hasTerrainObjects =
       Array.isArray(payload.terrainObjects) && payload.terrainObjects.length > 0;
     if (hasEncodedTerrain || hasTerrainObjects) {
@@ -2469,7 +2510,7 @@ class OfficialRoomHost {
         this.terrainCleanup.clear(this.renderer, this.PIXI, SCREEPS_VIEW_BOX);
         const terrainObjs = hasTerrainObjects
           ? payload.terrainObjects!
-          : buildTerrainObjectsFromEncoded(payload.terrainEncoded, roomName);
+          : buildOfficialTerrainObjects(payload.terrainEncoded, roomName);
         this.lastTerrainObjects = terrainObjs;
         this.renderer.setTerrain(terrainObjs);
         this.terrainCleanup.record(this.renderer, this.PIXI);
@@ -2477,6 +2518,7 @@ class OfficialRoomHost {
       }
     }
 
+    if (resident) this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: false});
     if (payload.users && typeof payload.users === 'object') {
       this.latestUsers = payload.users;
       this.syncUserBadges(payload.users);
@@ -2493,44 +2535,16 @@ class OfficialRoomHost {
         : null;
     const nextGameTime = rawGameTime ?? (this.lastGameTime ?? 0);
 
-    // Strict same-tick gate: if this room already applied objects at this exact gameTime and it is
-    // not a room switch / reset (e.g. late terrain or visual update), never call applyState(..., 0)
-    // which would interrupt active MoveTo / ScaleTo tweens.
-    if (
-      !isRoomSwitch &&
-      !payload.isReset &&
-      this.hasAppliedLiveObjects &&
-      this.lastGameTime !== null &&
-      rawGameTime !== null &&
-      rawGameTime === this.lastGameTime
-    ) {
-      if (resetSingleRoomCamera) {
-        this.drawOverlay();
-      }
+    if (!rev.objectRev || !incomingObjects || (!incomingObjects.length && !payload.confirmedEmpty)) {
+      this.presentation.apply({...rev, objectRev: 0}, this.renderer.app.stage.terrainObjects, false);
+      if (!resident && payload.decorations && roomKey) this.stageDecorations(roomKey, payload.decorations);
       return;
     }
-
-    if (incomingObjects) {
-      this.latestObjects = incomingObjects;
-    }
-
-    // Pre-first-frame terrain-only bootstrap: keep lastGameTime null so first live WS frame snaps cleanly
-    if (isRoomSwitch && this.latestObjects.length === 0 && nextGameTime === 0) {
-      this.lastGameTime = null;
-      this.hasAppliedLiveObjects = false;
-      if (
-        this.layers.showDecorations &&
-        this.activeDecorations.length > 0 &&
-        this.activeDecorationsRoomKey === this.activeRoomKey &&
-        this.renderer.world?.decorations !== this.activeDecorations
-      ) {
-        this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: true});
-      }
-      if (resetSingleRoomCamera) {
-        this.drawOverlay();
-      }
+    if (!isRoomSwitch && plan === 'skip') {
+      if (resetSingleRoomCamera) this.drawOverlay();
       return;
     }
+    this.latestObjects = incomingObjects;
 
     let tickDuration = 0;
     if (!isRoomSwitch && !payload.isReset && this.hasAppliedLiveObjects) {
@@ -2546,9 +2560,13 @@ class OfficialRoomHost {
       }
     }
     this.lastGameTime = nextGameTime;
-    this.hasAppliedLiveObjects = this.latestObjects.length > 0 || nextGameTime > 0;
-
     this.applyLatestStateToWebGL(tickDuration);
+    this.hasAppliedLiveObjects = true;
+    const hasWalls = this.lastTerrainObjects.some(tile => tile.type === 'wall') ||
+      this.latestObjects.some(obj => obj.type === 'constructedWall');
+    this.presentation.apply({...rev, terrainRev: this.appliedTerrainSig ? rev.terrainRev : 0},
+      this.renderer.app.stage.terrainObjects, hasWalls);
+    if (!resident && payload.decorations && roomKey) this.stageDecorations(roomKey, payload.decorations);
     if (
       this.layers.showDecorations &&
       this.activeDecorations.length > 0 &&

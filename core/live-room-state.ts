@@ -160,6 +160,7 @@ export interface LiveRoomFlag {
 }
 
 export interface LiveRoomState {
+  version?: import('./room-frame-policy.ts').RoomVersion;
   gameTime: number | null;
   objects: Record<string, LiveRoomObject>;
   users: Record<string, LiveRoomUser>;

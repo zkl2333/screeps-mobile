@@ -1,6 +1,6 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
-import {useLocalSearchParams, usePathname, useRouter} from 'expo-router';
+import {useFocusEffect, useLocalSearchParams, usePathname, useRouter} from 'expo-router';
 import {
   ArrowDown,
   ArrowLeft,
@@ -235,6 +235,7 @@ export default function LiveRoomScreen() {
   const historyStoreShard = useRoomHistoryStore(s => s.shard);
   const historyIsDemo = useRoomHistoryStore(s => s.isDemo);
   const historyLatestTick = useRoomHistoryStore(s => s.latestTick);
+  const seekId = useRoomHistoryStore(s => s.seekId);
   const historyCurrentTick = useRoomHistoryStore(s => s.currentTick);
   const historyChunkBase = useRoomHistoryStore(s => s.chunkBase);
   const historyChunkFirstTick = useRoomHistoryStore(s => s.chunkFirstTick);
@@ -280,7 +281,7 @@ export default function LiveRoomScreen() {
   }, []);
 
   // Subscribe on mount / room change; unsubscribe and teardown immediately on leave
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!activeRoomName || mode === 'unauthenticated') return;
     const key = mapRoomKey(activeShard, activeRoomName);
     const seedTerrain =
@@ -288,7 +289,7 @@ export default function LiveRoomScreen() {
         ? useWorldMapStore.getState().terrainsByKey[key] ?? null
         : null;
 
-    openRoom(
+    const lease = openRoom(
       {serverUrl, token, mode, userId},
       activeRoomName,
       activeShard,
@@ -316,8 +317,7 @@ export default function LiveRoomScreen() {
     }
 
     return () => {
-      exitHistory();
-      closeRoom();
+      if (closeRoom(lease)) exitHistory();
     };
   }, [
     activeRoomName,
@@ -331,7 +331,7 @@ export default function LiveRoomScreen() {
     setLivePaused,
     token,
     userId,
-  ]);
+  ]));
 
   const {terrainEncoded, roomState, isHistoryStoreMatched} = useMemo(
     () =>
@@ -606,6 +606,9 @@ export default function LiveRoomScreen() {
       {/* Full-bleed 50x50 Interactive Live Room Canvas (Official WebGL default, SVG fallback) */}
       {renderEngine === 'webgl' ? (
         <OfficialRoomWebView
+          history={historyActive}
+          seekId={seekId}
+          historyReady={isHistoryStoreMatched && !historyLoading && !!historyRoomState}
           ref={canvasRef}
           roomName={`${activeShard}:${activeRoomName}`}
           rawRoomName={activeRoomName}

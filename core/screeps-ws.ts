@@ -46,6 +46,8 @@ export interface ScreepsWsStatus {
   enabled: boolean;
   connected: boolean;
   authenticated: boolean;
+  connGen?: number;
+  authFailed?: boolean;
   paused?: boolean;
   userId: string | null;
   reconnectAttempts: number;
@@ -283,6 +285,8 @@ export class ScreepsWsClient {
   private paused = false;
   private connected = false;
   private authenticated = false;
+  private connGen = 0;
+  private authFailed = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -484,6 +488,8 @@ export class ScreepsWsClient {
       enabled: this.enabled,
       connected: this.connected,
       authenticated: this.authenticated,
+      connGen: this.connGen,
+      authFailed: this.authFailed,
       paused: this.paused,
       userId: this.userId,
       reconnectAttempts: this.reconnectAttempts,
@@ -624,6 +630,8 @@ export class ScreepsWsClient {
         const frames = parseScreepsWsFrame(data, this.defaultShard);
         for (const frame of frames) {
           if (frame.type === 'auth_ok') {
+            this.authFailed = false;
+            this.connGen++;
             this.authenticated = true;
             this.reconnectAttempts = 0;
             this.disconnectedSince = null;
@@ -640,6 +648,7 @@ export class ScreepsWsClient {
             }
             this.emitState();
           } else if (frame.type === 'auth_failed') {
+            this.authFailed = true;
             this.authenticated = false;
             this.lastError = t('account.wsErrors.authFailed');
             this.emitState();

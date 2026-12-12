@@ -118,6 +118,7 @@ function clearPlaybackTimer(): void {
 }
 
 interface RoomHistoryStoreState {
+  seekId: number;
   active: boolean;
   isDemo: boolean;
   roomName: string | null;
@@ -415,6 +416,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const state = get();
     if (!state.active || !state.roomName || !activeParams) return 'failed';
 
+    if (source === 'manual') set({seekId: state.seekId + 1});
     const myEpoch = sessionEpoch;
     const targetTick = Math.max(0, Math.floor(Number(rawTick) || 0));
     const roomName = state.roomName;
@@ -596,6 +598,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
 
   return {
     active: false,
+    seekId: 0,
     isDemo: false,
     roomName: null,
     shard: null,

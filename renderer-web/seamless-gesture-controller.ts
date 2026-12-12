@@ -23,6 +23,7 @@ import type {WorldBounds} from '../core/world-coords.ts';
 
 export interface SeamlessCameraUpdateOptions {
   immediate?: boolean;
+  target?: SeamlessCamera;
 }
 
 export interface SeamlessGestureCallbacks {
@@ -128,6 +129,7 @@ export function attachSeamlessGestures(
     if (result.stepped && result.nextCamera) {
       callbacks.setCamera(result.nextCamera, result.reason, {
         immediate: !drivenByExternalClock,
+        target: motion.kind === 'tween' ? motion.target : undefined,
       });
     }
 

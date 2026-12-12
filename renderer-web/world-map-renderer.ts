@@ -874,6 +874,8 @@ export class WorldMapRenderer {
   private badgeCacheBaseMax: number;
   private pngTileMaxVisibleRooms: number;
   private terrainCanvasMaxVisibleRooms: number;
+  private roomFocused = false;
+  private get tileLimit() { return this.roomFocused ? Math.min(4, this.tileMaxConcurrentLoads) : this.tileMaxConcurrentLoads; }
   private tileMaxConcurrentLoads: number;
   private tileMaxRetries: number;
   private tileRetryDelaysMs: readonly number[];
@@ -1252,7 +1254,7 @@ export class WorldMapRenderer {
     const planned = planTileLoadQueue(
       candidates,
       this.inFlightTileKeys.size,
-      this.tileMaxConcurrentLoads,
+      this.tileLimit,
     );
     this.pendingTileQueue = planned.queued;
     for (let i = 0; i < planned.startNow.length; i++) {
@@ -1264,7 +1266,7 @@ export class WorldMapRenderer {
     const nowMs = this.now();
     while (
       this.pendingTileQueue.length > 0 &&
-      this.inFlightTileKeys.size < this.tileMaxConcurrentLoads
+      this.inFlightTileKeys.size < this.tileLimit
     ) {
       const next = this.pendingTileQueue.shift()!;
       if (!this.visibleTileCandidates.has(next.key)) continue;
@@ -1536,6 +1538,7 @@ export class WorldMapRenderer {
 
   public render(params: WorldMapRenderParams): SeamlessVisibleWindow {
     const {viewport, camera, focusedRoom} = params;
+    this.roomFocused = !!focusedRoom;
     const effectiveDpr = resolveWorldMapDpr(params.dpr);
     const width = Math.max(1, Math.round(viewport.width));
     const height = Math.max(1, Math.round(viewport.height));

@@ -1,3 +1,4 @@
+import {budgetFor} from './api-budget.ts';
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {t} from './i18n/index.ts';
 import {
@@ -81,6 +82,8 @@ export interface ScreepsApiClientOptions {
 }
 
 export interface RequestOptions {
+  signal?: AbortSignal;
+  prefetch?: boolean;
   shard?: string;
   timeoutMs?: number;
 }
@@ -248,6 +251,9 @@ export interface ScreepsRoomOverviewResponse {
 }
 
 export interface ScreepsRoomObjectsResponse {
+  confirmedEmpty?: boolean;
+  visible?: boolean;
+  gameTime?: number;
   objects?: Array<Record<string, any>>;
   users?: Record<string, {username?: string}>;
 }
@@ -532,6 +538,34 @@ export class ScreepsApiClient {
     this.timeoutMs = timeoutMs;
   }
 
+  private async send(endpoint: string, url: string, init: RequestInit, options: RequestOptions) {
+    const budget = budgetFor(this.serverUrl, this.token);
+    if (budget.ready) await budget.ready;
+    if (options.signal?.aborted) throw new Error('Aborted');
+    const short = /^\/api\/game\/(room-terrain|room-objects|time|map-stats)$/.test(endpoint);
+    const slot = short ? budget.claim(!!options.prefetch, init.signal) : undefined;
+    const release = slot instanceof Promise ? await slot : slot;
+    if (init.signal?.aborted) {
+      release?.();
+      throw new Error('Aborted');
+    }
+    if (!budget.reserve(endpoint, !!options.prefetch, Date.now())) {
+      release?.();
+      throw new ScreepsApiError(429, endpoint, t('account.apiErrors.rateLimited'));
+    }
+    try {
+      const response = await this.fetchFn(url, init);
+      const now = Date.now();
+      budget.observe(endpoint, response.status, parseRateLimitHeaders(response.headers, null, now, response.status), now);
+      return response;
+    } catch (error) {
+      budget.observe(endpoint, 0, null, Date.now());
+      throw error;
+    } finally {
+      release?.();
+    }
+  }
+
   get<T = any>(
     endpoint: string,
     query: Record<string, string | number | boolean | null | undefined> = {},
@@ -601,8 +635,11 @@ export class ScreepsApiClient {
       }, timeoutMs);
     }
 
+    const cancel = () => controller?.abort();
+    if (controller) init.signal = controller.signal;
+    options.signal?.addEventListener('abort', cancel, {once: true});
     try {
-      const response = await this.fetchFn(url.toString(), init);
+      const response = await this.send(endpoint, url.toString(), init, options);
       const {data, rawText} = await readJsonOrTextResponse(response);
       const nowMs = Date.now();
       const rateLimit = parseRateLimitHeaders(
@@ -611,6 +648,9 @@ export class ScreepsApiClient {
         nowMs,
         response.status,
       );
+      if (rateLimit?.isRateLimited) {
+        budgetFor(this.serverUrl, this.token).observe(endpoint, response.status, rateLimit, nowMs);
+      }
       if (rateLimit) {
         emitApiRateLimitEvent({
           serverUrl: this.serverUrl,
@@ -641,6 +681,7 @@ export class ScreepsApiClient {
         error?.message ? String(error.message) : t('account.apiErrors.networkFailed'),
       );
     } finally {
+      options.signal?.removeEventListener('abort', cancel);
       if (timer) clearTimeout(timer);
     }
   }
@@ -674,7 +715,7 @@ export class ScreepsApiClient {
     }
 
     try {
-      const response = await this.fetchFn(url, init);
+      const response = await this.send(endpointLabel, url, init, options);
       const {data, rawText} = await readJsonOrTextResponse(response);
       const nowMs = Date.now();
       const rateLimit = parseRateLimitHeaders(
@@ -731,8 +772,8 @@ export class ScreepsApiClient {
     return this.get<ScreepsShardsInfoResponse>('/api/game/shards/info');
   }
 
-  getGameTime(shard?: string): Promise<ScreepsGameTimeResponse> {
-    return this.get<ScreepsGameTimeResponse>('/api/game/time', shard ? {shard} : {}, {shard});
+  getGameTime(shard?: string, options: RequestOptions = {}): Promise<ScreepsGameTimeResponse> {
+    return this.get<ScreepsGameTimeResponse>('/api/game/time', shard ? {shard} : {}, {...options, shard});
   }
 
   getWorldSize(shard?: string): Promise<ScreepsWorldSizeResponse> {
@@ -781,8 +822,8 @@ export class ScreepsApiClient {
     return this.get<ScreepsRoomOverviewResponse>('/api/game/room-overview', {room, interval, shard}, {shard});
   }
 
-  getRoomObjects(room: string, shard?: string): Promise<ScreepsRoomObjectsResponse> {
-    return this.get<ScreepsRoomObjectsResponse>('/api/game/room-objects', {room, shard}, {shard});
+  getRoomObjects(room: string, shard?: string, options: RequestOptions = {}): Promise<ScreepsRoomObjectsResponse> {
+    return this.get<ScreepsRoomObjectsResponse>('/api/game/room-objects', {room, shard}, {...options, shard});
   }
 
   async getRoomDecorations(
@@ -844,7 +885,7 @@ export class ScreepsApiClient {
       }
 
       try {
-        const response = await this.fetchFn(targetUrl, init);
+        const response = await this.send('/history', targetUrl, init, options);
         const nowMs = Date.now();
         if (!response.ok) {
           const {data, rawText} = await readJsonOrTextResponse(response);
@@ -925,15 +966,15 @@ export class ScreepsApiClient {
     }
   }
 
-  async getRoomTerrainEncoded(room: string, shard?: string): Promise<string | null> {
+  async getRoomTerrainEncoded(room: string, shard?: string, options: RequestOptions = {}): Promise<string | null> {
     try {
       const payload = await this.get<ScreepsRoomTerrainResponse>(
         '/api/game/room-terrain',
         {room, encoded: 1, shard},
-        {shard},
+        {...options, shard},
       );
       const encoded = payload?.terrain?.[0]?.terrain;
-      return typeof encoded === 'string' && encoded.length === 2500 ? encoded : null;
+      return typeof encoded === 'string' && /^[0-3]{2500}$/.test(encoded) ? encoded : null;
     } catch {
       return null;
     }
@@ -966,7 +1007,7 @@ export class ScreepsApiClient {
     }
 
     try {
-      const response = await this.fetchFn(url.toString(), init);
+      const response = await this.send('/api/user/badge-svg', url.toString(), init, options);
       const nowMs = Date.now();
       const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
       if (rateLimit) {

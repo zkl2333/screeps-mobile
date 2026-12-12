@@ -74,6 +74,7 @@ async function fetchDecorationTextureNative(
 
 const sharedDecorationTextureStore = new DecorationTextureCacheStore({
   storage: decorationTextureStorage,
+  maxConcurrency: 1,
   fetcher: fetchDecorationTextureNative,
 });
 

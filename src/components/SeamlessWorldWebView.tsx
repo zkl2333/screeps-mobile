@@ -1,3 +1,4 @@
+import {RoomFeedback, useRoomFrameBridge} from './RoomFrameBridge';
 import * as Haptics from 'expo-haptics';
 import React, {
   forwardRef,
@@ -36,7 +37,6 @@ import {
 import {
   buildInjectBridgeScript,
   parseOfficialRendererMessage,
-  prepareOfficialRendererPayload,
   type OfficialRendererInboundMessage,
   type SeamlessFocusChangeReason,
   type SeamlessWorldCameraCommand,
@@ -48,8 +48,6 @@ import {
   type NormalizedRoomDecorationItem,
 } from '@core/room-decorations';
 import {
-  createRoomTickDurationEstimatorState,
-  estimateNextTickDuration,
   resolveShardBaselineTickSeconds,
 } from '@core/room-tick-duration';
 import {SEAMLESS_DEFAULT_CELL_PX} from '@core/seamless-map';
@@ -176,7 +174,6 @@ export interface SeamlessWorldWebViewProps {
   liveStoreShard: string;
   liveTerrainEncoded: string | null;
   liveRoomState: LiveRoomState;
-  liveGameTime: number | null;
   liveSelectedTile: LiveRoomTileCoord | null;
   liveLayers: LiveRoomLayerOptions;
 
@@ -222,7 +219,6 @@ export const SeamlessWorldWebView = forwardRef<
     liveStoreShard,
     liveTerrainEncoded,
     liveRoomState,
-    liveGameTime,
     liveSelectedTile,
     liveLayers,
     onVisibleWindowChange,
@@ -246,6 +242,7 @@ export const SeamlessWorldWebView = forwardRef<
   const [maskVisible, setMaskVisible] = useState(true);
   const [bootStage, setBootStage] = useState<SeamlessBootStage>('loading_html');
   const [lastBridgeEvent, setLastBridgeEvent] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
   const [engineError, setEngineError] = useState<SeamlessEngineError | null>(
     Platform.OS === 'web'
@@ -305,10 +302,6 @@ export const SeamlessWorldWebView = forwardRef<
   // Live room sync refs
   const lastSentLiveRoomKeyRef = useRef<string | null>(null);
   const hadActiveLiveStageRef = useRef(false);
-  const liveTickEstimatorRef = useRef(createRoomTickDurationEstimatorState());
-  const lastSentLiveTerrainRef = useRef<string | null>(null);
-  const lastSentLiveVisualRef = useRef<string>('');
-  const lastSentLiveObjectCountRef = useRef<number>(0);
   const lastSentLiveBadgeMapRef = useRef<Record<string, string>>({});
   const liveDecorationGuardRef = useRef(new RoomDecorationRequestGuard());
   const loadedLiveDecorationsRef = useRef<{
@@ -317,8 +310,6 @@ export const SeamlessWorldWebView = forwardRef<
   } | null>(null);
   const liveLayersRef = useRef(liveLayers);
   liveLayersRef.current = liveLayers;
-  const liveSelectedTileRef = useRef(liveSelectedTile);
-  liveSelectedTileRef.current = liveSelectedTile;
 
   const shardInfos = useOverviewStore(s => s.overview?.shardInfos);
   const liveBaselineTickSeconds = useMemo(() => {
@@ -373,12 +364,12 @@ export const SeamlessWorldWebView = forwardRef<
 
   const preparedHtml = useMemo(() => {
     if (!htmlContent) return null;
-    const inlineBootTag = `<script>${SEAMLESS_INLINE_BOOT_JS}</script>`;
+    const inlineBootTag = `<script>window.__SCREEPS_VIEW_ID__=${retryKey};${SEAMLESS_INLINE_BOOT_JS}</script>`;
     if (htmlContent.includes('<head>')) {
       return htmlContent.replace('<head>', `<head>${inlineBootTag}`);
     }
     return `${inlineBootTag}${htmlContent}`;
-  }, [htmlContent]);
+  }, [htmlContent, retryKey]);
 
   useEffect(() => {
     if (isScreenFocused && !hasActivatedWebView) {
@@ -413,10 +404,6 @@ export const SeamlessWorldWebView = forwardRef<
     suppressVisibleWindowInteraction(1000);
     lastSentLiveRoomKeyRef.current = null;
     hadActiveLiveStageRef.current = false;
-    liveTickEstimatorRef.current = createRoomTickDurationEstimatorState();
-    lastSentLiveTerrainRef.current = null;
-    lastSentLiveVisualRef.current = '';
-    lastSentLiveObjectCountRef.current = 0;
     lastSentLiveBadgeMapRef.current = {};
     liveDecorationGuardRef.current.invalidate();
     loadedLiveDecorationsRef.current = null;
@@ -863,10 +850,8 @@ export const SeamlessWorldWebView = forwardRef<
     serverUrl,
   ]);
 
-  const liveOwnerBadgeMapRef = useRef(liveOwnerBadgeMap);
-  liveOwnerBadgeMapRef.current = liveOwnerBadgeMap;
 
-  // Synchronize live WebGL stage: pause immediately on zoom_out or tab_blur, push setRoom / updateFrame when matched
+  // The host owns the reverse fade. Only tab blur tears down an active stage immediately.
   useEffect(() => {
     if (engineError || !worldReady) return;
 
@@ -874,136 +859,37 @@ export const SeamlessWorldWebView = forwardRef<
       if (hadActiveLiveStageRef.current || lastSentLiveRoomKeyRef.current !== null) {
         hadActiveLiveStageRef.current = false;
         lastSentLiveRoomKeyRef.current = null;
-        liveTickEstimatorRef.current = createRoomTickDurationEstimatorState();
-        lastSentLiveTerrainRef.current = null;
-        lastSentLiveVisualRef.current = '';
-        lastSentLiveObjectCountRef.current = 0;
         lastSentLiveBadgeMapRef.current = {};
         injectMessage({
           type: 'pauseLiveStage',
           payload: {reason: !focusedLiveRoom ? 'zoom_out' : 'tab_blur'},
         });
       }
-      return;
     }
+  }, [engineError, worldReady, focusedLiveRoom, isScreenFocused, injectMessage]);
 
-    if (!isLiveStoreMatched) {
-      return;
-    }
-
-    const objectCount = Object.keys(matchedLiveRoomState.objects ?? {}).length;
-    const hasValidTerrain =
-      typeof matchedLiveTerrain === 'string' && matchedLiveTerrain.length === 2500;
-    const hasRenderableData = Boolean(
-      hasValidTerrain || matchedLiveRoomState.gameTime !== null || objectCount > 0,
-    );
-    if (!hasRenderableData) {
-      return;
-    }
-
-    // In live mode, wait for first WS frame (or fallback REST snapshot) before bootstrapping empty stage
-    if (mode === 'live' && matchedLiveRoomState.gameTime === null && objectCount === 0 && !hasValidTerrain) {
-      return;
-    }
-
-    const roomKey = `${shard}:${focusedLiveRoom}`;
-    const isRoomSwitch = lastSentLiveRoomKeyRef.current !== roomKey;
-    const nowMs = Date.now();
-    const effectiveGameTime = matchedLiveRoomState.gameTime ?? liveGameTime;
-    const estimated = estimateNextTickDuration(liveTickEstimatorRef.current, {
-      roomKey,
-      gameTime: effectiveGameTime,
-      nowMs,
-      baselineSeconds: liveBaselineTickSeconds,
-      isReset: isRoomSwitch,
-    });
-
-    const currentVisual =
-      typeof matchedLiveRoomState.visual === 'string' ? matchedLiveRoomState.visual : '';
-    const terrainChanged = hasValidTerrain && matchedLiveTerrain !== lastSentLiveTerrainRef.current;
-    const visualChanged = currentVisual !== lastSentLiveVisualRef.current;
-    const objectsBootstrapped = lastSentLiveObjectCountRef.current === 0 && objectCount > 0;
-
-    if (
-      !isRoomSwitch &&
-      estimated.isSameTick &&
-      !terrainChanged &&
-      !visualChanged &&
-      !objectsBootstrapped
-    ) {
-      return;
-    }
-
-    liveTickEstimatorRef.current = estimated.state;
-
-    const currentBadges = liveOwnerBadgeMapRef.current;
-    const effectiveRoomState =
-      matchedLiveRoomState.gameTime === null && effectiveGameTime !== null
-        ? {...matchedLiveRoomState, gameTime: effectiveGameTime}
-        : matchedLiveRoomState;
-    const payload = prepareOfficialRendererPayload({
-      roomName: focusedLiveRoom,
-      shard,
-      roomState: effectiveRoomState,
-      encodedTerrain: matchedLiveTerrain,
-      currentUserId,
-      ownerBadgeMap: currentBadges,
-      allowFallbackBadges: mode !== 'live' || !serverUrl,
-      tickDuration: estimated.tickDuration,
-      layerOptions: liveLayersRef.current,
-      selectedTile: liveSelectedTileRef.current,
-      isReset: isRoomSwitch,
-    });
-
-    hadActiveLiveStageRef.current = true;
-    lastSentLiveRoomKeyRef.current = roomKey;
-    lastSentLiveTerrainRef.current = hasValidTerrain ? matchedLiveTerrain : null;
-    lastSentLiveVisualRef.current = currentVisual;
-    lastSentLiveObjectCountRef.current = objectCount;
-    if (isRoomSwitch) {
-      lastSentLiveBadgeMapRef.current = {};
-    }
-    if (currentBadges) {
-      for (const [k, v] of Object.entries(currentBadges)) {
-        lastSentLiveBadgeMapRef.current[k] = v;
-      }
-    }
-    injectMessage({type: isRoomSwitch ? 'setRoom' : 'updateFrame', payload});
-
-    if (isRoomSwitch) {
+  const trusted = mode === 'demo' || !!matchedLiveRoomState.version?.source;
+  const bridge = useRoomFrameBridge({
+    active: !!(worldReady && focusedLiveRoom && isScreenFocused && isLiveStoreMatched && !engineError),
+    roomName: focusedLiveRoom ?? '', shard, server: serverUrl, mode, viewId: retryKey, focusId,
+    roomState: matchedLiveRoomState, encodedTerrain: matchedLiveTerrain, currentUserId, trusted,
+    ownerBadgeMap: liveOwnerBadgeMap, allowFallbackBadges: mode !== 'live' || !serverUrl,
+    baseline: liveBaselineTickSeconds, layerOptions: liveLayers, selectedTile: liveSelectedTile,
+    send: injectMessage,
+    sent: reset => {
+      if (!focusedLiveRoom) return;
+      const key = `${shard}:${focusedLiveRoom}`;
+      hadActiveLiveStageRef.current = true;
+      lastSentLiveRoomKeyRef.current = key;
+      if (!reset) return;
+      lastSentLiveBadgeMapRef.current = {...liveOwnerBadgeMap};
+    },
+    decorations: () => {
       const loaded = loadedLiveDecorationsRef.current;
-      if (
-        liveLayersRef.current.showDecorations &&
-        loaded &&
-        loaded.roomKey === roomKey &&
-        loaded.items.length > 0
-      ) {
-        injectMessage({
-          type: 'setDecorations',
-          payload: {
-            roomName: focusedLiveRoom,
-            shard,
-            decorations: loaded.items,
-          },
-        });
-      }
-    }
-  }, [
-    currentUserId,
-    engineError,
-    focusedLiveRoom,
-    injectMessage,
-    isLiveStoreMatched,
-    isScreenFocused,
-    liveBaselineTickSeconds,
-    liveGameTime,
-    matchedLiveRoomState,
-    matchedLiveTerrain,
-    mode,
-    serverUrl,
-    shard,
-    worldReady,
-  ]);
+      return liveLayers.showDecorations && loaded?.roomKey === `${shard}:${focusedLiveRoom}`
+        ? loaded.items : undefined;
+    },
+  });
 
   // Lightweight hot-swap live badge sync -> never triggers renderer.applyState
   useEffect(() => {
@@ -1150,17 +1036,20 @@ export const SeamlessWorldWebView = forwardRef<
   const handleWebViewMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const rawData = event.nativeEvent.data;
-      const parsed = parseOfficialRendererMessage(rawData);
+      const parsed = parseOfficialRendererMessage(rawData, retryKey);
       if (!parsed) {
-        const preview = typeof rawData === 'string' ? rawData.slice(0, 120) : String(rawData);
-        setLastBridgeEvent(`unparsed:${preview}`);
+        setLastBridgeEvent('unparsed');
         return;
       }
 
-      setLastBridgeEvent(parsed.type);
+      if (parsed.type !== 'frameReceived') setLastBridgeEvent(parsed.type);
 
       switch (parsed.type) {
         case 'ready': {
+          if (parsed.protocol !== 2) {
+            reportEngineError('bridge', tCore('stores.liveRoom.protocol'));
+            break;
+          }
           if (!hasSentInitWorldRef.current) {
             hasSentInitWorldRef.current = true;
             suppressVisibleWindowInteraction(1000);
@@ -1230,7 +1119,12 @@ export const SeamlessWorldWebView = forwardRef<
           break;
         }
 
+        case 'frameReceived':
+        case 'firstFrameDrawn':
+          bridge.accept(parsed);
+          break;
         case 'seamlessFocusChanged': {
+          setFocusId(parsed.focusId ?? 0);
           if (parsed.focusedRoom && parsed.cellPx > 0) {
             lastViewportContextRef.current = {
               shard: parsed.shard || latestInitPayloadRef.current.shard,
@@ -1280,7 +1174,7 @@ export const SeamlessWorldWebView = forwardRef<
       }
     },
     [
-      injectMessage,
+      bridge.accept, injectMessage, retryKey,
       onSeamlessFocusChanged,
       onSelectTile,
       onTileImageError,
@@ -1364,6 +1258,10 @@ export const SeamlessWorldWebView = forwardRef<
         />
       ) : null}
 
+      {!!focusedLiveRoom && !engineError && isScreenFocused && (
+        <RoomFeedback epoch={bridge.epoch} drawn={bridge.drawn} terrain={!!matchedLiveTerrain}
+          objects={trusted} source={matchedLiveRoomState.version?.source} />
+      )}
       {!engineError && maskVisible ? (
         <Animated.View
           style={[styles.loadingMask, {opacity: overlayOpacity}]}

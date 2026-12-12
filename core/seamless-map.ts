@@ -263,6 +263,7 @@ export type SeamlessWorldOutboundMessage =
     }
   | {
       type: 'seamlessFocusChanged';
+      focusId?: number;
       focusedRoom: string | null;
       shard: string;
       cellPx: number;

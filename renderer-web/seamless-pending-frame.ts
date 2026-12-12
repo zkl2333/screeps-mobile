@@ -1,3 +1,4 @@
+import {sameRoom, type FrameRevision} from '../core/room-transition.ts';
 import type {
   OfficialRendererLayerOptions,
   OfficialRendererTileCoord,
@@ -20,6 +21,9 @@ export interface RendererUserRecord extends OverlayUser {
 }
 
 export interface RoomFramePayload {
+  revision?: FrameRevision;
+  confirmedEmpty?: boolean;
+  focusId?: number;
   roomName?: string;
   shard?: string;
   terrainEncoded?: string | null;
@@ -92,6 +96,8 @@ export function mergePendingSeamlessFrame(
   const nextRoom = normalizeRoomName(nextPayload.roomName, context?.defaultRoomName);
 
   const isSameRoom =
+    prev.payload.focusId === nextPayload.focusId &&
+    (!prev.payload.revision || !nextPayload.revision || sameRoom(prev.payload.revision, nextPayload.revision)) &&
     prevRoom.length > 0 &&
     nextRoom.length > 0 &&
     prevRoom === nextRoom &&
@@ -109,14 +115,23 @@ export function mergePendingSeamlessFrame(
     isReset: Boolean(nextPayload.isReset || prev.payload.isReset),
   };
 
+  const terrainChanged = (hasValidTerrainEncoded(nextPayload.terrainEncoded) &&
+    nextPayload.terrainEncoded !== prev.payload.terrainEncoded) ||
+    prev.payload.revision?.terrainRev !== nextPayload.revision?.terrainRev;
+  if (terrainChanged && !hasValidTerrainEncoded(nextPayload.terrainEncoded)) {
+    delete mergedPayload.terrainEncoded;
+  }
+  if (terrainChanged && !hasValidTerrainObjects(nextPayload.terrainObjects)) {
+    delete mergedPayload.terrainObjects;
+  }
   if (
-    !hasValidTerrainEncoded(nextPayload.terrainEncoded) &&
+    !terrainChanged && !hasValidTerrainEncoded(nextPayload.terrainEncoded) &&
     hasValidTerrainEncoded(prev.payload.terrainEncoded)
   ) {
     mergedPayload.terrainEncoded = prev.payload.terrainEncoded;
   }
   if (
-    !hasValidTerrainObjects(nextPayload.terrainObjects) &&
+    !terrainChanged && !hasValidTerrainObjects(nextPayload.terrainObjects) &&
     hasValidTerrainObjects(prev.payload.terrainObjects)
   ) {
     mergedPayload.terrainObjects = prev.payload.terrainObjects;

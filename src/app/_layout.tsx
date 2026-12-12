@@ -1,3 +1,4 @@
+import {setRoomForeground} from '@/stores/useLiveRoomStore';
 import {DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import React, {useEffect, useRef} from 'react';
@@ -113,6 +114,7 @@ function RootNavigator() {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {
+      setRoomForeground(nextState === 'active');
       handleAppWsLifecycleStateChange(nextState);
     });
     return () => {

@@ -111,7 +111,8 @@ test('prepareOfficialRendererPayload packs terrain, objects, flags, badges and t
   assert.equal(payload.shard, 'shard3');
   assert.equal(payload.gameTime, 12345);
   assert.equal(payload.tickDuration, 1.5);
-  assert.equal(payload.terrainObjects.length, 2);
+  assert.equal('terrainObjects' in payload, false);
+  assert.equal(payload.terrainEncoded?.length, 2500);
 
   // User badge encoded as data:image/svg+xml;base64,... with explicit width/height
   assert.ok(payload.users.u1);
@@ -322,7 +323,6 @@ test('buildInjectBridgeScript safely escapes U+2028, U+2029, quotes, and script 
       roomName: 'W1N1',
       shard: 'shard0',
       terrainEncoded: null,
-      terrainObjects: [],
       objects: [{_id: 'c1', type: 'creep', x: 1, y: 1, say: {message: trickyText}}],
       users: {},
       flags: [],
@@ -472,4 +472,14 @@ test('parseOfficialRendererMessage validates tileImageError messages with option
     parseOfficialRendererMessage(JSON.stringify({type: 'tileImageError'})),
     null,
   );
+});
+
+test('renderer proof and frame receipt are distinct, view-specific messages', () => {
+  const proof = {type: 'firstFrameDrawn', roomKey: 'key', enterId: 9, viewId: 4, focusId: 1};
+  const wire = JSON.stringify({...proof, hostViewId: 4});
+  assert.equal(parseOfficialRendererMessage(wire, 3), null);
+  assert.deepEqual(parseOfficialRendererMessage(wire, 4), proof);
+  assert.equal(parseOfficialRendererMessage('{"type":"firstFrameDrawn"}'), null);
+  const receipt = {type: 'frameReceived', seq: 11, viewId: 4};
+  assert.deepEqual(parseOfficialRendererMessage(JSON.stringify(receipt)), receipt);
 });

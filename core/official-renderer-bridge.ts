@@ -1,3 +1,4 @@
+import type {FrameRevision} from './room-transition.ts';
 import {
   buildFallbackBadgeSvg,
   buildInvaderFallbackBadgeSvg,
@@ -143,7 +144,10 @@ export interface OfficialRendererFramePayload {
   roomName: string;
   shard: string;
   terrainEncoded: string | null;
-  terrainObjects: OfficialTerrainObject[];
+  revision?: FrameRevision;
+  seq?: number;
+  focusId?: number;
+  confirmedEmpty?: boolean;
   objects: Array<Record<string, unknown>>;
   users: Record<string, OfficialRendererUser>;
   flags: LiveRoomFlag[];
@@ -164,6 +168,9 @@ export interface OfficialRendererSetDecorationsPayload {
 }
 
 export type OfficialRendererInboundMessage =
+  | {type: 'roomClock'; payload: {revision: FrameRevision; seq: number; focusId: number; visual: string;
+      gameTime: number | null; tickDuration: number}}
+  | {type: 'foreground'; payload: boolean}
   | {type: 'init'; payload: OfficialRendererFramePayload}
   | {type: 'setRoom'; payload: OfficialRendererFramePayload}
   | {type: 'updateFrame'; payload: OfficialRendererFramePayload}
@@ -181,7 +188,9 @@ export type OfficialRendererInboundMessage =
   | SeamlessWorldInboundMessage;
 
 export type OfficialRendererOutboundMessage =
-  | {type: 'ready'}
+  | {type: 'frameReceived'; seq: number; viewId: number}
+  | {type: 'firstFrameDrawn'; viewId: number; enterId: number; roomKey: string; focusId: number}
+  | {type: 'ready'; protocol?: number}
   | {type: 'tileTap'; x: number; y: number; roomName?: string}
   | {
       type: 'cameraChanged';
@@ -872,7 +881,6 @@ export function prepareOfficialRendererPayload(
     roomName: cleanRoom,
     shard: cleanShard,
     terrainEncoded: validTerrain,
-    terrainObjects: buildOfficialTerrainObjects(validTerrain, cleanRoom),
     objects: objectsArray,
     users: safeUsers,
     flags: parsedFlags,
@@ -888,6 +896,7 @@ export function prepareOfficialRendererPayload(
 
 export function parseOfficialRendererMessage(
   raw: string,
+  viewId?: number,
 ): OfficialRendererOutboundMessage | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
 
@@ -902,9 +911,18 @@ export function parseOfficialRendererMessage(
     return null;
   }
 
+  if (viewId !== undefined && parsed.hostViewId !== undefined && parsed.hostViewId !== viewId) return null;
   switch (parsed.type) {
+    case 'frameReceived':
+      if (typeof parsed.seq !== 'number' || typeof parsed.viewId !== 'number') return null;
+      return {type: 'frameReceived', seq: parsed.seq, viewId: parsed.viewId};
+    case 'firstFrameDrawn':
+      if (typeof parsed.roomKey !== 'string' || typeof parsed.enterId !== 'number' ||
+        typeof parsed.viewId !== 'number' || typeof parsed.focusId !== 'number') return null;
+      return {type: 'firstFrameDrawn', roomKey: parsed.roomKey, enterId: parsed.enterId,
+        viewId: parsed.viewId, focusId: parsed.focusId};
     case 'ready':
-      return {type: 'ready'};
+      return typeof parsed.protocol === 'number' ? {type: 'ready', protocol: parsed.protocol} : {type: 'ready'};
 
     case 'tileTap': {
       const x = parsed.x;
@@ -1000,6 +1018,7 @@ export function parseOfficialRendererMessage(
       }
       return {
         type: 'seamlessFocusChanged',
+        ...(typeof parsed.focusId === 'number' ? {focusId: parsed.focusId} : {}),
         focusedRoom,
         shard,
         cellPx,
