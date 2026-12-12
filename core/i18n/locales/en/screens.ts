@@ -391,7 +391,7 @@ export const screens = {
     mePrefix: 'Me: {{text}}',
     emptyMessage: '(Empty message)',
     newConversationLabel: 'New Player Conversation',
-    recipientPlaceholder: 'Enter exact username (e.g. o4kapuk)',
+    recipientPlaceholder: 'Enter exact username (e.g. DemoCommander)',
     startChatButton: 'Chat',
     loadingInboxTitle: 'Loading messages…',
     emptyInboxTitle: 'No Conversations Yet',

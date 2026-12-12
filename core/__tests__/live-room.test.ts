@@ -347,7 +347,7 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   const creep = {
     _id: 'c_test',
     type: 'creep',
-    name: 'HM_defender_1',
+    name: 'defender_1',
     x: 32,
     y: 21,
     user: 'u1',
@@ -369,8 +369,8 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   const prevLocale = getActiveLocale();
   setActiveLocale('zh-Hans');
   try {
-    assert.equal(getObjectDisplayTitle(creep), 'creep · HM_defender_1');
-    assert.equal(getObjectDisplayTitle(creep, 'en'), 'Creep · HM_defender_1');
+    assert.equal(getObjectDisplayTitle(creep), 'creep · defender_1');
+    assert.equal(getObjectDisplayTitle(creep, 'en'), 'Creep · defender_1');
 
   const bodySummary = summarizeCreepBody(creep.body);
   assert.ok(bodySummary);
@@ -415,8 +415,8 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
     {used: 0, capacity: null, resources: []},
   );
 
-  const report = buildObjectInspectSections(creep, {u1: {username: 'StarForge'}}, 10_000, 'u1');
-  assert.equal(report.owner?.username, 'StarForge');
+  const report = buildObjectInspectSections(creep, {u1: {username: 'DemoCommander'}}, 10_000, 'u1');
+  assert.equal(report.owner?.username, 'DemoCommander');
   assert.equal(report.owner?.isMe, true);
   assert.equal(report.ttl, 500);
   assert.equal(report.say, '⚔');
@@ -428,7 +428,7 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
 
   const tiredCreepReport = buildObjectInspectSections(
     {...creep, fatigue: 14, hits: 900, hitsMax: 3_000},
-    {u1: {username: 'StarForge'}},
+    {u1: {username: 'DemoCommander'}},
     10_000,
     'u1',
   );
@@ -457,7 +457,7 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
       isPublic: false,
       decayTime: 10_080,
     },
-    {u1: {username: 'StarForge'}},
+    {u1: {username: 'DemoCommander'}},
     10_000,
     'u1',
   );
@@ -494,9 +494,9 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
       level: 8,
       downgradeTime: 210_000,
       safeModeAvailable: 4,
-      sign: {text: 'Official Client', username: 'StarForge'},
+      sign: {text: 'Official Client', username: 'DemoCommander'},
     },
-    {u1: {username: 'StarForge'}},
+    {u1: {username: 'DemoCommander'}},
     10_000,
     'u1',
   );
@@ -507,7 +507,7 @@ test('live-room-inspector summarizes store (modern & legacy), creep body, displa
   assert.equal(
     buildObjectInspectSections(
       {_id: 'ctrl1', type: 'controller', x: 14, y: 37, user: 'u1', level: 8},
-      {u1: {username: 'StarForge'}},
+      {u1: {username: 'DemoCommander'}},
       10_000,
       'u1',
     ).title,
@@ -1513,7 +1513,7 @@ test('spawning creep merges into same-tile spawn without hiding live creeps or o
           spawning: null,
         },
       ],
-      {u1: {username: 'StarForge'}},
+      {u1: {username: 'DemoCommander'}},
       10_000,
     );
 

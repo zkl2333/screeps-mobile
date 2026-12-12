@@ -86,7 +86,7 @@ test('prepareOfficialRendererPayload packs terrain, objects, flags, badges and t
     users: {
       u1: {
         _id: 'u1',
-        username: 'StarForge',
+        username: 'DemoCommander',
         badge: {type: 2, color1: '#3A86FF', color2: '#FFBE0B', color3: '#FB5607'},
       },
     },
@@ -102,7 +102,7 @@ test('prepareOfficialRendererPayload packs terrain, objects, flags, badges and t
     encodedTerrain: terrain,
     currentUserId: 'u1',
     ownerBadgeMap: {
-      StarForge: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#38bdf8"/></svg>',
+      DemoCommander: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#38bdf8"/></svg>',
     },
     tickDuration: 1.5,
   });

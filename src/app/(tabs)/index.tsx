@@ -971,6 +971,7 @@ export default function OverviewScreen() {
         key={`${roomViewMode}-${gridColumns}`}
         data={filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
+        maintainVisibleContentPosition={{disabled: true}}
         extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${chartStyle}:${palette.appearance}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}

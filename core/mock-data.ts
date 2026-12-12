@@ -449,7 +449,7 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
   return {
     account: {
       id: 'demo_user_001',
-      username: 'Commander_CN',
+      username: 'DemoCommander',
       gcl: 148_250_000,
       power: 1_325_000,
       money: 4_852_100,
@@ -1135,7 +1135,7 @@ interface DemoPlayerSeed {
 const DEMO_PLAYERS: DemoPlayerSeed[] = [
   {
     userId: 'demo_p_01',
-    username: 'Tigga',
+    username: 'AegisCore',
     gcl: 2_840_000_000,
     power: 19_420_000,
     worldScore: 48_920_000,
@@ -1146,7 +1146,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_02',
-    username: 'Geir1983',
+    username: 'HeliosGrid',
     gcl: 2_510_000_000,
     power: 16_850_000,
     worldScore: 44_310_000,
@@ -1157,7 +1157,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_03',
-    username: 'MarvinTMB',
+    username: 'PolarisLab',
     gcl: 2_190_000_000,
     power: 14_200_000,
     worldScore: 39_650_000,
@@ -1168,7 +1168,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_04',
-    username: 'overmind',
+    username: 'OrionPulse',
     gcl: 1_890_000_000,
     power: 12_980_000,
     worldScore: 36_120_000,
@@ -1179,7 +1179,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_05',
-    username: 'TooAngel',
+    username: 'CobaltForge',
     gcl: 1_620_000_000,
     power: 10_400_000,
     worldScore: 31_400_000,
@@ -1190,7 +1190,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_06',
-    username: 'Kasami',
+    username: 'VegaArray',
     gcl: 1_380_000_000,
     power: 8_940_000,
     worldScore: 28_700_000,
@@ -1201,7 +1201,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_07',
-    username: 'RayderBlitz',
+    username: 'AstraNode',
     gcl: 1_140_000_000,
     power: 7_310_000,
     worldScore: 25_180_000,
@@ -1212,7 +1212,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_08',
-    username: 'Solstice',
+    username: 'LumenMesh',
     gcl: 940_000_000,
     power: 6_180_000,
     worldScore: 21_950_000,
@@ -1223,7 +1223,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_09',
-    username: 'o4kapuk',
+    username: 'NovaRelay',
     gcl: 810_000_000,
     power: 5_420_000,
     worldScore: 19_440_000,
@@ -1234,7 +1234,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_10',
-    username: 'QzarSTB',
+    username: 'KestrelOps',
     gcl: 690_000_000,
     power: 4_550_000,
     worldScore: 16_820_000,
@@ -1245,7 +1245,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_11',
-    username: 'HoPGoldy',
+    username: 'VertexSpan',
     gcl: 540_000_000,
     power: 3_620_000,
     worldScore: 13_410_000,
@@ -1256,7 +1256,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_user_001',
-    username: 'Commander_CN',
+    username: 'DemoCommander',
     gcl: 148_250_000,
     power: 162_400,
     worldScore: 9_840_000,
@@ -1267,7 +1267,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_13',
-    username: 'Kageyama',
+    username: 'CygnusBay',
     gcl: 112_000_000,
     power: 98_500,
     worldScore: 7_950_000,
@@ -1278,7 +1278,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_14',
-    username: 'Scorpion',
+    username: 'StratosRim',
     gcl: 88_400_000,
     power: 64_200,
     worldScore: 6_320_000,
@@ -1289,7 +1289,7 @@ const DEMO_PLAYERS: DemoPlayerSeed[] = [
   },
   {
     userId: 'demo_p_15',
-    username: 'NebulaWorks',
+    username: 'PrismVault',
     gcl: 62_500_000,
     power: 41_000,
     worldScore: 4_810_000,
@@ -1510,22 +1510,22 @@ export function createDemoMessageThreads(nowMs = Date.now()): {
       users: {
         demo_p_09: {
           _id: 'demo_p_09',
-          username: 'o4kapuk',
+          username: 'NovaRelay',
           badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_09')?.badge ?? null,
         },
         demo_p_04: {
           _id: 'demo_p_04',
-          username: 'overmind',
+          username: 'OrionPulse',
           badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_04')?.badge ?? null,
         },
         demo_p_02: {
           _id: 'demo_p_02',
-          username: 'Geir1983',
+          username: 'HeliosGrid',
           badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_02')?.badge ?? null,
         },
         demo_p_06: {
           _id: 'demo_p_06',
-          username: 'Kasami',
+          username: 'VegaArray',
           badge: DEMO_PLAYERS.find(p => p.userId === 'demo_p_06')?.badge ?? null,
         },
       },

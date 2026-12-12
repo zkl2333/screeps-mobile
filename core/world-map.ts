@@ -929,7 +929,7 @@ interface DemoFactionSeed {
 const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   {
     id: 'demo_user_001',
-    username: 'Commander_CN',
+    username: 'DemoCommander',
     badge: {type: 3, color1: '#1C2541', color2: '#3A86FF', color3: '#4CC9F0', param: 4, flip: false},
     rooms: {
       shard0: [
@@ -951,7 +951,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
   {
     id: 'demo_p_11',
-    username: 'HoPGoldy',
+    username: 'VertexSpan',
     badge: {type: 8, color1: '#FFD60A', color2: '#2C2406', color3: '#FFFFFF', param: 5, flip: false},
     rooms: {
       shard0: [
@@ -970,7 +970,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
   {
     id: 'demo_p_13',
-    username: 'Kageyama',
+    username: 'CygnusBay',
     badge: {type: 5, color1: '#5AC8FA', color2: '#102430', color3: '#FFFFFF', param: 16, flip: false},
     rooms: {
       shard0: [
@@ -988,7 +988,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
   {
     id: 'demo_p_10',
-    username: 'QzarSTB',
+    username: 'KestrelOps',
     badge: {type: 14, color1: '#FF375F', color2: '#2C0E18', color3: '#FFD60A', param: 19, flip: false},
     rooms: {
       shard0: [
@@ -1005,7 +1005,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
   {
     id: 'demo_p_14',
-    username: 'Scorpion',
+    username: 'StratosRim',
     badge: {type: 17, color1: '#FF9F0A', color2: '#23190B', color3: '#FF453A', param: 10, flip: true},
     rooms: {
       shard0: [
@@ -1021,7 +1021,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
   },
   {
     id: 'demo_p_15',
-    username: 'NebulaWorks',
+    username: 'PrismVault',
     badge: {type: 10, color1: '#30D158', color2: '#0F2616', color3: '#64D2FF', param: 8, flip: false},
     rooms: {
       shard0: [

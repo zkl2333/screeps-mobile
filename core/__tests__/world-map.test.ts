@@ -464,7 +464,7 @@ test('color helpers and createDemoWorldMapState produce deterministic rich world
   assert.ok((demo.rooms.W18N27.noviceUntil ?? 0) > 1_700_000_000_000);
   assert.ok((demo.rooms.W11N28.respawnUntil ?? 0) > 1_700_000_000_000);
   assert.equal(demo.terrains.W14N23.length, 2500);
-  assert.ok(demo.users.demo_user_001.username === 'Commander_CN');
+  assert.ok(demo.users.demo_user_001.username === 'DemoCommander');
 });
 
 test('normalizeMapStatsResponse parses top-level and per-room decorations into world-visible skins and preserves across mode merges', () => {

@@ -414,6 +414,7 @@ export default function LeaderboardScreen() {
 
       <FlashList
         data={filteredEntries}
+        maintainVisibleContentPosition={{disabled: true}}
         extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}`}
         keyExtractor={item => `${item.userId}:${item.rank}`}
         renderItem={renderItem}

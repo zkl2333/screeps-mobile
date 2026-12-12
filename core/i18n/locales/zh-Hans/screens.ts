@@ -391,7 +391,7 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     mePrefix: '我: {{text}}',
     emptyMessage: '（空消息）',
     newConversationLabel: '新建玩家对话',
-    recipientPlaceholder: '输入对方完整用户名（如 o4kapuk）',
+    recipientPlaceholder: '输入对方完整用户名（如 DemoCommander）',
     startChatButton: '对话',
     loadingInboxTitle: '正在加载站内信…',
     emptyInboxTitle: '暂无站内信对话',

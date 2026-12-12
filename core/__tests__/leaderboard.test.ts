@@ -37,8 +37,8 @@ test('normalizeLeaderboardEntries merges users map and converts 0-based rank to 
         {_id: 'r1', user: 'u1', score: 12000, rank: 0},
       ],
       users: {
-        u1: {_id: 'u1', username: 'Tigga', gcl: 2_000_000_000},
-        u2: {_id: 'u2', username: 'Geir1983', gcl: 1_500_000_000},
+        u1: {_id: 'u1', username: 'AegisCore', gcl: 2_000_000_000},
+        u2: {_id: 'u2', username: 'HeliosGrid', gcl: 1_500_000_000},
       },
     },
     0,
@@ -48,8 +48,8 @@ test('normalizeLeaderboardEntries merges users map and converts 0-based rank to 
   assert.deepEqual(
     result.entries.map(e => ({rank: e.rank, username: e.username, score: e.score})),
     [
-      {rank: 1, username: 'Tigga', score: 12000},
-      {rank: 2, username: 'Geir1983', score: 8000},
+      {rank: 1, username: 'AegisCore', score: 12000},
+      {rank: 2, username: 'HeliosGrid', score: 8000},
     ],
   );
 });
@@ -105,7 +105,7 @@ test('buildPlayerProfileSummary computes GCL/GPL levels and aggregates multi-sha
   const profile = buildPlayerProfileSummary({
     user: {
       _id: 'u_abc',
-      username: 'overmind',
+      username: 'OrionPulse',
       gcl: 148_250_000,
       power: 162_400,
     },
@@ -121,7 +121,7 @@ test('buildPlayerProfileSummary computes GCL/GPL levels and aggregates multi-sha
   });
 
   assert.ok(profile);
-  assert.equal(profile.username, 'overmind');
+  assert.equal(profile.username, 'OrionPulse');
   assert.ok(profile.gclLevel >= 8);
   assert.ok(profile.gplLevel >= 12);
   assert.equal(profile.worldRank, 4);

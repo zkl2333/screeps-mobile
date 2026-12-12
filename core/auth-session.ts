@@ -45,7 +45,7 @@ export function createEnterDemoSessionPatch(): DemoSessionPatch {
     defaultShard: 'shard0',
     token: null,
     userId: 'demo_user_001',
-    username: 'Commander_CN',
+    username: 'DemoCommander',
     badge: {
       type: 3,
       color1: '#1C2541',

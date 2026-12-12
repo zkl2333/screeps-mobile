@@ -8,7 +8,7 @@ import {
 } from './live-room-state.ts';
 
 export const DEMO_USER_ID = 'demo_user_001';
-export const DEMO_USERNAME = 'StarForge';
+export const DEMO_USERNAME = 'DemoCommander';
 export const DEMO_INVADER_ID = '2';
 
 export interface DemoLiveRoomSession {
@@ -51,7 +51,7 @@ interface DemoSpawnQueueTemplate {
 
 const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
   {
-    name: 'HM_upgrader_09',
+    name: 'upgrader_09',
     needTime: 48,
     directions: [6, 5, 4],
     bodySpec: [
@@ -62,7 +62,7 @@ const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
     storeCapacity: 200,
   },
   {
-    name: 'HM_hauler_06',
+    name: 'hauler_06',
     needTime: 36,
     directions: [3, 4, 5],
     bodySpec: [
@@ -72,7 +72,7 @@ const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
     storeCapacity: 600,
   },
   {
-    name: 'HM_harvester_03',
+    name: 'harvester_03',
     needTime: 33,
     directions: [7, 8, 1],
     bodySpec: [
@@ -83,7 +83,7 @@ const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
     storeCapacity: 100,
   },
   {
-    name: 'HM_defender_02',
+    name: 'defender_02',
     needTime: 45,
     directions: [2, 3, 4],
     bodySpec: [
@@ -95,7 +95,7 @@ const SPAWN_QUEUE_TEMPLATES: readonly DemoSpawnQueueTemplate[] = [
     storeCapacity: 0,
   },
   {
-    name: 'HM_healer_02',
+    name: 'healer_02',
     needTime: 42,
     directions: [5, 6, 7],
     bodySpec: [
@@ -948,7 +948,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_harv_1',
       type: 'creep',
-      name: 'HM_harvester_1',
+      name: 'harvester_1',
       x: 11,
       y: 14,
       user: DEMO_USER_ID,
@@ -964,7 +964,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_harv_2',
       type: 'creep',
-      name: 'HM_harvester_2',
+      name: 'harvester_2',
       x: 37,
       y: 35,
       user: DEMO_USER_ID,
@@ -979,7 +979,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_haul_1',
       type: 'creep',
-      name: 'HM_hauler_1',
+      name: 'hauler_1',
       x: 16,
       y: 19,
       user: DEMO_USER_ID,
@@ -994,7 +994,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_haul_2',
       type: 'creep',
-      name: 'HM_hauler_2',
+      name: 'hauler_2',
       x: 31,
       y: 29,
       user: DEMO_USER_ID,
@@ -1008,7 +1008,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_haul_3',
       type: 'creep',
-      name: 'HM_filler_1',
+      name: 'filler_1',
       x: 24,
       y: 22,
       user: DEMO_USER_ID,
@@ -1024,7 +1024,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_upg_1',
       type: 'creep',
-      name: 'HM_upgrader_1',
+      name: 'upgrader_1',
       x: 15,
       y: 36,
       user: DEMO_USER_ID,
@@ -1040,7 +1040,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_upg_2',
       type: 'creep',
-      name: 'HM_upgrader_2',
+      name: 'upgrader_2',
       x: 14,
       y: 35,
       user: DEMO_USER_ID,
@@ -1055,7 +1055,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_builder_1',
       type: 'creep',
-      name: 'HM_builder_1',
+      name: 'builder_1',
       x: 27,
       y: 27,
       user: DEMO_USER_ID,
@@ -1071,7 +1071,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_repair_1',
       type: 'creep',
-      name: 'HM_repairer_1',
+      name: 'repairer_1',
       x: 30,
       y: 21,
       user: DEMO_USER_ID,
@@ -1087,7 +1087,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_miner_1',
       type: 'creep',
-      name: 'HM_mineral_1',
+      name: 'mineral_1',
       x: 38,
       y: 14,
       user: DEMO_USER_ID,
@@ -1102,7 +1102,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_def_1',
       type: 'creep',
-      name: 'HM_defender_1',
+      name: 'defender_1',
       x: 32,
       y: 21,
       user: DEMO_USER_ID,
@@ -1125,7 +1125,7 @@ export function createDemoLiveRoomSession(
     {
       _id: 'demo_creep_heal_1',
       type: 'creep',
-      name: 'HM_healer_1',
+      name: 'healer_1',
       x: 31,
       y: 21,
       user: DEMO_USER_ID,

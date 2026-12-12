@@ -791,6 +791,7 @@ export default function MarketScreen() {
       {activeTab === 'all' ? (
         <FlashList
           data={filteredIndexItems}
+          maintainVisibleContentPosition={{disabled: true}}
           extraData={`${activeShard}:${selectedCategory}:${searchQuery}:${appearance}:${Object.keys(statsByKey).length}:${locale}`}
           keyExtractor={item => `${activeShard}:${item.code}`}
           renderItem={renderIndexItem}
