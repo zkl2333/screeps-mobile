@@ -7,6 +7,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+#### Player badges
+- Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
+
 #### Generic Web Shortcuts, Overview interval stats & room-alert refinements, clean login redesign, live room tools, and world-map overlays (0.2.0 OTA updates)
 - **Remove false-positive Overview hostile/low-tower alerts & room reordering**: Removed subjective hostile-creep (`attacked` / `Hostile ×N`) and low-tower-energy warnings along with alert-based room list reordering on Overview so passing scouts or allies no longer trigger false alarms or shuffle room cards, while preserving objective incoming-nuke badges (`Nuke ×N`) and mini-map unit dots.
 - **Generic Web Shortcuts & embedded viewer**: Added a global cross-account **Web Shortcuts** tool (under Account → Tools) for saving custom `http://` or `https://` dashboards and links with add/edit/delete/reorder management and automatic multi-chunk Keychain/Keystore persistence; stays completely hidden on Overview when empty, opens directly on one shortcut or shows a quick picker sheet when multiple exist, and opens in an embedded WebView retaining cookies/local storage with a progress bar, back navigation, quick-switch pills, reload, system browser launch, and error retry.
@@ -30,6 +33,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
+#### 玩家头像
+- 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
+
 #### 通用网页快捷方式、总览分时段统计与房间告警精简、登录页极简改版、实时房间工具及大地图图层升级（0.2.0 热更新批次）
 - **移除总览页敌情/塔缺能主观告警与房间列表重排**：移除总览页对非己方过境单位（侦察兵/友军）的「遇袭 / 敌情」与「塔缺能」告警标签、缩略图红黄角标及告警置顶重排，保持房间列表顺序固定、卡片稳定展示储能与 creep 数据，仅在房间确有核弹落点时展示「核弹来袭 / 核弹 ×N」标签（缩略图保留客观单位像素点）。
 - **通用网页快捷方式（Web Shortcuts）与内嵌查看**：在「我的 → 工具」中新增全局跨账号共享的「网页快捷方式」管理页，支持添加、编辑、删除与上下排序任意 `http://` 或 `https://` 监控面板与常用网页（长列表自动分块安全持久化）；未配置时在总览页零占位隐藏，配置 1 条时顶栏按钮一步直开、多条时弹出快捷选择面板，内置保留登录态（Cookie / LocalStorage）的全屏内嵌网页查看器，支持细进度条、网页后退、多快捷方式胶囊秒切、刷新、系统浏览器打开及加载失败重试。

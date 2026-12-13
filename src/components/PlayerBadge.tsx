@@ -1,8 +1,9 @@
-import React, {useCallback, useEffect, useMemo, useSyncExternalStore} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useSyncExternalStore} from 'react';
 import {StyleSheet, View, type StyleProp, type ViewStyle} from 'react-native';
 import {SvgXml} from 'react-native-svg';
 
 import {
+  buildCustomPathBadgeSvg,
   buildFallbackBadgeSvg,
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
@@ -17,6 +18,8 @@ import {useTheme} from '@/theme/useTheme';
 import {
   ensureOfficialBadge,
   getOfficialBadgeRenderToken,
+  prioritizeQueuedBadge,
+  seedBadgeXml,
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
 
@@ -60,6 +63,7 @@ export function PlayerBadge({
   const cleanServerUrl = normalizeBadgeServerUrl(serverUrl);
   const shouldUseOfficialCache = mode === 'live' && Boolean(cleanServerUrl) && canFetchOfficial;
 
+  const customXml = useMemo(() => buildCustomPathBadgeSvg(badge), [badge]);
   const getRenderToken = useCallback(
     () =>
       shouldUseOfficialCache
@@ -89,19 +93,37 @@ export function PlayerBadge({
     officialXml,
   });
 
+  // Keep the queue subscription alive across idle -> loading transitions.
+  const needed = useRef<() => boolean>(() => false);
   useEffect(() => {
     if (!shouldUseOfficialCache) return;
+    if (customXml) {
+      void seedBadgeXml(cleanServerUrl, queryName, customXml);
+      return;
+    }
+    let cancelled = false;
+    needed.current = () => !cancelled;
+    prioritizeQueuedBadge(cleanServerUrl, queryName, needed.current);
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanServerUrl, customXml, queryName, shouldUseOfficialCache, token]);
+
+  useEffect(() => {
+    if (!shouldUseOfficialCache || customXml || cacheStatus !== 'idle') return;
     void ensureOfficialBadge({
       serverUrl: cleanServerUrl,
       token,
       username: queryName,
+      priority: 'high',
+      isStillNeeded: needed.current,
     });
-  }, [cleanServerUrl, queryName, shouldUseOfficialCache, token]);
+  }, [cacheStatus, cleanServerUrl, customXml, queryName, shouldUseOfficialCache, token]);
 
   const fallbackXml = useMemo(() => {
-    if (presentation.kind !== 'fallback') return null;
+    if (customXml || presentation.kind !== 'fallback') return null;
     return buildFallbackBadgeSvg(badge, queryName || 'Commander');
-  }, [badge, presentation.kind, queryName]);
+  }, [badge, customXml, presentation.kind, queryName]);
 
   const circleBaseStyle = {
     width: size,
@@ -109,7 +131,7 @@ export function PlayerBadge({
     borderRadius: size / 2,
   };
 
-  if (presentation.kind === 'placeholder') {
+  if (!customXml && presentation.kind === 'placeholder') {
     const innerRingSize = Math.max(8, Math.round(size * 0.38));
     const innerRingWidth = Math.max(1.25, Math.min(2.5, size * 0.045));
     return (
@@ -137,7 +159,7 @@ export function PlayerBadge({
     );
   }
 
-  const activeXml = presentation.kind === 'official' ? officialXml : fallbackXml;
+  const activeXml = customXml ?? (presentation.kind === 'official' ? officialXml : fallbackXml);
 
   return (
     <View

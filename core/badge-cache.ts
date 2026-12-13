@@ -1,4 +1,5 @@
 import {
+  badgeServerScope,
   resolveOfficialBadgeUsername,
   sanitizeSvgXml,
   shouldFetchOfficialBadge,
@@ -8,11 +9,11 @@ import {estimateUtf8ByteLength} from './persistent-cache.ts';
 
 export const BADGE_CACHE_SCHEMA_VERSION = 1;
 export const BADGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (stale-while-revalidate)
-export const BADGE_CACHE_MAX_ENTRIES = 300;
-export const BADGE_NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const BADGE_CACHE_MAX_ENTRIES = 1000;
+export const BADGE_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 export const BADGE_STALE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 export const BADGE_CACHE_PERSIST_DEBOUNCE_MS = 400;
-export const BADGE_CACHE_DEFAULT_CONCURRENCY = 4;
+export const BADGE_CACHE_DEFAULT_CONCURRENCY = 6;
 export const BADGE_CACHE_MAX_XML_LENGTH = 64 * 1024;
 
 export type BadgeAuthMode = 'live' | 'demo' | 'unauthenticated';
@@ -76,6 +77,8 @@ export interface OfficialBadgeCacheStoreOptions {
 }
 
 export interface EnsureOfficialBadgeParams {
+  priority?: 'high' | 'normal';
+  isStillNeeded?: () => boolean;
   serverUrl: string;
   token?: string | null;
   username: string;
@@ -125,7 +128,7 @@ export function buildOfficialBadgeCacheKey(
   if (!cleanServer) return null;
   const canonical = resolveOfficialBadgeUsername(null, username);
   if (!canonical || !shouldFetchOfficialBadge(null, canonical)) return null;
-  return `${cleanServer}|${canonical}`;
+  return `${badgeServerScope(cleanServer)}|${canonical}`;
 }
 
 /**
@@ -271,7 +274,7 @@ export function deserializeBadgeCachePayload(
   }
 
   let corrupted = false;
-  const normalized: Array<[string, BadgeCacheEntry]> = [];
+  const merged = new Map<string, BadgeCacheEntry>();
 
   for (const [rawKey, rawVal] of Object.entries(record.entries as Record<string, unknown>)) {
     if (!isValidPersistedCacheKey(rawKey) || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) {
@@ -304,17 +307,22 @@ export function deserializeBadgeCachePayload(
       corrupted = true;
     }
 
-    normalized.push([
-      rawKey,
-      {
-        xml: cleanedXml,
-        dataUri: null,
-        fetchedAt,
-        accessedAt,
-      },
-    ]);
+    const sep = rawKey.indexOf('|');
+    const key = buildOfficialBadgeCacheKey(rawKey.slice(0, sep), rawKey.slice(sep + 1));
+    if (!key) {
+      corrupted = true;
+      continue;
+    }
+    const prev = merged.get(key);
+    if (key !== rawKey || prev) corrupted = true; // Rewrite legacy keys on the next flush.
+    const latest = prev && prev.fetchedAt > fetchedAt
+      ? prev
+      : {xml: cleanedXml, dataUri: null, fetchedAt, accessedAt};
+    latest.accessedAt = Math.max(accessedAt, prev?.accessedAt ?? 0);
+    merged.set(key, latest);
   }
 
+  const normalized = Array.from(merged);
   normalized.sort((a, b) => a[1].accessedAt - b[1].accessedAt);
   const kept = normalized.length > maxEntries ? normalized.slice(normalized.length - maxEntries) : normalized;
   if (kept.length !== normalized.length) {
@@ -347,6 +355,7 @@ export class OfficialBadgeCacheStore {
   private readonly persistDebounceMs: number;
 
   private readonly entries = new Map<string, BadgeCacheEntry>();
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly failureUntil = new Map<string, number>();
   private readonly staleRefreshCooldownUntil = new Map<string, number>();
   private readonly inFlight = new Map<string, Promise<string | null>>();
@@ -525,6 +534,12 @@ export class OfficialBadgeCacheStore {
     this.persistDirty = false;
     this.entries.clear();
     this.failureUntil.clear();
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
+    this.expiryTimer = null;
+    for (const task of this.queue) task.resolve(null);
+    this.queue.length = 0;
+    this.queuedByKey.clear();
+    this.inFlight.clear();
     this.staleRefreshCooldownUntil.clear();
     this.cachedSerializedBytes = 0;
 
@@ -684,6 +699,40 @@ export class OfficialBadgeCacheStore {
     return out;
   }
 
+  // A newly mounted badge can already be loading via prefetch or another instance.
+  public prioritizeQueuedBadge(serverUrl: string, username: string, isStillNeeded: () => boolean): void {
+    const key = buildOfficialBadgeCacheKey(serverUrl, username);
+    const queued = key && this.queuedByKey.get(key);
+    if (!queued || queued.isBackgroundRevalidate) return;
+    queued.isStillNeededChecks.push(isStillNeeded);
+    this.queue.splice(this.queue.indexOf(queued), 1);
+    this.queue.unshift(queued);
+  }
+
+  public async seedBadgeXml(serverUrl: string, username: string, xml: string): Promise<void> {
+    const key = buildOfficialBadgeCacheKey(serverUrl, username);
+    if (!key || xml.length > BADGE_CACHE_MAX_XML_LENGTH) return;
+    const epoch = this.clearEpoch;
+    if (!this.isHydrated()) await this.hydrate();
+    if (epoch !== this.clearEpoch || this.entries.has(key)) return;
+    const cleaned = sanitizeSvgXml(xml);
+    if (!cleaned) return;
+    const now = this.now();
+    this.entries.set(key, {xml: cleaned, dataUri: null, fetchedAt: now, accessedAt: now});
+    this.evictLruIfNeeded();
+    this.failureUntil.delete(key);
+    this.cachedSerializedBytes = null;
+    this.schedulePersist();
+    const queued = this.queuedByKey.get(key);
+    if (queued) {
+      this.queue.splice(this.queue.indexOf(queued), 1);
+      this.queuedByKey.delete(key);
+      this.inFlight.delete(key);
+      queued.resolve(cleaned);
+    }
+    this.emitChange();
+  }
+
   public async ensureBadge(params: EnsureOfficialBadgeParams): Promise<string | null> {
     const cleanServer = normalizeBadgeServerUrl(params.serverUrl);
     const canonical = resolveOfficialBadgeUsername(null, params.username);
@@ -699,7 +748,8 @@ export class OfficialBadgeCacheStore {
       serverUrl: cleanServer,
       token: params.token,
       canonicalUsername: canonical,
-      isStillNeeded: () => true,
+      priority: params.priority ?? 'normal',
+      isStillNeeded: params.isStillNeeded ?? (() => true),
     });
   }
 
@@ -722,7 +772,7 @@ export class OfficialBadgeCacheStore {
       if (!canonical || seen.has(canonical)) continue;
       seen.add(canonical);
 
-      const key = `${cleanServer}|${canonical}`;
+      const key = `${badgeServerScope(cleanServer)}|${canonical}`;
       const existingEntry = this.entries.get(key);
       if (existingEntry) {
         this.touchEntry(key, existingEntry);
@@ -737,6 +787,7 @@ export class OfficialBadgeCacheStore {
         serverUrl: cleanServer,
         token: params.token,
         canonicalUsername: canonical,
+        priority: 'normal',
         isStillNeeded: () => !params.isCancelled?.(),
       }).then(xml => {
         if (!xml || params.isCancelled?.()) return;
@@ -758,9 +809,10 @@ export class OfficialBadgeCacheStore {
     serverUrl: string;
     token?: string | null;
     canonicalUsername: string;
+    priority: 'high' | 'normal';
     isStillNeeded: () => boolean;
   }): Promise<string | null> {
-    const key = `${params.serverUrl}|${params.canonicalUsername}`;
+    const key = `${badgeServerScope(params.serverUrl)}|${params.canonicalUsername}`;
     const nowMs = this.now();
 
     const cached = this.entries.get(key);
@@ -779,7 +831,11 @@ export class OfficialBadgeCacheStore {
 
     const queued = this.queuedByKey.get(key);
     if (queued) {
-      queued.isStillNeededChecks.push(params.isStillNeeded);
+      if (params.priority === 'high') {
+        this.prioritizeQueuedBadge(params.serverUrl, params.canonicalUsername, params.isStillNeeded);
+      } else {
+        queued.isStillNeededChecks.push(params.isStillNeeded);
+      }
       if (params.token && !queued.token) {
         queued.token = params.token;
       }
@@ -804,6 +860,7 @@ export class OfficialBadgeCacheStore {
       serverUrl: params.serverUrl,
       token: params.token,
       username: params.canonicalUsername,
+      priority: params.priority,
       isBackgroundRevalidate: false,
       isStillNeeded: params.isStillNeeded,
     });
@@ -824,6 +881,7 @@ export class OfficialBadgeCacheStore {
       serverUrl,
       token,
       username: canonicalUsername,
+      priority: 'normal',
       isBackgroundRevalidate: true,
       isStillNeeded: () => true,
     });
@@ -835,6 +893,7 @@ export class OfficialBadgeCacheStore {
     token?: string | null;
     username: string;
     isBackgroundRevalidate: boolean;
+    priority: 'high' | 'normal';
     isStillNeeded: () => boolean;
   }): Promise<string | null> {
     let resolveFn!: (xml: string | null) => void;
@@ -855,7 +914,13 @@ export class OfficialBadgeCacheStore {
 
     this.inFlight.set(params.key, promise);
     this.queuedByKey.set(params.key, task);
-    this.queue.push(task);
+    if (params.priority === 'high') {
+      this.queue.unshift(task);
+    } else {
+      const background = params.isBackgroundRevalidate ? -1 : this.queue.findIndex(t => t.isBackgroundRevalidate);
+      if (background < 0) this.queue.push(task);
+      else this.queue.splice(background, 0, task);
+    }
 
     if (!params.isBackgroundRevalidate) {
       this.emitChange();
@@ -906,7 +971,6 @@ export class OfficialBadgeCacheStore {
       });
 
       if (this.clearEpoch !== startClearEpoch) {
-        this.inFlight.delete(task.key);
         task.resolve(null);
         return;
       }
@@ -949,7 +1013,6 @@ export class OfficialBadgeCacheStore {
       task.resolve(null);
     } catch {
       if (this.clearEpoch !== startClearEpoch) {
-        this.inFlight.delete(task.key);
         task.resolve(null);
         return;
       }
@@ -969,7 +1032,24 @@ export class OfficialBadgeCacheStore {
     }
 
     this.failureUntil.set(task.key, nowMs + this.negativeTtlMs);
+    this.scheduleExpiry();
     this.emitChange();
+  }
+
+  // A mounted subscriber needs a notification even when no other request completes.
+  private scheduleExpiry(): void {
+    if (this.expiryTimer !== null || !this.failureUntil.size) return;
+    const next = Math.min(...this.failureUntil.values());
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = null;
+      const now = this.now();
+      for (const [key, until] of this.failureUntil) {
+        if (until <= now) this.failureUntil.delete(key);
+      }
+      this.emitChange();
+      this.scheduleExpiry();
+    }, Math.max(0, next - this.now()));
+    (this.expiryTimer as {unref?: () => void}).unref?.();
   }
 
   private schedulePersist(): void {

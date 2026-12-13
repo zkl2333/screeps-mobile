@@ -732,3 +732,76 @@ test('a missing success marker cannot pass a uniqueness check', async () => {
   const {client} = roomWriter([{}]);
   await assert.rejects(client.checkUniqueFlagName('A'), ScreepsApiError);
 });
+
+const badgeXml = '<svg viewBox="0 0 100 100"><circle r="40"/></svg>';
+
+test('public badge requests share the main endpoint without credentials and private requests preserve routing', async () => {
+  for (const serverUrl of ['https://screeps.com', 'https://SCREEPS.COM/season/api', 'https://screeps.com/ptr', 'https://local:123/game']) {
+    const calls: Array<{url: string; headers: Headers}> = [];
+    const api = new ScreepsApiClient({serverUrl, token: 'test', fetch: async (url, init) => {
+      calls.push({url: String(url), headers: new Headers(init?.headers)});
+      return new Response(badgeXml);
+    }});
+    assert.equal(await api.getBadgeSvg('Alice'), badgeXml);
+    const privateServer = serverUrl.includes('local');
+    assert.equal(calls[0].url, (privateServer ? serverUrl : 'https://screeps.com') + '/api/user/badge-svg?username=Alice');
+    for (const name of ['X-Token', 'X-Username']) {
+      assert.equal(calls[0].headers.get(name), privateServer ? 'test' : null);
+    }
+  }
+});
+
+test('badge timeout aborts the first attempt and retries once with a fresh signal', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const timeoutMs of [undefined, 123]) {
+    const signals: AbortSignal[] = [];
+    const api = new ScreepsApiClient({serverUrl: 'https://screeps.com', fetch: async (_, init) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      if (signals.length > 1) return new Response(badgeXml);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+    }});
+    const result = api.getBadgeSvg('Alice', {timeoutMs, retryDelayMs: 0});
+    t.mock.timers.tick((timeoutMs ?? 6000) - 1);
+    assert.equal(signals[0].aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(signals[0].aborted, true);
+    assert.equal(await result, badgeXml);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[1].aborted, false);
+  }
+});
+
+test('badge network failures, invalid gateway bodies and server errors retry only once', async () => {
+  for (const status of [0, 200, 503]) {
+    let calls = 0;
+    const api = new ScreepsApiClient({serverUrl: 'https://screeps.com', fetch: async () => {
+      calls++;
+      if (!status) throw new TypeError('offline');
+      return new Response('<html>gateway error</html>', {status});
+    }});
+    assert.equal(await api.getBadgeSvg('Alice', {retryDelayMs: 0}), null);
+    assert.equal(calls, 2);
+  }
+});
+
+test('badge client errors never retry and rate limiting is reported once', async () => {
+  const events: ApiRateLimitEvent[] = [];
+  const unsubscribe = registerApiRateLimitObserver(event => events.push(event));
+  try {
+    for (const status of [400, 404, 429]) {
+      let calls = 0;
+      const api = new ScreepsApiClient({serverUrl: 'https://screeps.com', fetch: async () => {
+        calls++;
+        return new Response('', {status});
+      }});
+      assert.equal(await api.getBadgeSvg('Alice', {retryDelayMs: 0}), null);
+      assert.equal(calls, 1);
+    }
+    assert.deepEqual(events.map(event => event.status), [429]);
+  } finally {
+    unsubscribe();
+  }
+});

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildCustomPathBadgeSvg,
   buildFallbackBadgeSvg,
   buildInvaderFallbackBadgeSvg,
   isInvaderUser,
@@ -128,4 +129,28 @@ test('buildInvaderFallbackBadgeSvg produces valid SVG and buildFallbackBadgeSvg 
     invaderSvg,
   );
   assert.notEqual(buildFallbackBadgeSvg(null, 'Alice'), invaderSvg);
+});
+
+test('custom paths retain coordinates and use background, first and second fills in order', () => {
+  const type = {path1: 'M0 0L1e-2 3Z', path2: 'm.5,1h2v-3z'};
+  const badge = {type, color1: 21, color2: 33, color3: 0};
+  const svg = buildCustomPathBadgeSvg(badge);
+  assert.ok(svg);
+  assert.match(svg, /viewBox="0 0 100 100"/);
+  assert.match(svg, /<circle cx="50" cy="50" r="52"/);
+  assert.match(svg, /fill="#d92626".*d="M0 0L1e-2 3Z" fill="#264cd9".*d="m\.5,1h2v-3z" fill="#cccccc"/);
+  assert.equal(buildCustomPathBadgeSvg({...badge, flip: true, param: -100}), svg);
+  const one = buildCustomPathBadgeSvg({type: {path2: type.path2}, color3: '#ff8a06'});
+  assert.ok(one);
+  assert.ok(one.includes('fill="#ff8a06"'));
+  assert.equal(one.match(/<path /g)?.length, 1);
+});
+
+test('custom paths reject malformed commands, markup, excessive lengths and unsafe colors', () => {
+  for (const path1 of ['M1', 'M0 0,,1 1', 'Z', 'M1e999 0', 'M0 0" onload="x', 'M0 0<script/>', 'M0 0' + 'H1'.repeat(40000)]) {
+    assert.equal(buildCustomPathBadgeSvg({type: {path1, path2: 'M0 0L1 1'}}), null);
+  }
+  assert.equal(buildCustomPathBadgeSvg({type: {path1: 'M0 0L1 1'}, color2: 'url(#bad)'}), null);
+  assert.equal(buildCustomPathBadgeSvg({type: {path2: ' '}}), null);
+  assert.equal(buildCustomPathBadgeSvg({type: 5}), null);
 });

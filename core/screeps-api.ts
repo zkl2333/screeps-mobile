@@ -1,6 +1,6 @@
 import type {Colors, Flag, Site} from './room-tools.ts';
 import {budgetFor} from './api-budget.ts';
-import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
+import {badgeServerScope, sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {t} from './i18n/index.ts';
 import {
   buildQueryTokenUrl,
@@ -979,55 +979,61 @@ export class ScreepsApiClient {
     }
   }
 
-  async getBadgeSvg(username: string, options: RequestOptions = {}): Promise<string | null> {
+  async getBadgeSvg(
+    username: string,
+    options: RequestOptions & {retryDelayMs?: number} = {},
+  ): Promise<string | null> {
     const trimmed = String(username ?? '').trim();
     if (!trimmed) return null;
 
-    const url = new URL(`${resolveApiRoot(options.shard, this.serverUrl)}/user/badge-svg`);
+    const server = badgeServerScope(this.serverUrl);
+    const official = server === 'https://screeps.com';
+    const url = new URL(`${resolveApiRoot(official ? undefined : options.shard, server)}/user/badge-svg`);
     url.searchParams.set('username', trimmed);
-
-    const headers: Record<string, string> = {
-      Accept: 'image/svg+xml, text/plain, */*',
-    };
-    if (this.token) {
+    const headers: Record<string, string> = {Accept: 'image/svg+xml, text/plain, */*'};
+    if (!official && this.token) {
       headers['X-Token'] = this.token;
       headers['X-Username'] = this.token;
     }
 
-    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const init: RequestInit = {method: 'GET', headers};
-    if (controller && timeoutMs > 0) {
-      init.signal = controller.signal;
-      timer = setTimeout(() => {
-        controller.abort();
-      }, timeoutMs);
-    }
-
-    try {
-      const response = await this.send('/api/user/badge-svg', url.toString(), init, options);
-      const nowMs = Date.now();
-      const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
-      if (rateLimit) {
-        emitApiRateLimitEvent(this.token, {
-          serverUrl: this.serverUrl,
-          endpoint: '/api/user/badge-svg',
-          method: 'GET',
-          status: response.status,
-          rateLimit,
-          nowMs,
-        });
+    const timeoutMs = options.timeoutMs ?? 6_000;
+    const delay = options.retryDelayMs ?? 250;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (options.signal?.aborted) return null;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      options.signal?.addEventListener('abort', cancel, {once: true});
+      const timer = timeoutMs > 0 ? setTimeout(cancel, timeoutMs) : null;
+      try {
+        const init = {method: 'GET', headers, signal: controller.signal};
+        const response = await this.send('/api/user/badge-svg', url.toString(), init, options);
+        const nowMs = Date.now();
+        const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);
+        if (rateLimit) {
+          emitApiRateLimitEvent(this.token, {
+            serverUrl: this.serverUrl,
+            endpoint: '/api/user/badge-svg',
+            method: 'GET',
+            status: response.status,
+            rateLimit,
+            nowMs,
+          });
+        }
+        if (response.ok) {
+          const cleaned = sanitizeSvgXml(await response.text());
+          if (cleaned) return cleaned;
+        } else if (response.status < 500) {
+          return null;
+        }
+      } catch {
+        if (options.signal?.aborted) return null;
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        options.signal?.removeEventListener('abort', cancel);
       }
-      if (!response.ok) return null;
-      const rawText = await response.text();
-      const cleaned = sanitizeSvgXml(rawText);
-      return cleaned || null;
-    } catch {
-      return null;
-    } finally {
-      if (timer) clearTimeout(timer);
+      if (attempt === 0 && delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
     }
+    return null;
   }
 
   private async gameWrite<T extends {ok: number} = {ok: number}>(

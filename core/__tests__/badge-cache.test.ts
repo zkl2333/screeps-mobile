@@ -526,3 +526,162 @@ test('OfficialBadgeCacheStore getStats and clear empty memory/storage, cancel pe
 
   unsub();
 });
+
+test('visible badges jump prefetch newest first, share demand and skip abandoned work before stale refresh', async () => {
+  const serverUrl = 'https://screeps.com';
+  const calls: string[] = [];
+  let now = 1;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const store = new OfficialBadgeCacheStore({
+    now: () => now, ttlMs: 1000, maxConcurrency: 1,
+    fetcher: async ({username}) => {
+      calls.push(username);
+      await gate;
+      return SAMPLE_SVG_A;
+    },
+  });
+  await store.seedBadgeXml(serverUrl, 'stale', SAMPLE_SVG_B);
+  now += 2000;
+  const active = store.ensureBadge({serverUrl, username: 'active'});
+  await store.ensureBadge({serverUrl, username: 'stale'});
+  const prefetch = store.prefetchBadges({serverUrl, usernames: ['ordinary']});
+  let cancelled = false;
+  const shared = store.ensureBadge({serverUrl, username: 'shared', isStillNeeded: () => !cancelled});
+  const visible = (username: string, isStillNeeded?: () => boolean) =>
+    store.ensureBadge({serverUrl: serverUrl + '/ptr', username, priority: 'high', isStillNeeded});
+  const older = visible('older');
+  const newer = visible('newer');
+  const promoted = visible('shared');
+  const abandoned = visible('gone', () => !cancelled);
+  cancelled = true;
+  const changes: string[] = [];
+  store.subscribe(() => changes.push(store.getRenderToken(serverUrl, 'gone')));
+  release();
+  await Promise.all([active, prefetch, older, newer, shared, promoted, abandoned]);
+  assert.deepEqual(calls, ['active', 'shared', 'newer', 'older', 'ordinary', 'stale']);
+  assert.equal(await abandoned, null);
+  assert.ok(changes.includes('idle'));
+  assert.equal(await visible('gone'), SAMPLE_SVG_A);
+});
+
+test('default workers start six independent requests and wait for a slot before starting the next', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const store = new OfficialBadgeCacheStore({fetcher: async ({username}) => {
+    calls.push(username);
+    await gate;
+    return SAMPLE_SVG_A;
+  }});
+  await store.hydrate();
+  const usernames = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const pending = store.prefetchBadges({serverUrl: 'https://screeps.com', usernames});
+  assert.deepEqual(calls, usernames.slice(0, 6));
+  release();
+  await pending;
+  assert.deepEqual(calls, usernames);
+});
+
+test('failure expiry wakes mounted subscribers and allows a successful retry', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  let attempts = 0;
+  const params = {serverUrl: 'https://screeps.com', username: 'Alice'};
+  const store = new OfficialBadgeCacheStore({fetcher: async () => ++attempts === 1 ? null : SAMPLE_SVG_A});
+  const changes: string[] = [];
+  store.subscribe(() => changes.push(store.getRenderToken(params.serverUrl, params.username)));
+  await store.ensureBadge(params);
+  t.mock.timers.tick(29_999);
+  assert.equal(await store.ensureBadge(params), null);
+  assert.equal(changes.at(-1), 'failed');
+  t.mock.timers.tick(1);
+  assert.equal(changes.at(-1), 'idle');
+  assert.equal(await store.ensureBadge(params), SAMPLE_SVG_A);
+});
+
+test('legacy official keys merge by fetch and access time independently, private servers stay separate', async () => {
+  const serverUrl = 'https://screeps.com';
+  const storage = createMemoryStorage(JSON.stringify({version: BADGE_CACHE_SCHEMA_VERSION, entries: {
+    'https://screeps.com/season|Alice': {xml: SAMPLE_SVG_B, fetchedAt: 20, accessedAt: 30},
+    'https://screeps.com|Alice': {xml: SAMPLE_SVG_A, fetchedAt: 10, accessedAt: 40},
+  }}));
+  const store = new OfficialBadgeCacheStore({storage, fetcher: async () => null});
+  await store.hydrate();
+  await store.flushPersistence();
+  assert.deepEqual(JSON.parse(storage.value!).entries, {
+    'https://screeps.com|Alice': {xml: SAMPLE_SVG_B, fetchedAt: 20, accessedAt: 40},
+  });
+  assert.equal(store.getCachedXml('https://SCREEPS.COM/ptr/api/', 'Alice'), SAMPLE_SVG_B);
+  for (const url of ['https://screeps.com.local', 'https://local:123/a', 'https://local:123/b', 'https://local:124/a']) {
+    assert.equal(store.getCachedXml(url, 'Alice'), null);
+    await store.seedBadgeXml(url, 'Alice', SAMPLE_SVG_C);
+  }
+  assert.equal(store.getCachedXml(serverUrl, 'Alice'), SAMPLE_SVG_B);
+  await store.flushPersistence();
+});
+
+test('seeded badges persist without fetching or replacing existing entries and evict least recently used', async () => {
+  const serverUrl = 'https://screeps.com';
+  const storage = createMemoryStorage();
+  let fetched = 0;
+  const store = new OfficialBadgeCacheStore({storage, fetcher: async () => { fetched++; return null; }});
+  await store.seedBadgeXml(serverUrl, 'bad', '<html/>');
+  assert.equal(store.getCachedXml(serverUrl, 'bad'), null);
+  for (let i = 0; i < 1000; i++) await store.seedBadgeXml(serverUrl, 'user' + i, SAMPLE_SVG_A);
+  await store.seedBadgeXml(serverUrl, 'user0', SAMPLE_SVG_B);
+  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/season', username: 'user0'}), SAMPLE_SVG_A);
+  assert.equal(fetched, 0);
+  assert.ok(store.getCachedDataUri(serverUrl, 'user0'));
+  await store.seedBadgeXml(serverUrl, 'user1000', SAMPLE_SVG_B);
+  await store.flushPersistence();
+  const restored = new Map(deserializeBadgeCachePayload(storage.value!).entries);
+  assert.equal(restored.size, 1000);
+  assert.equal(restored.has(serverUrl + '|user1'), false);
+  assert.equal(restored.get(serverUrl + '|user0')?.xml, SAMPLE_SVG_A);
+  assert.equal(restored.get(serverUrl + '|user1000')?.xml, SAMPLE_SVG_B);
+});
+
+test('a local seed completes queued prefetch without network and supplies the shared data URI', async () => {
+  const serverUrl = 'https://screeps.com';
+  const calls: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const store = new OfficialBadgeCacheStore({maxConcurrency: 1, fetcher: async ({username}) => {
+    calls.push(username);
+    await gate;
+    return SAMPLE_SVG_A;
+  }});
+  await store.hydrate();
+  const active = store.ensureBadge({serverUrl, username: 'busy'});
+  const loaded: string[] = [];
+  const pending = store.prefetchBadges({
+    serverUrl, usernames: ['Alice'], onBadgeLoaded: (_, uri) => loaded.push(uri),
+  });
+  await store.seedBadgeXml(serverUrl + '/season', 'Alice', SAMPLE_SVG_B);
+  release();
+  await Promise.all([pending, active]);
+  assert.deepEqual(calls, ['busy']);
+  assert.deepEqual(loaded, [encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_B)]);
+});
+
+test('clear releases waiting badges and late completions leave newer requests intact', async () => {
+  const serverUrl = 'https://screeps.com';
+  const params = {serverUrl, username: 'Alice'};
+  const resolvers: Array<(xml: string) => void> = [];
+  const store = new OfficialBadgeCacheStore({
+    maxConcurrency: 1,
+    fetcher: () => new Promise<string>(resolve => resolvers.push(resolve)),
+  });
+  await store.hydrate();
+  const first = store.ensureBadge(params);
+  const waiting = store.ensureBadge({serverUrl, username: 'Bob'});
+  await store.clear();
+  assert.equal(await waiting, null);
+  assert.equal(store.getRenderToken(serverUrl, 'Alice'), 'idle');
+  const second = store.ensureBadge(params);
+  resolvers[0](SAMPLE_SVG_A);
+  assert.equal(await first, null);
+  assert.equal(store.getRenderToken(serverUrl, 'Alice'), 'loading');
+  resolvers[1](SAMPLE_SVG_B);
+  assert.equal(await second, SAMPLE_SVG_B);
+});

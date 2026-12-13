@@ -79,6 +79,14 @@ export function getOfficialBadgeRenderToken(
   return sharedBadgeStore.getRenderToken(serverUrl, username);
 }
 
+export function seedBadgeXml(serverUrl: string, username: string, xml: string): Promise<void> {
+  return sharedBadgeStore.seedBadgeXml(serverUrl, username, xml);
+}
+
+export function prioritizeQueuedBadge(serverUrl: string, username: string, isStillNeeded: () => boolean): void {
+  sharedBadgeStore.prioritizeQueuedBadge(serverUrl, username, isStillNeeded);
+}
+
 export function ensureOfficialBadge(params: EnsureOfficialBadgeParams): Promise<string | null> {
   return sharedBadgeStore.ensureBadge(params);
 }

@@ -1,10 +1,16 @@
 export interface OfficialBadgeParams {
-  type?: number | string;
+  type?: number | string | {path1?: string; path2?: string};
   color1?: string | number;
   color2?: string | number;
   color3?: string | number;
   param?: number;
   flip?: boolean;
+}
+
+export function badgeServerScope(serverUrl: string): string {
+  return /^https?:\/\/screeps\.com(?::(?:443|80))?(?:\/|$)/i.test(serverUrl)
+    ? 'https://screeps.com'
+    : serverUrl;
 }
 
 const INVADER_USER_ID = '2';
@@ -152,7 +158,96 @@ function resolveBadgeColor(value: string | number | undefined, fallbackIdx: numb
   return OFFICIAL_COLOR_PALETTE[Math.abs(fallbackIdx) % OFFICIAL_COLOR_PALETTE.length];
 }
 
-function resolvePatternIndex(type: number | string | undefined, seedHash: number): number {
+const PATH_ARITY: Record<string, number> = {
+  M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0,
+};
+
+function validBadgePath(path: string): boolean {
+  if (!/^[Mm]/.test(path)) return false;
+  const token = /[MmLlHhVvCcSsQqTtAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?/y;
+  let command = '';
+  let count = 0;
+  let comma = false;
+  const complete = () => !command || (count > 0 && count % PATH_ARITY[command] === 0);
+  for (let i = 0; i < path.length;) {
+    if (/[ \t\r\n]/.test(path[i])) {
+      i++;
+      continue;
+    }
+    if (path[i] === ',') {
+      if (comma || !count) return false;
+      comma = true;
+      i++;
+      continue;
+    }
+    token.lastIndex = i;
+    const part = token.exec(path)?.[0];
+    if (!part) return false;
+    i = token.lastIndex;
+    if (/[a-z]/i.test(part[0])) {
+      if (comma || !complete()) return false;
+      command = part.toUpperCase();
+      if (command === 'Z') command = '';
+      count = 0;
+    } else {
+      if (!command || !Number.isFinite(Number(part))) return false;
+      if (command === 'A') {
+        const pos = count % 7;
+        if (pos < 2 && Number(part) < 0) return false;
+        if ((pos === 3 || pos === 4) && part !== '0' && part !== '1') return false;
+      }
+      comma = false;
+      count++;
+    }
+  }
+  return !comma && complete();
+}
+
+function customBadgeColor(value: OfficialBadgeParams['color1']): string | null {
+  if (value === undefined) return '#000000';
+  if (typeof value === 'string') return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) ? value : null;
+  if (!Number.isInteger(value) || value < 0 || value >= 80) return null;
+  // Four lightness bands, each starting with gray followed by 19 hues.
+  const band = Math.floor(value / 20);
+  const lightness = [0.8, 0.5, 0.3, 0.1][band];
+  const slot = value % 20;
+  const saturation = slot ? [0.6, 0.7, 0.4, 0.5][band] : 0;
+  const amplitude = saturation * Math.min(lightness, 1 - lightness);
+  const channels = [0, 8, 4].map(offset => {
+    const k = (offset + (slot - 1) * 12 / 19) % 12;
+    const channel = lightness - amplitude * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(channel * 255).toString(16).padStart(2, '0');
+  });
+  return '#' + channels.join('');
+}
+
+export function buildCustomPathBadgeSvg(badge?: OfficialBadgeParams | null): string | null {
+  const type = badge?.type;
+  if (!badge || !type || typeof type !== 'object' || Array.isArray(type)) return null;
+  const colors = [badge.color1, badge.color2, badge.color3].map(customBadgeColor);
+  if (colors.includes(null)) return null;
+  const paths: string[] = [];
+  // Custom paths already contain final coordinates. Only numbered patterns use param and flip.
+  for (const [index, raw] of [type.path1, type.path2].entries()) {
+    if (raw === undefined) continue;
+    if (typeof raw !== 'string' || raw.length > 30_000) return null;
+    const path = raw.trim();
+    if (!path) continue;
+    if (!validBadgePath(path)) return null;
+    paths.push(`<path d="${path}" fill="${colors[index + 1]}"/>`);
+  }
+  if (!paths.length) return null;
+  return sanitizeSvgXml([
+    '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 100 100" shape-rendering="geometricPrecision">',
+    '<defs><clipPath id="clip"><circle cx="50" cy="50" r="52"/></clipPath></defs>',
+    '<g clip-path="url(#clip)">',
+    `<rect width="100" height="100" fill="${colors[0]}"/>`,
+    ...paths,
+    '</g></svg>',
+  ].join('')) || null;
+}
+
+function resolvePatternIndex(type: OfficialBadgeParams['type'], seedHash: number): number {
   if (typeof type === 'number' && Number.isFinite(type)) {
     return Math.abs(Math.round(type)) % 8;
   }
