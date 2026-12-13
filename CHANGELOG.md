@@ -7,6 +7,11 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+#### Market
+- Browse the full virtualized order book beyond the previous 60-order limit. Prices use thousands separators and cumulative bars show depth. Sort by price in either direction, freight-adjusted price, quantity or distance, and filter by room or order ID.
+- Overview snapshots show global holdings and individual Terminal inventories for energy freight estimates. The market caches 14-day average price statistics for 30 minutes without background polling.
+- Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
+
 #### Room view
 - Creep resource circles now update instantly without bouncing or lagging during repeated transfers. The white background circle appears only when a creep carries resources other than energy or power.
 - Toggle Spawn and Creep names separately for your side and enemies. Existing settings carry over, and new configurations show Spawn names while hiding Creep names.
@@ -45,6 +50,11 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
+#### 市场
+- 全量虚拟化盘口移除 60 条上限，显示精确千分位单价与累计深度条。支持单价升降序、含路费单价、数量和距离排序，可按房间名或订单 ID 筛选。
+- 复用总览快照展示跨服资产与单房 Terminal 库存，预估能量路费。14 天均价统计缓存 30 分钟，无后台轮询。
+- 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
+
 #### 房间视图
 - creep 资源圆随库存即时更新，移除缩放补间，避免连续交接时回弹或滞后；仅在携带能量和 power 以外的资源时显示白色底圈。
 - 可分别开关己方和敌方的 Spawn、Creep 名称；已有设置自动迁移，新配置默认显示 Spawn 名称、隐藏 Creep 名称。

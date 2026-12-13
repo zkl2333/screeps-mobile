@@ -1,3 +1,11 @@
+import {FlashList} from '@shopify/flash-list';
+import {marketCacheKey} from '@core/cache-keys';
+import {useMarketStore, type MarketClientParams} from '@/stores/useMarketStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
+import {
+  Chips, MarketTradeSheet, NewOrderButton, TerminalPicker, TradeNotice,
+  useTradePanel, useTerminal,
+} from './MarketTradeSheets';
 import * as Haptics from 'expo-haptics';
 import {RefreshCw, X} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -6,7 +14,7 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
+  TextInput,
   StyleSheet,
   Text,
   View,
@@ -17,7 +25,10 @@ import Svg, {Defs, Line, LinearGradient, Path, Stop} from 'react-native-svg';
 import {formatNumber} from '@core/format';
 import {
   buildMarketPricePaths,
-  formatCreditPrice,
+  formatExactCreditPrice,
+  buildOrderBookRows,
+  type MarketOrderBookRow,
+  type OrderBookSortMode,
   getMarketResourceInfo,
   getResourceVisualBadge,
   resolveDefaultOrderBookSide,
@@ -35,6 +46,7 @@ import {useTheme} from '@/theme/useTheme';
 type OrderSideTab = 'sell' | 'buy';
 
 interface MarketOrderBookModalProps {
+  params: MarketClientParams;
   visible: boolean;
   resourceType: string | null;
   shard: string;
@@ -49,6 +61,7 @@ interface MarketOrderBookModalProps {
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 export function MarketOrderBookModal({
+  params,
   visible,
   resourceType,
   shard,
@@ -62,6 +75,9 @@ export function MarketOrderBookModal({
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, appearance, isDark} = useTheme();
   const [side, setSide] = useState<OrderSideTab>('sell');
+  const panel = useTradePanel();
+  const [filter, setFilter] = useState('');
+  const [sort, setSort] = useState<OrderBookSortMode>();
   const userSelectedSideRef = useRef(false);
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
@@ -69,12 +85,15 @@ export function MarketOrderBookModal({
   const handleChangeSide = useCallback((nextSide: OrderSideTab) => {
     userSelectedSideRef.current = true;
     setSide(nextSide);
+    setSort(undefined);
   }, []);
 
   useEffect(() => {
     if (!visible || !resourceType) return;
     userSelectedSideRef.current = false;
     setSide('sell');
+    setFilter('');
+    setSort(undefined);
   }, [visible, resourceType, shard]);
 
   useEffect(() => {
@@ -125,16 +144,31 @@ export function MarketOrderBookModal({
     [orderBook?.buyOrders, orderBook?.sellOrders, side],
   );
 
-  const topOrders = useMemo(() => activeOrders.slice(0, 60), [activeOrders]);
+  const terminal = useTerminal(shard);
+  const targetRoomName = info?.isAccountItem ? undefined : terminal.selected?.name;
+  const worldSize = useWorldMapStore(s => s.worldSizeByShard[shard]);
+  const groups = useMarketStore(s => s.myOrderGroups);
+  const energyUnitPrice = useMarketStore(s =>
+    s.indexByShard[marketCacheKey(params, shard)]?.find(item => item.code === 'energy')?.avgPrice ?? 0);
+  const own = useMemo(() => new Map(groups.flatMap(group =>
+    group.orders.filter(order => order.resourceType === resourceType &&
+      (info?.isAccountItem || order.shard === shard)).map(order => [order.id, order] as const))),
+    [groups, info?.isAccountItem, resourceType, shard]);
+  const modes: OrderBookSortMode[] = ['price_asc', 'price_desc'];
+  if (targetRoomName && energyUnitPrice > 0) modes.push('effective_price');
+  modes.push('amount_desc');
+  if (targetRoomName) modes.push('distance_asc');
+  const sortMode = sort && modes.includes(sort) ? sort : side === 'sell' ? 'price_asc' : 'price_desc';
+  const rows = useMemo(() => buildOrderBookRows({
+    orders: activeOrders, side, sortMode, filterQuery: filter, targetRoomName, energyUnitPrice,
+    worldSize, myOrderIds: new Set(own.keys()), myRoomNames: terminal.roomNames,
+  }), [activeOrders, side, sortMode, filter, targetRoomName, energyUnitPrice, worldSize, own, terminal.roomNames]);
 
-  const maxOrderQty = useMemo(() => {
-    let max = 1;
-    for (const order of topOrders) {
-      const qty = order.remainingAmount || order.amount;
-      if (qty > max) max = qty;
-    }
-    return max;
-  }, [topOrders]);
+  function close() {
+    panel.close();
+    panel.dismiss();
+    onClose();
+  }
 
   if (!resourceType || !info || !badge) return null;
 
@@ -170,12 +204,228 @@ export function MarketOrderBookModal({
 
   const orderSideColor = side === 'sell' ? palette.danger : palette.success;
 
+  const headerElement = (
+    <View style={styles.scrollContent}>
+      {error ? (
+        <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft}]}>
+          <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
+        </View>
+      ) : null}
+
+      <View style={styles.heroPriceRow}>
+        <View style={styles.heroPriceLeft}>
+          <Text style={[styles.heroPriceCaption, {color: palette.textMuted}]}>
+            {heroPriceLabel}
+          </Text>
+          <View style={styles.heroPriceValueLine}>
+            <Text style={[styles.heroPriceValue, {color: palette.textPrimary}]} numberOfLines={1}>
+              {formatExactCreditPrice(heroPrice, locale)}
+            </Text>
+            <Text style={[styles.heroPriceUnit, {color: palette.textMuted}]}>Cr</Text>
+          </View>
+        </View>
+
+        <View style={styles.heroPriceRight}>
+          {periodDelta !== null ? (
+            <View style={[styles.deltaPill, {backgroundColor: deltaPillBg}]}>
+              <Text style={[styles.deltaPillText, {color: deltaTextColor}]}>
+                {periodDelta > 0 ? '+' : ''}
+                {periodDelta.toFixed(2)}%
+              </Text>
+              <Text style={[styles.deltaPillSub, {color: deltaTextColor}]}>
+                {t('components.orderBook.days14')}
+              </Text>
+            </View>
+          ) : null}
+          <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
+            {t('components.orderBook.volume14d', {
+              volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+            })}
+          </Text>
+        </View>
+      </View>
+
+      <View style={[styles.kpiStrip, {backgroundColor: cardBg}]}>
+        <View style={styles.kpiCell}>
+          <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+            {t('components.orderBook.bestSell')}
+          </Text>
+          <Text style={[styles.kpiValue, {color: palette.danger}]} numberOfLines={1}>
+            {formatExactCreditPrice(orderBook?.bestSell, locale)}
+          </Text>
+          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+            {t('components.orderBook.volumePrefix', {
+              volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+            })}
+          </Text>
+        </View>
+        <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
+        <View style={styles.kpiCell}>
+          <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+            {t('components.orderBook.bestBuy')}
+          </Text>
+          <Text style={[styles.kpiValue, {color: palette.success}]} numberOfLines={1}>
+            {formatExactCreditPrice(orderBook?.bestBuy, locale)}
+          </Text>
+          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+            {t('components.orderBook.volumePrefix', {
+              volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+            })}
+          </Text>
+        </View>
+        <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
+        <View style={styles.kpiCell}>
+          <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
+            {t('components.orderBook.spread')}
+          </Text>
+          <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+            {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
+              ? `${orderBook.spreadPercent.toFixed(1)}%`
+              : '—'}
+          </Text>
+          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+            {orderBook?.spread !== null && orderBook?.spread !== undefined
+              ? `${formatExactCreditPrice(orderBook.spread, locale)} Cr`
+              : t('components.orderBook.noSpread')}
+          </Text>
+        </View>
+      </View>
+
+      <View style={[styles.chartCard, {backgroundColor: cardBg}]}>
+        <View style={styles.chartHeader}>
+          <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>
+            {t('components.orderBook.priceTrend14d')}
+          </Text>
+          <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
+            {t('components.orderBook.lowHigh', {
+              low: formatExactCreditPrice(history?.lowPrice, locale),
+              high: formatExactCreditPrice(history?.highPrice, locale),
+            })}
+          </Text>
+        </View>
+
+        <View
+          style={styles.chartBox}
+          onLayout={e => {
+            const w = Math.round(e.nativeEvent.layout.width);
+            if (w > 20 && Math.abs(w - chartWidth) > 2) {
+              setChartWidth(w);
+            }
+          }}>
+          {loading && !history?.points.length ? (
+            <View style={styles.chartEmpty}>
+              <ActivityIndicator size="small" color={palette.accent} />
+            </View>
+          ) : !history || history.points.length === 0 ? (
+            <View style={styles.chartEmpty}>
+              <Text style={[styles.emptyText, {color: palette.textMuted}]}>
+                {t('components.orderBook.noHistory14d')}
+              </Text>
+            </View>
+          ) : (
+            <Svg width={chartWidth} height={chartHeight}>
+              <Defs>
+                <LinearGradient id="marketPriceArea" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0" stopColor={trendColor} stopOpacity="0.26" />
+                  <Stop offset="1" stopColor={trendColor} stopOpacity="0.01" />
+                </LinearGradient>
+              </Defs>
+              <Line
+                x1={8}
+                y1={12}
+                x2={chartWidth - 8}
+                y2={12}
+                stroke={palette.separator}
+                strokeWidth={1}
+                strokeDasharray="3 3"
+              />
+              <Line
+                x1={8}
+                y1={chartHeight / 2}
+                x2={chartWidth - 8}
+                y2={chartHeight / 2}
+                stroke={palette.separator}
+                strokeWidth={1}
+                strokeDasharray="3 3"
+              />
+              <Line
+                x1={8}
+                y1={chartHeight - 12}
+                x2={chartWidth - 8}
+                y2={chartHeight - 12}
+                stroke={palette.separator}
+                strokeWidth={1}
+              />
+              {chartPaths.areaPath ? (
+                <Path d={chartPaths.areaPath} fill="url(#marketPriceArea)" />
+              ) : null}
+              {chartPaths.linePath ? (
+                <Path
+                  d={chartPaths.linePath}
+                  stroke={trendColor}
+                  strokeWidth={2.2}
+                  fill="none"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : null}
+            </Svg>
+          )}
+        </View>
+
+        <View style={styles.axisRow}>
+          <Text style={[styles.axisText, {color: palette.textMuted}]}>{firstDate}</Text>
+          <Text style={[styles.axisText, {color: palette.textMuted}]}>{lastDate}</Text>
+        </View>
+      </View>
+
+      <View style={styles.bookSection}>
+        <SegmentedControl
+          options={sideOptions}
+          value={side}
+          onChange={handleChangeSide}
+          size="compact"
+        />
+
+        <TerminalPicker terminal={terminal} resource={resourceType} />
+        <Chips options={modes.map(value => ({
+          value, label: t(`components.orderBook.sort.${value}`),
+        }))} value={sortMode} onChange={setSort} />
+        <View style={[styles.search, {backgroundColor: palette.bgInput}]}>
+          <TextInput
+            style={{flex: 1, color: palette.textPrimary}}
+            autoCorrect={false}
+            autoCapitalize="none"
+            value={filter}
+            onChangeText={setFilter}
+            placeholderTextColor={palette.textMuted}
+            placeholder={t('components.orderBook.filter')}
+          />
+          {filter ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={t('screens.market.clearSearchA11y')}
+              hitSlop={10} onPress={() => setFilter('')}>
+              <X size={18} color={palette.textSecondary} />
+            </Pressable>
+          ) : null}
+        </View>
+        <View style={[styles.bookHeadRow, {borderBottomColor: palette.separator}]}>
+          <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
+            {t('components.orderBook.colPrice')} · {rows.length}
+          </Text>
+          <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
+            {t('components.orderBook.colAmountRoom')}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+
   return (
     <Modal
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}>
+      onRequestClose={panel.sheet ? panel.close : close}>
       <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
         <View style={styles.grabberRow}>
           <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
@@ -206,6 +456,9 @@ export function MarketOrderBookModal({
           </View>
 
           <View style={styles.headerActions}>
+            {params.mode !== 'unauthenticated' && (
+              <NewOrderButton onPress={() => panel.open({kind: 'create', resourceType})} />
+            )}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('components.orderBook.refreshA11y')}
@@ -233,7 +486,7 @@ export function MarketOrderBookModal({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('components.orderBook.closeA11y')}
-              onPress={onClose}
+              onPress={close}
               hitSlop={4}
               style={({pressed}) => [
                 styles.iconBtn,
@@ -250,282 +503,92 @@ export function MarketOrderBookModal({
           </View>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {error ? (
-            <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft}]}>
-              <Text style={[styles.errorText, {color: palette.danger}]}>{error}</Text>
-            </View>
-          ) : null}
-
-          <View style={styles.heroPriceRow}>
-            <View style={styles.heroPriceLeft}>
-              <Text style={[styles.heroPriceCaption, {color: palette.textMuted}]}>
-                {heroPriceLabel}
-              </Text>
-              <View style={styles.heroPriceValueLine}>
-                <Text style={[styles.heroPriceValue, {color: palette.textPrimary}]} numberOfLines={1}>
-                  {formatCreditPrice(heroPrice)}
+        {panel.notice && <TradeNotice mode={params.mode} onClose={panel.dismiss} />}
+        <FlashList<MarketOrderBookRow>
+          data={rows}
+          keyExtractor={row => row.order.id}
+          maintainVisibleContentPosition={{disabled: true}}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{paddingHorizontal: SPACING.lg, paddingBottom: 40}}
+          ListHeaderComponent={headerElement}
+          ListEmptyComponent={
+            <View style={styles.bookEmpty}>
+              {loading ? <ActivityIndicator color={palette.accent} /> : (
+                <Text style={[styles.emptyText, {color: palette.textMuted}]}>
+                  {filter ? t('components.orderBook.noMatch') : side === 'sell'
+                    ? t('components.orderBook.emptySellBook') : t('components.orderBook.emptyBuyBook')}
                 </Text>
-                <Text style={[styles.heroPriceUnit, {color: palette.textMuted}]}>Cr</Text>
-              </View>
-            </View>
-
-            <View style={styles.heroPriceRight}>
-              {periodDelta !== null ? (
-                <View style={[styles.deltaPill, {backgroundColor: deltaPillBg}]}>
-                  <Text style={[styles.deltaPillText, {color: deltaTextColor}]}>
-                    {periodDelta > 0 ? '+' : ''}
-                    {periodDelta.toFixed(2)}%
-                  </Text>
-                  <Text style={[styles.deltaPillSub, {color: deltaTextColor}]}>
-                    {t('components.orderBook.days14')}
-                  </Text>
-                </View>
-              ) : null}
-              <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
-                {t('components.orderBook.volume14d', {
-                  volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale, compactNumberStylePreference),
-                })}
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.kpiStrip, {backgroundColor: cardBg}]}>
-            <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
-                {t('components.orderBook.bestSell')}
-              </Text>
-              <Text style={[styles.kpiValue, {color: palette.danger}]} numberOfLines={1}>
-                {formatCreditPrice(orderBook?.bestSell, locale)}
-              </Text>
-              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                {t('components.orderBook.volumePrefix', {
-                  volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
-                })}
-              </Text>
-            </View>
-            <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
-            <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
-                {t('components.orderBook.bestBuy')}
-              </Text>
-              <Text style={[styles.kpiValue, {color: palette.success}]} numberOfLines={1}>
-                {formatCreditPrice(orderBook?.bestBuy, locale)}
-              </Text>
-              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                {t('components.orderBook.volumePrefix', {
-                  volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
-                })}
-              </Text>
-            </View>
-            <View style={[styles.kpiDivider, {backgroundColor: palette.separator}]} />
-            <View style={styles.kpiCell}>
-              <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
-                {t('components.orderBook.spread')}
-              </Text>
-              <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
-                {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
-                  ? `${orderBook.spreadPercent.toFixed(1)}%`
-                  : '—'}
-              </Text>
-              <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
-                {orderBook?.spread !== null && orderBook?.spread !== undefined
-                  ? `${formatCreditPrice(orderBook.spread, locale)} Cr`
-                  : t('components.orderBook.noSpread')}
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.chartCard, {backgroundColor: cardBg}]}>
-            <View style={styles.chartHeader}>
-              <Text style={[styles.chartTitle, {color: palette.textSecondary}]}>
-                {t('components.orderBook.priceTrend14d')}
-              </Text>
-              <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
-                {t('components.orderBook.lowHigh', {
-                  low: formatCreditPrice(history?.lowPrice, locale),
-                  high: formatCreditPrice(history?.highPrice, locale),
-                })}
-              </Text>
-            </View>
-
-            <View
-              style={styles.chartBox}
-              onLayout={e => {
-                const w = Math.round(e.nativeEvent.layout.width);
-                if (w > 20 && Math.abs(w - chartWidth) > 2) {
-                  setChartWidth(w);
-                }
-              }}>
-              {loading && !history?.points.length ? (
-                <View style={styles.chartEmpty}>
-                  <ActivityIndicator size="small" color={palette.accent} />
-                </View>
-              ) : !history || history.points.length === 0 ? (
-                <View style={styles.chartEmpty}>
-                  <Text style={[styles.emptyText, {color: palette.textMuted}]}>
-                    {t('components.orderBook.noHistory14d')}
-                  </Text>
-                </View>
-              ) : (
-                <Svg width={chartWidth} height={chartHeight}>
-                  <Defs>
-                    <LinearGradient id="marketPriceArea" x1="0" y1="0" x2="0" y2="1">
-                      <Stop offset="0" stopColor={trendColor} stopOpacity="0.26" />
-                      <Stop offset="1" stopColor={trendColor} stopOpacity="0.01" />
-                    </LinearGradient>
-                  </Defs>
-                  <Line
-                    x1={8}
-                    y1={12}
-                    x2={chartWidth - 8}
-                    y2={12}
-                    stroke={palette.separator}
-                    strokeWidth={1}
-                    strokeDasharray="3 3"
-                  />
-                  <Line
-                    x1={8}
-                    y1={chartHeight / 2}
-                    x2={chartWidth - 8}
-                    y2={chartHeight / 2}
-                    stroke={palette.separator}
-                    strokeWidth={1}
-                    strokeDasharray="3 3"
-                  />
-                  <Line
-                    x1={8}
-                    y1={chartHeight - 12}
-                    x2={chartWidth - 8}
-                    y2={chartHeight - 12}
-                    stroke={palette.separator}
-                    strokeWidth={1}
-                  />
-                  {chartPaths.areaPath ? (
-                    <Path d={chartPaths.areaPath} fill="url(#marketPriceArea)" />
-                  ) : null}
-                  {chartPaths.linePath ? (
-                    <Path
-                      d={chartPaths.linePath}
-                      stroke={trendColor}
-                      strokeWidth={2.2}
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  ) : null}
-                </Svg>
               )}
             </View>
-
-            <View style={styles.axisRow}>
-              <Text style={[styles.axisText, {color: palette.textMuted}]}>{firstDate}</Text>
-              <Text style={[styles.axisText, {color: palette.textMuted}]}>{lastDate}</Text>
-            </View>
-          </View>
-
-          <View style={styles.bookSection}>
-            <SegmentedControl
-              options={sideOptions}
-              value={side}
-              onChange={handleChangeSide}
-              size="compact"
-            />
-
-            <View style={[styles.bookCard, {backgroundColor: cardBg}]}>
-              <View style={[styles.bookHeadRow, {borderBottomColor: palette.separator}]}>
-                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
-                  {t('components.orderBook.colPrice')}
-                </Text>
-                <Text style={[styles.bookHeadText, {color: palette.textMuted}]}>
-                  {t('components.orderBook.colAmountRoom')}
-                </Text>
-              </View>
-
-              {loading && topOrders.length === 0 ? (
-                <View style={styles.bookEmpty}>
-                  <ActivityIndicator size="small" color={palette.accent} />
-                </View>
-              ) : topOrders.length === 0 ? (
-                <View style={styles.bookEmpty}>
-                  <Text style={[styles.emptyText, {color: palette.textMuted}]}>
-                    {side === 'sell'
-                      ? t('components.orderBook.emptySellBook')
-                      : t('components.orderBook.emptyBuyBook')}
-                  </Text>
-                </View>
-              ) : (
-                topOrders.map((order, idx) => {
-                  const qty = order.remainingAmount || order.amount;
-                  const totalValue = order.price * qty;
-                  const depthPct = Math.min(100, Math.max(4, Math.round((qty / maxOrderQty) * 100)));
-
-                  return (
-                    <View key={order.id}>
-                      <View style={styles.orderRowWrap}>
-                        <View
-                          pointerEvents="none"
-                          style={[
-                            styles.depthBar,
-                            {
-                              width: `${depthPct}%`,
-                              backgroundColor: depthBarColor,
-                            },
-                          ]}
-                        />
-                        <View style={styles.orderRow}>
-                          <View style={styles.orderPriceCol}>
-                            <Text style={[styles.orderPrice, {color: orderSideColor}]}>
-                              {formatCreditPrice(order.price)}
-                            </Text>
-                            <Text style={[styles.orderTotalValue, {color: palette.textMuted}]}>
-                              {t('components.orderBook.totalValue', {
-                                value: formatNumber(Math.round(totalValue), 'compact', locale, compactNumberStylePreference),
-                              })}
-                            </Text>
-                          </View>
-                          <View style={styles.orderMetaCol}>
-                            <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
-                              {formatNumber(qty, 'full', locale)}
-                            </Text>
-                            <View style={styles.orderLocationRow}>
-                              {order.isNpc ? (
-                                <View
-                                  accessible
-                                  accessibilityLabel={t('components.orderBook.npcOrderA11y')}
-                                  style={[
-                                    styles.npcBadge,
-                                    {
-                                      backgroundColor: palette.accentSoft,
-                                      borderColor: isDark
-                                        ? 'rgba(10, 132, 255, 0.34)'
-                                        : 'rgba(0, 122, 255, 0.24)',
-                                    },
-                                  ]}>
-                                  <Text style={[styles.npcBadgeText, {color: palette.accent}]}>
-                                    NPC
-                                  </Text>
-                                </View>
-                              ) : null}
-                              <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
-                                {order.roomName
-                                  ? `${order.roomName} · ${order.shard}`
-                                  : t('components.orderBook.globalAccountItem')}
-                              </Text>
-                            </View>
-                          </View>
-                        </View>
-                      </View>
-                      {idx < topOrders.length - 1 ? (
-                        <View style={[styles.separator, {backgroundColor: palette.separator}]} />
-                      ) : null}
+          }
+          renderItem={({item: row}) => {
+            const {order, tradableAmount, distance, energyCostRatio} = row;
+            const depth = Math.min(100, Math.max(3, Math.round(row.cumulativeRatio * 100)));
+            const mine = own.get(order.id);
+            return (
+              <Pressable
+                accessibilityRole="button"
+                disabled={params.mode === 'unauthenticated' || (!row.isMine && !tradableAmount)}
+                onPress={() => panel.open(row.isMine
+                  ? {kind: 'manage', order: mine ?? order, readOnly: !mine}
+                  : {kind: 'deal', order})}
+                style={({pressed}) => [styles.orderRowWrap, {
+                  backgroundColor: pressed ? palette.bgPressed : cardBg, borderColor: palette.separator,
+                }]}>
+                <View pointerEvents="none" style={[styles.depthBar, {
+                  width: `${depth}%`, backgroundColor: depthBarColor,
+                }]} />
+                <View style={styles.orderRow}>
+                  <View style={styles.orderPriceCol}>
+                    <Text style={[styles.orderPrice, {color: orderSideColor}]}>
+                      {formatExactCreditPrice(order.price, locale)}
+                    </Text>
+                    <Text style={[styles.orderTotalValue, {color: palette.textSecondary}]}>
+                      {energyCostRatio && energyUnitPrice > 0
+                        ? `≈ ${formatExactCreditPrice(row.effectivePrice, locale)} Cr`
+                        : t('components.orderBook.totalValue', {
+                            value: formatExactCreditPrice(order.price * tradableAmount, locale),
+                          })}
+                    </Text>
+                    <Text style={[styles.orderTotalValue, {color: palette.textSecondary}]}>
+                      {t('components.orderBook.cumulative', {
+                        amount: formatNumber(row.cumulativeAmount, 'compact', locale, compactNumberStylePreference),
+                      })}
+                    </Text>
+                  </View>
+                  <View style={styles.orderMetaCol}>
+                    <Text style={[styles.orderAmount, {color: palette.textPrimary}]}>
+                      {formatNumber(tradableAmount, 'full', locale)}
+                    </Text>
+                    <View style={styles.orderLocationRow}>
+                      {(row.isMine || order.isNpc) && (
+                        <Text style={[styles.npcBadge, styles.npcBadgeText, {
+                          color: palette.accent, borderColor: palette.accent, backgroundColor: palette.accentSoft,
+                        }]}>{row.isMine ? t('components.orderBook.mine') : 'NPC'}</Text>
+                      )}
+                      <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
+                        {order.roomName ?? t('components.orderBook.globalAccountItem')}
+                      </Text>
                     </View>
-                  );
-                })
-              )}
-            </View>
-          </View>
-        </ScrollView>
+                    {distance !== null && energyCostRatio !== null && (
+                      <Text style={[styles.orderTotalValue, {color: palette.textSecondary}]}>
+                        {t('components.orderBook.route', {
+                          distance, percent: Math.round(energyCostRatio * 100),
+                          cost: formatNumber(row.fullEnergyCost ?? 0, 'full', locale),
+                        })}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              </Pressable>
+            );
+          }}
+        />
+        {panel.sheet && (
+          <MarketTradeSheet sheet={panel.sheet} params={params} shard={shard}
+            onClose={panel.close} onSuccess={panel.success} onViewBook={panel.close} />
+        )}
       </SafeAreaView>
     </Modal>
   );
@@ -605,9 +668,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   scrollContent: {
-    paddingHorizontal: SPACING.lg,
     paddingTop: 2,
-    paddingBottom: 40,
     gap: SPACING.md,
   },
   errorBanner: {
@@ -752,10 +813,9 @@ const styles = StyleSheet.create({
   bookSection: {
     gap: SPACING.sm,
   },
-  bookCard: {
-    borderRadius: RADIUS.lg,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
+  search: {
+    flexDirection: 'row', alignItems: 'center', minHeight: 42, paddingHorizontal: SPACING.md,
+    borderRadius: RADIUS.md,
   },
   bookHeadRow: {
     flexDirection: 'row',
@@ -775,6 +835,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   orderRowWrap: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
     position: 'relative',
     overflow: 'hidden',
   },
@@ -795,6 +856,7 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
   },
   orderPriceCol: {
+    flex: 1,
     gap: 2,
   },
   orderPrice: {
@@ -807,6 +869,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   orderMetaCol: {
+    flex: 1.2,
     alignItems: 'flex-end',
     gap: 2,
   },
@@ -837,9 +900,5 @@ const styles = StyleSheet.create({
   orderLocation: {
     fontSize: 11.5,
     fontFamily: MONO_FONT,
-  },
-  separator: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: SPACING.lg,
   },
 });

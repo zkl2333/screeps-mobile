@@ -1,3 +1,7 @@
+import {isSeasonServerConfig} from '@core/screeps-routing';
+import {
+  CopyOrderId, MarketTradeSheet, NewOrderButton, TradeNotice, useTradePanel,
+} from '@/components/MarketTradeSheets';
 import {marketCacheKey} from '@core/cache-keys';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
@@ -30,6 +34,10 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {formatNumber} from '@core/format';
 import {
   formatCompactCredits,
+  formatExactCreditPrice,
+  isIntershardOrderGroup,
+  isAccountMarketResource,
+  OFFICIAL_ACCOUNT_CATALOG,
   formatCreditPrice,
   getMarketCategoryOptions,
   getMarketResourceInfo,
@@ -70,6 +78,11 @@ function formatHistoryDateTime(iso: string): string {
 }
 
 export default function MarketScreen() {
+  const account = useMarketStore(s => s.activeAccountKey);
+  return <AccountMarket key={account} />;
+}
+
+function AccountMarket() {
   const {palette, appearance, isDark} = useTheme();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const pathname = usePathname();
@@ -114,7 +127,18 @@ export default function MarketScreen() {
   const statsByKey = useMarketStore(s => s.statsByKey);
   const detailLoading = useMarketStore(s => s.detailLoading);
   const detailError = useMarketStore(s => s.detailError);
-  const myOrderGroups = useMarketStore(s => s.myOrderGroups);
+  const groups = useMarketStore(s => s.myOrderGroups);
+  const season = isSeasonShard(activeShard) || isSeasonServerConfig({serverUrl});
+  const myOrderGroups = useMemo(() => season
+    ? groups.filter(g => !isIntershardOrderGroup(g.shard)).map(g => ({
+        ...g, orders: g.orders.filter(o => !isAccountMarketResource(o.resourceType)),
+      })).filter(g => g.orders.length)
+    : groups, [groups, season]);
+  const pending = useMarketStore(s => s.pendingOrderActions);
+  const panel = useTradePanel();
+  const nextBook = useRef<MarketOrderEntry | null>(null);
+  const newButton = mode !== 'unauthenticated'
+    ? <NewOrderButton onPress={() => panel.open({kind: 'create'})} /> : null;
   const myOrdersLoading = useMarketStore(s => s.myOrdersLoading);
   const myOrdersError = useMarketStore(s => s.myOrdersError);
   const moneyHistory = useMarketStore(s => s.moneyHistory);
@@ -221,27 +245,31 @@ export default function MarketScreen() {
     [activeShard, clientParams, indexByShard],
   );
 
-  const hasAccountItems = useMemo(
-    () => rawIndexItems.some(item => item.category === 'account'),
-    [rawIndexItems],
-  );
+  function showOrderBook() {
+    const order = nextBook.current;
+    nextBook.current = null;
+    if (!order) return;
+    const shard = isIntershardOrderGroup(order.shard) ? activeShard : order.shard;
+    void openResourceDetail(clientParams, order.resourceType, shard);
+  }
 
   const visibleCategoryOptions = useMemo(() => {
     const options = getMarketCategoryOptions(locale);
-    return isSeasonShard(activeShard) && !hasAccountItems
+    return season
       ? options.filter(cat => cat.value !== 'account')
       : options;
-  }, [activeShard, hasAccountItems, locale]);
+  }, [season, locale]);
 
   useEffect(() => {
-    if (selectedCategory === 'account' && isSeasonShard(activeShard) && !hasAccountItems) {
+    if (selectedCategory === 'account' && season) {
       setSelectedCategory('all');
     }
-  }, [activeShard, hasAccountItems, selectedCategory, setSelectedCategory]);
+  }, [season, selectedCategory, setSelectedCategory]);
 
   const filteredIndexItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rawIndexItems.filter(item => {
+      if (season && isAccountMarketResource(item.code)) return false;
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
       if (!q) return true;
       const localized = getMarketResourceInfo(item.code, locale);
@@ -252,7 +280,7 @@ export default function MarketScreen() {
         item.name.toLowerCase().includes(q)
       );
     });
-  }, [locale, rawIndexItems, searchQuery, selectedCategory]);
+  }, [locale, rawIndexItems, searchQuery, selectedCategory, season]);
 
   const myOrdersSummary = useMemo(() => {
     let total = 0;
@@ -460,6 +488,7 @@ export default function MarketScreen() {
     const total = Math.max(1, order.totalAmount || order.remainingAmount || 1);
     const remain = Math.max(0, order.remainingAmount);
     const remainPct = Math.min(100, (remain / total) * 100);
+    const action = pending[order.id];
     const isBuy = order.type === 'buy';
     const sideColor = isBuy ? palette.success : palette.warning;
     const sideSoftBg = isBuy ? palette.successSoft : palette.warningSoft;
@@ -468,10 +497,7 @@ export default function MarketScreen() {
       <Pressable
         key={order.id}
         accessibilityRole="button"
-        onPress={() => {
-          void Haptics.selectionAsync();
-          void openResourceDetail(clientParams, order.resourceType, order.shard);
-        }}
+        onPress={() => panel.open({kind: 'manage', order})}
         style={({pressed}) => [
           styles.myOrderRow,
           pressed && {backgroundColor: palette.bgPressed},
@@ -505,7 +531,7 @@ export default function MarketScreen() {
               </View>
 
               <Text style={[styles.myOrderPrice, {color: palette.textPrimary}]} numberOfLines={1}>
-                {formatCreditPrice(order.price, locale)}
+                {formatExactCreditPrice(order.price, locale)}
                 <Text style={[styles.myOrderPriceUnit, {color: palette.textMuted}]}> Cr</Text>
               </Text>
             </View>
@@ -519,9 +545,26 @@ export default function MarketScreen() {
                   : t('screens.market.globalAccountItem')}
                 {!order.active ? t('screens.market.pausedSuffix') : ''}
               </Text>
-              <Text style={[styles.myOrderQty, {color: palette.textSecondary}]} numberOfLines={1}>
-                {formatNumber(remain, 'full', locale)} / {formatNumber(total, 'full', locale)}
+              {action && (
+                <View style={[styles.sideTag, {backgroundColor: palette.warningSoft}]}>
+                  <Text style={[styles.sideTagText, {color: palette.warning}]}>
+                    {t('components.marketTrade.pending')} · {t(`components.marketTrade.${action}`)}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.myOrderQty, {color: palette.textSecondary}]}>
+              {t('components.marketTrade.remaining', {
+                left: formatNumber(remain, 'full', locale), total: formatNumber(order.totalAmount, 'full', locale),
+              })}
+            </Text>
+            <View style={styles.myOrderBottom}>
+              <Text style={[styles.myOrderMeta, {color: palette.textSecondary}]}>
+                {order.active && order.amount < remain && t('components.marketTrade.available', {
+                  amount: formatNumber(order.amount, 'full', locale),
+                })}
               </Text>
+              <CopyOrderId id={order.id} />
             </View>
           </View>
         </View>
@@ -682,6 +725,7 @@ export default function MarketScreen() {
               </View>
             )}
 
+            {newButton}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('screens.market.refreshA11y')}
@@ -706,6 +750,7 @@ export default function MarketScreen() {
           </View>
         </View>
 
+        {panel.notice && <TradeNotice mode={mode} onClose={panel.dismiss} />}
         <RateLimitPill style={styles.rateLimitPill} />
 
         <SegmentedControl
@@ -717,6 +762,18 @@ export default function MarketScreen() {
 
         {activeTab === 'all' ? (
           <View style={styles.filterBlock}>
+            {!season && selectedCategory === 'account' && overview?.account.resources && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                {OFFICIAL_ACCOUNT_CATALOG.map(code => (
+                  <View key={code} style={styles.creditsChip}>
+                    <ResourceIcon resourceType={code} size={16} />
+                    <Text style={[styles.myOrderMeta, {color: palette.textSecondary}]}>
+                      {getMarketResourceInfo(code, locale).shortName} · {formatNumber(overview.account.resources[code] ?? 0, 'full', locale)}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
             <View style={[styles.searchBox, {backgroundColor: palette.bgInput}]}>
               <AppIcon
                 sf="magnifyingglass"
@@ -833,6 +890,7 @@ export default function MarketScreen() {
               tintColor={palette.accent}
             />
           }>
+          {newButton}
           {myOrdersError ? (
             <View style={[styles.errorCard, {backgroundColor: palette.dangerSoft}]}>
               <Text style={[styles.errorText, {color: palette.danger}]}>{myOrdersError}</Text>
@@ -893,7 +951,7 @@ export default function MarketScreen() {
             myOrderGroups.map(group => (
               <GroupedSection
                 key={group.shard}
-                title={group.shard}
+                title={isIntershardOrderGroup(group.shard) ? t('components.marketTrade.globalOrders') : group.shard}
                 rightTitle={t('screens.market.ordersCountRight', {count: group.orders.length})}>
                 {group.orders.map((order, idx) =>
                   renderMyOrderRow(order, idx === group.orders.length - 1),
@@ -1040,8 +1098,24 @@ export default function MarketScreen() {
         </Pressable>
       </Modal>
 
+      <Modal transparent animationType="fade"
+        visible={isMarketFocused && !!panel.sheet && !selectedResource}
+        onDismiss={showOrderBook} onRequestClose={panel.close}>
+        {panel.sheet && (
+          <MarketTradeSheet params={clientParams} shard={activeShard} sheet={panel.sheet}
+            onClose={panel.close} onSuccess={panel.success}
+            onViewBook={() => {
+              if (panel.sheet?.kind !== 'manage') return;
+              nextBook.current = panel.sheet.order;
+              panel.close();
+              if (Platform.OS !== 'ios') showOrderBook();
+            }} />
+        )}
+      </Modal>
+
       <MarketOrderBookModal
-        visible={isMarketFocused && Boolean(selectedResource)}
+        params={clientParams}
+        visible={isMarketFocused && Boolean(selectedResource) && mode !== 'unauthenticated'}
         resourceType={selectedResource?.resourceType ?? null}
         shard={selectedResource?.shard ?? activeShard}
         orderBook={activeOrderBook}
@@ -1074,6 +1148,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   topHeaderBar: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1089,6 +1164,7 @@ const styles = StyleSheet.create({
     lineHeight: 36,
   },
   headerActions: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
