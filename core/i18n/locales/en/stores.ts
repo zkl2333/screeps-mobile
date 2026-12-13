@@ -70,6 +70,8 @@ export const stores = {
     subscribeFailed: 'Failed to subscribe to room channel',
   },
   market: {
+    tradeFailed: 'Failed to submit market order action',
+    invalidTrade: 'Invalid market order details',
     fetchIndexFailed: 'Failed to load market index',
     fetchDepthFailed: 'Failed to load order book',
     fetchMyOrdersFailed: 'Failed to load your orders',

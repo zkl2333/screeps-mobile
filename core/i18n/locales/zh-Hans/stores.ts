@@ -73,6 +73,8 @@ export const stores: DeepStringRecord<typeof enStores> = {
     subscribeFailed: '房间频道订阅失败',
   },
   market: {
+    tradeFailed: '市场操作提交失败',
+    invalidTrade: '订单参数无效',
     fetchIndexFailed: '拉取全服行情失败',
     fetchDepthFailed: '拉取盘口深度失败',
     fetchMyOrdersFailed: '拉取我的挂单失败',

@@ -1,3 +1,4 @@
+import {TERMINAL_DEFAULT_CAPACITY} from './market.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import type {ScreepsApiClient, ScreepsMeResponse, ScreepsRoomOverviewResponse} from './screeps-api.ts';
 import type {MiniMapCoord, RoomMiniMapOverlay} from './terrain.ts';
@@ -7,6 +8,7 @@ export type {MiniMapCoord, RoomMiniMapOverlay};
 const CONTROLLER_PROGRESS_TOTAL = [0, 200, 45_000, 135_000, 405_000, 1_215_000, 3_645_000, 10_935_000, 0];
 
 export interface AccountSummary {
+  resources: Record<string, number>;
   id: string;
   username: string;
   gcl: number;
@@ -24,7 +26,18 @@ export interface RoomSpawnSummary {
   remainingTicks: number;
 }
 
+export interface RoomTerminalSummary {
+  id: string;
+  store: Record<string, number>;
+  storeCapacity: number;
+  usedCapacity: number;
+  freeCapacity: number;
+  cooldownTime: number | null;
+  cooldownTicks: number;
+}
+
 export interface RoomSummary {
+  terminal: RoomTerminalSummary | null;
   name: string;
   shard: string;
   owned: boolean;
@@ -93,9 +106,16 @@ function getEnergyCapacity(object: Record<string, any>): number {
   return object.storeCapacityResource?.energy ?? object.energyCapacity ?? 0;
 }
 
+function resourceAmounts(raw: unknown, includeZero: boolean): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(([, n]) =>
+    Number.isFinite(n) && (includeZero ? n >= 0 : n > 0)));
+}
+
 export function sanitizeAccount(account: ScreepsMeResponse): AccountSummary {
   return {
     id: account._id,
+    resources: resourceAmounts(account.resources, true),
     username: account.username || 'Commander',
     gcl: Number(account.gcl) || 0,
     power: Number(account.power) || 0,
@@ -223,7 +243,7 @@ export function summarizeRoom(
   let energyCapacity = 0;
   let storedEnergy = 0;
   let storageEnergy = 0;
-  let terminalEnergy = 0;
+  let terminal: RoomTerminalSummary | null = null;
   let creeps = 0;
   let hostileCreeps = 0;
   let sources = 0;
@@ -275,7 +295,22 @@ export function summarizeRoom(
       storedEnergy += getEnergy(object);
     }
     if (object.type === 'storage' && isOwn) storageEnergy += getEnergy(object);
-    if (object.type === 'terminal' && isOwn) terminalEnergy += getEnergy(object);
+    if (object.type === 'terminal' && isOwn) {
+      const store = resourceAmounts(object.store, false);
+      const energy = getEnergy(object);
+      if (object.store?.energy === undefined && Number.isFinite(energy) && energy > 0) store.energy = energy;
+      const capacity = Number(object.storeCapacity);
+      const storeCapacity = capacity > 0 ? capacity : TERMINAL_DEFAULT_CAPACITY;
+      const usedCapacity = Object.values(store).reduce((sum, n) => sum + n, 0);
+      const cooldown = Number(object.cooldownTime);
+      const cooldownTime = Number.isFinite(cooldown) && cooldown > 0 ? cooldown : null;
+      terminal = {
+        id: String(object._id || ''), store, storeCapacity, usedCapacity,
+        freeCapacity: Math.max(0, storeCapacity - usedCapacity),
+        cooldownTime,
+        cooldownTicks: cooldownTime !== null && gameTime > 0 ? Math.max(0, cooldownTime - gameTime) : 0,
+      };
+    }
 
     if (object.type === 'spawn' && isOwn) {
       spawns.push({
@@ -343,7 +378,8 @@ export function summarizeRoom(
     energyCapacity,
     storedEnergy,
     storageEnergy,
-    terminalEnergy,
+    terminal,
+    terminalEnergy: terminal?.store.energy ?? 0,
     creeps,
     hostileCreeps,
     sources,
@@ -381,6 +417,7 @@ export function createPlaceholderRoomSummary(name: string, shard: string): RoomS
     energyCapacity: 0,
     storedEnergy: 0,
     storageEnergy: 0,
+    terminal: null,
     terminalEnergy: 0,
     creeps: 0,
     hostileCreeps: 0,

@@ -1,3 +1,5 @@
+import {parseRoomName as parseRoomCoords} from './world-coords.ts';
+import type {RoomTerminalSummary} from './overview.ts';
 import {
   formatCompactMagnitude,
   resolveCompactNumberStyle,
@@ -272,7 +274,7 @@ function getMarketNumberFormatter(locale?: SupportedLocale): Intl.NumberFormat {
   const active = locale ?? getActiveLocale();
   let fmt = marketNumberFormatters.get(active);
   if (!fmt) {
-    fmt = new Intl.NumberFormat(getIntlLocale(active));
+    fmt = new Intl.NumberFormat(getIntlLocale(active), {minimumFractionDigits: 0, maximumFractionDigits: 3});
     marketNumberFormatters.set(active, fmt);
   }
   return fmt;
@@ -806,6 +808,14 @@ export function buildMarketOrderBook(
     }
   }
 
+  return summarizeMarketBook(resourceType, shard, sellOrders, buyOrders);
+}
+
+export function summarizeMarketBook(
+  resourceType: string, shard: string, sell: MarketOrderEntry[], buy: MarketOrderEntry[],
+): MarketOrderBookSummary {
+  const sellOrders = [...sell];
+  const buyOrders = [...buy];
   sellOrders.sort((a, b) => {
     if (a.price !== b.price) return a.price - b.price;
     return b.remainingAmount - a.remainingAmount;
@@ -853,41 +863,28 @@ export function normalizeMyMarketOrders(
 } {
   const byShard = new Map<string, MarketOrderEntry[]>();
 
-  if (Array.isArray(payload)) {
-    for (const raw of payload) {
-      const entry = normalizeMarketOrder(raw, raw?.shard || defaultShard);
+  function collect(orders: unknown, shard: string) {
+    if (!Array.isArray(orders)) return;
+    for (const raw of orders) {
+      const entry = normalizeMarketOrder(raw, shard);
       if (!entry) continue;
       const list = byShard.get(entry.shard) ?? [];
       list.push(entry);
       byShard.set(entry.shard, list);
     }
+  }
+  if (Array.isArray(payload)) {
+    collect(payload, defaultShard);
   } else {
-    if (payload?.shards && typeof payload.shards === 'object') {
-      for (const [shard, orders] of Object.entries(payload.shards)) {
-        if (!Array.isArray(orders)) continue;
-        for (const raw of orders) {
-          const entry = normalizeMarketOrder(raw, shard);
-          if (!entry) continue;
-          const list = byShard.get(entry.shard) ?? [];
-          list.push(entry);
-          byShard.set(entry.shard, list);
-        }
-      }
-    }
-
-    if (Array.isArray(payload?.list)) {
-      for (const raw of payload.list) {
-        const entry = normalizeMarketOrder(raw, raw?.shard || defaultShard);
-        if (!entry) continue;
-        const list = byShard.get(entry.shard) ?? [];
-        list.push(entry);
-        byShard.set(entry.shard, list);
-      }
+    for (const [shard, orders] of Object.entries(payload?.shards ?? {})) collect(orders, shard);
+    collect(payload?.list, defaultShard);
+    for (const [shard, orders] of Object.entries(payload ?? {})) {
+      if (!['ok', 'error', 'list', 'shards'].includes(shard)) collect(orders, shard);
     }
   }
 
   const groups: MyMarketOrderGroup[] = [...byShard.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
+    .sort(([a], [b]) => Number(isIntershardOrderGroup(b)) - Number(isIntershardOrderGroup(a)) || a.localeCompare(b))
     .map(([shard, orders]) => ({
       shard,
       orders: [...orders].sort((a, b) => {
@@ -1098,4 +1095,251 @@ export function normalizeMoneyHistory(
   }
 
   return items.sort((a, b) => b.timestamp - a.timestamp || (b.tick ?? 0) - (a.tick ?? 0));
+}
+
+export const MARKET_FEE_RATE = 0.05;
+export const MARKET_MAX_ORDERS_PER_SHARD = 300;
+export const TERMINAL_DEFAULT_CAPACITY = 300_000;
+
+export function isAccountMarketResource(resourceType: string): boolean {
+  return ACCOUNT_RESOURCES.has(resourceType.trim());
+}
+
+export function isIntershardOrderGroup(shard: string | null | undefined): boolean {
+  return String(shard ?? '').trim().toLowerCase() === 'intershard';
+}
+
+export function normalizeCreditPrice(price: number): number {
+  return Math.round(price * 1000) / 1000;
+}
+
+export function formatExactCreditPrice(price: number | null | undefined, locale?: SupportedLocale): string {
+  return price == null || !Number.isFinite(price) ? '—' : getMarketNumberFormatter(locale).format(price);
+}
+
+type WorldSize = {width: number; height: number} | number | null;
+type RoomName = string | null | undefined;
+
+export function calcMarketRoomsDistance(room1: RoomName, room2: RoomName, worldSize?: WorldSize): number | null {
+  const a = parseRoomCoords(room1 ?? '');
+  const b = parseRoomCoords(room2 ?? '');
+  if (!a || !b) return null;
+  const size = typeof worldSize === 'number' ? {width: worldSize, height: worldSize} : worldSize;
+  function axis(delta: number, span = 0) {
+    return span > 0 && delta <= span ? Math.min(span - delta, delta) : delta;
+  }
+  return Math.max(axis(Math.abs(a.wx - b.wx), size?.width), axis(Math.abs(a.wy - b.wy), size?.height));
+}
+
+function energyRatio(distance: number) {
+  return 1 - Math.exp(-distance / 30);
+}
+
+export function calcMarketTransactionEnergyCost(
+  amount: number, room1: RoomName, room2: RoomName, worldSize?: WorldSize,
+): number | null {
+  const distance = calcMarketRoomsDistance(room1, room2, worldSize);
+  if (distance === null) return null;
+  return amount <= 0 || distance === 0 ? 0 : Math.ceil(amount * energyRatio(distance));
+}
+
+function marketFee(milliPrice: number, amount: number) {
+  const qty = Math.trunc(amount);
+  if (!Number.isFinite(milliPrice) || !Number.isFinite(qty) || milliPrice <= 0 || qty <= 0) return 0;
+  return Math.ceil(milliPrice * qty * MARKET_FEE_RATE) / 1000;
+}
+
+export function calcCreateOrderFee(price: number, totalAmount: number): number {
+  return marketFee(Math.round(price * 1000), totalAmount);
+}
+
+export function calcChangeOrderPriceFee(oldPrice: number, newPrice: number, remainingAmount: number): number {
+  return marketFee(Math.round(newPrice * 1000) - Math.round(oldPrice * 1000), remainingAmount);
+}
+
+export function calcExtendOrderFee(price: number, addAmount: number): number {
+  return marketFee(Math.round(price * 1000), addAmount);
+}
+
+export type OrderBookSortMode = 'price_asc' | 'price_desc' | 'effective_price' | 'amount_desc' | 'distance_asc';
+
+export interface MarketOrderBookRow {
+  order: MarketOrderEntry;
+  tradableAmount: number;
+  isMine: boolean;
+  distance: number | null;
+  energyCostRatio: number | null;
+  fullEnergyCost: number | null;
+  effectivePrice: number;
+  cumulativeAmount: number;
+  cumulativeRatio: number;
+  singleRatio: number;
+}
+
+function tradable(order: MarketOrderEntry) {
+  return order.amount > 0 ? order.amount : order.remainingAmount;
+}
+
+export function buildOrderBookRows({
+  orders, side, sortMode = side === 'sell' ? 'price_asc' : 'price_desc', filterQuery,
+  targetRoomName, energyUnitPrice, worldSize, myOrderIds, myRoomNames,
+}: {
+  orders: readonly MarketOrderEntry[];
+  side: 'sell' | 'buy';
+  sortMode?: OrderBookSortMode;
+  filterQuery?: string;
+  targetRoomName?: RoomName;
+  energyUnitPrice?: number | null;
+  worldSize?: WorldSize;
+  myOrderIds?: ReadonlySet<string>;
+  myRoomNames?: ReadonlySet<string>;
+}): MarketOrderBookRow[] {
+  const query = filterQuery?.trim().toLowerCase();
+  const direction = side === 'sell' ? 1 : -1;
+  const rows: MarketOrderBookRow[] = [];
+  let total = 0;
+  let largest = 0;
+  for (const order of orders) {
+    if (order.type !== side) continue;
+    if (query && !order.id.toLowerCase().includes(query) && !order.roomName?.toLowerCase().includes(query)) continue;
+    const account = isAccountMarketResource(order.resourceType);
+    const distance = account ? null : calcMarketRoomsDistance(targetRoomName, order.roomName, worldSize);
+    const ratio = distance === null ? null : energyRatio(distance);
+    const amount = tradable(order);
+    total += amount;
+    largest = Math.max(largest, amount);
+    rows.push({
+      order, tradableAmount: amount, distance, energyCostRatio: ratio,
+      isMine: !!myOrderIds?.has(order.id) ||
+        !!(!account && !order.isNpc && order.roomName && myRoomNames?.has(order.roomName)),
+      fullEnergyCost: ratio === null ? null : Math.ceil(amount * ratio),
+      effectivePrice: order.price + direction * (ratio ?? 0) * (energyUnitPrice && energyUnitPrice > 0 ? energyUnitPrice : 0),
+      cumulativeAmount: 0, cumulativeRatio: 0, singleRatio: 0,
+    });
+  }
+  rows.sort((a, b) => {
+    const price = a.order.price - b.order.price;
+    const amount = b.tradableAmount - a.tradableAmount;
+    switch (sortMode) {
+      case 'price_asc': return price || amount;
+      case 'price_desc': return -price || amount;
+      case 'effective_price': return direction * (a.effectivePrice - b.effectivePrice) || amount;
+      case 'amount_desc': return amount || direction * price;
+      case 'distance_asc': return (a.distance ?? Infinity) - (b.distance ?? Infinity) || direction * price;
+    }
+  });
+  let cumulative = 0;
+  for (const row of rows) {
+    cumulative += row.tradableAmount;
+    row.cumulativeAmount = cumulative;
+    row.cumulativeRatio = total ? cumulative / total : 0;
+    row.singleRatio = largest ? row.tradableAmount / largest : 0;
+  }
+  return rows;
+}
+
+type DealBlock = 'invalid_amount' | 'exceeds_order' | 'missing_terminal' | 'terminal_cooldown' |
+  'insufficient_credits' | 'insufficient_energy' | 'insufficient_resource' | 'insufficient_space';
+
+export function evaluateMarketDeal({order, amount, availableCredits, accountResources, terminal, worldSize}: {
+  order: MarketOrderEntry;
+  amount: number;
+  availableCredits: number;
+  accountResources: Record<string, number | undefined>;
+  terminal: (Pick<RoomTerminalSummary, 'store' | 'freeCapacity' | 'cooldownTicks'> &
+    Partial<RoomTerminalSummary> & {roomName: string}) | null;
+  worldSize?: WorldSize;
+}) {
+  const isAccountItem = isAccountMarketResource(order.resourceType);
+  const normalizedAmount = Math.max(0, Math.trunc(amount || 0));
+  const maxOrderAmount = tradable(order);
+  const purchasing = order.type === 'sell';
+  const distance = isAccountItem ? 0 : calcMarketRoomsDistance(terminal?.roomName, order.roomName, worldSize);
+  const ratio = energyRatio(distance ?? 0);
+  const cost = (qty: number) => Math.ceil(qty * ratio);
+  const stock = (isAccountItem ? accountResources : terminal?.store)?.[order.resourceType] ?? 0;
+  const energy = terminal?.store.energy ?? 0;
+  const sendingEnergy = !purchasing && order.resourceType === 'energy';
+  // Compare in milli-credits so decimal balances at the exact limit remain spendable.
+  const milliPrice = Math.round(order.price * 1000);
+  const affordable = milliPrice > 0 && Number.isFinite(availableCredits)
+    ? Math.floor(Math.round(availableCredits * 1000) / milliPrice) : 0;
+
+  function check(qty: number): DealBlock | null {
+    if (!Number.isSafeInteger(qty) || qty <= 0) return 'invalid_amount';
+    if (qty > maxOrderAmount) return 'exceeds_order';
+    if (!isAccountItem && (!terminal || distance === null)) return 'missing_terminal';
+    if (!isAccountItem && terminal?.cooldownTicks) return 'terminal_cooldown';
+    if (purchasing && qty > affordable) return 'insufficient_credits';
+    if (!isAccountItem && cost(qty) + (sendingEnergy ? qty : 0) > energy) return 'insufficient_energy';
+    if (!purchasing && qty > stock) return 'insufficient_resource';
+    if (!isAccountItem && purchasing && qty > (terminal?.freeCapacity ?? 0)) return 'insufficient_space';
+    return null;
+  }
+
+  // All constraints are monotone, including rounded energy costs.
+  let low = 0;
+  let high = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(maxOrderAmount));
+  while (low < high) {
+    const mid = low + Math.ceil((high - low) / 2);
+    if (check(mid)) high = mid - 1;
+    else low = mid;
+  }
+  const blockingReason = check(amount);
+  return {
+    isAccountItem, normalizedAmount, maxOrderAmount, maxFeasibleAmount: low,
+    creditsTotal: normalizedAmount * order.price, energyCost: cost(normalizedAmount),
+    canSubmit: blockingReason === null, blockingReason,
+  };
+}
+
+type OrderBlock = 'invalid_price' | 'invalid_amount' | 'missing_room' | 'order_limit_reached' |
+  'insufficient_credits_for_fee';
+
+function feeCheck(fee: number, credits: number, reason: OrderBlock | null) {
+  const blockingReason = reason ?? (credits >= fee ? null : 'insufficient_credits_for_fee');
+  return {fee, canSubmit: blockingReason === null, blockingReason};
+}
+
+export function evaluateCreateMarketOrder({
+  resourceType, price, totalAmount, roomName, availableCredits, ownedTerminalRooms, activeOrderCountForShard,
+}: {
+  type: 'buy' | 'sell';
+  resourceType: string;
+  price: number;
+  totalAmount: number;
+  roomName?: RoomName;
+  availableCredits: number;
+  ownedTerminalRooms: ReadonlySet<string> | readonly string[];
+  activeOrderCountForShard: number;
+}) {
+  const normalizedPrice = normalizeCreditPrice(price);
+  const normalizedAmount = Math.max(0, Math.trunc(totalAmount || 0));
+  const fee = calcCreateOrderFee(normalizedPrice, normalizedAmount);
+  const room = roomName?.trim();
+  let reason: OrderBlock | null = null;
+  if (!Number.isFinite(normalizedPrice) || normalizedPrice <= 0) reason = 'invalid_price';
+  else if (!Number.isSafeInteger(totalAmount) || totalAmount <= 0) reason = 'invalid_amount';
+  else if (!isAccountMarketResource(resourceType) && (!room || !new Set(ownedTerminalRooms).has(room))) reason = 'missing_room';
+  else if (activeOrderCountForShard >= MARKET_MAX_ORDERS_PER_SHARD) reason = 'order_limit_reached';
+  return {
+    normalizedPrice, normalizedAmount, orderTotal: normalizedPrice * normalizedAmount,
+    ...feeCheck(fee, availableCredits, reason),
+  };
+}
+
+export function evaluateChangeOrderPrice({oldPrice, newPrice, remainingAmount, availableCredits}: {
+  oldPrice: number; newPrice: number; remainingAmount: number; availableCredits: number;
+}) {
+  const normalizedPrice = normalizeCreditPrice(newPrice);
+  const fee = calcChangeOrderPriceFee(oldPrice, normalizedPrice, remainingAmount);
+  return {normalizedPrice, ...feeCheck(fee, availableCredits,
+    Number.isFinite(normalizedPrice) && normalizedPrice > 0 ? null : 'invalid_price')};
+}
+
+export function evaluateExtendOrder({price, addAmount, availableCredits}: {
+  price: number; addAmount: number; availableCredits: number;
+}) {
+  const fee = calcExtendOrderFee(price, addAmount);
+  return feeCheck(fee, availableCredits, Number.isSafeInteger(addAmount) && addAmount > 0 ? null : 'invalid_amount');
 }

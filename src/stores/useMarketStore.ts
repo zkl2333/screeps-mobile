@@ -5,6 +5,11 @@ import {create} from 'zustand';
 import {t} from '@core/i18n';
 import {
   buildMarketOrderBook,
+  isAccountMarketResource,
+  isIntershardOrderGroup,
+  normalizeCreditPrice,
+  summarizeMarketBook,
+  type MarketOrderEntry,
   normalizeMarketOrdersIndex,
   normalizeMarketStats,
   normalizeMoneyHistory,
@@ -35,7 +40,23 @@ export interface MarketClientParams {
   defaultShard?: string;
 }
 
+export const MARKET_STATS_TTL_MS = 30 * 60 * 1000;
+
+type TradeInputs = {
+  create: Parameters<ScreepsApiClient['createMarketOrder']>[0] & {shard?: string};
+  deal: Parameters<ScreepsApiClient['dealMarketOrder']>[0] & {resourceType: string; orderShard?: string};
+  changePrice: Parameters<ScreepsApiClient['changeMarketOrderPrice']>[0] & {orderShard?: string};
+  extend: Parameters<ScreepsApiClient['extendMarketOrder']>[0] & {orderShard?: string};
+  cancel: {orderId: string; orderShard?: string};
+};
+type Trade = {[K in keyof TradeInputs]: TradeInputs[K] & {action: K}}[keyof TradeInputs];
+type Submit<K extends keyof TradeInputs> = (params: MarketClientParams, input: TradeInputs[K]) => Promise<boolean>;
+
 interface MarketBucket {
+  tradeSubmitting: boolean;
+  tradeError: string | null;
+  pendingOrderActions: Record<string, Exclude<keyof TradeInputs, 'create'>>;
+  preferredTerminalRoomByShard: Record<string, string>;
   activeTab: MarketTabKey;
   selectedShard: string;
   searchQuery: string;
@@ -66,14 +87,22 @@ interface MarketState extends AccountState<MarketBucket> {
   indexByShard: Record<string, MarketResourceIndexItem[]>;
   orderBookByKey: Record<string, MarketOrderBookSummary>;
   statsByKey: Record<string, NormalizedMarketHistory>;
+  statsFetchedAtByKey: Record<string, number>;
+  setPreferredTerminalRoom: (shard: string, roomName: string) => void;
+  clearTradeError: () => void;
+  createOrder: Submit<'create'>;
+  dealOrder: Submit<'deal'>;
+  changeOrderPrice: Submit<'changePrice'>;
+  extendOrder: Submit<'extend'>;
+  cancelOrder: Submit<'cancel'>;
   setActiveTab: (tab: MarketTabKey) => void;
   applySharedShard: (shard: string) => void;
   setSearchQuery: (query: string) => void;
   setSelectedCategory: (category: MarketResourceCategory) => void;
 
   fetchMarketIndex: (params: MarketClientParams, shard?: string, force?: boolean) => Promise<void>;
-  openResourceDetail: (params: MarketClientParams, resourceType: string, shard: string) => Promise<void>;
-  refreshResourceDetail: (params: MarketClientParams, resourceType: string, shard: string) => Promise<void>;
+  openResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
+  refreshResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
   closeResourceDetail: () => void;
 
   fetchMyOrders: (params: MarketClientParams, force?: boolean) => Promise<void>;
@@ -81,6 +110,10 @@ interface MarketState extends AccountState<MarketBucket> {
 }
 
 const emptyBucket = (initialShard?: string): MarketBucket => ({
+  tradeSubmitting: false,
+  tradeError: null,
+  pendingOrderActions: {},
+  preferredTerminalRoomByShard: {},
   activeTab: 'all',
   selectedShard: initialShard?.trim() || 'shard0',
   searchQuery: '',
@@ -107,6 +140,93 @@ const emptyBucket = (initialShard?: string): MarketBucket => ({
   moneyHistoryError: null,
 });
 
+function sendTrade(api: ScreepsApiClient, trade: Trade, shard?: string) {
+  switch (trade.action) {
+    case 'create': return api.createMarketOrder(trade, shard);
+    case 'deal': return api.dealMarketOrder(trade, shard);
+    case 'changePrice': return api.changeMarketOrderPrice(trade, shard);
+    case 'extend': return api.extendMarketOrder(trade, shard);
+    case 'cancel': return api.cancelMarketOrder(trade, shard);
+  }
+}
+
+function demoBook(book: MarketOrderBookSummary, groups: MyMarketOrderGroup[]) {
+  const {resourceType, shard} = book;
+  const own = groups.flatMap(group => group.orders).filter(order =>
+    order.active && order.resourceType === resourceType && (isAccountMarketResource(resourceType) || order.shard === shard));
+  const orders = [...book.sellOrders, ...book.buyOrders, ...own];
+  return summarizeMarketBook(resourceType, shard,
+    orders.filter(o => o.type === 'sell'), orders.filter(o => o.type === 'buy'));
+}
+
+let demoOrderSeq = 0;
+
+function applyDemoTrade(
+  params: MarketClientParams, trade: Trade, shard: string, groups: MyMarketOrderGroup[],
+  cache: MarketState['orderBookByKey'],
+) {
+  if (trade.action !== 'create' && !trade.orderId.trim()) throw new Error('invalid args');
+  const quantity = trade.action === 'deal' ? trade.amount :
+    trade.action === 'extend' ? trade.addAmount : trade.action === 'create' ? trade.totalAmount : undefined;
+  if (quantity !== undefined && (!Number.isInteger(quantity) || quantity <= 0)) throw new Error('invalid args');
+  if (trade.action === 'create' || trade.action === 'changePrice') {
+    const price = normalizeCreditPrice(trade.action === 'create' ? trade.price : trade.newPrice);
+    if (!Number.isFinite(price) || price <= 0) throw new Error('invalid args');
+  }
+  if (trade.action === 'create' && (!trade.resourceType.trim() ||
+      (!isAccountMarketResource(trade.resourceType) && !trade.roomName?.trim()))) throw new Error('invalid args');
+
+  const previous = groups.flatMap(group => group.orders);
+  const ownIds = new Set(previous.map(o => o.id));
+  const books = {...cache};
+  let matched = false;
+  function update(order: MarketOrderEntry): MarketOrderEntry[] {
+    if (trade.action === 'create' || order.id !== trade.orderId.trim()) return [order];
+    matched = true;
+    switch (trade.action) {
+      case 'cancel': return [];
+      case 'changePrice': return [{...order, price: normalizeCreditPrice(trade.newPrice)}];
+      case 'extend': return [{...order, amount: order.amount + trade.addAmount,
+        remainingAmount: order.remainingAmount + trade.addAmount, totalAmount: order.totalAmount + trade.addAmount}];
+      case 'deal': {
+        if (trade.amount > (order.amount || order.remainingAmount)) throw new Error('invalid args');
+        const remainingAmount = Math.max(0, order.remainingAmount - trade.amount);
+        return remainingAmount ? [{...order, remainingAmount, amount: Math.max(0, order.amount - trade.amount)}] : [];
+      }
+    }
+  }
+  const next = groups.map(group => ({...group, orders: group.orders.flatMap(update)}));
+  if (trade.action === 'create') {
+    const resourceType = trade.resourceType.trim();
+    const groupShard = isAccountMarketResource(resourceType) ? 'intershard' : shard;
+    let group = next.find(g => g.shard === groupShard);
+    if (!group) {
+      group = {shard: groupShard, orders: []};
+      next.push(group);
+      next.sort((a, b) => Number(isIntershardOrderGroup(b.shard)) - Number(isIntershardOrderGroup(a.shard)) ||
+        a.shard.localeCompare(b.shard));
+    }
+    group.orders.unshift({
+      id: `demo_order_${++demoOrderSeq}`, type: trade.type, resourceType, shard: groupShard,
+      amount: trade.totalAmount, remainingAmount: trade.totalAmount, totalAmount: trade.totalAmount,
+      price: normalizeCreditPrice(trade.price), roomName: trade.roomName?.trim() || null,
+      active: true, isNpc: false, created: null, createdTimestamp: Date.now(),
+    });
+    const key = marketCacheKey(params, shard, resourceType);
+    books[key] ??= createDemoMarketOrderBook(resourceType, shard);
+  }
+  for (const [key, book] of Object.entries(books)) {
+    if (key !== marketCacheKey(params, book.shard, book.resourceType)) continue;
+    const external = (o: MarketOrderEntry) => !ownIds.has(o.id);
+    books[key] = demoBook({...book,
+      sellOrders: book.sellOrders.filter(external).flatMap(update),
+      buyOrders: book.buyOrders.filter(external).flatMap(update),
+    }, next);
+  }
+  if (trade.action !== 'create' && !matched) throw new Error('invalid args');
+  return {books, groups: next.filter(group => group.orders.length)};
+}
+
 export const useMarketStore = create<MarketState>((write, read) => {
   const {initial, scope} = createAccountBuckets(emptyBucket, read, write);
   // Public results can race across accounts even when both private requests are current.
@@ -117,11 +237,61 @@ export const useMarketStore = create<MarketState>((write, read) => {
     return () => latestPublic.get(key) === request;
   }
 
+  async function submit(params: MarketClientParams, trade: Trade): Promise<boolean> {
+    const account = scope(params);
+    if (!account || account.get().tradeSubmitting) return false;
+    const {get, set, current} = account;
+    const orderShard = (trade.action === 'create' ? trade.shard : trade.orderShard)?.trim();
+    const isGlobal = ('resourceType' in trade && isAccountMarketResource(trade.resourceType)) ||
+      isIntershardOrderGroup(orderShard);
+    const selected = get().selectedShard.trim() || params.defaultShard?.trim();
+    const route = isGlobal ? selected : orderShard || selected;
+    const shard = isIntershardOrderGroup(route) ? undefined : route;
+    set({tradeSubmitting: true, tradeError: null});
+    try {
+      if (params.mode === 'demo') {
+        const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
+        const next = applyDemoTrade(params, trade, shard ?? 'shard0', groups, read().orderBookByKey);
+        write({orderBookByKey: next.books});
+        set({myOrderGroups: next.groups, myOrdersLoaded: true});
+      } else {
+        const api = new ScreepsApiClient({serverUrl: params.serverUrl, token: params.token ?? undefined});
+        await sendTrade(api, trade, shard);
+        if (!current()) return false;
+        // A read started before this write cannot confirm the new order state.
+        scope({...params, profileId: account.key})?.start('fetchMyOrders');
+        set(state => ({
+          myOrdersLoaded: false,
+          myOrdersLoading: false,
+          pendingOrderActions: trade.action === 'create' ? state.pendingOrderActions :
+            {...state.pendingOrderActions, [trade.orderId.trim()]: trade.action},
+        }));
+      }
+      return true;
+    } catch (error) {
+      set({tradeError: error instanceof Error && error.message === 'invalid args'
+        ? t('stores.market.invalidTrade') : t('stores.market.tradeFailed')});
+      return false;
+    } finally {
+      set({tradeSubmitting: false});
+    }
+  }
+
   return {
     ...initial,
     indexByShard: {},
     orderBookByKey: {},
     statsByKey: {},
+    statsFetchedAtByKey: {},
+    setPreferredTerminalRoom: (shard, roomName) => scope()?.set(state => ({
+      preferredTerminalRoomByShard: {...state.preferredTerminalRoomByShard, [shard]: roomName.trim()},
+    })),
+    clearTradeError: () => scope()?.set({tradeError: null}),
+    createOrder: (params, input) => submit(params, {...input, action: 'create'}),
+    dealOrder: (params, input) => submit(params, {...input, action: 'deal'}),
+    changeOrderPrice: (params, input) => submit(params, {...input, action: 'changePrice'}),
+    extendOrder: (params, input) => submit(params, {...input, action: 'extend'}),
+    cancelOrder: (params, input) => submit(params, {...input, action: 'cancel'}),
 
     setActiveTab: activeTab => scope()?.set({activeTab}),
     applySharedShard: selectedShard => scope()?.set({selectedShard}),
@@ -176,7 +346,7 @@ export const useMarketStore = create<MarketState>((write, read) => {
       }
     },
 
-    openResourceDetail: async (params, resourceType, shard) => {
+    openResourceDetail: async (params, resourceType, shard, options) => {
       const account = scope(params);
       if (!account) return;
       const {set} = account;
@@ -185,17 +355,30 @@ export const useMarketStore = create<MarketState>((write, read) => {
         detailLoading: false,
         detailError: null,
       });
-      await read().refreshResourceDetail({...params, profileId: account.key}, resourceType, shard);
+      await read().refreshResourceDetail({...params, profileId: account.key}, resourceType, shard, options);
     },
 
-    refreshResourceDetail: async (params, resourceType, shard) => {
+    refreshResourceDetail: async (params, resourceType, shard, options) => {
       const account = scope(params);
       if (!account) return;
       const {get, set, current} = account;
       account.start('refreshResourceDetail');
       if (params.mode === 'unauthenticated') return;
       const key = marketCacheKey(params, shard, resourceType);
+      const pending = get().pendingOrderActions;
+      const cached = read().statsByKey[key];
+      const fetchStats = options?.forceStats || !cached ||
+        Date.now() - (read().statsFetchedAtByKey[key] ?? 0) >= MARKET_STATS_TTL_MS;
       const latest = beginPublic(key);
+      function cacheDetail(book: MarketOrderBookSummary, history: NormalizedMarketHistory | null) {
+        if (latest()) write(state => ({
+          orderBookByKey: {...state.orderBookByKey, [key]: book},
+          ...(history ? {
+            statsByKey: {...state.statsByKey, [key]: history},
+            statsFetchedAtByKey: {...state.statsFetchedAtByKey, [key]: Date.now()},
+          } : {}),
+        }));
+      }
       const isStale = () => {
         if (!current()) return true;
         const selected = get().selectedResource;
@@ -207,13 +390,11 @@ export const useMarketStore = create<MarketState>((write, read) => {
       };
 
       if (params.mode === 'demo') {
-        const book = createDemoMarketOrderBook(resourceType, shard);
-        const history = createDemoMarketStats(resourceType, shard);
+        const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
+        const book = read().orderBookByKey[key] ?? demoBook(createDemoMarketOrderBook(resourceType, shard), groups);
+        const history = fetchStats ? createDemoMarketStats(resourceType, shard) : null;
         if (isStale()) return;
-        if (latest()) write(state => ({
-          orderBookByKey: {...state.orderBookByKey, [key]: book},
-          statsByKey: {...state.statsByKey, [key]: history},
-        }));
+        cacheDetail(book, history);
         set({detailLoading: false, detailError: null});
         return;
       }
@@ -225,17 +406,17 @@ export const useMarketStore = create<MarketState>((write, read) => {
           token: params.token ?? undefined,
         });
         const [ordersPayload, statsPayload] = await Promise.all([
-          api.getMarketOrders(resourceType, shard),
-          api.getMarketStats(resourceType, shard).catch(() => null),
+          api.getMarketOrders(resourceType, isAccountMarketResource(resourceType) ? undefined : shard),
+          fetchStats ? api.getMarketStats(resourceType, shard).catch(() => null) : null,
         ]);
         if (isStale()) return;
         const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
-        const history = normalizeMarketStats(statsPayload, resourceType, shard);
-        if (latest()) write(state => ({
-          orderBookByKey: {...state.orderBookByKey, [key]: book},
-          statsByKey: {...state.statsByKey, [key]: history},
-        }));
-        set({detailLoading: false, detailError: null});
+        const history = statsPayload ? normalizeMarketStats(statsPayload, resourceType, shard) : null;
+        cacheDetail(book, history);
+        set({
+          detailLoading: false, detailError: null,
+          ...(pending === get().pendingOrderActions ? {pendingOrderActions: {}} : {}),
+        });
       } catch (err: any) {
         if (isStale()) return;
         set({
@@ -262,9 +443,10 @@ export const useMarketStore = create<MarketState>((write, read) => {
 
       account.start('fetchMyOrders');
       if (params.mode === 'demo') {
-        const {groups} = createDemoMyMarketOrders();
+        const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
         if (!current()) return;
         set({
+          pendingOrderActions: {},
           myOrderGroups: groups,
           myOrdersLoaded: true,
           myOrdersLoading: false,
@@ -283,6 +465,7 @@ export const useMarketStore = create<MarketState>((write, read) => {
         if (!current()) return;
         const {groups} = normalizeMyMarketOrders(payload, params.defaultShard ?? 'shard0');
         set({
+          pendingOrderActions: {},
           myOrderGroups: groups,
           myOrdersLoaded: true,
           myOrdersLoading: false,

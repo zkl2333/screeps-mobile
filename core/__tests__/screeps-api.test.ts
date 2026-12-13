@@ -805,3 +805,62 @@ test('badge client errors never retry and rate limiting is reported once', async
     unsubscribe();
   }
 });
+
+test('market reads omit shard routing for account resources only', async () => {
+  const urls: string[] = [];
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    fetch: async input => {
+      urls.push(String(input));
+      return Response.json({ok: 1, list: []});
+    },
+  });
+  for (const code of ['pixel', 'cpuUnlock', 'accessKey', 'token']) {
+    await client.getMarketOrders(code, 'shardSeason');
+    assert.equal(urls.pop(), `https://screeps.com/api/game/market/orders?resourceType=${code}`);
+  }
+  await client.getMarketOrders('energy', 'shard0');
+  assert.equal(urls.pop(), 'https://screeps.com/api/game/market/orders?resourceType=energy&shard=shard0');
+});
+
+test('market writes send rounded credit prices and route only to game shards', async () => {
+  const {client, calls} = roomWriter();
+  const path = '/api/game/add-global-intent';
+  await client.createMarketOrder({
+    type: 'sell', resourceType: ' pixel ', price: 12.3456, totalAmount: 4,
+  }, ' InTerShard ');
+  await client.createMarketOrder({
+    type: 'buy', resourceType: 'energy', price: 0.001, totalAmount: 50, roomName: ' E1S1 ',
+  }, ' shard1 ');
+  await client.dealMarketOrder({orderId: ' id ', amount: 2, targetRoomName: ' W1N1 '}, 'shard1');
+  await client.dealMarketOrder({orderId: 'b', amount: 1}, '   ');
+  await client.changeMarketOrderPrice({orderId: ' a ', newPrice: 1234.5671}, 'shard0');
+  await client.extendMarketOrder({orderId: ' b ', addAmount: 3}, 'intershard');
+  await client.cancelMarketOrder({orderId: ' c '}, 'shardSeason');
+  assert.deepEqual(calls, [
+    [path, {name: 'createOrder', intent: {type: 'sell', resourceType: 'pixel', price: 12.346, totalAmount: 4}}],
+    [path, {name: 'createOrder', shard: 'shard1', intent: {
+      type: 'buy', resourceType: 'energy', price: 0.001, totalAmount: 50, roomName: 'E1S1',
+    }}],
+    [path, {name: 'deal', shard: 'shard1', intent: {orderId: 'id', amount: 2, targetRoomName: 'W1N1'}}],
+    [path, {name: 'deal', intent: {orderId: 'b', amount: 1}}],
+    [path, {name: 'changeOrderPrice', shard: 'shard0', intent: {orderId: 'a', newPrice: 1234.567}}],
+    [path, {name: 'extendOrder', intent: {orderId: 'b', addAmount: 3}}],
+    ['/season' + path, {name: 'cancelOrder', shard: 'shardSeason', intent: {orderId: 'c'}}],
+  ]);
+});
+
+test('invalid trade arguments never reach transport and rejected writes are not retried', async () => {
+  const {client, calls} = roomWriter([{ok: 0}]);
+  const input = {type: 'buy' as const, price: 1, resourceType: 'energy', totalAmount: 1, roomName: 'E1N1'};
+  for (const invalid of [{roomName: ' '}, {price: Infinity}, {price: 0}, {totalAmount: 1.5}, {resourceType: ''}]) {
+    assert.throws(() => client.createMarketOrder({...input, ...invalid}), /invalid args/);
+  }
+  assert.throws(() => client.dealMarketOrder({orderId: 'a', amount: 0}), /invalid args/);
+  assert.throws(() => client.changeMarketOrderPrice({orderId: 'a', newPrice: NaN}), /invalid args/);
+  assert.throws(() => client.extendMarketOrder({orderId: 'a', addAmount: 1.1}), /invalid args/);
+  assert.throws(() => client.cancelMarketOrder({orderId: ' '}), /invalid args/);
+  assert.equal(calls.length, 0);
+  await assert.rejects(client.cancelMarketOrder({orderId: 'a'}), ScreepsApiError);
+  assert.equal(calls.length, 1);
+});

@@ -3,6 +3,7 @@ import type {OfficialBadgeParams} from './badge.ts';
 import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
 import {t} from './i18n/index.ts';
 import {
+  TERMINAL_DEFAULT_CAPACITY,
   buildMarketOrderBook,
   getMarketResourceInfo,
   isSeasonShard,
@@ -31,7 +32,7 @@ import {
   type ChatMessageItem,
   type MessageThreadSummary,
 } from './messages.ts';
-import type {OverviewSnapshot, RoomSummary} from './overview.ts';
+import type {OverviewSnapshot, RoomSummary, RoomTerminalSummary} from './overview.ts';
 import type {
   ScreepsMarketOrderRaw,
   ScreepsMoneyHistoryItemRaw,
@@ -162,6 +163,15 @@ function buildDemoMiniMap(
     controllers,
     creeps,
     hostiles,
+  };
+}
+
+function demoTerminal(name: string, resources: Record<string, number>, energy: number): RoomTerminalSummary {
+  const store = {...resources, energy};
+  const usedCapacity = Object.values(store).reduce((sum, value) => sum + value, 0);
+  return {
+    id: `demo_terminal_${name}`, store, usedCapacity, storeCapacity: TERMINAL_DEFAULT_CAPACITY,
+    freeCapacity: TERMINAL_DEFAULT_CAPACITY - usedCapacity, cooldownTime: null, cooldownTicks: 0,
   };
 }
 
@@ -436,7 +446,8 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
         },
         incomingNukes: {count: 1, minLandingTicks: 24_600},
       },
-  ] as RoomSummary[]).map(room => ({
+  ] as Omit<RoomSummary, 'terminal'>[]).map(room => ({
+    terminal: room.structures.terminal ? demoTerminal(room.name, room.resources, room.terminalEnergy) : null,
     ...room,
     miniMap: buildDemoMiniMap(room.name, {
       sources: room.sources,
@@ -450,6 +461,7 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
   return {
     account: {
       id: 'demo_user_001',
+      resources: {pixel: 200, cpuUnlock: 4, accessKey: 2, token: 1},
       username: 'DemoCommander',
       gcl: 148_250_000,
       power: 1_325_000,
@@ -990,6 +1002,8 @@ export function createDemoMyMarketOrders(): {
           active: true,
           created: 68_419_100,
         },
+      ],
+      intershard: [
         {
           _id: 'demo_my_order_03',
           type: 'sell',

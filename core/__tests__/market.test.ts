@@ -13,6 +13,10 @@ import {
   OFFICIAL_COMMODITY_CATALOG,
   OFFICIAL_COMPOUND_CATALOG,
   buildMarketOrderBook,
+  buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
+  calcCreateOrderFee, calcChangeOrderPriceFee, calcExtendOrderFee, formatExactCreditPrice,
+  evaluateMarketDeal, evaluateCreateMarketOrder, evaluateChangeOrderPrice, evaluateExtendOrder,
+  type MarketOrderEntry,
   buildMarketPricePaths,
   classifyMarketResource,
   formatCompactCredits,
@@ -541,4 +545,134 @@ test('cached history updates unit prices independently from exact deltas and bal
   } finally {
     setActiveCompactNumberStylePreference(previous);
   }
+});
+
+test('exact credit prices preserve thousands and thousandths', () => {
+  assert.equal(formatExactCreditPrice(1250000, 'en'), '1,250,000');
+  assert.equal(formatExactCreditPrice(-12.3454, 'en'), '-12.345');
+  assert.equal(formatExactCreditPrice(null), '—');
+  assert.equal(formatExactCreditPrice(NaN), '—');
+});
+
+test('terminal shipping uses the larger axis and wraps valid dimensions independently', () => {
+  assert.equal(calcMarketRoomsDistance('W0N0', 'E0S0'), 1);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3'), 9);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', 10), 3);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', {width: 10, height: 8}), 1);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', 5), 9);
+  assert.equal(calcMarketTransactionEnergyCost(100, 'E0S0', 'E30S0'), 64);
+  assert.equal(calcMarketTransactionEnergyCost(100, 'W4N3', 'E4S3', {width: 10, height: 8}), 4);
+  assert.equal(calcMarketTransactionEnergyCost(100, 'E0S0', 'E0S0'), 0);
+  assert.equal(calcMarketTransactionEnergyCost(0, 'bad', 'E0S0'), null);
+});
+
+test('order fees round up once after multiplying integer milli-credits', () => {
+  assert.equal(calcCreateOrderFee(1.001, 3), 0.151);
+  assert.equal(calcChangeOrderPriceFee(1.001, 1.002, 21), 0.002);
+  assert.equal(calcChangeOrderPriceFee(2, 1, 100), 0);
+  assert.equal(calcExtendOrderFee(0.001, 1), 0.001);
+  assert.equal(calcExtendOrderFee(2.1234, 20.5), 2.123);
+  assert.equal(calcCreateOrderFee(Infinity, 100), 0);
+});
+
+test('top-level groups combine with nested and list orders, sorting account orders first', () => {
+  const raw = {_id: 'p', type: 'buy' as const, price: 1, amount: 1, remainingAmount: 1, resourceType: 'pixel'};
+  const {groups} = normalizeMyMarketOrders({
+    intershard: [raw], shard2: [{...raw, _id: 'a'}], error: [raw],
+    list: [{...raw, _id: 'b'}], shards: {alpha: [{...raw, _id: 'c'}]},
+  });
+  assert.deepEqual(groups.map(g => [g.shard, g.orders[0].id]), [
+    ['intershard', 'p'], ['alpha', 'c'], ['shard0', 'b'], ['shard2', 'a'],
+  ]);
+});
+
+function orderFixture(patch: Partial<MarketOrderEntry> = {}): MarketOrderEntry {
+  return {
+    id: 'far', type: 'sell', resourceType: 'H', price: 2, amount: 100, remainingAmount: 120,
+    totalAmount: 150, roomName: 'E31S1', isNpc: false, shard: 'shard0', active: true,
+    created: null, createdTimestamp: null, ...patch,
+  };
+}
+
+test('full depth recalculates after filtering and uses shipping costs in both directions', () => {
+  const orders = [
+    orderFixture(), orderFixture({id: 'Near', price: 3, amount: 0, remainingAmount: 50, roomName: 'E1S1'}),
+    orderFixture({id: 'npc', price: 2, amount: 200, roomName: 'E10S10', isNpc: true}),
+  ];
+  const input = {orders, side: 'sell' as const, targetRoomName: 'E1S1', energyUnitPrice: 2,
+    myOrderIds: new Set(['far']), myRoomNames: new Set(['E1S1', 'E10S10'])};
+  const ids = (rows: ReturnType<typeof buildOrderBookRows>) => rows.map(r => r.order.id);
+  const rows = buildOrderBookRows(input);
+  assert.deepEqual(ids(rows), ['npc', 'far', 'Near']);
+  assert.deepEqual(rows.map(r => r.isMine), [false, true, true]);
+  assert.equal(rows[1].fullEnergyCost, 64);
+  assert.equal(rows[1].effectivePrice, 2 + 2 * (1 - Math.exp(-1)));
+  assert.deepEqual(ids(buildOrderBookRows({...input, sortMode: 'price_desc'})), ['Near', 'npc', 'far']);
+  assert.deepEqual(ids(buildOrderBookRows({...input, sortMode: 'amount_desc'})), ['npc', 'far', 'Near']);
+  assert.deepEqual(ids(buildOrderBookRows({...input, sortMode: 'distance_asc'})), ['Near', 'npc', 'far']);
+  const filtered = buildOrderBookRows({...input, filterQuery: 's1', sortMode: 'effective_price',
+    orders: orders.slice(0, 2)});
+  assert.deepEqual(ids(filtered), ['Near', 'far']);
+  assert.deepEqual(filtered.map(r => [r.cumulativeAmount, r.cumulativeRatio, r.singleRatio]),
+    [[50, 1 / 3, 0.5], [150, 1, 1]]);
+  assert.deepEqual(ids(buildOrderBookRows({...input, filterQuery: 'nEA'})), ['Near']);
+  const buys = orders.slice(0, 2).map(o => ({...o, type: 'buy' as const, price: o.id === 'far' ? 4 : 3}));
+  assert.deepEqual(ids(buildOrderBookRows({...input, orders: buys, side: 'buy'})), ['far', 'Near']);
+  assert.deepEqual(ids(buildOrderBookRows({...input, orders: buys, side: 'buy', sortMode: 'effective_price'})),
+    ['Near', 'far']);
+  const [global] = buildOrderBookRows({...input, orders: [orderFixture({id: 'p', roomName: 'E1S1', resourceType: 'pixel'})]});
+  assert.deepEqual([global.isMine, global.distance, global.fullEnergyCost], [false, null, null]);
+});
+
+test('energy sales reserve rounded shipping energy and enforce terminal availability', () => {
+  const terminal = {roomName: 'E1S1', store: {energy: 100}, freeCapacity: 30, cooldownTicks: 0};
+  const input = {order: orderFixture({type: 'buy', resourceType: 'energy'}), terminal,
+    accountResources: {}, amount: 61, availableCredits: 0};
+  const result = evaluateMarketDeal(input);
+  assert.equal(result.energyCost, 39);
+  assert.equal(result.maxFeasibleAmount, 61);
+  assert.equal(result.canSubmit, true);
+  assert.equal(evaluateMarketDeal({...input, amount: 62}).blockingReason, 'insufficient_energy');
+  assert.equal(evaluateMarketDeal({...input, terminal: null}).blockingReason, 'missing_terminal');
+  const cold = evaluateMarketDeal({...input, terminal: {...terminal, cooldownTicks: 1}});
+  assert.equal(cold.blockingReason, 'terminal_cooldown');
+  assert.equal(cold.maxFeasibleAmount, 0);
+  assert.equal(evaluateMarketDeal({...input, order: orderFixture({type: 'buy'})}).blockingReason, 'insufficient_resource');
+  const purchase = {...input, order: orderFixture(), availableCredits: 200};
+  assert.equal(evaluateMarketDeal(purchase).blockingReason, 'insufficient_space');
+  assert.equal(evaluateMarketDeal(purchase).maxFeasibleAmount, 30);
+  assert.equal(evaluateMarketDeal({...purchase, amount: 30}).canSubmit, true);
+  assert.equal(evaluateMarketDeal({...purchase, availableCredits: 25}).maxFeasibleAmount, 12);
+  assert.equal(evaluateMarketDeal({...purchase, amount: 101}).blockingReason, 'exceeds_order');
+});
+
+test('account deals depend on balances without requiring a terminal', () => {
+  const input = {order: orderFixture({resourceType: 'pixel', price: 0.1}), amount: 3,
+    availableCredits: 0.3, accountResources: {pixel: 2}, terminal: null};
+  const result = evaluateMarketDeal(input);
+  assert.equal(result.maxFeasibleAmount, 3);
+  assert.equal(result.energyCost, 0);
+  assert.equal(result.canSubmit, true);
+  assert.equal(evaluateMarketDeal({...input, amount: 4}).blockingReason, 'insufficient_credits');
+  assert.equal(evaluateMarketDeal({...input, amount: 0}).blockingReason, 'invalid_amount');
+  const sale = evaluateMarketDeal({...input, order: {...input.order, type: 'buy'}});
+  assert.equal(sale.maxFeasibleAmount, 2);
+  assert.equal(sale.blockingReason, 'insufficient_resource');
+});
+
+test('order validation checks owned rooms, limits and fee affordability', () => {
+  const input = {type: 'buy' as const, resourceType: 'H', price: 1.0012, totalAmount: 3,
+    roomName: 'W1N1', ownedTerminalRooms: ['W1N1'], availableCredits: 0.151, activeOrderCountForShard: 299};
+  assert.equal(evaluateCreateMarketOrder(input).canSubmit, true);
+  assert.equal(evaluateCreateMarketOrder({...input, price: 0.0001}).blockingReason, 'invalid_price');
+  assert.equal(evaluateCreateMarketOrder({...input, totalAmount: 1.5}).blockingReason, 'invalid_amount');
+  assert.equal(evaluateCreateMarketOrder({...input, ownedTerminalRooms: []}).blockingReason, 'missing_room');
+  assert.equal(evaluateCreateMarketOrder({...input, roomName: null, resourceType: 'token'}).canSubmit, true);
+  assert.equal(evaluateCreateMarketOrder({...input, activeOrderCountForShard: 300}).blockingReason, 'order_limit_reached');
+  assert.equal(evaluateCreateMarketOrder({...input, availableCredits: 0.15}).blockingReason, 'insufficient_credits_for_fee');
+  const change = {oldPrice: 1, newPrice: 2, remainingAmount: 2, availableCredits: 0};
+  assert.equal(evaluateChangeOrderPrice(change).blockingReason, 'insufficient_credits_for_fee');
+  assert.equal(evaluateChangeOrderPrice({...change, newPrice: 0.9}).canSubmit, true);
+  assert.equal(evaluateExtendOrder({price: 1, addAmount: 0, availableCredits: 1}).blockingReason, 'invalid_amount');
+  assert.equal(evaluateExtendOrder({price: 1, addAmount: 2, availableCredits: 0.1}).canSubmit, true);
 });

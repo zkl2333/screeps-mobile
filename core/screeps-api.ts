@@ -1,3 +1,4 @@
+import {isAccountMarketResource, isIntershardOrderGroup, normalizeCreditPrice} from './market.ts';
 import type {Colors, Flag, Site} from './room-tools.ts';
 import {budgetFor} from './api-budget.ts';
 import {badgeServerScope, sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
@@ -115,6 +116,7 @@ export class ScreepsApiError extends Error {
 }
 
 export interface ScreepsMeResponse {
+  resources?: Record<string, number | undefined>;
   _id: string;
   username: string;
   gcl?: number;
@@ -352,6 +354,7 @@ export interface ScreepsMarketStatsResponse {
 }
 
 export interface ScreepsMyMarketOrdersResponse {
+  [key: string]: unknown;
   ok?: number;
   shards?: Record<string, ScreepsMarketOrderRaw[]>;
   list?: ScreepsMarketOrderRaw[];
@@ -1125,10 +1128,63 @@ export class ScreepsApiClient {
     );
   }
 
+  private marketIntent(name: string, intent: object, shard?: string) {
+    const target = isIntershardOrderGroup(shard) ? undefined : shard?.trim() || undefined;
+    return this.gameWrite('add-global-intent', {name, intent}, target);
+  }
+
+  createMarketOrder(params: {
+    type: 'buy' | 'sell'; resourceType: string; price: number; totalAmount: number; roomName?: string;
+  }, shard?: string) {
+    const {type, totalAmount} = params;
+    const resourceType = params.resourceType?.trim();
+    const roomName = params.roomName?.trim();
+    const price = normalizeCreditPrice(params.price);
+    if ((type !== 'buy' && type !== 'sell') || !resourceType || !Number.isFinite(params.price) ||
+        !Number.isFinite(price) || price <= 0 || !Number.isInteger(totalAmount) || totalAmount <= 0 ||
+        (!roomName && !isAccountMarketResource(resourceType))) throw new Error('invalid args');
+    return this.marketIntent('createOrder', {
+      type, resourceType, price, totalAmount, ...(roomName ? {roomName} : {}),
+    }, shard);
+  }
+
+  dealMarketOrder(params: {orderId: string; amount: number; targetRoomName?: string}, shard?: string) {
+    const orderId = params.orderId?.trim();
+    const targetRoomName = params.targetRoomName?.trim();
+    const {amount} = params;
+    if (!orderId || !Number.isInteger(amount) || amount <= 0) throw new Error('invalid args');
+    return this.marketIntent('deal', {
+      orderId, amount, ...(targetRoomName ? {targetRoomName} : {}),
+    }, shard);
+  }
+
+  changeMarketOrderPrice(params: {orderId: string; newPrice: number}, shard?: string) {
+    const orderId = params.orderId?.trim();
+    const newPrice = normalizeCreditPrice(params.newPrice);
+    if (!orderId || !Number.isFinite(params.newPrice) || !Number.isFinite(newPrice) || newPrice <= 0) {
+      throw new Error('invalid args');
+    }
+    return this.marketIntent('changeOrderPrice', {orderId, newPrice}, shard);
+  }
+
+  extendMarketOrder(params: {orderId: string; addAmount: number}, shard?: string) {
+    const orderId = params.orderId?.trim();
+    const {addAmount} = params;
+    if (!orderId || !Number.isInteger(addAmount) || addAmount <= 0) throw new Error('invalid args');
+    return this.marketIntent('extendOrder', {orderId, addAmount}, shard);
+  }
+
+  cancelMarketOrder(params: {orderId: string}, shard?: string) {
+    const orderId = params.orderId?.trim();
+    if (!orderId) throw new Error('invalid args');
+    return this.marketIntent('cancelOrder', {orderId}, shard);
+  }
+
   getMarketOrders(resourceType: string, shard?: string): Promise<ScreepsMarketOrdersResponse> {
+    if (isAccountMarketResource(resourceType)) shard = undefined;
     return this.get<ScreepsMarketOrdersResponse>(
       '/api/game/market/orders',
-      {resourceType, shard},
+      {resourceType, ...(shard ? {shard} : {})},
       {shard},
     );
   }
