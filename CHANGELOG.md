@@ -7,7 +7,11 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
-#### Overview data visualization upgrade, seamless room transition handoff, and UI refinements (0.2.0 OTA updates)
+#### Live room tools (flags, construction, structure destroy & unit suicide), room safe-mode/quality settings, world-map stats layers & search, and shared active shard (0.2.0 OTA updates)
+- **Live room tools: flags, construction sites, structure destruction & unit self-destruct**: Upgraded the live room header to a single-row 4-button cluster (`Flag` / `Build` / `Focus` / `More`) with three-state switching (`View` / `Flag` / `Build`), added flag creation/recoloring/relocation/removal, 16-structure construction placement & cancellation, structure destruction, Creep self-destruct, and deployed PowerCreep room self-destruct (returning to respawn cooldown while keeping the account character), complete with same-tick local projection, confirmation alerts with risk details (stored resources, spawning Spawn, last Spawn, linked novice walls), snapshot guards against movement/progress churn, bilingual error feedback, and full Demo Mode support.
+- **Room safe-mode indicator & render quality settings**: Added live room safe-mode status and countdown indicators in the room header, plus persistent rendering performance/quality controls in Room Display Options.
+- **World-map visual upgrades, 21 statistical overlays & player/random search**: Added world-map safe-mode border highlights, respawn/novice zone overlays with countdowns, removed redundant green ownership rings, and added all 21 statistical map layers alongside player search and random room navigation.
+- **Per-account store isolation, shared active Shard persistence & copy consistency**: Isolated private account store state to prevent stale cross-account overwrites during fast account switching, synchronized and persisted the active `Shard` per account across World Map and Market, and standardized `Shard` terminology and Overview room warning visibility across Chinese and English locales.
 - **Configurable compact number units & unified formatting**: Added a persistent 3-option **Number Units** setting (`Follow Language` / `万 · 亿` / `K · M · B`) with live preview in Account settings, unified compact large-number formatting across Overview, Market balances/prices, structure hits, and chart axes (supporting `万/亿/万亿` and `K/M/B/T` without mixing unit systems on Chinese axes), while keeping exact transaction ledger figures, file sizes (`KB/MB`), and Tick numbers unchanged.
 - **Lower power usage for live room rendering**: Capped room renderer DPR at 2×, disabled default antialiasing and shadows during regular room viewing, and suspended idle WebGL draw loops between frames/gestures to noticeably reduce device heat and battery drain.
 - **Fix rapid `powerBank` animation flicker on first frame**: Guarded zero-duration first-frame animations when patching room renderer metadata so `powerBank` objects no longer enter a rapid looping flicker.
@@ -21,7 +25,11 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
-#### 总览页数据可视化升级、大地图切房状态机重构与细节打磨（0.2.0 热更新批次）
+#### 实时房间插旗/建造/销毁工具、房间安全模式与画质设置、大地图 21 档统计图层与搜索及活跃 Shard 同步（0.2.0 热更新批次）
+- **实时房间插旗、建工地、建筑销毁与单位自毁**：将实时房间顶栏升级为单层 4 键工具区（查看 / 插旗 / 建造三态切换，暂停与历史回放收入 `⋯` 菜单），完整支持旗帜新建/改色/移位/删除、16 种建筑工地放置与取消、建筑销毁、Creep 自毁及已部署 PowerCreep 房内自毁（退出房间进入重生冷却，保留账号角色）；支持同 tick 本地即时回显、附带风险明细（存货转废墟、在孵 Spawn、最后一个 Spawn、连带计时墙等）的二次确认弹窗、移动与建造进度防误拦校验、完整双语报错提示及演示模式全流程体验。
+- **房间安全模式提示与渲染性能/画质设置**：在实时房间顶栏新增安全模式状态与剩余倒计时提示，并在房间显示设置中新增持久化渲染性能与画质档位开关。
+- **大地图视觉升级、21 档统计图层与玩家/随机房间搜索**：在大地图新增安全模式高亮边框、重生/新手区蓝色遮罩与倒计时，移除冗余的绿色控制环，并补齐 21 档统计图层切换、玩家搜索与随机房间定位功能。
+- **多账号状态隔离、活跃 Shard 全局持久化与文案规范**：按账号隔离私有 Store 状态防止快速切号时旧请求覆盖，实现世界地图与市场按账号全局共享并持久化记住活跃 Shard，统一中文界面保留 `Shard` 原词并仅在异常时展示总览房间告警。
 - **大数单位三档配置与全站格式化统一**：在账号设置页新增持久化「大数单位」三档选项（`跟随语言` / `万·亿` / `K·M·B`）并附带实时示例，统一收口总览、市场余额与单价、建筑血量及图表坐标轴的大数缩写（补齐「万亿」与 `T`，消除中文坐标轴混用「万」与 `M` 的现象），同时保持资金流水明细、结余、文件大小（`KB/MB`）与 Tick 编号原样展示。
 - **降低实时房间渲染功耗与发热**：将房间渲染分辨率上限封顶为 2× DPR，常规查看默认关闭抗锯齿与阴影开销，并在无帧更新或手势空闲时暂停 WebGL 空转渲染循环，显著降低长时间看房的电量消耗。
 - **修复 `powerBank` 首帧零时长导致的快速闪烁**：修正房间渲染元数据补丁对首帧零时长动画的处理，避免 `powerBank` 动画进入高频重复闪烁。
