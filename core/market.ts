@@ -1353,6 +1353,40 @@ export function evaluateExtendOrder({price, addAmount, availableCredits}: {
   return feeCheck(fee, availableCredits, Number.isSafeInteger(addAmount) && addAmount > 0 ? null : 'invalid_amount');
 }
 
+export function resolveGlobalMarketWriteShard(...candidates: Array<string | null | undefined>): string | undefined {
+  for (const candidate of candidates) {
+    const shard = candidate?.trim();
+    if (shard && !isIntershardOrderGroup(shard) && !isSeasonShard(shard)) return shard;
+  }
+  return 'shard0';
+}
+
+// An explicit season API base takes precedence over the shard in resolveApiRoot.
+export function globalMarketServerUrl(serverUrl: string): string {
+  return serverUrl.trim().replace(/^(https?:\/\/[^/]+)\/season(?:\/api)?\/*$/i, '$1');
+}
+
+export function isValidMarketOrdersPayload(payload: unknown): boolean {
+  if (Array.isArray(payload)) return true;
+  if (!payload || typeof payload !== 'object') return false;
+  const {ok, list} = payload as Record<string, unknown>;
+  return ok !== 0 && Array.isArray(list);
+}
+
+export function isValidMyMarketOrdersPayload(payload: unknown): boolean {
+  if (Array.isArray(payload)) return true;
+  if (!payload || typeof payload !== 'object') return false;
+  const {ok, shards} = payload as Record<string, unknown>;
+  return ok !== 0 && (ok === 1 || (!!shards && typeof shards === 'object') ||
+    Object.entries(payload).some(([key, value]) => key !== 'ok' && key !== 'error' && Array.isArray(value)));
+}
+
+export function canApplyDemoOrderAction(
+  action: 'deal' | 'cancel' | 'changePrice' | 'extend', orderId: string, ownIds: ReadonlySet<string>,
+): boolean {
+  return action === 'deal' ? !ownIds.has(orderId) : ownIds.has(orderId);
+}
+
 export function resolveMarketDetailShard(shard: string, selectedShard: string, defaultShard?: string): string {
   for (const candidate of [shard, selectedShard, defaultShard]) {
     if (candidate?.trim() && !isIntershardOrderGroup(candidate)) return candidate.trim();

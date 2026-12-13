@@ -14,6 +14,11 @@ import {
   OFFICIAL_COMMODITY_CATALOG,
   OFFICIAL_COMPOUND_CATALOG,
   buildMarketOrderBook,
+  canApplyDemoOrderAction,
+  globalMarketServerUrl,
+  isValidMarketOrdersPayload,
+  isValidMyMarketOrdersPayload,
+  resolveGlobalMarketWriteShard,
   buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
   calcCreateOrderFee, calcChangeOrderPriceFee, calcExtendOrderFee, formatExactCreditPrice,
   evaluateMarketDeal, evaluateCreateMarketOrder, evaluateChangeOrderPrice, evaluateExtendOrder,
@@ -786,4 +791,41 @@ test('my orders confirm only earlier own actions and preserve pending fills and 
   assert.deepEqual(next.pendingOwnRevisions, {repeated: 5, newOrder: 6});
   assert.equal(next.pendingDealBooks, state.pendingDealBooks);
   assert.equal(state.pendingOrderActions.cancelled, 'cancel');
+});
+
+test('global writes skip seasonal routes while the detail key stays on the open book', () => {
+  assert.equal(resolveGlobalMarketWriteShard(' shard3 ', 'shard2'), 'shard3');
+  assert.equal(resolveGlobalMarketWriteShard('intershard', 'shardSeason', ' shard1 '), 'shard1');
+  assert.equal(resolveGlobalMarketWriteShard(' ', null, undefined, ' SHARDSEASON '), 'shard0');
+  const detailShard = resolveMarketDetailShard('shardSeason', 'shard2');
+  assert.equal(detailShard, 'shardSeason');
+  assert.equal(resolveGlobalMarketWriteShard(detailShard, 'shard2'), 'shard2');
+  assert.equal(globalMarketServerUrl('https://screeps.com/season/api/'), 'https://screeps.com');
+  assert.equal(globalMarketServerUrl('https://screeps.com/season'), 'https://screeps.com');
+  assert.equal(globalMarketServerUrl('https://private.example/api'), 'https://private.example/api');
+});
+
+test('only valid market snapshots can acknowledge submitted actions', () => {
+  for (const bad of [null, undefined, {}, {ok: 0}, {ok: 0, list: []}, {ok: 0, shards: {}}, {error: []}, '']) {
+    assert.equal(isValidMarketOrdersPayload(bad), false);
+    assert.equal(isValidMyMarketOrdersPayload(bad), false);
+  }
+  for (const valid of [[], {list: []}, {ok: 1, list: []}]) {
+    assert.equal(isValidMarketOrdersPayload(valid), true);
+    assert.equal(isValidMyMarketOrdersPayload(valid), true);
+  }
+  for (const own of [{ok: 1}, {ok: 1, shards: {}}, {shards: {}}, {intershard: []}, {shard0: []}]) {
+    assert.equal(isValidMarketOrdersPayload(own), false);
+    assert.equal(isValidMyMarketOrdersPayload(own), true);
+  }
+});
+
+test('demo order management is restricted to own orders and deals to external orders', () => {
+  const own = new Set(['mine']);
+  for (const action of ['changePrice', 'extend', 'cancel'] as const) {
+    assert.equal(canApplyDemoOrderAction(action, 'mine', own), true);
+    assert.equal(canApplyDemoOrderAction(action, 'external', own), false);
+  }
+  assert.equal(canApplyDemoOrderAction('deal', 'mine', own), false);
+  assert.equal(canApplyDemoOrderAction('deal', 'external', own), true);
 });
