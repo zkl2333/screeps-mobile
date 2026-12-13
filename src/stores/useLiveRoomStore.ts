@@ -207,7 +207,7 @@ interface LiveRoomStoreState {
   ) => number;
   closeRoom: (lease: number) => boolean;
   togglePaused: () => void;
-  editDemoRoom: (edit: DemoEdit) => void;
+  editDemoRoom: (edit: DemoEdit) => boolean;
   setPaused: (paused: boolean) => void;
   selectTile: (tile: LiveRoomTileCoord | null, preferredObjectId?: string | null) => void;
   selectObjectId: (objectId: string | null) => void;
@@ -590,9 +590,12 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
     },
 
     editDemoRoom: edit => {
-      if (get().status !== 'demo') return;
-      latestLiveState = editDemo(latestLiveState, DEMO_USER_ID, edit);
-      set({roomState: latestLiveState, lastFrameAt: new Date().toISOString()});
+      if (get().status !== 'demo') return false;
+      const next = editDemo(latestLiveState, DEMO_USER_ID, edit);
+      if (next === latestLiveState) return false;
+      latestLiveState = next;
+      set({roomState: next, lastFrameAt: new Date().toISOString()});
+      return true;
     },
 
     setPaused: nextPaused => {

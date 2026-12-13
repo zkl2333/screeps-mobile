@@ -81,22 +81,32 @@ export function InspectorActions({tools, object}: Props & {object: LiveRoomObjec
   const {t} = useAppTranslation();
   const {name, x, y, color = 1, secondaryColor = color} = object;
   const [pair, setPair] = useState({color, secondaryColor});
-  if (tools.rules.canCancel(object)) {
-    return <Pressable style={s.action} onPress={() => tools.remove({id: object._id})}>
-      <Text style={{color: p.danger}}>{t('world.tools.cancelSite')}</Text>
-    </Pressable>;
+  const kind = tools.actionFor(object._id);
+  const spawning = object.type === 'spawn' && tools.spawningUnit(object._id);
+  if (kind || spawning) {
+    const locked = kind && tools.busy({kind, id: object._id});
+    return <View>
+      {kind && <Pressable disabled={!!locked} style={s.action} onPress={() => tools.remove(kind, object)}>
+        <Text style={{color: p.danger}}>
+          {t(`world.tools.${locked ?? (kind === 'cancel' ? 'cancelSite' : kind)}`)}
+        </Text>
+      </Pressable>}
+      {spawning && <Pressable style={s.action} onPress={() => tools.remove('suicide', spawning)}>
+        <Text style={{color: p.danger}}>{t('world.tools.suicide')} · {spawning.name}</Text>
+      </Pressable>}
+    </View>;
   }
   if (object.type !== 'flag' || !name) return null;
   return <View>
     <Swatches colors={pair} onChange={setPair}/>
     <View style={[s.row, {justifyContent: 'space-around', flexWrap: 'wrap'}]}>
-      <Pressable style={s.action} onPress={() => tools.recolor(name, pair)}>
+      <Pressable style={s.action} onPress={() => tools.flagAction(name, pair)}>
         <Text style={{color: p.accent}}>{t('world.tools.save')}</Text>
       </Pressable>
       <Pressable style={s.action} onPress={() => tools.switchMode({name,x,y,color,secondaryColor})}>
         <Text style={{color: p.accent}}>{t('world.tools.move')}</Text>
       </Pressable>
-      <Pressable style={s.action} onPress={() => tools.remove({flag: name})}>
+      <Pressable style={s.action} onPress={() => tools.flagAction(name)}>
         <Text style={{color: p.danger}}>{t('world.tools.delete')}</Text>
       </Pressable>
     </View>
@@ -114,11 +124,11 @@ export function RoomToolDock({tools, bottom, inspecting, top}: Props & {
   if (mode === 'view' && !notice) return null;
   return <KeyboardAvoidingView pointerEvents="box-none" behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     style={[s.dock, inspecting ? {top: top + 54} : {bottom}]}>
-    {notice && <View style={[...panel, s.row, s.toast]}>
+    {notice && <Pressable onPress={tools.dismissNotice} style={[...panel, s.row, s.toast]}>
       <Text style={{color: notice.failed ? p.danger : p.textPrimary, flexShrink: 1}} numberOfLines={3}>
         {notice.text}
       </Text>
-    </View>}
+    </Pressable>}
     {mode !== 'view' && <View style={panel}>
       {typeof mode === 'object' && <View style={[s.row, {gap: 10}]}>
         <Text style={{flex: 1, color: p.textPrimary}} numberOfLines={2}>{t('world.tools.moving', {name: mode.name})}</Text>

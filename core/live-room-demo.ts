@@ -349,7 +349,7 @@ export function buildDemoLiveTerrainEncoded(): string {
 function buildDemoVisualString(
   roomName: string,
   tick: number,
-  invaderPos: [number, number],
+  invaderPos: [number, number] | null,
   spawn1Remaining: number,
 ): string {
   const lines = [
@@ -360,14 +360,14 @@ function buildDemoVisualString(
       text: t('demo.roomDemo.coreLabel', {roomName}),
       s: {color: '#60A5FA', font: 0.65, align: 'center', opacity: 0.9},
     }),
-    JSON.stringify({
+    spawn1Remaining && JSON.stringify({
       t: 't',
       x: 23,
       y: 20.1,
       text: t('demo.roomDemo.spawningLabel', {remaining: spawn1Remaining}),
       s: {color: '#FBBF24', font: 0.52, align: 'center', opacity: 0.92},
     }),
-    JSON.stringify({
+    invaderPos && JSON.stringify({
       t: 'c',
       x: invaderPos[0],
       y: invaderPos[1],
@@ -380,7 +380,7 @@ function buildDemoVisualString(
         lineStyle: 'dashed',
       },
     }),
-    JSON.stringify({
+    invaderPos && JSON.stringify({
       t: 't',
       x: invaderPos[0],
       y: invaderPos[1] - 0.95,
@@ -431,7 +431,7 @@ function buildDemoVisualString(
       },
     }),
   ];
-  return lines.join('\n');
+  return lines.filter(Boolean).join('\n');
 }
 
 export function createDemoLiveRoomSession(
@@ -1132,6 +1132,11 @@ export function createDemoLiveRoomSession(
     put(creep);
   }
 
+  put({
+    _id: 'demo_operator', type: 'powerCreep', name: 'Operator', user: DEMO_USER_ID,
+    x: 20, y: 23, hits: 1000, hitsMax: 1000, level: 0, store: {}, storeCapacity: 100,
+  });
+
   // 14. 1 Hostile Invader
   put({
     _id: 'demo_invader_1',
@@ -1198,13 +1203,14 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
   const step = Number(prevState.info?.step ?? 0) + 1;
   const roomName = typeof prevState.info?.roomName === 'string' ? prevState.info.roomName : 'W14N23';
 
-  const objectPatches: Record<string, Record<string, unknown>> = {};
+  const objectPatches: Record<string, Record<string, unknown> | null> = {};
 
   // 1. Move hostile Invader & update its HP
   const invaderPos = INVADER_PATH[step % INVADER_PATH.length];
   const prevInvader = prevState.objects.demo_invader_1;
   const prevInvHits = typeof prevInvader?.hits === 'number' ? prevInvader.hits : 2_400;
-  const nextInvHits = prevInvHits <= 520 ? 2_800 : prevInvHits - 210;
+  const nextInvHits = prevInvHits - 210;
+  const fighting = !!prevInvader && nextInvHits > 0;
 
   // 2. Move friendly creeps along routes & compute beams
   let defenderPos: [number, number] = [32, 21];
@@ -1239,7 +1245,7 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
         '0': {hits: part0Hits},
         '1': {hits: part1Hits},
       };
-      patch.actionLog = {
+      patch.actionLog = !fighting ? null : {
         rangedAttack: {x: invaderPos[0], y: invaderPos[1]},
       };
     } else if (spec.id === 'demo_creep_heal_1') {
@@ -1284,7 +1290,7 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
   }
 
   // Invader patch
-  objectPatches.demo_invader_1 = {
+  objectPatches.demo_invader_1 = !fighting ? null : {
     x: invaderPos[0],
     y: invaderPos[1],
     hits: nextInvHits,
@@ -1298,11 +1304,11 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
   const t4Energy = Math.max(540, 940 - ((step * 10) % 200));
   objectPatches.demo_tower_2 = {
     store: {energy: t2Energy},
-    actionLog: {attack: {x: invaderPos[0], y: invaderPos[1]}},
+    actionLog: !fighting ? null : {attack: {x: invaderPos[0], y: invaderPos[1]}},
   };
   objectPatches.demo_tower_4 = {
     store: {energy: t4Energy},
-    actionLog: step % 2 === 0 ? {attack: {x: invaderPos[0], y: invaderPos[1]}} : null,
+    actionLog: fighting && step % 2 === 0 ? {attack: {x: invaderPos[0], y: invaderPos[1]}} : null,
   };
   objectPatches.demo_tower_6 = {
     store: {energy: Math.max(600, 950 - ((step * 10) % 180))},
@@ -1396,11 +1402,11 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
     store: {energy: step % 3 === 0 ? 140 : 200},
   };
 
-  const visual = buildDemoVisualString(roomName, nextTick, invaderPos, Math.max(1, s1Remaining));
+  const visual = buildDemoVisualString(roomName, nextTick, fighting ? invaderPos : null, prevSpawn1 ? Math.max(1, s1Remaining) : 0);
 
   return applyRoomDelta(prevState, {
     gameTime: nextTick,
-    objects: objectPatches,
+    objects: Object.fromEntries(Object.entries(objectPatches).filter(([id]) => prevState.objects[id])),
     visual,
     info: {step},
   });

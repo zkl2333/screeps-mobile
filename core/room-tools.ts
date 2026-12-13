@@ -1,4 +1,4 @@
-import {FLAG_COLOR_HEX, parseRoomFlags, type LiveRoomActionTarget as Tile,
+import {findSpawningCreepForSpawn, FLAG_COLOR_HEX, parseRoomFlags, type LiveRoomActionTarget as Tile,
   type LiveRoomObject, type LiveRoomState} from './live-room-state.ts';
 
 export const flagColors = Object.keys(FLAG_COLOR_HEX).map(Number);
@@ -110,12 +110,68 @@ const costs: Record<Building, number> = {
   lab: 50000, terminal: 100000, container: 5000, nuker: 100000, factory: 100000,
 };
 
+const timedWall = (o: LiveRoomObject) => o.type === 'constructedWall' && !!o.decayTime && !!o.user;
+
+export function destroyStructureCheck(state: LiveRoomState, user: string, object?: LiveRoomObject) {
+  if (!object || !buildings.includes(object.type as Building)) return {reason: 'notDestructible'} as const;
+  const o = state.objects[object._id];
+  if (!o || o.type !== object.type) return {reason: 'targetMissing'} as const;
+  const all = Object.values(state.objects);
+  if (!user || all.find(item => item.type === 'controller')?.user !== user) return {reason: 'ownerOnly'} as const;
+  if (o.type === 'constructedWall' && o.decayTime && !o.user) return {reason: 'protectedWall'} as const;
+  if (all.some(item => (item.type === 'creep' || item.type === 'powerCreep') && item.user !== user)) {
+    return {reason: 'hostileInRoom'} as const;
+  }
+  const spawning = o.type === 'spawn' && o.spawning;
+  return {
+    reason: null,
+    clearedWalls: timedWall(o) ? all.filter(timedWall).length : 0,
+    spawningCreepName: spawning ? (typeof spawning === 'object' && spawning.name) ||
+      findSpawningCreepForSpawn(o, all)?.name || '' : null,
+    isLastOwnSpawn: o.type === 'spawn' && o.user === user &&
+      !all.some(item => item !== o && item.type === 'spawn' && item.user === user),
+    hasStoredResources: Object.values(o.store ?? {}).reduce((sum, n) => sum + n, 0) > 0,
+  } as const;
+}
+
+export function suicideCreepCheck(state: LiveRoomState, user: string, object?: LiveRoomObject) {
+  const o = object && state.objects[object._id];
+  if (object?.type !== 'creep' || o?.type !== 'creep') return {reason: 'targetMissing'} as const;
+  if (!user || o.user !== user) return {reason: 'unitOwnerOnly'} as const;
+  return {reason: o.spawning ? 'spawning' : null} as const;
+}
+
+export function suicidePowerCreepCheck(state: LiveRoomState, user: string, object?: LiveRoomObject) {
+  const o = object && state.objects[object._id];
+  if (object?.type !== 'powerCreep' || o?.type !== 'powerCreep') return {reason: 'powerCreepMissing'} as const;
+  return {reason: !user || o.user !== user ? 'unitOwnerOnly' : null} as const;
+}
+
+export function cancelSiteCheck(state: LiveRoomState, user: string, object?: LiveRoomObject) {
+  if (object?.type !== 'constructionSite') return {reason: 'targetMissing'} as const;
+  if (object._id.startsWith('pending:')) return {reason: 'actionPending'} as const;
+  const o = state.objects[object._id];
+  if (o?.type !== 'constructionSite') return {reason: 'targetMissing'} as const;
+  if (!roomRules(state, user).canCancel(o)) return {reason: 'siteOwnerOnly'} as const;
+  return {reason: null, requiresConfirmation: o.user !== user || o.progress !== 0} as const;
+}
+
+export function flagActionCheck(state: LiveRoomState, name: string, colors?: Colors) {
+  if (!parseRoomFlags(state.flags).some(f => f.name === name)) return {reason: 'flagMissing'} as const;
+  return {reason: colors && (!validColor(colors.color) || !validColor(colors.secondaryColor)) ? 'invalidColor' : null} as const;
+}
+
+export const objectChecks = {
+  destroy: destroyStructureCheck, suicide: suicideCreepCheck, suicidePowerCreep: suicidePowerCreepCheck,
+  cancel: cancelSiteCheck,
+};
+
 export type DemoEdit =
   | {kind: 'flag'; flag: Flag}
   | {kind: 'color'; name: string; colors: Colors}
   | {kind: 'delete'; name: string}
   | {kind: 'build'; id: string; site: Site; room: string; terrain?: string}
-  | {kind: 'cancel'; id: string};
+  | {kind: keyof typeof objectChecks; id: string};
 
 function siteObject(edit: Extract<DemoEdit, {kind: 'build'}>, user: string): LiveRoomObject {
   const {structureType, x, y} = edit.site;
@@ -126,11 +182,20 @@ function siteObject(edit: Extract<DemoEdit, {kind: 'build'}>, user: string): Liv
 }
 
 export function editDemo(state: LiveRoomState, user: string, edit: DemoEdit): LiveRoomState {
-  if (edit.kind === 'build' || edit.kind === 'cancel') {
+  if ('id' in edit) {
     const objects = {...state.objects};
-    if (edit.kind === 'cancel') {
-      const site = objects[edit.id];
-      if (!site || !roomRules(state, user).canCancel(site)) return state;
+    if (edit.kind !== 'build') {
+      const o = objects[edit.id];
+      if (objectChecks[edit.kind](state, user, o).reason) return state;
+      if (timedWall(o)) {
+        for (const wall of Object.values(objects).filter(timedWall)) delete objects[wall._id];
+      }
+      if (o.type === 'spawn') {
+        const creep = findSpawningCreepForSpawn(o, Object.values(objects));
+        if (creep && (typeof o.spawning !== 'object' || !o.spawning?.name || creep.name === o.spawning.name)) {
+          delete objects[creep._id];
+        }
+      }
       delete objects[edit.id];
     } else {
       if (objects[edit.id]) return state;
@@ -139,13 +204,17 @@ export function editDemo(state: LiveRoomState, user: string, edit: DemoEdit): Li
     return {...state, objects};
   }
   let flags: Flag[] = parseRoomFlags(state.flags);
+  if (edit.kind !== 'flag' && flagActionCheck(state, edit.name, edit.kind === 'color' ? edit.colors : undefined).reason) return state;
   if (edit.kind === 'flag') {
     const f = edit.flag;
     if (!validFlagName(f.name) || !validTile(f) || !validColor(f.color) || !validColor(f.secondaryColor)) return state;
+    if (flags.some(item => item.name === f.name.trim() && item.x === f.x && item.y === f.y &&
+      item.color === f.color && item.secondaryColor === f.secondaryColor)) return state;
     flags = flags.filter(item => item.name !== f.name.trim());
     flags.push({...f, name: f.name.trim()});
   } else if (edit.kind === 'color') {
-    if (!validColor(edit.colors.color) || !validColor(edit.colors.secondaryColor)) return state;
+    if (flags.some(f => f.name === edit.name && f.color === edit.colors.color &&
+      f.secondaryColor === edit.colors.secondaryColor)) return state;
     flags = flags.map(f => f.name === edit.name ? {...f, ...edit.colors} : f);
   } else {
     flags = flags.filter(f => f.name !== edit.name);
@@ -163,19 +232,19 @@ export type PendingEdit = {
   acceptedAt?: number | null;
 };
 
-function editKey(edit: DemoEdit) {
-  if ('id' in edit) return 'site:' + edit.id;
+export function editKey(edit: DemoEdit) {
+  if ('id' in edit) return (edit.kind === 'build' || edit.kind === 'cancel' ? 'site:' : 'object:') + edit.id;
   return 'flag:' + (edit.kind === 'flag' ? edit.flag.name : edit.name);
 }
 
 export function settleEdit(pending: PendingEdit[], serial: number,
-  result: {tick: number | null; id?: string} | null) {
+  result: {tick: number | null; id?: string} | null, now = Date.now()) {
   if (!result) return pending.filter(item => item.serial !== serial);
   return pending.map(item => {
     if (item.serial !== serial) return item;
     const edit = item.edit.kind === 'build' && result.id
       ? {...item.edit, id: result.id} : item.edit;
-    return {...item, edit, acceptedAt: result.tick};
+    return {...item, edit, acceptedAt: result.tick, expires: now + 18000};
   });
 }
 
@@ -191,8 +260,8 @@ export function reconcileEdits(state: LiveRoomState, user: string, pending: Pend
     if (edit.kind === 'build') {
       placements.set(key, edit.site);
       matches = !!findOwnSite(objects, user, edit.site);
-    } else if (edit.kind === 'cancel' || edit.kind === 'delete') {
-      const absent = edit.kind === 'cancel' ? !state.objects[edit.id] : !flags.has(edit.name);
+    } else if ('id' in edit || edit.kind === 'delete') {
+      const absent = 'id' in edit ? !state.objects[edit.id] : !flags.has(edit.name);
       // A create and delete can land in one tick without an intermediate object.
       matches = absent && (!placements.has(key) ||
         (acceptedAt != null && state.gameTime != null && state.gameTime > acceptedAt));
@@ -221,7 +290,8 @@ export function projectRoom(state: LiveRoomState, user: string, pending: Pending
       if (findOwnSite(authoritative, user, edit.site)) continue;
       objects ??= {...state.objects};
       objects[edit.id] ??= siteObject(edit, user);
-    } else if (edit.kind === 'cancel') {
+    } else if ('id' in edit) {
+      if (edit.kind !== 'cancel' && edit.kind !== 'destroy') continue;
       objects ??= {...state.objects};
       delete objects[edit.id];
     } else {
@@ -232,4 +302,36 @@ export function projectRoom(state: LiveRoomState, user: string, pending: Pending
   const localRevision = JSON.stringify(pending.map(({serial, edit}) =>
     edit.kind === 'build' ? [serial, edit.id] : serial));
   return {...view, objects: objects ?? state.objects, localRevision};
+}
+
+const serverReasons = {
+  'invalid params': 'invalidParams', 'invalid room': 'invalidRoom', 'out of borders': 'invalidTile',
+  'not supported': 'unsupported', 'invalid location': 'invalidLocation', 'not a controller owner': 'ownerOnly',
+  'rcl not enough': 'rcl', 'too many': 'global', 'flags limit exceeded': 'flagLimit',
+  'safe mode active already': 'safeActive', unauthorized: 'expired', 'not owner': 'notOwner',
+  'invalid args': 'invalidArgs',
+} as const;
+
+export function resolveRoomToolError(error: unknown, context: 'Flag' | 'Spawn' | 'room' = 'room', now = Date.now()) {
+  const e = error as {status?: number; serverError?: unknown; rateLimit?: {resetAtMs?: number}} | null;
+  const status = e?.status;
+  if (status === 401) return {key: 'expired'} as const;
+  if (status === 403) return {key: 'forbidden'} as const;
+  if (status === 429) {
+    const reset = e?.rateLimit?.resetAtMs;
+    if (typeof reset === 'number' && reset > now && reset <= now + 86400000) {
+      return {key: 'rateSeconds', seconds: Math.ceil((reset - now) / 1000)} as const;
+    }
+    return {key: 'rate'} as const;
+  }
+  if (status === 408) return {key: 'timeout'} as const;
+  if (status === 0) return {key: 'network'} as const;
+  if (status && status >= 500 && status < 600) return {key: 'service'} as const;
+  const raw = typeof e?.serverError === 'string' ? e.serverError.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+  if (raw === 'name exists') return {key: context === 'Spawn' ? 'taken' : 'flagTaken'} as const;
+  if (Object.hasOwn(serverReasons, raw)) return {key: serverReasons[raw as keyof typeof serverReasons]};
+  // Only expose a status or a short diagnostic from a safe vocabulary.
+  const reason = /^(?:bad request|conflict|not found|full|invalid intent|unknown error)$/.test(raw)
+    ? raw : Number.isInteger(status) && status ? 'HTTP ' + status : undefined;
+  return {key: 'failed', reason} as const;
 }

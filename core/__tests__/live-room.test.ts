@@ -530,10 +530,10 @@ test('createDemoLiveRoomSession and stepDemoLiveRoomState run smoothly without w
     const next = stepDemoLiveRoomState(current);
     assert.equal(next.gameTime, current.gameTime! + 1);
     const normalized = normalizeRoomObjects(next, DEMO_USER_ID, 'W14N23');
-    // 12 active friendly creeps + 2 same-tile spawning creeps on Spawn1 & Spawn2
-    assert.equal(normalized.summary.myCreeps, 14);
+    // 12 active friendly creeps, 2 spawning creeps and a deployed PowerCreep
+    assert.equal(normalized.summary.myCreeps, 15);
     assert.equal(normalized.summary.spawningCount, 2);
-    assert.equal(normalized.summary.hostileCreeps, 1);
+    assert.equal(normalized.summary.hostileCreeps, next.objects.demo_invader_1 ? 1 : 0);
     assert.ok(normalized.actionBeams.length >= 6);
     assert.ok(normalized.visuals.length >= 4);
     assert.equal(normalized.flags.length, 2);
@@ -546,6 +546,8 @@ test('createDemoLiveRoomSession and stepDemoLiveRoomState run smoothly without w
     current = next;
   }
 
+  assert.ok(session.state.objects.demo_invader_1);
+  assert.equal(current.objects.demo_invader_1, undefined);
   assert.equal(current.gameTime, startTick + 20);
   const endHaulerPos = `${current.objects.demo_creep_haul_1.x},${current.objects.demo_creep_haul_1.y}`;
   assert.notEqual(endHaulerPos, startHaulerPos);

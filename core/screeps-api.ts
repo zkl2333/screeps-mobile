@@ -1076,6 +1076,22 @@ export class ScreepsApiClient {
     return this.gameWrite('check-unique-object-name', {type, name}, shard);
   }
 
+  destroyStructure(room: string, structureId: string, user: string, shard?: string) {
+    return this.gameWrite('add-object-intent', {
+      room, _id: 'room', name: 'destroyStructure', intent: [{id: structureId, roomName: room, user}],
+    }, shard);
+  }
+
+  suicideCreep(room: string, creepId: string, shard?: string) {
+    return this.gameWrite('add-object-intent', {
+      room, _id: creepId, name: 'suicide', intent: {id: creepId},
+    }, shard);
+  }
+
+  suicidePowerCreep(powerCreepId: string, shard?: string) {
+    return this.gameWrite('add-global-intent', {name: 'suicidePowerCreep', intent: {id: powerCreepId}}, shard);
+  }
+
   removeConstructionSite(room: string, siteId: string, shard?: string) {
     return this.gameWrite('add-object-intent', {
       room, _id: 'room', name: 'removeConstructionSite', intent: [{id: siteId, roomName: room}],

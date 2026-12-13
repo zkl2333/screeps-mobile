@@ -74,7 +74,7 @@ export interface LiveRoomObject {
     datetime?: number;
   } | null;
   ageTime?: number;
-  decayTime?: number;
+  decayTime?: number | Record<string, unknown>;
   nextDecayTime?: number;
   nextRegenerationTime?: number;
   ticksToRegeneration?: number;

@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import {createDemoLiveRoomSession, DEMO_USER_ID, stepDemoLiveRoomState} from '../live-room-demo.ts';
 import {createEmptyLiveRoomState, parseRoomFlags, type LiveRoomObject} from '../live-room-state.ts';
-import {settleEdit, projectRoom, reconcileEdits, type PendingEdit, buildings, demoNames, editDemo, findOwnSite, placementError, roomRules, validColor,
+import {cancelSiteCheck, destroyStructureCheck, flagActionCheck, resolveRoomToolError, suicideCreepCheck,
+  suicidePowerCreepCheck, editKey, settleEdit, projectRoom, reconcileEdits, type PendingEdit, buildings, demoNames, editDemo, findOwnSite, placementError, roomRules, validColor,
   validFlagName, validTile, type Building} from '../room-tools.ts';
 
 const user = 'me';
@@ -243,4 +244,157 @@ test('a single server update can confirm both movement and a later color change'
   const s = editDemo(state(),user,{kind:'flag',flag:{...flag,...colors,x:3}});
   assert.equal(reconcileEdits(s,user,edits,1).length,2);
   assert.deepEqual(reconcileEdits(editDemo(s,user,{kind:'flag',flag:{...flag,...colors}}),user,edits,2),[]);
+});
+
+test('room control permits removing buildable structures regardless of structure ownership', () => {
+  for (const type of ['spawn','extension','road','constructedWall','rampart','link','storage','tower',
+    'observer','powerSpawn','extractor','lab','terminal','container','nuker','factory']) {
+    for (const owner of [undefined, 'other', user]) {
+      const o = object(type, {user: owner});
+      assert.equal(destroyStructureCheck(state(8,user,[o]),user,o).reason, null, type);
+    }
+  }
+  for (const type of ['controller','constructionSite','source','creep','portal','keeperLair','powerBank','ruin','invaderCore']) {
+    const o = object(type);
+    assert.equal(destroyStructureCheck(state(8,user,[o]),user,o).reason, 'notDestructible');
+  }
+  const own = object('spawn', {user});
+  const s = state(8,'other',[own]);
+  assert.equal(destroyStructureCheck(s,user,own).reason,'ownerOnly');
+  s.objects.controller.user = undefined;
+  s.objects.controller.reservation = {user};
+  assert.equal(destroyStructureCheck(s,user,own).reason,'ownerOnly');
+  assert.equal(destroyStructureCheck({...s,objects:{spawn:own}},user,own).reason,'ownerOnly');
+});
+
+test('timed wall protection precedes hostile checks and chain removal excludes neutral walls', () => {
+  const wall = object('constructedWall',{decayTime:{timestamp:123}});
+  const first = {...wall, _id:'w1',user};
+  const second = {...wall, _id:'w2',user:'other',decayTime:3};
+  const plainWall = {...wall, _id:'w3',user,decayTime:0};
+  const s = state(8,user,[wall,first,second,plainWall]);
+  assert.equal(destroyStructureCheck(s,user,{...wall,user}).reason,'protectedWall');
+  assert.equal(destroyStructureCheck(s,user,first).clearedWalls,2);
+  const next = editDemo(s,user,{kind:'destroy',id:first._id});
+  assert.deepEqual(Object.keys(next.objects),['controller','constructedWall','w3']);
+  for (const [type,owner,spawning] of [
+    ['creep','other',false], ['creep','2',false], ['creep','3',false], ['creep','other',true],
+    ['powerCreep','other',false], ['creep',undefined,false],
+  ] as const) {
+    const enemy = object(type,{user:owner,spawning});
+    const hostile = state(8,user,[wall,first,enemy]);
+    hostile.objects.controller.safeMode = 1000;
+    assert.equal(destroyStructureCheck(hostile,user,wall).reason,'protectedWall');
+    assert.equal(destroyStructureCheck(hostile,user,first).reason,'hostileInRoom');
+    assert.equal(editDemo(hostile,user,{kind:'destroy',id:first._id}),hostile);
+  }
+});
+
+test('last Spawn warns about resources and only cancels its matching spawning Creep', () => {
+  const spawn = object('spawn',{user,spawning:{name:'new'},store:{energy:0,X:5}});
+  const creep = object('creep',{user,name:'new',spawning:true});
+  const other = {...creep,_id:'other',name:'another'};
+  const s = state(8,user,[spawn,other,creep]);
+  assert.deepEqual(destroyStructureCheck(s,user,spawn),{reason:null,clearedWalls:0,
+    isLastOwnSpawn:true,spawningCreepName:'new',hasStoredResources:true});
+  const next = editDemo(s,user,{kind:'destroy',id:'spawn'});
+  assert.deepEqual(Object.keys(next.objects),['controller','other']);
+  assert.equal(suicideCreepCheck(s,user,creep).reason,'spawning');
+  assert.equal(editDemo(s,user,{kind:'suicide',id:'creep'}),s);
+  const two = state(8,user,[spawn,{...spawn,_id:'second'}]);
+  assert.equal(destroyStructureCheck(two,user,spawn).isLastOwnSpawn,false);
+});
+
+test('unit checks require authoritative ownership and current deployment', () => {
+  for (const [type,check] of [['creep',suicideCreepCheck],['powerCreep',suicidePowerCreepCheck]] as const) {
+    for (const owner of [undefined,'other',user]) {
+      const unit = object(type,{user:owner});
+      const s = state(8,'other',[unit]);
+      assert.equal(check(s,user,{...unit,user}).reason,owner === user ? null : 'unitOwnerOnly');
+      assert.equal(check(s,'',unit).reason,'unitOwnerOnly');
+    }
+  }
+  assert.equal(suicidePowerCreepCheck(state(),user,object('powerCreep',{user})).reason,'powerCreepMissing');
+});
+
+test('site and flag edits distinguish stale, pending and invalid actions', () => {
+  const site = object('constructionSite',{user:'other'});
+  const s = state(8,'other',[site]);
+  assert.equal(cancelSiteCheck(s,user,site).reason,'siteOwnerOnly');
+  assert.equal(cancelSiteCheck(s,user,{...site,_id:'pending:2'}).reason,'actionPending');
+  assert.equal(cancelSiteCheck(s,user,s.objects.controller).reason,'targetMissing');
+  assert.equal(cancelSiteCheck(state(),user,site).reason,'targetMissing');
+  assert.equal(flagActionCheck(s,'A').reason,'flagMissing');
+  assert.equal(editDemo(s,user,{kind:'delete',name:'A'}),s);
+  const flag = {...tile,name:'A',color:1,secondaryColor:2};
+  const live = editDemo(s,user,{kind:'flag',flag});
+  assert.equal(flagActionCheck(live,'A',{...flag,color:0}).reason,'invalidColor');
+  assert.equal(flagActionCheck(live,'A',flag).reason,null);
+});
+
+test('HTTP failures take priority over server strings and reset times must be trustworthy', () => {
+  for (const [status,key] of [[401,'expired'],[403,'forbidden'],[429,'rate'],[408,'timeout'],
+    [0,'network'],[500,'service'],[599,'service']] as const) {
+    assert.equal(resolveRoomToolError({status,serverError:'invalid params'}).key,key);
+  }
+  const rate = (resetAtMs: number) => resolveRoomToolError({status:429,rateLimit:{resetAtMs}},'room',1000);
+  assert.deepEqual(rate(2001),{key:'rateSeconds',seconds:2});
+  for (const reset of [0,1000,NaN,Infinity,1e15]) assert.equal(rate(reset).key,'rate');
+  for (const [serverError,key] of Object.entries({
+    'invalid params':'invalidParams','invalid room':'invalidRoom','out of borders':'invalidTile',
+    'not supported':'unsupported','invalid location':'invalidLocation','not a controller owner':'ownerOnly',
+    ' RCL   not enough ':'rcl','too many':'global','flags limit exceeded':'flagLimit',
+    'safe mode active already':'safeActive',unauthorized:'expired','not owner':'notOwner','invalid args':'invalidArgs',
+  })) assert.equal(resolveRoomToolError({status:400,serverError}).key,key);
+  assert.equal(resolveRoomToolError({serverError:'Name exists'},'Spawn').key,'taken');
+  assert.equal(resolveRoomToolError({serverError:'name exists'},'Flag').key,'flagTaken');
+  assert.deepEqual(resolveRoomToolError({status:400,serverError:'token=secret'}),{key:'failed',reason:'HTTP 400'});
+});
+
+test('removals reserve targets while sending, then expire or converge on authoritative disappearance', () => {
+  for (const [kind,type] of [['destroy','road'],['suicide','creep'],['suicidePowerCreep','powerCreep']] as const) {
+    const o = object(type,{user});
+    const s = state(8,user,[o]);
+    const edit = {kind,id:type};
+    assert.notEqual(editKey(edit),editKey({kind:'cancel',id:type}));
+    assert.notEqual(editKey(edit),editKey({kind:'delete',name:type}));
+    const sending = [{serial:1,edit,expires:Infinity}];
+    assert.equal(reconcileEdits(s,user,sending,60000).length,1);
+    const accepted = settleEdit(sending,1,{tick:1},60000);
+    assert.equal(projectRoom(s,user,accepted).objects[type],kind === 'destroy' ? undefined : o);
+    assert.equal(reconcileEdits(s,user,accepted,77999).length,1);
+    assert.deepEqual(reconcileEdits(state(),user,accepted,60001),[]);
+    const expired = reconcileEdits(s,user,accepted,78000);
+    assert.equal(expired.length,0);
+    assert.equal(projectRoom(s,user,expired).objects[type],o);
+  }
+});
+
+test('demo deletions survive 100 ticks without partial objects or respawns', () => {
+  let {state:s} = createDemoLiveRoomSession();
+  for (let i=0;i<15;i++) s = stepDemoLiveRoomState(s);
+  assert.ok(!s.objects.demo_invader_1);
+  const removed = ['demo_storage','demo_tower_2','demo_ext_2','demo_spawn_1','demo_creep_def_1','demo_operator'];
+  for (const id of removed) {
+    const o = s.objects[id];
+    assert.ok(o,id);
+    const kind = o.type === 'creep' ? 'suicide' : o.type === 'powerCreep' ? 'suicidePowerCreep' : 'destroy';
+    s = editDemo(s,DEMO_USER_ID,{kind,id});
+    assert.equal(s.objects[id],undefined,id);
+  }
+  for (let i=0;i<100;i++) {
+    s = stepDemoLiveRoomState(s);
+    for (const id of [...removed,'demo_spawning_creep_1','demo_invader_1']) assert.equal(s.objects[id],undefined,id);
+    for (const o of Object.values(s.objects)) assert.ok(o.type,o._id);
+  }
+});
+
+test('only an explicitly empty own site can bypass confirmation', () => {
+  for (const owner of [user, 'other']) {
+    for (const progress of [undefined,0,1]) {
+      const site = object('constructionSite',{user:owner,progress});
+      const s = state(8,user,[site]);
+      assert.equal(cancelSiteCheck(s,user,{...site,progress:0}).requiresConfirmation,owner !== user || progress !== 0);
+    }
+  }
 });

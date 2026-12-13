@@ -656,9 +656,9 @@ function roomWriter(replies: object[] = [], serverUrl = 'https://screeps.com') {
 }
 
 for (const shard of ['shard2', 'shardSeason', undefined]) {
-  test(`room writes route and serialize all nine operations for ${shard ?? 'unsharded'}`, async () => {
+  test(`room writes route and serialize all room operations for ${shard ?? 'unsharded'}`, async () => {
     const {client, calls} = roomWriter([{ok: 1, name: 'A'}, ...Array(4).fill({ok: 1}),
-      {ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}]);
+      {ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}], shard ? undefined : 'https://private.example');
     const room = 'W1N1';
     const colors = {color: 1, secondaryColor: 4};
     const {name} = await client.genUniqueFlagName(shard);
@@ -671,6 +671,9 @@ for (const shard of ['shard2', 'shardSeason', undefined]) {
     const result = await client.createConstruction(room,
       {x: 12, y: 9, name: spawn.name, structureType: 'spawn'}, shard);
     await client.removeConstructionSite(room, result._id!, shard);
+    await client.destroyStructure(room, 'wall', 'me', shard);
+    await client.suicideCreep(room, 'unit', shard);
+    await client.suicidePowerCreep('operator', shard);
     const path = shard === 'shardSeason' ? '/season/api/game/' : '/api/game/';
     const route = shard ? {shard} : {};
     assert.deepEqual(calls, [
@@ -684,6 +687,10 @@ for (const shard of ['shard2', 'shardSeason', undefined]) {
       [path + 'create-construction', {...route, room, x: 12, y: 9, structureType: 'spawn', name: 'Base'}],
       [path + 'add-object-intent', {...route, room, _id: 'room', name: 'removeConstructionSite',
         intent: [{id: 'abc', roomName: room}]}],
+      [path + 'add-object-intent', {...route, room, _id: 'room', name: 'destroyStructure',
+        intent: [{id: 'wall', roomName: room, user: 'me'}]}],
+      [path + 'add-object-intent', {...route, room, _id: 'unit', name: 'suicide', intent: {id: 'unit'}}],
+      [path + 'add-global-intent', {...route, name: 'suicidePowerCreep', intent: {id: 'operator'}}],
     ]);
   });
 }
@@ -702,9 +709,16 @@ test('unsharded writes omit blank Shard and non-Spawn names, reject unnamed Spaw
 
 test('removal never retries errors or accepts ambiguous success markers', async () => {
   for (const reply of [{error: 'invalid params'}, {error: 'not owner'}, {ok: 0}, {ok: 2}, {ok: '1'}]) {
-    const {client, calls} = roomWriter([reply]);
-    await assert.rejects(client.removeConstructionSite('E1S1', 'ab1'), ScreepsApiError);
-    assert.equal(calls.length, 1);
+    for (const write of [
+      (api: ScreepsApiClient) => api.removeConstructionSite('E1S1', 'ab1'),
+      (api: ScreepsApiClient) => api.destroyStructure('E1S1', 'ab1', 'me'),
+      (api: ScreepsApiClient) => api.suicideCreep('E1S1', 'ab1'),
+      (api: ScreepsApiClient) => api.suicidePowerCreep('ab1'),
+    ]) {
+      const {client, calls} = roomWriter([reply]);
+      await assert.rejects(write(client), ScreepsApiError);
+      assert.equal(calls.length, 1);
+    }
   }
 });
 

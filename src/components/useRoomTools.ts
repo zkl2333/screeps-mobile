@@ -1,11 +1,12 @@
 import * as Haptics from 'expo-haptics';
 import {useEffect, useLayoutEffect, useMemo, useReducer, useState} from 'react';
-import {Keyboard} from 'react-native';
+import {Alert, Keyboard} from 'react-native';
 
-import type {LiveRoomActionTarget as Tile, LiveRoomState} from '@core/live-room-state';
-import {demoNames, placementError, projectRoom, reconcileEdits, settleEdit, roomRules, validFlagName, validTile,
+import {findSpawningCreepForSpawn, parseRoomFlags, type LiveRoomObject, type LiveRoomActionTarget as Tile, type LiveRoomState} from '@core/live-room-state';
+import {buildings, objectChecks, flagActionCheck, destroyStructureCheck, editKey, resolveRoomToolError, validColor,
+  demoNames, placementError, projectRoom, reconcileEdits, settleEdit, roomRules, validFlagName, validTile,
   type Building, type Colors, type DemoEdit, type Flag, type PendingEdit, type Site} from '@core/room-tools';
-import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
+import {ScreepsApiClient} from '@core/screeps-api';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useLiveRoomStore} from '@/stores/useLiveRoomStore';
 
@@ -39,9 +40,9 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
   const [building, setBuilding] = useState<Building>('road');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [notice, setNotice] = useState<{text: string; failed: boolean} | null>(null);
-  const hint = (text: string, failed = false) => setNotice({text, failed});
+  const hint = (text: string, failed = false) => setNotice(prev => prev?.failed && !failed ? prev : {text, failed});
   const session = useMemo(() => ({
-    pending: [] as PendingEdit[], serial: 0, active: true, flags: Promise.resolve(),
+    pending: [] as PendingEdit[], sending: new Set<string>(), serial: 0, active: true,
   }), [room, shard, omitShard, user, api, demo, enterId]);
   const [, refresh] = useReducer(n => n + 1, 0);
   const current = () => session.active && store().enterId === enterId;
@@ -57,26 +58,34 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
 
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), 4000);
+    const timer = setTimeout(() => setNotice(null), notice.failed ? 6000 : 3500);
     return () => clearTimeout(timer);
   }, [notice]);
 
   // Keep synchronous reservations for successive taps, even before the next React render.
   const pending = session.pending;
-  const edits = useMemo(() => reconcileEdits(frame, user, pending, Date.now()), [frame, user, pending]);
+  const edits = useMemo(() => reconcileEdits(frame, user, pending, -Infinity), [frame, user, pending]);
   useLayoutEffect(() => {
     if (session.pending === pending) session.pending = edits;
     if (!edits.length) return;
     const until = Math.min(...edits.map(item => item.expires));
+    if (!Number.isFinite(until)) return;
     const timer = setTimeout(() => {
-      session.pending = reconcileEdits(store().roomState, user, session.pending, Date.now());
+      if (!current()) return;
+      const remaining = reconcileEdits(store().roomState, user, session.pending, -Infinity);
+      const now = Date.now();
+      session.pending = remaining.filter(item => item.expires > now);
+      if (session.pending.length < remaining.length) hint(t('world.tools.restored'), true);
       refresh();
     }, Math.max(0, until - Date.now()));
     return () => clearTimeout(timer);
   }, [session, pending, edits, user]);
   const view = useMemo(() => projectRoom(frame, user, edits), [frame, user, edits]);
-  const rules = useMemo(() => roomRules(view, user), [view, user]);
-  const latest = () => projectRoom(store().roomState, user, session.pending);
+  const rules = useMemo(() => roomRules(projectRoom(frame, user,
+    edits.filter(({edit}) => edit.kind === 'build')), user), [frame, user, edits]);
+  // Reservations may add occupied tiles or names, never remove authoritative blockers.
+  const reserved = () => projectRoom(store().roomState, user,
+    session.pending.filter(({edit}) => edit.kind === 'build' || edit.kind === 'flag'));
 
   function switchMode(next: Mode) {
     Keyboard.dismiss();
@@ -88,62 +97,74 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
 
   function ready() {
     const live = store();
-    if (!current() || !room || !user || live.roomName !== room || live.shard !== shard ||
-        (demo ? live.status !== 'demo' : !token || !['ws','http'].includes(live.roomState.version?.source ?? ''))) {
-      hint(t('world.tools.waiting'));
-      return false;
-    }
-    if (!demo && live.paused) {
-      hint(t('world.tools.resume'));
-      return false;
-    }
-    return true;
+    const reason = !current() || !room || live.roomName !== room || live.shard !== shard
+      ? 'sessionChanged' : !demo && !token?.trim() ? 'login' : !user ? 'forbidden'
+      : live.paused ? 'resume'
+      : (demo ? live.status !== 'demo' : live.status !== 'live' ||
+        !['ws','http'].includes(live.roomState.version?.source ?? '')) ? 'waiting' : null;
+    if (reason) hint(t(`world.tools.${reason}`), true);
+    return !reason;
   }
 
-  function failure(error: unknown) {
-    const raw = error instanceof ScreepsApiError ? error.serverError : undefined;
-    const reason = raw === 'too many' ? t('world.tools.global')
-      : raw || (error instanceof Error ? error.message : String(error));
-    return t('world.tools.failed', {reason});
+  function failure(error: unknown, context: Draft['kind'] | 'room' = 'room') {
+    const result = resolveRoomToolError(error, context);
+    if (result.key === 'failed') return t('world.tools.failed', {reason: result.reason ?? t('world.tools.invalidReply')});
+    return t(`world.tools.${result.key}`, {seconds: result.seconds});
   }
 
-  function submit(edit: DemoEdit) {
-    if (!room || !ready()) return;
+  function busy(edit: DemoEdit) {
+    const key = editKey(edit);
+    if (session.sending.has(key)) return 'sending';
+    return session.pending.some(item => editKey(item.edit) === key) ? 'submitted' : null;
+  }
+
+  async function submit(edit: DemoEdit) {
+    if (!ready() || !room) return;
+    if (busy(edit)) return hint(t('world.tools.actionPending'), true);
+    const state = store().roomState;
+    const reason = edit.kind === 'color' || edit.kind === 'delete'
+      ? flagActionCheck(state, edit.name, edit.kind === 'color' ? edit.colors : undefined).reason
+      : 'id' in edit && edit.kind !== 'build' ? objectChecks[edit.kind](state, user, state.objects[edit.id]).reason : null;
+    if (reason) return hint(t(`world.tools.${reason}`), true);
+    if (edit.kind === 'flag' && (!validColor(edit.flag.color) || !validColor(edit.flag.secondaryColor))) {
+      return hint(t('world.tools.invalidColor'), true);
+    }
     close();
     void Haptics.selectionAsync();
     if (demo) {
-      store().editDemoRoom(edit);
-      hint(t('world.tools.applied'));
+      const changed = store().editDemoRoom(edit);
+      hint(t(changed ? 'world.tools.applied' : 'world.tools.unchanged'), !changed);
       return;
     }
+    const key = editKey(edit);
+    session.sending.add(key);
     const serial = ++session.serial;
-    session.pending = [...session.pending, {edit, serial, expires: Date.now() + 18000}];
+    session.pending = [...session.pending, {edit, serial, expires: Infinity}];
     refresh();
-    async function send(roomName: string) {
-      if (!current()) return;
-      try {
-        let id: string | undefined;
-        switch (edit.kind) {
-          case 'flag': await api.createFlag(roomName, edit.flag, target); break;
-          case 'color': await api.changeFlagColor(roomName, edit.name, edit.colors, target); break;
-          case 'delete': await api.removeFlag(roomName, edit.name, target); break;
-          case 'cancel': await api.removeConstructionSite(roomName, edit.id, target); break;
-          case 'build': id = (await api.createConstruction(roomName, edit.site, target))._id; break;
-        }
-        if (!current()) return;
-        session.pending = settleEdit(session.pending, serial, {tick: store().roomState.gameTime, id});
-        refresh();
-        hint(t('world.tools.submitted'));
-      } catch (error) {
-        if (!current()) return;
-        session.pending = settleEdit(session.pending, serial, null);
-        refresh();
-        hint(failure(error), true);
+    try {
+      let id: string | undefined;
+      switch (edit.kind) {
+        case 'flag': await api.createFlag(room, edit.flag, target); break;
+        case 'color': await api.changeFlagColor(room, edit.name, edit.colors, target); break;
+        case 'delete': await api.removeFlag(room, edit.name, target); break;
+        case 'destroy': await api.destroyStructure(room, edit.id, user, target); break;
+        case 'suicide': await api.suicideCreep(room, edit.id, target); break;
+        case 'suicidePowerCreep': await api.suicidePowerCreep(edit.id, target); break;
+        case 'cancel': await api.removeConstructionSite(room, edit.id, target); break;
+        case 'build': id = (await api.createConstruction(room, edit.site, target))._id; break;
       }
+      if (!current()) return;
+      session.pending = settleEdit(session.pending, serial, {tick: store().roomState.gameTime, id});
+      refresh();
+      hint(t('world.tools.submitted'));
+    } catch (error) {
+      if (!current()) return;
+      session.pending = settleEdit(session.pending, serial, null);
+      refresh();
+      hint(failure(error, edit.kind === 'build' ? 'Spawn' : 'id' in edit ? 'room' : 'Flag'), true);
+    } finally {
+      session.sending.delete(key);
     }
-    // Keep flag changes ordered when a freshly placed flag is moved or deleted.
-    if ('id' in edit) void send(room);
-    else session.flags = session.flags.then(() => send(room));
   }
 
   async function openDraft(kind: Draft['kind'], tile: Tile) {
@@ -151,12 +172,12 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
     setDraft(initial);
     setColors(white);
     try {
-      const name = demo ? demoNames(latest(), kind).next : kind === 'Flag'
+      const name = demo ? demoNames(reserved(), kind).next : kind === 'Flag'
         ? (await api.genUniqueFlagName(target)).name : (await api.genUniqueObjectName('spawn', target)).name;
       if (!name?.trim()) throw new Error(t('world.tools.invalidReply'));
       if (current()) setDraft(prev => prev === initial ? {...initial, name, status: 'checking'} : prev);
     } catch (error) {
-      if (current()) setDraft(prev => prev === initial ? {...initial, status: 'error', error: failure(error)} : prev);
+      if (current()) setDraft(prev => prev === initial ? {...initial, status: 'error', error: failure(error, kind)} : prev);
     }
   }
 
@@ -173,29 +194,29 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
     }
     const timer = setTimeout(async () => {
       try {
-        const exists = demoNames(latest(), draft.kind).names.has(name);
+        const exists = demoNames(reserved(), draft.kind).names.has(name);
         if (!demo) {
           if (flag) await api.checkUniqueFlagName(name, target);
           else await api.checkUniqueObjectName('spawn', name, target);
         }
         finish(exists ? 'duplicate' : 'ready');
       } catch (error) {
-        if (error instanceof ScreepsApiError && error.serverError === 'name exists') finish('duplicate');
-        else finish('error', failure(error));
+        if (['taken', 'flagTaken'].includes(resolveRoomToolError(error, draft.kind).key)) finish('duplicate');
+        else finish('error', failure(error, draft.kind));
       }
     }, 300);
     return () => clearTimeout(timer);
   }, [draft, session]);
 
   function allowed(site: Site) {
-    const liveRules = roomRules(latest(), user);
+    const liveRules = roomRules(reserved(), user);
     const reason = placementError(liveRules, store().terrainEncoded, site);
-    if (reason) hint(t(`world.tools.${reason}`, {level: liveRules.quota(site.structureType).unlock}));
+    if (reason) hint(t(`world.tools.${reason}`, {level: liveRules.quota(site.structureType).unlock}), true);
     return !reason;
   }
 
   function build(site: Site) {
-    if (!room) return;
+    if (!ready() || !room) return;
     let id = 'pending:' + (session.serial + 1);
     if (demo) {
       do { id = 'demo_build_' + ++session.serial; } while (store().roomState.objects[id]);
@@ -206,8 +227,12 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
   function place({x, y}: Tile) {
     if (mode === 'view') return false;
     const tile = {x, y};
-    if (!ready() || draft) return true;
-    if (!validTile(tile)) hint(t('world.tools.invalidTile'));
+    if (!ready()) return true;
+    if (draft) {
+      hint(t('world.tools.actionPending'), true);
+      return true;
+    }
+    if (!validTile(tile)) hint(t('world.tools.invalidTile'), true);
     else if (mode === 'flag') void openDraft('Flag', tile);
     else if (mode === 'build') {
       const site = {...tile, structureType: building};
@@ -215,7 +240,9 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
       if (building === 'spawn') void openDraft('Spawn', tile);
       else build(site);
     } else {
-      submit({kind: 'flag', flag: {...mode, ...tile}});
+      const {reason} = flagActionCheck(store().roomState, mode.name, mode);
+      if (reason) hint(t(`world.tools.${reason}`), true);
+      else submit({kind: 'flag', flag: {...mode, ...tile}});
       setMode('view');
     }
     return true;
@@ -236,20 +263,104 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
     setMode('view');
   }
 
-  function remove(item: {flag: string} | {id: string}) {
-    if ('flag' in item) submit({kind: 'delete', name: item.flag});
-    else {
-      const state = latest();
-      const site = state.objects[item.id];
-      if (site && roomRules(state, user).canCancel(site)) submit({kind: 'cancel', id: item.id});
+  function ask(title: string, body: string, onPress: () => void) {
+    Alert.alert(title, body, [
+      {text: t('common.actions.cancel'), style: 'cancel', isPreferred: true},
+      {text: title, style: 'destructive', onPress},
+    ], {cancelable: true});
+  }
+
+  function actionFor(id: string) {
+    const o = frame.objects[id];
+    if (!o) return;
+    if (o.type === 'constructionSite') return !objectChecks.cancel(frame, user, o).reason ? 'cancel' : undefined;
+    if (o.type === 'creep' || o.type === 'powerCreep') {
+      if (user && o.user === user) return o.type === 'creep' ? 'suicide' : 'suicidePowerCreep';
+      return;
     }
+    const {reason} = destroyStructureCheck(frame, user, o);
+    if (!reason || reason === 'protectedWall' || reason === 'hostileInRoom') return 'destroy';
+  }
+
+  function spawningUnit(id: string) {
+    const creep = findSpawningCreepForSpawn(frame.objects[id], Object.values(frame.objects));
+    return creep && user && creep.user === user ? creep : null;
+  }
+
+  function remove(kind: keyof typeof objectChecks, selected: LiveRoomObject) {
+    const id = selected._id;
+    const edit = {kind, id};
+    function review() {
+      if (!ready()) return;
+      if (busy(edit)) return hint(t('world.tools.actionPending'), true);
+      const state = store().roomState;
+      const o = state.objects[id];
+      if (!o) return hint(t(kind === 'suicidePowerCreep' ? 'world.tools.powerCreepMissing' : 'world.tools.targetMissing'), true);
+      const risk = kind === 'destroy' ? destroyStructureCheck(state, user, o) : null;
+      const cancel = kind === 'cancel' ? objectChecks.cancel(state, user, o) : null;
+      const check = risk ?? cancel ?? objectChecks[kind](state, user, o);
+      if (check.reason) return hint(t(`world.tools.${check.reason}`), true);
+      if (o.type !== selected.type || (o.room && o.room !== room)) return hint(t('world.tools.targetChanged'), true);
+      const type = kind === 'cancel' ? o.structureType : o.type;
+      const buildingType = buildings.find(item => item === type);
+      const label = type === 'spawn' ? 'Spawn' : type === 'creep' ? 'Creep' : type === 'powerCreep' ? 'PowerCreep'
+        : buildingType ? t(`inspector.objectTypes.${buildingType}`) : type || t('world.tools.unknown');
+      const lines = [[o.name, label, room, `(${o.x}, ${o.y})`].filter(Boolean).join(' · ')];
+      if (kind === 'cancel') {
+        const progress = o.progress == null ? t('world.tools.unknown') : `${o.progress} / ${o.progressTotal ?? '?'}`;
+        lines.push(t('world.tools.siteRisk', {progress}));
+      } else {
+        lines.push(t('world.tools.irreversible'));
+        if (kind === 'suicidePowerCreep') lines.push(t('world.tools.cooldown'));
+        if (risk && !risk.reason) {
+          if (risk.hasStoredResources) lines.push(t('world.tools.ruins'));
+          if (risk.spawningCreepName != null) lines.push(t('world.tools.cancelSpawn', {name: risk.spawningCreepName}));
+          if (risk.isLastOwnSpawn) lines.push(t('world.tools.lastSpawn'));
+          if (risk.clearedWalls) lines.push(t('world.tools.walls', {total: risk.clearedWalls}));
+        }
+      }
+      const quickCancel = cancel?.requiresConfirmation === false;
+      const snapshot = JSON.stringify([o._id, o.type, o.structureType, o.name, o.user, o.x, o.y,
+        o.progress, o.progressTotal, risk]);
+      return {quickCancel, snapshot, body: lines.join('\n')};
+    }
+    const initial = review();
+    if (!initial) return;
+    if (initial.quickCancel) return submit(edit);
+    ask(t(`world.tools.${kind === 'cancel' ? 'cancelSite' : kind}`), initial.body, () => {
+      const next = review();
+      if (!next) return;
+      if (next.snapshot !== initial.snapshot) return hint(t('world.tools.targetChanged'), true);
+      submit(edit);
+    });
+  }
+
+  function flagAction(name: string, pair?: Colors) {
+    const edit: DemoEdit = pair ? {kind: 'color', name, colors: pair} : {kind: 'delete', name};
+    function review() {
+      if (!ready()) return;
+      if (busy(edit)) return hint(t('world.tools.actionPending'), true);
+      const state = store().roomState;
+      const {reason} = flagActionCheck(state, name, pair);
+      if (reason) return hint(t(`world.tools.${reason}`), true);
+      return parseRoomFlags(state.flags).find(f => f.name === name);
+    }
+    const flag = review();
+    if (!flag) return;
+    if (pair) return submit(edit);
+    ask(t('world.tools.delete'), t('world.tools.flagRisk', {name}), () => {
+      const next = review();
+      if (!next) return;
+      if (JSON.stringify(next) !== JSON.stringify(flag)) return hint(t('world.tools.targetChanged'), true);
+      submit(edit);
+    });
   }
 
   return {mode, switchMode, more, setMore, colors, setColors, building, setBuilding, draft,
     dismiss: () => setDraft(null), changeName: (name: string) => {
       if (draft) setDraft({...draft, name, status: 'checking', error: undefined});
     }, confirm, canConfirm, notice, rules, place, remove, view, hint,
-    recolor: (name: string, pair: Colors) => submit({kind: 'color', name, colors: pair})};
+    actionFor, spawningUnit, busy, flagAction, dismissNotice: () => setNotice(null)};
 }
 
 export type RoomTools = ReturnType<typeof useRoomTools>;
