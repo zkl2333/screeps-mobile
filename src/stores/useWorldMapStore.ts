@@ -241,7 +241,7 @@ interface WorldMapState {
   error: string | null;
   errorIsRateLimited: boolean;
 
-  setShard: (shard: string) => void;
+  applySharedShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
   setPreference: (key: WorldMapPreferenceKey, value: boolean) => void;
   togglePreference: (key: WorldMapPreferenceKey) => void;
@@ -342,7 +342,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     error: null,
     errorIsRateLimited: false,
 
-    setShard: nextShard => {
+    applySharedShard: nextShard => {
       if (!nextShard || nextShard === get().shard) return;
       statsReqSeq += 1;
       fallbackTerrainEpoch += 1;

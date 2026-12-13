@@ -28,6 +28,7 @@ import {
   type AccountProfile,
   type ProfileAuthMode,
 } from '@/storage/secure-storage';
+import {activateSharedShard, activeShardsReady, dropSharedShard} from './activeShard';
 import {useCodeBranchesStore} from './useCodeBranchesStore';
 import {useConsoleStore} from './useConsoleStore';
 import {useLeaderboardStore} from './useLeaderboardStore';
@@ -60,14 +61,16 @@ function privateStores() {
 
 function dropAccount(key: string) {
   for (const store of privateStores()) store.dropAccount(key);
+  return dropSharedShard(key);
 }
 
-function activateStores(key: string | null, initialShard?: string, serverUrl?: string) {
+function activateStores(key: string | null, initialShard?: string, serverUrl?: string, serverPreset?: ServerPresetId) {
   useConsoleStore.getState().stopAll();
   for (const store of privateStores()) store.activateAccount(key, initialShard);
   const server = key === 'demo' ? 'demo' : normalizeCacheServerUrl(serverUrl);
   useLeaderboardStore.getState().reset(server ? JSON.stringify([server, initialShard]) : undefined);
   useWorldMapStore.getState().reset(initialShard, server);
+  activateSharedShard(key, {defaultShard: initialShard, serverUrl, serverPreset});
   useLiveRoomStore.getState().reset(initialShard);
   useRoomHistoryStore.getState().reset();
   useRateLimitStore.getState().reset();
@@ -201,7 +204,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
   function activate(seq: number, profile: AccountProfile, token: string, profiles: AccountProfile[]) {
     const {id, serverUrl, userId, defaultShard, serverPreset, username, badge} = profile;
     savedProfileId = id;
-    activateStores(id, defaultShard, serverUrl);
+    activateStores(id, defaultShard, serverUrl, serverPreset);
     set({
       hydrated: true,
       mode: 'live',
@@ -298,7 +301,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (get().hydrated) return;
       const seq = switches.begin();
       // Legacy migration can itself write profiles and credentials.
-      const store = await enqueue(loadAccountProfilesStore);
+      const [store] = await Promise.all([enqueue(loadAccountProfilesStore), activeShardsReady]);
       if (!switches.isCurrent(seq)) return;
       savedProfileId = store.activeProfileId;
       const active = store.activeProfileId
@@ -595,7 +598,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         set({connecting: false, editingProfileId: null});
       }
       if (savedProfileId === profileId) savedProfileId = null;
-      dropAccount(profileId);
+      const dropped = dropAccount(profileId);
       set({
         ...(wasActive ? createUnauthenticatedSessionPatch() : {}),
         profiles: get().profiles.filter(p => p.id !== profileId),
@@ -604,6 +607,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         await deleteProfileToken(profileId);
         await saveLatest();
       });
+      await dropped;
     },
 
     enterDemoMode: () => {
@@ -631,7 +635,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const {mode, activeProfileId} = get();
       const key = resolveAccountBucketKey(mode, activeProfileId);
       activateStores(null);
-      if (key) dropAccount(key);
+      const dropped = key ? dropAccount(key) : undefined;
       set({...createUnauthenticatedSessionPatch(), hydrated: true});
       if (mode === 'live' && activeProfileId) {
         savedProfileId = null;
@@ -640,6 +644,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           await saveLatest();
         });
       }
+      await dropped;
     },
   };
 });
