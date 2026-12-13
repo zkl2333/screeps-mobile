@@ -404,6 +404,11 @@ function Create({params, shard, onSuccess, initial}: FormProps & {initial?: stri
     ownedTerminalRooms: selection.terminals.map(r => r.name), activeOrderCountForShard: count,
   });
   const season = isSeasonShard(shard) || isSeasonServerConfig({serverUrl: params.serverUrl});
+  const reason = !result.blockingReason
+    ? null
+    : (result.blockingReason === 'invalid_price' && !price) || (result.blockingReason === 'invalid_amount' && !amount)
+      ? null
+      : result.blockingReason;
   return (
     <>
       <SegmentedControl<'buy' | 'sell'> value={type} size="compact" onChange={next => {
@@ -436,7 +441,7 @@ function Create({params, shard, onSuccess, initial}: FormProps & {initial?: stri
       ]} />
       <Submit disabled={!result.canSubmit} onSuccess={onSuccess}
         label={t(type === 'buy' ? 'components.marketTrade.placeBuy' : 'components.marketTrade.placeSell')}
-        reason={result.blockingReason && t(`components.marketTrade.${result.blockingReason}`)}
+        reason={reason && t(`components.marketTrade.${reason}`)}
         send={() => useMarketStore.getState().createOrder(params, {
           type, resourceType, roomName, shard, price: result.normalizedPrice, totalAmount: result.normalizedAmount,
         })} />
@@ -455,10 +460,17 @@ function Manage({params, order, readOnly, onSuccess, onViewBook}: FormProps & {
   const [value, setValue] = useState('');
   const availableCredits = useOverviewStore(s => s.overview?.account.money ?? 0);
   const changing = action === 'changePrice';
-  const result = changing
+  const priceResult = changing
     ? evaluateChangeOrderPrice({oldPrice: order.price, newPrice: Number(value),
         remainingAmount: order.remainingAmount, availableCredits})
-    : evaluateExtendOrder({price: order.price, addAmount: Number(value), availableCredits});
+    : null;
+  const extendResult = !changing
+    ? evaluateExtendOrder({price: order.price, addAmount: Number(value), availableCredits})
+    : null;
+  const result = priceResult ?? extendResult!;
+  const reason = !result.blockingReason || (!value && (result.blockingReason === 'invalid_price' || result.blockingReason === 'invalid_amount'))
+    ? null
+    : result.blockingReason;
   const input = {orderId: order.id, orderShard: order.shard};
   return (
     <>
@@ -492,11 +504,11 @@ function Manage({params, order, readOnly, onSuccess, onViewBook}: FormProps & {
                 t('components.marketTrade.balance') + ' · ' + cr(availableCredits),
               ]} />
               <Submit label={t(`components.marketTrade.${action}`)} onSuccess={onSuccess}
-                reason={result.blockingReason && t(`components.marketTrade.${result.blockingReason}`)}
+                reason={reason && t(`components.marketTrade.${reason}`)}
                 disabled={!result.canSubmit}
-                send={() => changing
-                  ? useMarketStore.getState().changeOrderPrice(params, {...input, newPrice: Number(value)})
-                  : useMarketStore.getState().extendOrder(params, {...input, addAmount: Number(value)})} />
+                send={() => priceResult
+                  ? useMarketStore.getState().changeOrderPrice(params, {...input, newPrice: priceResult.normalizedPrice})
+                  : useMarketStore.getState().extendOrder(params, {...input, addAmount: Math.trunc(Number(value))})} />
             </>
           )}
         </>

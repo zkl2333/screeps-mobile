@@ -671,7 +671,11 @@ function AccountMarket() {
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <View style={styles.fixedChrome}>
         <View style={styles.topHeaderBar}>
-          <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>
+          <Text
+            style={[styles.largeTitle, {color: palette.textPrimary, flexShrink: 1}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}>
             {t('screens.market.title')}
           </Text>
 
@@ -890,7 +894,6 @@ function AccountMarket() {
               tintColor={palette.accent}
             />
           }>
-          {newButton}
           {myOrdersError ? (
             <View style={[styles.errorCard, {backgroundColor: palette.dangerSoft}]}>
               <Text style={[styles.errorText, {color: palette.danger}]}>{myOrdersError}</Text>

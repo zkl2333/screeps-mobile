@@ -165,6 +165,7 @@ export function MarketOrderBookModal({
   }), [activeOrders, side, sortMode, filter, targetRoomName, energyUnitPrice, worldSize, own, terminal.roomNames]);
 
   function close() {
+    if (useMarketStore.getState().tradeSubmitting) return;
     panel.close();
     panel.dismiss();
     onClose();
@@ -503,9 +504,14 @@ export function MarketOrderBookModal({
           </View>
         </View>
 
-        {panel.notice && <TradeNotice mode={params.mode} onClose={panel.dismiss} />}
+        {panel.notice && (
+          <View style={{paddingHorizontal: SPACING.lg, paddingBottom: SPACING.sm}}>
+            <TradeNotice mode={params.mode} onClose={panel.dismiss} />
+          </View>
+        )}
         <FlashList<MarketOrderBookRow>
           data={rows}
+          extraData={`${appearance}:${locale}:${compactNumberStylePreference}:${energyUnitPrice}:${params.mode}:${own.size}`}
           keyExtractor={row => row.order.id}
           maintainVisibleContentPosition={{disabled: true}}
           keyboardShouldPersistTaps="handled"
@@ -531,7 +537,7 @@ export function MarketOrderBookModal({
                 accessibilityRole="button"
                 disabled={params.mode === 'unauthenticated' || (!row.isMine && !tradableAmount)}
                 onPress={() => panel.open(row.isMine
-                  ? {kind: 'manage', order: mine ?? order, readOnly: !mine}
+                  ? {kind: 'manage', order: mine ?? order}
                   : {kind: 'deal', order})}
                 style={({pressed}) => [styles.orderRowWrap, {
                   backgroundColor: pressed ? palette.bgPressed : cardBg, borderColor: palette.separator,
