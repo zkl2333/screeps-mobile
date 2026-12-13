@@ -1362,11 +1362,6 @@ export function resolveGlobalMarketWriteShard(...candidates: Array<string | null
   return 'shard0';
 }
 
-// An explicit season API base takes precedence over the shard in resolveApiRoot.
-export function globalMarketServerUrl(serverUrl: string): string {
-  return serverUrl.trim().replace(/^(https?:\/\/[^/]+)\/season(?:\/api)?\/*$/i, '$1');
-}
-
 export function isValidMarketOrdersPayload(payload: unknown): boolean {
   if (Array.isArray(payload)) return true;
   if (!payload || typeof payload !== 'object') return false;
@@ -1384,9 +1379,18 @@ export function isValidMarketStatsPayload(payload: unknown): boolean {
 export function isValidMyMarketOrdersPayload(payload: unknown): boolean {
   if (Array.isArray(payload)) return true;
   if (!payload || typeof payload !== 'object') return false;
-  const {ok, shards} = payload as Record<string, unknown>;
-  return ok !== 0 && (ok === 1 || (!!shards && typeof shards === 'object') ||
-    Object.entries(payload).some(([key, value]) => key !== 'ok' && key !== 'error' && Array.isArray(value)));
+  const {ok, list, shards} = payload as Record<string, unknown>;
+  if (ok === 0 || (list !== undefined && !Array.isArray(list))) return false;
+  if (shards !== undefined && (!shards || typeof shards !== 'object' || Array.isArray(shards) ||
+      !Object.values(shards).every(Array.isArray))) return false;
+
+  let hasExtraGroup = false;
+  for (const [key, value] of Object.entries(payload)) {
+    if (['ok', 'error', 'list', 'shards'].includes(key)) continue;
+    if (!Array.isArray(value)) return false;
+    hasExtraGroup = true;
+  }
+  return ok === 1 || list !== undefined || shards !== undefined || hasExtraGroup;
 }
 
 export function canApplyDemoOrderAction(
@@ -1395,8 +1399,8 @@ export function canApplyDemoOrderAction(
   return action === 'deal' ? !ownIds.has(orderId) : ownIds.has(orderId);
 }
 
-export function resolveMarketDetailShard(shard: string, selectedShard: string, defaultShard?: string): string {
-  for (const candidate of [shard, selectedShard, defaultShard]) {
+export function resolveMarketDetailShard(...candidates: Array<string | null | undefined>): string {
+  for (const candidate of candidates) {
     if (candidate?.trim() && !isIntershardOrderGroup(candidate)) return candidate.trim();
   }
   return 'shard0';

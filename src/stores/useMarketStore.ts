@@ -6,7 +6,6 @@ import {t} from '@core/i18n';
 import {
   buildMarketOrderBook,
   canApplyDemoOrderAction,
-  globalMarketServerUrl,
   isValidMarketOrdersPayload,
   isValidMarketStatsPayload,
   isValidMyMarketOrdersPayload,
@@ -41,6 +40,7 @@ import {
   createDemoMyMarketOrders,
 } from '@core/mock-data';
 import {ScreepsApiClient} from '@core/screeps-api';
+import {isSeasonServerConfig} from '@core/screeps-routing';
 
 export type MarketTabKey = 'all' | 'my' | 'history';
 
@@ -267,21 +267,21 @@ export const useMarketStore = create<MarketState>((write, read) => {
       isIntershardOrderGroup(orderShard);
     const selected = get().selectedShard.trim() || params.defaultShard?.trim();
     const detailShard = resolveMarketDetailShard(
-      orderShard || get().selectedResource?.shard || '', selected ?? '', params.defaultShard,
+      orderShard, get().selectedResource?.shard, selected, params.defaultShard,
     );
     const writeShard = isGlobal
       ? resolveGlobalMarketWriteShard(orderShard, detailShard, selected, params.defaultShard, 'shard0')
       : detailShard;
     set({tradeSubmitting: true, tradeError: null});
     try {
+      if (isGlobal && isSeasonServerConfig({serverUrl: params.serverUrl})) throw new Error('invalid args');
       if (params.mode === 'demo') {
         const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
         const next = applyDemoTrade(params, trade, detailShard, groups, read().orderBookByKey);
         write({orderBookByKey: next.books});
         set({myOrderGroups: next.groups, myOrdersLoaded: true});
       } else {
-        const serverUrl = isGlobal ? globalMarketServerUrl(params.serverUrl) : params.serverUrl;
-        const api = new ScreepsApiClient({serverUrl, token: params.token ?? undefined});
+        const api = new ScreepsApiClient({serverUrl: params.serverUrl, token: params.token ?? undefined});
         await sendTrade(api, trade, writeShard);
         if (!current()) return false;
         const revision = get().tradeRevision + 1;
@@ -454,12 +454,11 @@ export const useMarketStore = create<MarketState>((write, read) => {
 
       set({detailLoading: true, detailError: null});
       try {
-        const global = isAccountMarketResource(resourceType);
         const api = new ScreepsApiClient({
-          serverUrl: global ? globalMarketServerUrl(params.serverUrl) : params.serverUrl,
+          serverUrl: params.serverUrl,
           token: params.token ?? undefined,
         });
-        const queryShard = global ? undefined : shard;
+        const queryShard = isAccountMarketResource(resourceType) ? undefined : shard;
         const [ordersPayload, statsPayload] = await Promise.all([
           api.getMarketOrders(resourceType, queryShard),
           fetchStats ? api.getMarketStats(resourceType, queryShard).catch(() => null) : null,

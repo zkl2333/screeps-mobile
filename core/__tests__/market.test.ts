@@ -15,7 +15,6 @@ import {
   OFFICIAL_COMPOUND_CATALOG,
   buildMarketOrderBook,
   canApplyDemoOrderAction,
-  globalMarketServerUrl,
   isValidMarketOrdersPayload,
   isValidMarketStatsPayload,
   isValidMyMarketOrdersPayload,
@@ -795,18 +794,17 @@ test('my orders confirm only earlier own actions and preserve pending fills and 
 });
 
 test('global writes skip seasonal routes while the detail key stays on the open book', () => {
-  const opened = resolveMarketDetailShard('shard1', 'shard0');
+  const opened = resolveMarketDetailShard('intershard', ' shard1 ', 'shard0', 'shard2');
+  assert.equal(resolveMarketDetailShard('intershard', null, undefined, 'shard3'), 'shard3');
+  assert.equal(resolveMarketDetailShard(), 'shard0');
   assert.equal(opened, 'shard1');
-  assert.equal(resolveGlobalMarketWriteShard(undefined, opened, 'shard0'), 'shard1');
+  assert.equal(resolveGlobalMarketWriteShard('intershard', opened, 'shard0'), 'shard1');
   assert.equal(resolveGlobalMarketWriteShard(' shard3 ', 'shard2'), 'shard3');
   assert.equal(resolveGlobalMarketWriteShard('intershard', 'shardSeason', ' shard1 '), 'shard1');
   assert.equal(resolveGlobalMarketWriteShard(' ', null, undefined, ' SHARDSEASON '), 'shard0');
   const detailShard = resolveMarketDetailShard('shardSeason', 'shard2');
   assert.equal(detailShard, 'shardSeason');
   assert.equal(resolveGlobalMarketWriteShard(detailShard, 'shard2'), 'shard2');
-  assert.equal(globalMarketServerUrl('https://screeps.com/season/api/'), 'https://screeps.com');
-  assert.equal(globalMarketServerUrl('https://screeps.com/season'), 'https://screeps.com');
-  assert.equal(globalMarketServerUrl('https://private.example/api'), 'https://private.example/api');
 });
 
 test('only valid market snapshots can acknowledge submitted actions', () => {
@@ -846,4 +844,18 @@ test('stats cache accepts only successful array payloads and uses a valid list w
   const mixed: {list: typeof list} = Object.assign({list}, {stats: {}});
   assert.equal(isValidMarketStatsPayload(mixed), true);
   assert.deepEqual(normalizeMarketStats(mixed, 'H', 'shard1'), normalizeMarketStats(list, 'H', 'shard1'));
+});
+
+test('my orders reject any malformed collection even alongside valid groups or success markers', () => {
+  for (const malformed of [
+    {list: 'malformed'}, {list: null}, {shards: null}, {shards: []}, {shards: 'shard0'},
+    {shards: {shard0: null}}, {shards: {shard0: [], shard1: {}}},
+    {list: [], intershard: false}, {shard0: [], shard1: 'malformed'},
+  ]) {
+    assert.equal(isValidMyMarketOrdersPayload({ok: 1, ...malformed}), false);
+    assert.equal(isValidMyMarketOrdersPayload(malformed), false);
+  }
+  assert.equal(isValidMyMarketOrdersPayload({ok: 1, list: undefined, shards: undefined}), true);
+  assert.equal(isValidMyMarketOrdersPayload({list: undefined, shards: undefined}), false);
+  assert.equal(isValidMyMarketOrdersPayload({shards: {shard0: []}, list: [], intershard: []}), true);
 });
