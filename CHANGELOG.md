@@ -7,6 +7,18 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+#### Room view
+- Creep resource circles now update instantly without bouncing or lagging during repeated transfers. The white background circle appears only when a creep carries resources other than energy or power.
+- Toggle Spawn and Creep names separately for your side and enemies. Existing settings carry over, and new configurations show Spawn names while hiding Creep names.
+- Repeated RoomVisual commands now layer correctly. Filled polygons keep their default white outline, and text supports legacy `size` values and small fonts.
+- Cleared resources stay empty after live updates, even when older resource fields remain. Private servers that send only those fields are still supported.
+- Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
+
+#### World map & Leaderboard
+- Fixed Season server scoreboard parsing, ranking offsets, inline badges, and default score handling; the Season server now opens directly on the Season scoreboard with personal rank lookup and server-side search pagination.
+- World map reserved-room player badges now render at clean 50% opacity without stacked dark backdrops.
+- Reorganized the World Map layer menu to pin the 3 most common views (None, Controller Level, Mineral) at the top while collapsing advanced statistics overlays by default.
+
 #### Player badges
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
@@ -33,6 +45,18 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
+#### 房间视图
+- creep 资源圆随库存即时更新，移除缩放补间，避免连续交接时回弹或滞后；仅在携带能量和 power 以外的资源时显示白色底圈。
+- 可分别开关己方和敌方的 Spawn、Creep 名称；已有设置自动迁移，新配置默认显示 Spawn 名称、隐藏 Creep 名称。
+- RoomVisual 支持重复绘制叠加，填色多边形保留默认白色描边，文字兼容旧版 `size` 字段和极小字号。
+- 修复实时更新清空资源后旧字段导致余量重新出现的问题，继续兼容只发送旧版字段的私服。
+- 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
+
+#### 大地图与排行榜
+- 修复赛季服积分榜数据解析、1 基排名偏移、内嵌头像与缺省 0 分展示；连接赛季服时默认进入赛季榜，补齐「我的赛季排名」与服务端搜索分页。
+- 大地图预订房间玩家头像调整为通透的 50% 半透明效果，移除半透明模式下的多层实黑底叠画。
+- 整理大地图图层菜单：将「无 / 控制等级 / 矿物」3 项常用视图置顶，其余高级统计图层默认折叠并在选中高级图层时自动展开。
+
 #### 玩家头像
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 

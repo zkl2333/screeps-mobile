@@ -41,7 +41,6 @@ export interface DrawOverlayParams {
 const DEFAULT_FONT_SIZE = 0.7;
 const DEFAULT_FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Roboto, Arial, sans-serif';
-const MIN_RENDERABLE_FONT_PX = 1.5;
 export const MAX_VISUAL_ITEMS = 2000;
 
 const FONT_PREFIX_KEYWORD_RE = /^(italic|oblique|small-caps|bold|bolder|lighter|normal)\b\s*/i;
@@ -60,7 +59,10 @@ interface ParsedVisualFont {
   skip: boolean;
 }
 
-function parseRoomVisualFont(font: unknown, tilePx: number): ParsedVisualFont {
+function parseRoomVisualFont(font: unknown, tilePx: number, size: unknown): ParsedVisualFont {
+  if (font === undefined && typeof size === 'number' && Number.isFinite(size) && size > 0) {
+    font = size;
+  }
   const safeTilePx = Number.isFinite(tilePx) && tilePx > 0 ? tilePx : 1;
   const prefixTokens: string[] = [];
   let fontSizePx = DEFAULT_FONT_SIZE * safeTilePx;
@@ -113,9 +115,9 @@ function parseRoomVisualFont(font: unknown, tilePx: number): ParsedVisualFont {
     }
   }
 
-  const formattedPx = Number(fontSizePx.toFixed(2));
+  const formattedPx = Math.max(0.01, Number(fontSizePx.toFixed(2)));
   const ctxFont = [...prefixTokens, `${formattedPx}px`, fontFamily].join(' ');
-  const skip = !Number.isFinite(fontSizePx) || fontSizePx < MIN_RENDERABLE_FONT_PX;
+  const skip = !Number.isFinite(fontSizePx) || fontSizePx <= 0;
   return {fontSizePx: formattedPx, ctxFont, skip};
 }
 
@@ -240,7 +242,6 @@ function drawRoomVisuals(
   if (!visualStr || !visualStr.trim()) return;
   const {offsetX, offsetY, tilePx} = camera;
   const lines = visualStr.split('\n');
-  const seenLines = new Set<string>();
   let rendered = 0;
 
   ctx.save();
@@ -251,8 +252,6 @@ function drawRoomVisuals(
   for (let i = 0; i < lines.length && rendered < MAX_VISUAL_ITEMS; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
-    if (seenLines.has(trimmed)) continue;
-    seenLines.add(trimmed);
 
     let item: Record<string, any>;
     try {
@@ -359,12 +358,8 @@ function drawRoomVisuals(
           ctx.fillStyle = s.fill;
           ctx.fill();
         }
-        const shouldStroke =
-          (s.stroke !== undefined && s.stroke !== null && s.stroke !== 'transparent') ||
-          !s.fill ||
-          s.fill === 'transparent';
-        if (shouldStroke && s.stroke !== null && s.stroke !== 'transparent') {
-          if (applyStrokeStyle(ctx, s, tilePx)) {
+        if (s.stroke !== null && s.stroke !== 'transparent') {
+          if (applyStrokeStyle(ctx, {...s, stroke: s.stroke || '#ffffff'}, tilePx)) {
             ctx.stroke();
           }
         }
@@ -375,7 +370,7 @@ function drawRoomVisuals(
       Number.isFinite(Number(item.x)) &&
       Number.isFinite(Number(item.y))
     ) {
-      const parsedFont = parseRoomVisualFont(s.font, tilePx);
+      const parsedFont = parseRoomVisualFont(s.font, tilePx, s.size);
       if (!parsedFont.skip) {
         const tx = offsetX + (Number(item.x) + 0.5) * tilePx;
         const ty = offsetY + (Number(item.y) + 0.5) * tilePx;
@@ -386,9 +381,9 @@ function drawRoomVisuals(
         if (hasBg) {
           const metrics = ctx.measureText(item.text);
           const tw = metrics.width;
-          const pad =
-            (Number.isFinite(Number(s.backgroundPadding)) ? Number(s.backgroundPadding) : 0.3) *
-            tilePx;
+          const pad = Number.isFinite(s.backgroundPadding)
+            ? Math.max(0, s.backgroundPadding) * tilePx
+            : 0.3 * tilePx;
           const ascent = Number.isFinite(metrics.actualBoundingBoxAscent)
             ? metrics.actualBoundingBoxAscent
             : parsedFont.fontSizePx * 0.55;

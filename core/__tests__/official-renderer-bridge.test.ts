@@ -14,7 +14,7 @@ import {
   resolveUserBadgeDataUri,
   type OfficialRendererInboundMessage,
 } from '../official-renderer-bridge.ts';
-import {createEmptyLiveRoomState, type LiveRoomState} from '../live-room-state.ts';
+import {applyRoomDelta, createEmptyLiveRoomState, type LiveRoomState} from '../live-room-state.ts';
 import {projectRoom} from '../room-tools.ts';
 
 function makeTerrainString(overrides: Record<string, string> = {}): string {
@@ -498,5 +498,30 @@ test('removing the last flag or construction site delivers an explicit empty fra
     assert.deepEqual(empty.objects,[]);
     assert.deepEqual(empty.flags,[]);
     assert.equal(empty.confirmedEmpty,true);
+  }
+});
+
+test('store clears survive room deltas and only legacy objects synthesize flat amounts', () => {
+  const tower = {_id: 'a', type: 'tower', x: 2, y: 4, energy: 36, energyCapacity: 50};
+  const render = (roomState: LiveRoomState) => prepareOfficialRendererPayload({
+    roomState, roomName: 'W1N1', currentUserId: 'me', encodedTerrain: null,
+  }).objects[0].store;
+  const legacy = applyRoomDelta(null, {objects: {a: tower}});
+  assert.deepEqual(render(legacy), {energy: 36});
+  assert.deepEqual(render(applyRoomDelta(legacy, {objects: {a: {energy: 9}}})), {energy: 9});
+
+  const prev = applyRoomDelta(legacy, {objects: {a: {store: {energy: 50}}}});
+  for (const store of [{energy: null}, null]) {
+    const cleared = applyRoomDelta(prev, {objects: {a: {store}}});
+    assert.deepEqual(cleared.objects.a.store, {});
+    assert.deepEqual(render(cleared), {energy: 0});
+    assert.deepEqual(render(applyRoomDelta(cleared, {objects: {a: {hits: 5}}})), {energy: 0});
+  }
+  assert.deepEqual(render(prev), {energy: 50});
+  const mixed = {...tower, power: 1, ghodium: 2, mineralType: 'H', mineralAmount: 3};
+  assert.deepEqual(render({...prev, objects: {a: mixed}}), {energy: 36, power: 1, G: 2, H: 3});
+  for (const store of [null, {}, {Z: 4}]) {
+    const a = {...mixed, store} as unknown as LiveRoomState['objects'][string];
+    assert.deepEqual(render({...prev, objects: {a}}), {energy: 0, ...store});
   }
 });

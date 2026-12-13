@@ -41,8 +41,10 @@ export type RoomLightingMode = 'normal' | 'low' | 'disabled';
 export type RoomSwampTextureMode = 'animated' | 'static' | 'disabled';
 
 export interface OfficialRendererLayerOptions {
-  showMyNames: boolean;
-  showHostileNames: boolean;
+  showMySpawnNames: boolean;
+  showMyCreepNames: boolean;
+  showHostileSpawnNames: boolean;
+  showHostileCreepNames: boolean;
   showFlags: boolean;
   showFlagNames: boolean;
   showCreepSpeech: boolean;
@@ -57,8 +59,10 @@ export interface OfficialRendererLayerOptions {
 }
 
 export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
-  showMyNames: true,
-  showHostileNames: false,
+  showMySpawnNames: true,
+  showMyCreepNames: false,
+  showHostileSpawnNames: true,
+  showHostileCreepNames: false,
   showFlags: true,
   showFlagNames: true,
   showCreepSpeech: true,
@@ -82,6 +86,10 @@ export function normalizeOfficialRendererLayerOptions(
   const obj = raw as Record<string, unknown>;
   const legacyLabels = typeof obj.labels === 'boolean' ? obj.labels : undefined;
 
+  const legacyMyNames = typeof obj.showMyNames === 'boolean' ? obj.showMyNames : legacyLabels;
+  const legacyHostileNames =
+    typeof obj.showHostileNames === 'boolean' ? obj.showHostileNames : undefined;
+
   const lighting: RoomLightingMode =
     obj.lighting === 'normal' || obj.lighting === 'low' || obj.lighting === 'disabled'
       ? obj.lighting
@@ -95,14 +103,22 @@ export function normalizeOfficialRendererLayerOptions(
       : base.swampTexture;
 
   return {
-    showMyNames:
-      typeof obj.showMyNames === 'boolean'
-        ? obj.showMyNames
-        : legacyLabels !== undefined
-          ? legacyLabels
-          : base.showMyNames,
-    showHostileNames:
-      typeof obj.showHostileNames === 'boolean' ? obj.showHostileNames : base.showHostileNames,
+    showMySpawnNames:
+      typeof obj.showMySpawnNames === 'boolean'
+        ? obj.showMySpawnNames
+        : legacyMyNames ?? base.showMySpawnNames,
+    showMyCreepNames:
+      typeof obj.showMyCreepNames === 'boolean'
+        ? obj.showMyCreepNames
+        : legacyMyNames ?? base.showMyCreepNames,
+    showHostileSpawnNames:
+      typeof obj.showHostileSpawnNames === 'boolean'
+        ? obj.showHostileSpawnNames
+        : legacyHostileNames ?? base.showHostileSpawnNames,
+    showHostileCreepNames:
+      typeof obj.showHostileCreepNames === 'boolean'
+        ? obj.showHostileCreepNames
+        : legacyHostileNames ?? base.showHostileCreepNames,
     showFlags: typeof obj.showFlags === 'boolean' ? obj.showFlags : base.showFlags,
     showFlagNames:
       typeof obj.showFlagNames === 'boolean'
@@ -402,28 +418,17 @@ function normalizeStoreObject(
         store[k] = n;
       }
     }
-  }
-
-  const legacyEnergy = finiteOr(raw.energy, null);
-  if (legacyEnergy !== null && legacyEnergy >= 0 && store.energy === undefined) {
-    store.energy = legacyEnergy;
-  }
-  const legacyPower = finiteOr(raw.power, null);
-  if (legacyPower !== null && legacyPower >= 0 && store.power === undefined) {
-    store.power = legacyPower;
-  }
-  const legacyGhodium = finiteOr(raw.ghodium, null);
-  if (legacyGhodium !== null && legacyGhodium >= 0 && store.G === undefined) {
-    store.G = legacyGhodium;
-  }
-  if (
-    typeof raw.mineralType === 'string' &&
-    raw.mineralType &&
-    store[raw.mineralType] === undefined
-  ) {
-    const legacyMinAmt = finiteOr(raw.mineralAmount, null);
-    if (legacyMinAmt !== null && legacyMinAmt >= 0) {
-      store[raw.mineralType] = legacyMinAmt;
+  } else if (raw.store === undefined) {
+    // A modern store is authoritative even when empty or explicitly cleared.
+    for (const [key, value] of [
+      ['energy', raw.energy],
+      ['power', raw.power],
+      ['G', raw.ghodium],
+      [raw.mineralType, raw.mineralAmount],
+    ] as const) {
+      if (typeof key !== 'string' || !key || store[key] !== undefined) continue;
+      const amount = finiteOr(value, null);
+      if (amount !== null && amount >= 0) store[key] = amount;
     }
   }
 

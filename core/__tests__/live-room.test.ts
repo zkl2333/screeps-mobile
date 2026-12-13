@@ -671,9 +671,7 @@ test('drawOverlayCanvas aligns RoomVisual.rect by +0.5 tile, handles negative w/
 
   // Verify 2000-item limit in drawOverlayCanvas
   fillRectCalls.length = 0;
-  const overLimit = Array.from({length: 2100}, (_, i) =>
-    JSON.stringify({t: 'r', x: i % 50, y: Math.floor(i / 50) % 50, w: 1, h: 1}),
-  ).join('\n');
+  const overLimit = Array(2100).fill('{"t":"r","x":1,"y":1,"w":1,"h":1}').join('\n');
   drawOverlayCanvas(mockCtx as unknown as CanvasRenderingContext2D, {
     width: 1200,
     height: 1200,
@@ -688,7 +686,7 @@ test('drawOverlayCanvas aligns RoomVisual.rect by +0.5 tile, handles negative w/
   assert.equal(fillRectCalls.length, 2000);
 });
 
-test('resolveStrokeDashStyle and drawOverlayCanvas enforce butt-cap dashed lines, dotted cadence, and same-frame dedup', () => {
+test('resolveStrokeDashStyle and drawOverlayCanvas enforce butt-cap dashed lines, dotted cadence, and same-frame layering', () => {
   const dashed = resolveStrokeDashStyle('dashed', 0.2, 30);
   assert.equal(dashed.lineCap, 'butt');
   assert.equal(dashed.lineJoin, 'miter');
@@ -759,7 +757,6 @@ test('resolveStrokeDashStyle and drawOverlayCanvas enforce butt-cap dashed lines
     s: {fill: 'transparent', stroke: '#38BDF8', lineStyle: 'dotted', strokeWidth: 0.1},
   });
 
-  // 3 identical controller boxes in the same tick frame -> drawn only once
   const visualStr = [controllerBox, `  ${controllerBox}  `, controllerBox, dottedBox].join('\n');
 
   drawOverlayCanvas(mockCtx as unknown as CanvasRenderingContext2D, {
@@ -774,13 +771,15 @@ test('resolveStrokeDashStyle and drawOverlayCanvas enforce butt-cap dashed lines
     selectedTile: null,
   });
 
-  assert.equal(strokeRecords.length, 2);
+  assert.equal(strokeRecords.length, 4);
+  assert.deepEqual(strokeRecords[1], strokeRecords[0]);
+  assert.deepEqual(strokeRecords[2], strokeRecords[0]);
   assert.equal(strokeRecords[0].lineCap, 'butt');
   assert.equal(strokeRecords[0].lineJoin, 'miter');
   assert.equal(strokeRecords[0].lineWidth, 6);
   assert.deepEqual(strokeRecords[0].dash, [6.6, 7.5]);
-  assert.equal(strokeRecords[1].lineCap, 'round');
-  assert.equal(strokeRecords[1].lineJoin, 'round');
+  assert.equal(strokeRecords[3].lineCap, 'round');
+  assert.equal(strokeRecords[3].lineJoin, 'round');
 });
 
 test('selectActiveRoomFrameData blocks stale room/shard terrain and state during room switch', () => {
@@ -1657,4 +1656,53 @@ test('an empty flags patch and final site tombstone clear both inspector entries
   const after = applyRoomDelta(before, {flags:'', objects:{s:null}});
   assert.equal(normalizeRoomObjects(before,'me','W1N1').byTile.get('3,4')?.length,2);
   assert.equal(normalizeRoomObjects(after,'me','W1N1').byTile.has('3,4'),false);
+});
+
+test('RoomVisual preserves repeated fills, shape strokes, text anchors and legacy sizes', () => {
+  const fills: number[] = [];
+  const strokes: unknown[] = [];
+  const labels: unknown[] = [];
+  const moves: number[][] = [];
+  const ctx = {
+    globalAlpha: 1, strokeStyle: '', lineWidth: 0, font: '', textAlign: '', textBaseline: '',
+    clearRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, arc() {},
+    closePath() {}, lineTo() {}, quadraticCurveTo() {}, setLineDash() {},
+    moveTo(x: number, y: number) { moves.push([x, y]); },
+    fill() { fills.push(this.globalAlpha); },
+    stroke() { strokes.push([this.strokeStyle, this.lineWidth]); },
+    measureText() { return {width: 10, actualBoundingBoxAscent: 4, actualBoundingBoxDescent: 2}; },
+    fillText() { labels.push([this.font.split(' ')[0], this.textAlign, this.textBaseline]); },
+  };
+  const draw = (...items: object[]) => drawOverlayCanvas(ctx as unknown as CanvasRenderingContext2D, {
+    width: 500, height: 500, camera: {tilePx: 10, offsetX: 0, offsetY: 0},
+    layers: {visuals: true, grid: false}, selectedTile: null,
+    visualStr: items.map(item => JSON.stringify(item)).join('\n'),
+  });
+  const circle = {t: 'c', x: 1, y: 1, s: {fill: 'red', opacity: 0.2}};
+  const poly = {t: 'p', points: [[1, 1], [1, 2], [2, 2]]};
+  draw(circle, circle, {...circle, s: {stroke: 'blue', strokeWidth: 0.2}},
+    {...poly, s: {fill: 'red'}}, {...poly, s: {stroke: null}}, {...poly, s: {stroke: 'transparent'}});
+  assert.deepEqual(fills, [0.2, 0.2, 0.5, 0.5]);
+  assert.deepEqual(strokes, [['blue', 2], ['#ffffff', 1]]);
+
+  moves.length = 0;
+  const text = {t: 't', text: 'X', x: 2, y: 2};
+  draw({...text, s: {size: 0.1}},
+    {...text, s: {font: 0.8, size: 2, align: 'right', backgroundColor: 'red'}},
+    {...text, s: {size: -1, align: 'left', backgroundColor: 'red', backgroundPadding: 0}});
+  assert.deepEqual(labels, [
+    ['1px', 'center', 'alphabetic'], ['8px', 'right', 'middle'], ['7px', 'left', 'middle'],
+  ]);
+  // Rounded paths begin one corner radius (2px) inside the padded left edge.
+  assert.deepEqual(moves, [[14, 18], [27, 21]]);
+});
+
+test('snapshot and partial resource deltas preserve modern store semantics', () => {
+  const tower = {_id: 'a', type: 'tower', x: 2, y: 4, energy: 36};
+  const state = bootstrapRoomStateFromObjects([{...tower, store: null}]);
+  assert.deepEqual(state.objects.a.store, {});
+  const filled = applyRoomDelta(state, {objects: {a: {store: {energy: 50, Z: 4}}}});
+  const cleared = applyRoomDelta(filled, {objects: {a: {store: {energy: null}}}});
+  assert.deepEqual(cleared.objects.a.store, {Z: 4});
+  assert.deepEqual(filled.objects.a.store, {energy: 50, Z: 4});
 });

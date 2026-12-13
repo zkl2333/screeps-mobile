@@ -415,6 +415,8 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     searchPlaceholder: '输入玩家用户名搜索档案或过滤榜单',
     clearSearchA11y: '清空搜索',
     searchButton: '搜索',
+    mySeasonRankTitle: '我的赛季排名',
+    seasonUnranked: '暂未上榜',
     myRankTitle: '我的 {{kind}} 排名 · {{season}}',
     currentMonth: '当月',
     unranked: '当月未上榜',

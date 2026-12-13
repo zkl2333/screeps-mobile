@@ -523,14 +523,12 @@ export function mergeObjectPatch(prev: unknown, patch: unknown): any {
     return nextArr;
   }
 
-  if (!isPlainObject(prev)) {
-    return (sanitizeNewValue(patch) as Record<string, unknown>) || {};
-  }
-
-  const next: Record<string, unknown> = {...prev};
+  const next: Record<string, unknown> = isPlainObject(prev) ? {...prev} : {};
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) {
-      delete next[key];
+      // Keep the modern store marker so a clear cannot reactivate legacy amounts.
+      if (key === 'store') next.store = {};
+      else delete next[key];
       continue;
     }
     if (value === undefined) continue;
@@ -656,7 +654,7 @@ export function bootstrapRoomStateFromObjects(
         typeof raw._id === 'string' && raw._id
           ? raw._id
           : `${String(raw.type || 'obj')}:${raw.x ?? 0}:${raw.y ?? 0}:${i}`;
-      const sanitized = sanitizeNewValue(raw) as Record<string, unknown>;
+      const sanitized = mergeObjectPatch(undefined, raw) as Record<string, unknown>;
       sanitized._id = id;
       objects[id] = sanitized as LiveRoomObject;
     }
@@ -1063,11 +1061,8 @@ function getRenderOrder(type: string): number {
 }
 
 function getEnergyValue(obj: LiveRoomObject): {current: number; capacity: number} {
-  const current = isPlainObject(obj.store) && Number.isFinite(Number(obj.store.energy))
-    ? Number(obj.store.energy)
-    : Number.isFinite(Number(obj.energy))
-      ? Number(obj.energy)
-      : 0;
+  const energy = obj.store === undefined ? obj.energy : obj.store?.energy;
+  const current = Number.isFinite(Number(energy)) ? Number(energy) : 0;
 
   const capacity =
     isPlainObject(obj.storeCapacityResource) &&

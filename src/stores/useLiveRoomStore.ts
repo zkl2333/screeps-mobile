@@ -55,8 +55,10 @@ export interface LiveRoomConnectionParams {
 export type LiveRoomLayerOptions = OfficialRendererLayerOptions;
 
 export type LiveRoomBooleanLayerKey =
-  | 'showMyNames'
-  | 'showHostileNames'
+  | 'showMySpawnNames'
+  | 'showMyCreepNames'
+  | 'showHostileSpawnNames'
+  | 'showHostileCreepNames'
   | 'showMetrics'
   | 'showFlags'
   | 'showFlagNames'

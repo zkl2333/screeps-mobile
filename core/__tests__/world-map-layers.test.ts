@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {computeWorldDataDelta, type SeamlessWorldSyncState} from '../seamless-world-sync.ts';
-import {composeHeatMode, parseHeatMode, showClaimMask, isSafeModeActive} from '../world-map-stats.ts';
+import {composeHeatMode, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../world-map-stats.ts';
 import {
   createDemoWorldMapState, formatZoneRemainingDuration, getDisplayModeMeta, mergeMapRoomStat,
   normalizeMapStatsResponse, normalizeWorldMapPreferences, parseWorldSearch, pickRandomWorldRoom,
@@ -107,4 +107,15 @@ test('world data delta emits when only compactStyle or shardClock changes', () =
   const withClock: SeamlessWorldSyncState = {...nextStyle, shardClock: clock};
   assert.deepEqual(computeWorldDataDelta(nextStyle, withClock), {shardClock: clock});
   assert.equal(computeWorldDataDelta(withClock, {...withClock, shardClock: {...clock}}), null);
+});
+
+test('reserved badges draw a single translucent image while opaque and fallback badges retain their backing', () => {
+  const reserved = resolveOwnerBadgeAlpha(true);
+  const claimed = resolveOwnerBadgeAlpha(false);
+  assert.equal(reserved, 0.5);
+  assert.equal(claimed, 1);
+  assert.equal(shouldDrawBadgeBackdrop(reserved, true), false);
+  assert.equal(shouldDrawBadgeBackdrop(claimed, true), true);
+  assert.equal(shouldDrawBadgeBackdrop(reserved, false), true);
+  assert.equal(shouldDrawBadgeBackdrop(claimed, false), true);
 });

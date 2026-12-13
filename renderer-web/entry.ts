@@ -13,7 +13,7 @@ import {
 } from '../core/official-renderer-bridge.ts';
 import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
 import {
-  patchCreepMetadataForSmoothResourceTween,
+  patchCreepMetadataForAccurateResourceOverlay,
   patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
   patchPowerBankMetadataForSafePulseDuration,
@@ -966,12 +966,12 @@ class OfficialRoomHost {
     gd.showFlagsNames = this.layers.showFlagNames;
     gd.showCreepSpeech = this.layers.showCreepSpeech;
     gd.showMyNames = {
-      spawns: this.layers.showMyNames,
-      creeps: this.layers.showMyNames,
+      spawns: this.layers.showMySpawnNames,
+      creeps: this.layers.showMyCreepNames,
     };
     gd.showEnemyNames = {
-      spawns: this.layers.showHostileNames,
-      creeps: this.layers.showHostileNames,
+      spawns: this.layers.showHostileSpawnNames,
+      creeps: this.layers.showHostileCreepNames,
     };
   }
 
@@ -1315,8 +1315,10 @@ class OfficialRoomHost {
     const flagsChanged =
       prev.showFlags !== next.showFlags || prev.showFlagNames !== next.showFlagNames;
     const namesOrSpeechChanged =
-      prev.showMyNames !== next.showMyNames ||
-      prev.showHostileNames !== next.showHostileNames ||
+      prev.showMySpawnNames !== next.showMySpawnNames ||
+      prev.showMyCreepNames !== next.showMyCreepNames ||
+      prev.showHostileSpawnNames !== next.showHostileSpawnNames ||
+      prev.showHostileCreepNames !== next.showHostileCreepNames ||
       prev.showCreepSpeech !== next.showCreepSpeech;
     const effectsChanged = prev.effects !== next.effects;
 
@@ -1442,7 +1444,7 @@ class OfficialRoomHost {
           throw new Error('Failed to load @screeps/renderer-metadata');
         }
 
-        patchCreepMetadataForSmoothResourceTween(metadata);
+        patchCreepMetadataForAccurateResourceOverlay(metadata);
         patchMetadataForDynamicDisplayOptions(metadata);
         patchSpawnMetadataForSafeSpawningAndLighting(metadata);
         patchInvaderCoreMetadataForSafeTimers(metadata);
@@ -1513,12 +1515,12 @@ class OfficialRoomHost {
               showFlagsNames: this.layers.showFlagNames,
               showCreepSpeech: this.layers.showCreepSpeech,
               showMyNames: {
-                spawns: this.layers.showMyNames,
-                creeps: this.layers.showMyNames,
+                spawns: this.layers.showMySpawnNames,
+                creeps: this.layers.showMyCreepNames,
               },
               showEnemyNames: {
-                spawns: this.layers.showHostileNames,
-                creeps: this.layers.showHostileNames,
+                spawns: this.layers.showHostileSpawnNames,
+                creeps: this.layers.showHostileCreepNames,
               },
             },
           },
@@ -1538,6 +1540,20 @@ class OfficialRoomHost {
           Array.isArray(initLightingFilters) && initLightingFilters.length > 0
             ? [...initLightingFilters]
             : null;
+        // Keep full-screen lighting pass-through filter at 1x to avoid multiplying
+        // full-screen GPU fill cost on high-DPR devices, while letting dynamically
+        // created beam BlurFilters inherit renderer.resolution (null) so glow matches
+        // the sharp beam stroke pixel grid without jitter.
+        if (this.lightingMultiplyFilters) {
+          for (const filter of this.lightingMultiplyFilters) {
+            if (filter && typeof filter === 'object') {
+              filter.resolution = 1;
+            }
+          }
+        }
+        if (PIXI.Filter) {
+          PIXI.Filter.defaultResolution = null;
+        }
         this.syncWorldDisplayOptions();
         this.applyLightingVisualsToStage();
 

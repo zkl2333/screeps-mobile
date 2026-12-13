@@ -54,3 +54,11 @@ export function isSafeModeActive(
   const deadline = safeModeDeadline(room.safeModeUntil, clock);
   return !!room.safeMode && (deadline === null || deadline > now);
 }
+
+export function resolveOwnerBadgeAlpha(isReserved: boolean): number {
+  return isReserved ? 0.5 : 1;
+}
+
+export function shouldDrawBadgeBackdrop(alpha: number, hasImage: boolean): boolean {
+  return !hasImage || alpha >= 1;
+}

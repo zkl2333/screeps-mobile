@@ -1,9 +1,9 @@
+import {inferServerPreset} from './screeps-routing.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import {computeGclProgress, computeGplProgress} from './format.ts';
 import type {
   ScreepsLeaderboardEntryRaw,
   ScreepsLeaderboardFindResponse,
-  ScreepsLeaderboardListResponse,
   ScreepsLeaderboardSeasonsResponse,
   ScreepsLeaderboardUserMeta,
   ScreepsScoreboardListResponse,
@@ -92,13 +92,36 @@ function parseZeroBasedRank(value: unknown): number | null {
 }
 
 export function normalizeLeaderboardEntries(
-  payload: ScreepsLeaderboardListResponse | ScreepsScoreboardListResponse | null | undefined,
+  payload: ScreepsScoreboardListResponse | null | undefined,
   offset = 0,
 ): {
   entries: LeaderboardEntry[];
   totalCount: number;
 } {
-  const rawList: ScreepsLeaderboardEntryRaw[] = payload?.list ?? [];
+  if (Array.isArray(payload?.users)) {
+    const entries = payload.users.map((item, idx): LeaderboardEntry => {
+      const userId = item._id || item.user || `unknown_${offset + idx}`;
+      const rank = item.rank ?? 0;
+      const score = item.score ?? 0;
+      return {
+        id: userId,
+        rank: Number.isInteger(rank) && rank >= 1 ? rank : offset + idx + 1,
+        userId,
+        username: item.username || userId,
+        score: Number.isFinite(score) ? score : 0,
+        badge: item.badge && typeof item.badge === 'object' && !Array.isArray(item.badge) ? item.badge : null,
+        gcl: Number(item.gcl ?? 0) || 0,
+        power: Number(item.power ?? 0) || 0,
+      };
+    });
+    entries.sort((a, b) => a.rank - b.rank);
+    const total = [payload.meta?.length, payload.total, payload.count].find(
+      value => typeof value === 'number' && Number.isFinite(value) && value >= 0,
+    );
+    return {entries, totalCount: Math.max(entries.length, total ?? 0)};
+  }
+
+  const rawList: ScreepsLeaderboardEntryRaw[] = Array.isArray(payload?.list) ? payload.list : [];
   const users: Record<string, ScreepsLeaderboardUserMeta> = payload?.users ?? {};
 
   const entries: LeaderboardEntry[] = rawList.map((item, idx) => {
@@ -122,16 +145,38 @@ export function normalizeLeaderboardEntries(
 
   entries.sort((a, b) => a.rank - b.rank);
 
-  const rawCount = Number(
-    (payload as ScreepsLeaderboardListResponse | undefined)?.count ??
-      (payload as ScreepsScoreboardListResponse | undefined)?.total ??
-      entries.length,
-  );
+  const rawCount = Number(payload?.count ?? payload?.total ?? entries.length);
 
   return {
     entries,
     totalCount: Number.isFinite(rawCount) ? Math.max(entries.length, rawCount) : entries.length,
   };
+}
+
+export function resolveDefaultLeaderboardTab(serverUrl: string): LeaderboardTabMode {
+  return inferServerPreset(serverUrl) === 'season' ? 'scoreboard' : 'world';
+}
+
+export function findScoreboardMyRank(
+  payload: ScreepsScoreboardListResponse | null | undefined,
+  player: {username: string | null; userId: string | null},
+): LeaderboardFindResult | null {
+  const {entries} = normalizeLeaderboardEntries(payload);
+  const name = player.username?.trim().toLowerCase();
+  const match = entries.find(entry => entry.userId === player.userId)
+    ?? entries.find(entry => entry.username.toLowerCase() === name);
+  return match ? {rank: match.rank, score: match.score, season: null} : null;
+}
+
+export function mergeScoreboardPage(previous: LeaderboardEntry[], page: LeaderboardEntry[], totalCount: number) {
+  const seen = new Set(previous.map(entry => entry.userId));
+  const entries = [...previous];
+  for (const entry of page) {
+    if (seen.has(entry.userId)) continue;
+    seen.add(entry.userId);
+    entries.push(entry);
+  }
+  return {entries, hasMore: entries.length > previous.length && entries.length < totalCount};
 }
 
 export function normalizeLeaderboardFindRank(

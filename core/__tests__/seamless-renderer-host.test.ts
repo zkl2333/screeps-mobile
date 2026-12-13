@@ -464,7 +464,7 @@ test('mergePendingSeamlessFrame preserves forceRoomReset, isReset, and initial t
     objects: [{_id: 'c1', type: 'creep', x: 11, y: 10}],
     gameTime: 5001,
     isReset: false,
-    layerOptions: {showMyNames: false},
+    layerOptions: {showMySpawnNames: false},
   };
 
   const pending2 = mergePendingSeamlessFrame(pending1, deltaUpdate, false, {
@@ -479,7 +479,7 @@ test('mergePendingSeamlessFrame preserves forceRoomReset, isReset, and initial t
   assert.deepEqual(pending2.payload.users, initialUsers);
   assert.deepEqual(pending2.payload.objects, [{_id: 'c1', type: 'creep', x: 11, y: 10}]);
   assert.equal(pending2.payload.gameTime, 5001);
-  assert.deepEqual(pending2.payload.layerOptions, {visuals: true, grid: true, showMyNames: false});
+  assert.deepEqual(pending2.payload.layerOptions, {visuals: true, grid: true, showMySpawnNames: false});
 
   // Third frame still retains reset & terrain while updating live objects
   const pending3 = mergePendingSeamlessFrame(

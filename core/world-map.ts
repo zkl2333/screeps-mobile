@@ -201,6 +201,24 @@ function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedL
   };
 }
 
+const primaryModes: readonly WorldMapDisplayMode[] = ['none', 'owner0', 'minerals0'];
+
+export function isAdvancedWorldMapDisplayMode(mode: WorldMapDisplayMode): boolean {
+  return !primaryModes.includes(mode);
+}
+
+export function partitionWorldMapDisplayModes(modes: readonly WorldMapDisplayModeMeta[]) {
+  const primary: WorldMapDisplayModeMeta[] = [];
+  const extraBase: WorldMapDisplayModeMeta[] = [];
+  const heat: WorldMapDisplayModeMeta[] = [];
+  for (const mode of modes) {
+    if (!isAdvancedWorldMapDisplayMode(mode.id)) primary.push(mode);
+    else if (parseHeatMode(mode.id)) heat.push(mode);
+    else extraBase.push(mode);
+  }
+  return {primary, extraBase, heat};
+}
+
 export function getWorldMapDisplayModes(locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta[] {
   return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale, overview));
 }

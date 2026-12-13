@@ -1,185 +1,35 @@
 import {DEFAULT_TICK_DURATION_SECONDS} from './room-tick-duration.ts';
 
-const CREEP_ENERGY_RADIUS = 20;
-const CREEP_RESOURCE_COLORS = new Set<number>([0xffffff, 0xf41f33, 0xffe56d]);
-
-function isNotNpc(params: any): boolean {
-  const user = params?.state?.user;
-  return user !== '3' && user !== '2';
-}
-
-export function computeCreepResourcesTotalScale(params: {
-  state?: {store?: Record<string, unknown>; storeCapacity?: unknown};
+export function shouldShowCreepOtherResourceCircle(params?: {
+  state?: {user?: string; store?: Record<string, unknown>};
   calcs?: {resourcesTotal?: unknown};
-}): number {
-  const store = params?.state?.store ?? {};
-  const energy = Math.max(0, Number(store.energy) || 0);
-  const power = Math.max(0, Number(store.power) || 0);
-  const total = Math.max(0, Number(params?.calcs?.resourcesTotal) || 0);
-  const cap = Math.max(Number(params?.state?.storeCapacity) || 0, total);
-  if (cap <= 0) return 0;
-  // Only show the white non-energy/non-power circle when other minerals are actually carried
-  // so pure-energy creeps never expose a white fringe behind the yellow energy circle.
-  if (total <= energy + power) return 0;
-  return Math.min(1, total / cap);
-}
-
-export function computeCreepPowerScale(params: {
-  state?: {store?: Record<string, unknown>; storeCapacity?: unknown};
-  calcs?: {resourcesTotal?: unknown};
-}): number {
-  const store = params?.state?.store ?? {};
-  const energy = Math.max(0, Number(store.energy) || 0);
-  const power = Math.max(0, Number(store.power) || 0);
-  const total = Math.max(0, Number(params?.calcs?.resourcesTotal) || 0);
-  const cap = Math.max(Number(params?.state?.storeCapacity) || 0, total);
-  if (cap <= 0 || power <= 0) return 0;
-  return Math.min(1, (energy + power) / cap);
-}
-
-export function computeCreepEnergyScale(params: {
-  state?: {store?: Record<string, unknown>; storeCapacity?: unknown};
-  calcs?: {resourcesTotal?: unknown};
-}): number {
-  const store = params?.state?.store ?? {};
-  const energy = Math.max(0, Number(store.energy) || 0);
-  const total = Math.max(0, Number(params?.calcs?.resourcesTotal) || 0);
-  const cap = Math.max(Number(params?.state?.storeCapacity) || 0, total);
-  if (cap <= 0 || energy <= 0) return 0;
-  return Math.min(1, energy / cap);
-}
-
-function createPersistentCreepResourceProcessors(): Array<Record<string, unknown>> {
-  const specs: Array<{id: string; color: number; calcId: string}> = [
-    {id: 'creepOtherResourceCircle', color: 0xffffff, calcId: 'resourcesTotalScale'},
-    {id: 'creepPowerCircle', color: 0xf41f33, calcId: 'powerScale'},
-    {id: 'creepEnergyCircle', color: 0xffe56d, calcId: 'energyScale'},
-  ];
-
-  const out: Array<Record<string, unknown>> = [];
-  for (const spec of specs) {
-    out.push({
-      id: spec.id,
-      type: 'circle',
-      once: true,
-      when: isNotNpc,
-      payload: {
-        id: spec.id,
-        parentId: 'mainContainer',
-        radius: CREEP_ENERGY_RADIUS,
-        color: spec.color,
-        scale: {
-          x: {$calc: spec.calcId},
-          y: {$calc: spec.calcId},
-        },
-      },
-    });
-    out.push({
-      type: 'runAction',
-      props: [spec.calcId],
-      when: isNotNpc,
-      payload: {
-        id: spec.id,
-      },
-      actions: [
-        {
-          action: 'Ease',
-          params: [
-            {
-              action: 'ScaleTo',
-              params: [
-                {$calc: spec.calcId},
-                {$calc: spec.calcId},
-                {$processorParam: 'tickDuration'},
-              ],
-            },
-            'EASE_IN_OUT_QUAD',
-          ],
-        },
-      ],
-    });
+}): boolean {
+  const {user, store} = params?.state ?? {};
+  const total = params?.calcs?.resourcesTotal;
+  if (user === '2' || user === '3' || !store || typeof total !== 'number' || !Number.isFinite(total)) {
+    return false;
   }
-  return out;
+
+  const {energy = 0, power = 0} = store;
+  return typeof energy === 'number' && energy >= 0 &&
+    typeof power === 'number' && power >= 0 && total > energy + power;
 }
 
-function isStaticCreepResourceCircleProcessor(processor: any): boolean {
-  if (!processor || processor.type !== 'circle') return false;
-  if (processor.once) return false;
-  const payload = processor.payload;
-  if (!payload || payload.parentId !== 'mainContainer') return false;
-  return typeof payload.color === 'number' && CREEP_RESOURCE_COLORS.has(payload.color);
-}
-
-/**
- * Idempotently upgrades `@screeps/renderer-metadata` creep central resource circles
- * from static destroy/recreate circles into persistent scaled circles driven by
- * `ScaleTo` ease actions, matching spawn/extension/link smooth energy animations.
- *
- * Must be called BEFORE `GameRenderer.compileMetadata(metadata)`.
- */
-export function patchCreepMetadataForSmoothResourceTween(metadata: any): boolean {
+// Before compilation, change only visibility so all three circles redraw on store updates.
+export function patchCreepMetadataForAccurateResourceOverlay(metadata: any): boolean {
   const creep = metadata?.objects?.creep;
-  if (!creep || !Array.isArray(creep.calculations) || !Array.isArray(creep.processors)) {
-    return false;
-  }
-  if (creep.__screepsSmoothResourceTweenPatched) {
+  if (!Array.isArray(creep?.processors) || creep.__screepsAccurateResourceOverlayPatched) {
     return false;
   }
 
-  const calcDefs = [
-    {
-      id: 'resourcesTotalScale',
-      props: ['store', 'storeCapacity', 'resourcesTotal'],
-      func: computeCreepResourcesTotalScale,
-    },
-    {
-      id: 'powerScale',
-      props: ['store', 'storeCapacity', 'resourcesTotal'],
-      func: computeCreepPowerScale,
-    },
-    {
-      id: 'energyScale',
-      props: ['store', 'storeCapacity', 'resourcesTotal'],
-      func: computeCreepEnergyScale,
-    },
-  ];
+  const overlay = creep.processors.find((processor: any) =>
+    processor?.type === 'circle' && !processor.once &&
+    processor.payload?.parentId === 'mainContainer' && processor.payload.color === 0xffffff,
+  );
+  if (!overlay) return false;
 
-  const existingCalcIds = new Set(creep.calculations.map((c: any) => c?.id).filter(Boolean));
-  for (const def of calcDefs) {
-    if (!existingCalcIds.has(def.id)) {
-      creep.calculations.push(def);
-    }
-  }
-
-  const firstStaticIdx = creep.processors.findIndex(isStaticCreepResourceCircleProcessor);
-  const persistentProcessors = createPersistentCreepResourceProcessors();
-
-  if (firstStaticIdx >= 0) {
-    const filtered: any[] = [];
-    let inserted = false;
-    for (let i = 0; i < creep.processors.length; i++) {
-      const proc = creep.processors[i];
-      if (isStaticCreepResourceCircleProcessor(proc)) {
-        if (!inserted) {
-          filtered.push(...persistentProcessors);
-          inserted = true;
-        }
-        continue;
-      }
-      filtered.push(proc);
-    }
-    creep.processors = filtered;
-  } else {
-    // Fallback: insert right after userBadge if upstream shape ever shifts
-    const badgeIdx = creep.processors.reduce(
-      (last: number, p: any, idx: number) => (p?.type === 'userBadge' ? idx : last),
-      -1,
-    );
-    const insertAt = badgeIdx >= 0 ? badgeIdx + 1 : creep.processors.length;
-    creep.processors.splice(insertAt, 0, ...persistentProcessors);
-  }
-
-  creep.__screepsSmoothResourceTweenPatched = true;
+  overlay.when = shouldShowCreepOtherResourceCircle;
+  creep.__screepsAccurateResourceOverlayPatched = true;
   return true;
 }
 

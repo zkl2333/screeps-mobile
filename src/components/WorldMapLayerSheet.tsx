@@ -1,12 +1,15 @@
 import * as Haptics from 'expo-haptics';
-import {Check, Layers, X} from 'lucide-react-native';
+import {Check, ChevronDown, ChevronRight, Layers, X} from 'lucide-react-native';
 import React from 'react';
 import {Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
   getWorldMapDisplayModes,
+  isAdvancedWorldMapDisplayMode,
+  partitionWorldMapDisplayModes,
   type WorldMapDisplayMode,
+  type WorldMapDisplayModeMeta,
   type WorldMapPreferenceKey,
   type WorldMapPreferences,
 } from '@core/world-map';
@@ -44,13 +47,87 @@ export function WorldMapLayerSheet({
   const heat = parseHeatMode(displayMode);
   const [period, setPeriod] = React.useState<HeatPeriod>(heat?.period ?? 8);
   const current = heat?.period ?? period;
-  const displayModes = React.useMemo(() => getWorldMapDisplayModes(locale, overview).filter(item => {
-    const stat = parseHeatMode(item.id);
-    return !stat || stat.period === current;
-  }), [locale, overview, current]);
+  const advanced = isAdvancedWorldMapDisplayMode(displayMode);
+  const [expanded, setExpanded] = React.useState(advanced);
+  React.useLayoutEffect(() => {
+    if (visible) setExpanded(advanced);
+  }, [visible, advanced]);
+
+  const {primary, extraBase, heat: heatViews} = React.useMemo(
+    () => partitionWorldMapDisplayModes(getWorldMapDisplayModes(locale, overview)),
+    [locale, overview],
+  );
+  const selectedAdvanced = (heat ? heatViews : extraBase).find(item => item.id === displayMode);
+  const Chevron = expanded ? ChevronDown : ChevronRight;
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
+
+  function renderMode(item: WorldMapDisplayModeMeta, compact = false) {
+    const active = item.id === displayMode;
+    return (
+      <Pressable
+        key={item.id}
+        accessibilityRole="button"
+        accessibilityHint={compact ? item.description : undefined}
+        accessibilityState={{selected: active}}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onSelectMode(item.id);
+          onClose();
+        }}
+        style={({pressed}) => [
+          styles.modeCard,
+          compact && styles.compactCard,
+          {
+            backgroundColor: cardBg,
+            borderColor: active ? palette.accent : palette.separator,
+            borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
+            opacity: pressed ? 0.8 : 1,
+          },
+        ]}>
+        <View style={styles.modeTopRow}>
+          <View style={styles.modeTitleWrap}>
+            <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
+              {item.label}
+            </Text>
+          </View>
+          {active ? (
+            <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
+              <AppIcon
+                sf="checkmark"
+                size={13}
+                weight="bold"
+                color={palette.accentText}
+                fallback={<Check size={14} color={palette.accentText} />}
+              />
+            </View>
+          ) : null}
+        </View>
+
+        {!compact && (
+          <>
+            <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
+              {item.description}
+            </Text>
+
+            <View style={styles.legendRow}>
+              {item.legend.map(entry => (
+                <View
+                  key={`${item.id}_${entry.label}`}
+                  style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
+                  <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
+                  <Text style={[styles.legendText, {color: palette.textPrimary}]}>
+                    {entry.label}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </>
+        )}
+      </Pressable>
+    );
+  }
 
   return (
     <Modal
@@ -95,14 +172,61 @@ export function WorldMapLayerSheet({
         </View>
 
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
-            {t('components.worldLayerSheet.subtitle')}
-          </Text>
+          <View style={styles.modeList}>
+            <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+              {t('world.primaryViews')}
+            </Text>
+            {primary.map(item => renderMode(item, true))}
+          </View>
 
-          {(['baseViews', 'heatViews'] as const).map(group => (
-            <View key={group} style={styles.modeList}>
-              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>{t(`world.${group}`)}</Text>
-              {group === 'heatViews' ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{expanded}}
+            accessibilityHint={t(expanded ? 'world.collapseAdvancedLayers' : 'world.expandAdvancedLayers')}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setExpanded(value => !value);
+            }}
+            style={({pressed}) => [
+              styles.modeCard,
+              styles.modeTopRow,
+              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.75 : 1},
+            ]}>
+            <View style={styles.liveLayerTextCol}>
+              <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
+                {t('world.advancedLayers')}
+              </Text>
+              {!expanded && (
+                <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                  {t('world.advancedLayersSummary')}
+                </Text>
+              )}
+            </View>
+            {selectedAdvanced && (
+              <Text style={[styles.badge, {backgroundColor: palette.accent, color: palette.accentText}]}>
+                {selectedAdvanced.shortLabel}
+              </Text>
+            )}
+            <AppIcon
+              sf={expanded ? 'chevron.down' : 'chevron.right'}
+              size={15}
+              color={palette.accent}
+              fallback={<Chevron size={18} color={palette.accent} />}
+            />
+          </Pressable>
+
+          {expanded && (
+            <>
+              <View style={styles.modeList}>
+                <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+                  {t('world.extraViews')}
+                </Text>
+                {extraBase.map(item => renderMode(item))}
+              </View>
+              <View style={styles.modeList}>
+                <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+                  {t('world.heatViews')}
+                </Text>
                 <View style={[styles.periodRow, {backgroundColor: palette.bgMuted}]}>
                   {heatPeriods.map(value => (
                     <Pressable
@@ -121,68 +245,10 @@ export function WorldMapLayerSheet({
                     </Pressable>
                   ))}
                 </View>
-              ) : null}
-              {displayModes.filter(item => !!parseHeatMode(item.id) === (group === 'heatViews')).map(item => {
-                const active = item.id === displayMode;
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="button"
-                    accessibilityState={{selected: active}}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onSelectMode(item.id);
-                      onClose();
-                    }}
-                    style={({pressed}) => [
-                      styles.modeCard,
-                      {
-                        backgroundColor: cardBg,
-                        borderColor: active ? palette.accent : palette.separator,
-                        borderWidth: active ? 1.5 : StyleSheet.hairlineWidth,
-                        opacity: pressed ? 0.8 : 1,
-                      },
-                    ]}>
-                    <View style={styles.modeTopRow}>
-                      <View style={styles.modeTitleWrap}>
-                        <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
-                          {item.label}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
-                          <AppIcon
-                            sf="checkmark"
-                            size={13}
-                            weight="bold"
-                            color={palette.accentText}
-                            fallback={<Check size={14} color={palette.accentText} />}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-
-                    <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
-                      {item.description}
-                    </Text>
-
-                    <View style={styles.legendRow}>
-                      {item.legend.map(entry => (
-                        <View
-                          key={`${item.id}_${entry.label}`}
-                          style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
-                          <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
-                          <Text style={[styles.legendText, {color: palette.textPrimary}]}>
-                            {entry.label}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ))}
+                {heatViews.filter(item => parseHeatMode(item.id)?.period === current).map(item => renderMode(item))}
+              </View>
+            </>
+          )}
 
           {preferences && onTogglePreference ? (
             <View style={styles.liveLayerSection}>
@@ -340,12 +406,21 @@ const styles = StyleSheet.create({
     paddingBottom: 36,
     gap: SPACING.md,
   },
-  subtitle: {
-    ...TYPOGRAPHY.footnote,
-    lineHeight: 19,
-  },
   modeList: {
-    gap: SPACING.md,
+    gap: SPACING.sm,
+  },
+  compactCard: {
+    minHeight: 46,
+    justifyContent: 'center',
+    paddingVertical: SPACING.sm,
+  },
+  badge: {
+    ...TYPOGRAPHY.footnote,
+    maxWidth: '45%',
+    borderRadius: RADIUS.md,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   modeCard: {
     borderRadius: RADIUS.lg,

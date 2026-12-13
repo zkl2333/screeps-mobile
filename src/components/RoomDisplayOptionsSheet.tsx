@@ -33,8 +33,10 @@ interface ToggleOptionItem {
 
 function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
   return (
-    layers.showMyNames === DEFAULT_LIVE_ROOM_LAYERS.showMyNames &&
-    layers.showHostileNames === DEFAULT_LIVE_ROOM_LAYERS.showHostileNames &&
+    layers.showMySpawnNames === DEFAULT_LIVE_ROOM_LAYERS.showMySpawnNames &&
+    layers.showMyCreepNames === DEFAULT_LIVE_ROOM_LAYERS.showMyCreepNames &&
+    layers.showHostileSpawnNames === DEFAULT_LIVE_ROOM_LAYERS.showHostileSpawnNames &&
+    layers.showHostileCreepNames === DEFAULT_LIVE_ROOM_LAYERS.showHostileCreepNames &&
     layers.showFlags === DEFAULT_LIVE_ROOM_LAYERS.showFlags &&
     layers.showFlagNames === DEFAULT_LIVE_ROOM_LAYERS.showFlagNames &&
     layers.showCreepSpeech === DEFAULT_LIVE_ROOM_LAYERS.showCreepSpeech &&
@@ -95,14 +97,24 @@ export function RoomDisplayOptionsSheet({
 
   const nameAndSpeechItems: ReadonlyArray<ToggleOptionItem> = [
     {
-      key: 'showMyNames',
-      label: t('components.roomDisplayOptions.showMyNames'),
-      desc: t('components.roomDisplayOptions.showMyNamesDesc'),
+      key: 'showMySpawnNames',
+      label: t('components.roomDisplayOptions.showMySpawnNames'),
+      desc: t('components.roomDisplayOptions.showMySpawnNamesDesc'),
     },
     {
-      key: 'showHostileNames',
-      label: t('components.roomDisplayOptions.showHostileNames'),
-      desc: t('components.roomDisplayOptions.showHostileNamesDesc'),
+      key: 'showMyCreepNames',
+      label: t('components.roomDisplayOptions.showMyCreepNames'),
+      desc: t('components.roomDisplayOptions.showMyCreepNamesDesc'),
+    },
+    {
+      key: 'showHostileSpawnNames',
+      label: t('components.roomDisplayOptions.showHostileSpawnNames'),
+      desc: t('components.roomDisplayOptions.showHostileSpawnNamesDesc'),
+    },
+    {
+      key: 'showHostileCreepNames',
+      label: t('components.roomDisplayOptions.showHostileCreepNames'),
+      desc: t('components.roomDisplayOptions.showHostileCreepNamesDesc'),
     },
     {
       key: 'showFlags',

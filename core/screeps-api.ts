@@ -430,12 +430,19 @@ export interface ScreepsLeaderboardFindResponse {
   list?: ScreepsLeaderboardEntryRaw[];
 }
 
+export interface ScreepsScoreboardUserRaw extends Partial<ScreepsLeaderboardUserMeta> {
+  user?: string;
+  rank?: number;
+  score?: number;
+}
+
 export interface ScreepsScoreboardListResponse {
+  meta?: {length?: number};
   ok?: number;
   list?: ScreepsLeaderboardEntryRaw[];
   total?: number;
   count?: number;
-  users?: Record<string, ScreepsLeaderboardUserMeta>;
+  users?: ScreepsScoreboardUserRaw[] | Record<string, ScreepsLeaderboardUserMeta>;
 }
 
 export interface ScreepsUserFindResponse {

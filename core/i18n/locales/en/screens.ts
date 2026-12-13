@@ -414,6 +414,8 @@ export const screens = {
     searchPlaceholder: 'Search player profile or filter list',
     clearSearchA11y: 'Clear search',
     searchButton: 'Search',
+    mySeasonRankTitle: 'My Season Rank',
+    seasonUnranked: 'Unranked',
     myRankTitle: 'My {{kind}} Rank · {{season}}',
     currentMonth: 'This Month',
     unranked: 'Unranked',

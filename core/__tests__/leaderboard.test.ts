@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   buildPlayerProfileSummary,
+  findScoreboardMyRank,
+  mergeScoreboardPage,
+  resolveDefaultLeaderboardTab,
   normalizeLeaderboardEntries,
   normalizeLeaderboardFindRank,
   normalizeLeaderboardSeasons,
@@ -128,4 +131,58 @@ test('buildPlayerProfileSummary computes GCL/GPL levels and aggregates multi-sha
   assert.equal(profile.powerRank, 7);
   assert.equal(profile.totalRooms, 3);
   assert.deepEqual(profile.roomsByShard.shard0, ['W31S6', 'W32S6']);
+});
+
+test('season users keep one-based ranks, inline badges, missing scores and meta length', () => {
+  const badge = {type: 5, color1: '#ba0e09', param: -68, flip: false};
+  const {entries, totalCount} = normalizeLeaderboardEntries({
+    users: [
+      {_id: 'a', user: 'other', username: 'Xerxes_2', badge, score: 53366, rank: 1, gcl: 8, power: 9},
+      {_id: 'b', username: 'Ambroza', score: 7668, rank: 2},
+      {_id: 'c', username: 'Kalgen', rank: 3},
+    ],
+    meta: {length: 84}, total: 50, count: 40,
+  });
+  assert.equal(totalCount, 84);
+  assert.deepEqual(entries[0], {
+    id: 'a', userId: 'a', username: 'Xerxes_2', badge, rank: 1, score: 53366, gcl: 8, power: 9,
+  });
+  assert.deepEqual(entries.map(e => [e.rank, e.score]), [[1, 53366], [2, 7668], [3, 0]]);
+});
+
+test('season fallback ranks use the page offset and invalid scores do not propagate', () => {
+  const users = [{user: 'b', rank: 0, score: Infinity}, {rank: 1.5, score: NaN}, {}];
+  const {entries, totalCount} = normalizeLeaderboardEntries({users, total: 42, count: 30}, 20);
+  assert.equal(totalCount, 42);
+  assert.deepEqual(entries.map(e => [e.rank, e.username, e.score, e.badge]), [
+    [21, 'b', 0, null], [22, 'unknown_21', 0, null], [23, 'unknown_22', 0, null],
+  ]);
+  assert.equal(normalizeLeaderboardEntries({users, count: 30}).totalCount, 30);
+  assert.equal(normalizeLeaderboardEntries({users}).totalCount, 3);
+});
+
+test('season rank prefers ID across all results and only accepts exact case-insensitive names', () => {
+  const payload = {users: [
+    {_id: 'other', username: 'Xerxes_2', rank: 1, score: 53366},
+    {_id: 'me', username: 'Xerxes_3', rank: 17},
+  ]};
+  assert.deepEqual(findScoreboardMyRank(payload, {userId: 'me', username: 'Xerxes_2'}),
+    {rank: 17, score: 0, season: null});
+  assert.deepEqual(findScoreboardMyRank(payload, {userId: null, username: 'xerxes_2'}),
+    {rank: 1, score: 53366, season: null});
+  assert.equal(findScoreboardMyRank(payload, {userId: null, username: 'Xerxes'}), null);
+});
+
+test('short season pages continue until exhausted or no new users arrive', () => {
+  const {entries: [a, b]} = normalizeLeaderboardEntries({users: [{_id: 'a'}, {_id: 'b'}]});
+  assert.deepEqual(mergeScoreboardPage([], [a], 2), {entries: [a], hasMore: true});
+  assert.deepEqual(mergeScoreboardPage([a], [a, b, b], 2), {entries: [a, b], hasMore: false});
+  assert.equal(mergeScoreboardPage([a], [a], 2).hasMore, false);
+  assert.equal(mergeScoreboardPage([a], [], 2).hasMore, false);
+});
+
+test('only season servers default to the scoreboard', () => {
+  assert.equal(resolveDefaultLeaderboardTab('https://screeps.com/season/api/'), 'scoreboard');
+  assert.equal(resolveDefaultLeaderboardTab('https://screeps.com'), 'world');
+  assert.equal(resolveDefaultLeaderboardTab('https://example.org/season'), 'world');
 });

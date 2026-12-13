@@ -2,7 +2,7 @@ import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {useRouter} from 'expo-router';
 import {ChevronLeft, ChevronRight, RefreshCw, Search, Trophy, X} from 'lucide-react-native';
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo} from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -78,7 +78,10 @@ export default function LeaderboardScreen() {
   const openPlayerProfile = useLeaderboardStore(s => s.openPlayerProfile);
   const closePlayerProfile = useLeaderboardStore(s => s.closePlayerProfile);
 
-  const [searchText, setSearchText] = useState('');
+  const searchText = useLeaderboardStore(s => s.searchText);
+  const searchPending = useLeaderboardStore(s => s.searchPending);
+  const updateSearch = useLeaderboardStore(s => s.setSearchText);
+  const setSearchText = (text: string) => updateSearch(text, mode !== 'live');
 
   const clientParams = useMemo(
     () => ({serverUrl, token, username, userId, defaultShard, mode}),
@@ -89,6 +92,14 @@ export default function LeaderboardScreen() {
     if (mode === 'unauthenticated') return;
     void loadInitialLeaderboard(clientParams);
   }, [clientParams, loadInitialLeaderboard, mode]);
+
+  useEffect(() => {
+    if (!searchPending || tabMode !== 'scoreboard' || mode !== 'live') return;
+    const timer = setTimeout(() => {
+      void fetchLeaderboardPage(clientParams, {loadMore: false, search: searchText});
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [clientParams, fetchLeaderboardPage, mode, searchPending, searchText, tabMode]);
 
   const handleTabChange = (nextMode: LeaderboardTabMode) => {
     if (nextMode === tabMode) return;
@@ -128,9 +139,9 @@ export default function LeaderboardScreen() {
 
   const filteredEntries = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return entries;
+    if (!q || (tabMode === 'scoreboard' && mode === 'live')) return entries;
     return entries.filter(item => item.username.toLowerCase().includes(q));
-  }, [entries, searchText]);
+  }, [entries, mode, searchText, tabMode]);
 
   const renderHeader = () => (
     <View style={styles.headerBlock}>
@@ -217,7 +228,7 @@ export default function LeaderboardScreen() {
         </ScrollView>
       ) : null}
 
-      {tabMode !== 'scoreboard' && username ? (
+      {username ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => void openPlayerProfile(clientParams, {username})}
@@ -235,10 +246,12 @@ export default function LeaderboardScreen() {
           />
           <View style={styles.myRankMeta}>
             <Text style={[styles.myRankTitle, {color: palette.textSecondary}]}>
-              {t('screens.leaderboard.myRankTitle', {
-                kind: tabMode === 'power' ? 'Power' : 'GCL',
-                season: selectedSeason ?? t('screens.leaderboard.currentMonth'),
-              })}
+              {tabMode === 'scoreboard'
+                ? t('screens.leaderboard.mySeasonRankTitle')
+                : t('screens.leaderboard.myRankTitle', {
+                    kind: tabMode === 'power' ? 'Power' : 'GCL',
+                    season: selectedSeason ?? t('screens.leaderboard.currentMonth'),
+                  })}
             </Text>
             <Text style={[styles.myRankName, {color: palette.textPrimary}]} numberOfLines={1}>
               {username}
@@ -256,7 +269,7 @@ export default function LeaderboardScreen() {
               </>
             ) : (
               <Text style={[styles.myRankUnranked, {color: palette.textMuted}]}>
-                {t('screens.leaderboard.unranked')}
+                {tabMode === 'scoreboard' ? t('screens.leaderboard.seasonUnranked') : t('screens.leaderboard.unranked')}
               </Text>
             )}
           </View>
@@ -409,7 +422,7 @@ export default function LeaderboardScreen() {
         extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}:${compactNumberStylePreference}`}
         keyExtractor={item => `${item.userId}:${item.rank}`}
         renderItem={renderItem}
-        ListHeaderComponent={renderHeader}
+        ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
           <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
             {listLoading ? (
@@ -434,12 +447,12 @@ export default function LeaderboardScreen() {
           </View>
         }
         ListFooterComponent={
-          filteredEntries.length > 0 && hasMore && !searchText.trim() ? (
+          filteredEntries.length > 0 && hasMore && (tabMode === 'scoreboard' || !searchText.trim()) ? (
             <View style={styles.footerWrap}>
               <Pressable
                 accessibilityRole="button"
                 disabled={loadingMore}
-                onPress={() => void fetchLeaderboardPage(clientParams, {loadMore: true})}
+                onPress={() => void fetchLeaderboardPage(clientParams, {loadMore: true, search: searchText})}
                 style={({pressed}) => [
                   styles.loadMoreBtn,
                   {backgroundColor: palette.bgCard, opacity: pressed ? 0.72 : 1},

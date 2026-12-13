@@ -170,12 +170,8 @@ function describeArc(
 }
 
 function getEnergyRatio(obj: LiveRoomObject, defaultCap = 1): number {
-  const cur =
-    obj.store && typeof obj.store.energy === 'number'
-      ? obj.store.energy
-      : typeof obj.energy === 'number'
-        ? obj.energy
-        : 0;
+  const energy = obj.store === undefined ? obj.energy : obj.store?.energy;
+  const cur = typeof energy === 'number' ? energy : 0;
   const cap =
     obj.storeCapacityResource && typeof obj.storeCapacityResource.energy === 'number'
       ? obj.storeCapacityResource.energy
@@ -362,7 +358,33 @@ function resolveBeamStyle(kind: LiveRoomActionBeam['kind']): {
   }
 }
 
+function renderObjectName(
+  obj: LiveRoomObject,
+  tone: ReturnType<typeof getOwnershipTone>,
+  layers: LiveRoomLayerOptions,
+  cx: number,
+  cy: number,
+): React.ReactNode {
+  const mine = tone === 'mine';
+  const visible = obj.type === 'spawn'
+    ? (mine ? layers.showMySpawnNames : layers.showHostileSpawnNames)
+    : (mine ? layers.showMyCreepNames : layers.showHostileCreepNames);
+  if (!visible || !obj.name) return null;
+  return (
+    <SvgText
+      x={cx}
+      y={cy + 15.5}
+      fontSize={6.4}
+      fontWeight="600"
+      fill={tone === 'hostile' || tone === 'npc' ? '#FCA5A5' : '#E2E8F0'}
+      textAnchor="middle">
+      {obj.name.length > 14 ? `${obj.name.slice(0, 13)}…` : obj.name}
+    </SvgText>
+  );
+}
+
 function renderStructureOrBase(
+  layers: LiveRoomLayerOptions,
   obj: LiveRoomObject,
   currentUserId: string | null,
   gameTime: number | null,
@@ -547,6 +569,7 @@ function renderStructureOrBase(
           <Circle cx={cx} cy={cy} r={9.2} fill="#14161A" stroke={strokeTone} strokeWidth={2.2} />
           <Circle cx={cx} cy={cy} r={6.2} fill="#272A33" stroke="#D4D4D8" strokeWidth={1.3} />
           <Circle cx={cx} cy={cy} r={2.2 + energyRatio * 3.1} fill="#FACC15" />
+          {renderObjectName(obj, tone, layers, cx, cy)}
           {spawnArcPath ? (
             <Path d={spawnArcPath} fill="none" stroke="#38BDF8" strokeWidth={2.0} strokeLinecap="round" />
           ) : null}
@@ -933,19 +956,7 @@ function renderDynamicEntity(
         </G>
       ) : null}
 
-      {((tone === 'mine' && layers.showMyNames) ||
-        (tone !== 'mine' && layers.showHostileNames)) &&
-      obj.name ? (
-        <SvgText
-          x={cx}
-          y={cy + 15.5}
-          fontSize={6.4}
-          fontWeight="600"
-          fill={tone === 'hostile' || tone === 'npc' ? '#FCA5A5' : '#E2E8F0'}
-          textAnchor="middle">
-          {obj.name.length > 14 ? `${obj.name.slice(0, 13)}…` : obj.name}
-        </SvgText>
-      ) : null}
+      {renderObjectName(obj, tone, layers, cx, cy)}
     </G>
   );
 }
@@ -1113,7 +1124,7 @@ const DynamicEntitiesLayer = memo(function DynamicEntitiesLayer({
           opacity={0.72}
         />
       ) : null}
-      {nonRoadBase.map(obj => renderStructureOrBase(obj, currentUserId, gameTime))}
+      {nonRoadBase.map(obj => renderStructureOrBase(layers, obj, currentUserId, gameTime))}
 
       {/* 2. Structure layer: Constructed Walls (single path) + All other structures */}
       {wallPath ? (
@@ -1125,7 +1136,7 @@ const DynamicEntitiesLayer = memo(function DynamicEntitiesLayer({
           strokeLinejoin="round"
         />
       ) : null}
-      {nonWallStructures.map(obj => renderStructureOrBase(obj, currentUserId, gameTime))}
+      {nonWallStructures.map(obj => renderStructureOrBase(layers, obj, currentUserId, gameTime))}
 
       {/* 3. Dynamic layer: Dropped Resources + Creeps + Power Creeps */}
       {normalized.byLayer.dynamic.map(obj =>

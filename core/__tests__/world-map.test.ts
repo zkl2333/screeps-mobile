@@ -26,11 +26,52 @@ import {
   getDisplayModeMeta,
   getMineralColor,
   getPlayerColor,
+  getWorldMapDisplayModes,
+  isAdvancedWorldMapDisplayMode,
   isRoomClaimable,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
   normalizeWorldMapPreferences,
+  partitionWorldMapDisplayModes,
 } from '../world-map.ts';
+import {heatPeriods, parseHeatMode} from '../world-map-stats.ts';
+
+test('map layer groups cover every mode once and preserve input order', () => {
+  const modes = getWorldMapDisplayModes();
+  const {primary, extraBase, heat} = partitionWorldMapDisplayModes(modes);
+  assert.deepEqual(primary.map(item => item.id), ['none', 'owner0', 'minerals0']);
+  assert.deepEqual(extraBase.map(item => item.id), ['claim0', 'power0']);
+  assert.equal(heat.length, 21);
+  const ids = [...primary, ...extraBase, ...heat].map(item => item.id);
+  assert.equal(new Set(ids).size, 26);
+  assert.deepEqual(ids.sort(), modes.map(item => item.id).sort());
+
+  for (const {id} of modes) {
+    assert.equal(isAdvancedWorldMapDisplayMode(id), !['none', 'owner0', 'minerals0'].includes(id));
+  }
+  assert.deepEqual(partitionWorldMapDisplayModes([...modes].reverse()), {
+    primary: primary.reverse(),
+    extraBase: extraBase.reverse(),
+    heat: heat.reverse(),
+  });
+});
+
+test('each map period keeps both base groups and seven distinct heat metrics', () => {
+  const modes = getWorldMapDisplayModes();
+  const all = partitionWorldMapDisplayModes(modes);
+  for (const period of heatPeriods) {
+    const filtered = modes.filter(({id}) => {
+      const stat = parseHeatMode(id);
+      return !stat || stat.period === period;
+    });
+    const {primary, extraBase, heat} = partitionWorldMapDisplayModes(filtered);
+    assert.deepEqual(primary, all.primary);
+    assert.deepEqual(extraBase, all.extraBase);
+    assert.equal(heat.length, 7);
+    assert.ok(heat.every(({id}) => parseHeatMode(id)?.period === period));
+    assert.equal(new Set(heat.map(({id}) => parseHeatMode(id)?.metric)).size, 7);
+  }
+});
 
 test('parseRoomName and formatRoomName handle quadrant zero boundaries without gaps', () => {
   const cases: Array<[string, number, number]> = [

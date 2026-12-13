@@ -14,14 +14,12 @@ import {
   prepareOfficialRendererPayload,
 } from '../official-renderer-bridge.ts';
 import {
-  computeCreepEnergyScale,
-  computeCreepPowerScale,
-  computeCreepResourcesTotalScale,
   computePowerBankPulseDuration,
   computeSafeInvaderCoreTtl,
   computeSafeSpawnSpawningAngle,
   INVADER_CORE_MAX_TTL,
-  patchCreepMetadataForSmoothResourceTween,
+  patchCreepMetadataForAccurateResourceOverlay,
+  shouldShowCreepOtherResourceCircle,
   patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
   patchPowerBankMetadataForSafePulseDuration,
@@ -29,59 +27,82 @@ import {
   SPAWN_ARC_START_ANGLE,
 } from '../renderer-metadata-patch.ts';
 
-test('creep resource scale calculations avoid white fringe on pure energy and handle zero capacity safely', () => {
-  // Pure energy creep: yellow circle scales cleanly, white/red stay 0 (no white fringe!)
-  const pureEnergy = {
-    state: {store: {energy: 300}, storeCapacity: 600},
-    calcs: {resourcesTotal: 300},
-  };
-  assert.equal(computeCreepEnergyScale(pureEnergy), 0.5);
-  assert.equal(computeCreepPowerScale(pureEnergy), 0);
-  assert.equal(computeCreepResourcesTotalScale(pureEnergy), 0);
+test('white creep circle requires a non-NPC carrying resources beyond energy and power', () => {
+  const show = (store: Record<string, unknown>, resourcesTotal: unknown, user = 'player') =>
+    shouldShowCreepOtherResourceCircle({state: {store, user}, calcs: {resourcesTotal}});
 
-  // Empty energy -> smoothly targets 0
-  const emptyCreep = {
-    state: {store: {energy: 0}, storeCapacity: 600},
-    calcs: {resourcesTotal: 0},
-  };
-  assert.equal(computeCreepEnergyScale(emptyCreep), 0);
-  assert.equal(computeCreepPowerScale(emptyCreep), 0);
-  assert.equal(computeCreepResourcesTotalScale(emptyCreep), 0);
+  assert.equal(show({}, 0), false);
+  assert.equal(show({energy: 50}, 50), false);
+  assert.equal(show({power: 50}, 50), false);
+  assert.equal(show({energy: 30, power: 20}, 50), false);
+  assert.equal(show({energy: 30, power: 19, H: 1}, 50), true);
+  assert.equal(show({ops: 50}, 50), true);
+  for (const user of ['2', '3']) assert.equal(show({H: 5}, 5, user), false);
 
-  // Combat creep with zero CARRY parts (storeCapacity = 0)
-  const zeroCap = {
-    state: {store: {}, storeCapacity: 0},
-    calcs: {resourcesTotal: 0},
-  };
-  assert.equal(computeCreepEnergyScale(zeroCap), 0);
-  assert.equal(computeCreepPowerScale(zeroCap), 0);
-  assert.equal(computeCreepResourcesTotalScale(zeroCap), 0);
-
-  // Mixed energy + power + mineral
-  const mixed = {
-    state: {store: {energy: 200, power: 100, X: 300}, storeCapacity: 1000},
-    calcs: {resourcesTotal: 600},
-  };
-  assert.equal(computeCreepEnergyScale(mixed), 0.2);
-  assert.equal(computeCreepPowerScale(mixed), 0.3);
-  assert.equal(computeCreepResourcesTotalScale(mixed), 0.6);
+  assert.equal(shouldShowCreepOtherResourceCircle(), false);
+  assert.equal(shouldShowCreepOtherResourceCircle({state: {store: {H: 1}}}), false);
+  assert.equal(shouldShowCreepOtherResourceCircle({calcs: {resourcesTotal: 1}}), false);
+  for (const total of [NaN, Infinity, -1, 'invalid']) assert.equal(show({H: 1}, total), false);
+  assert.equal(show({energy: -1}, 0), false);
+  assert.equal(show({power: NaN}, 1), false);
 });
 
-test('patchCreepMetadataForSmoothResourceTween and patchMetadataForDynamicDisplayOptions are idempotent and preserve layering', () => {
+test('overlay patch leaves unrelated processors alone and can retry after a miss', () => {
+  const processors: any[] = [
+    null,
+    {type: 'circle'},
+    {type: 'circle', once: true, payload: {parentId: 'mainContainer', color: 0xffffff}},
+    {type: 'circle', payload: {parentId: 'other', color: 0xffffff}},
+    {type: 'sprite', payload: {parentId: 'mainContainer', color: 0xffffff}},
+  ];
+  const metadata = {objects: {creep: {processors}}};
+  const before = structuredClone(metadata);
+  assert.equal(patchCreepMetadataForAccurateResourceOverlay(null), false);
+  assert.equal(patchCreepMetadataForAccurateResourceOverlay(metadata), false);
+  assert.deepEqual(metadata, before);
+  processors.push({type: 'circle', payload: {parentId: 'mainContainer', color: 0xffffff}});
+  assert.equal(patchCreepMetadataForAccurateResourceOverlay(metadata), true);
+});
+
+test('real creep processors retain their order, redraw behavior and actions across repeated patches', () => {
+  const {RENDERER_METADATA: metadata} = loadRenderer();
+  const creep = metadata.objects.creep;
+  const before = [...creep.processors];
+  const circles = before.filter(p => p.type === 'circle' && !p.once &&
+    p.payload?.parentId === 'mainContainer' && [0xffffff, 0xf41f33, 0xffe56d].includes(p.payload.color));
+  const [white, red, yellow] = circles;
+  const originalWhen = white.when;
+  const expected = before.map(p => ({...p}));
+  expected[before.indexOf(white)].when = shouldShowCreepOtherResourceCircle;
+
+  assert.equal(patchCreepMetadataForAccurateResourceOverlay(metadata), true);
+  assert.equal(patchCreepMetadataForAccurateResourceOverlay(metadata), false);
+  assert.notEqual(white.when, originalWhen);
+  assert.equal(creep.processors.length, before.length);
+  before.forEach((processor, i) => assert.equal(creep.processors[i], processor));
+  assert.deepEqual([...creep.processors].map(p => ({...p})), expected);
+  for (const circle of circles) {
+    assert.ok(!circle.once);
+    assert.ok(!circle.actions);
+  }
+
+  const visible = (store: Record<string, number>) => {
+    const resourcesTotal = Object.values(store).reduce((sum, amount) => sum + amount, 0);
+    return [white, red, yellow].map(p => Boolean(p.when({state: {store}, calcs: {resourcesTotal}})));
+  };
+  assert.deepEqual(visible({energy: 50}), [false, false, true]);
+  assert.deepEqual(visible({power: 50}), [false, true, false]);
+  assert.deepEqual(visible({energy: 49, H: 1}), [true, false, true]);
+  assert.deepEqual(visible({}), [false, false, false]);
+});
+
+test('dynamic display options are idempotent and guard missing users', () => {
   const mockMetadata: any = {
     objects: {
       creep: {
         calculations: [
           {id: 'displayName', func: ({state, stateExtra}: any) => stateExtra.users[state.user].username},
           {id: 'resourcesTotal', func: () => 0},
-        ],
-        processors: [
-          {type: 'container', once: true, payload: {id: 'mainContainer'}},
-          {type: 'userBadge', once: true, payload: {parentId: 'mainContainer', radius: 26}},
-          {type: 'circle', props: ['store', 'resourcesTotal'], payload: {parentId: 'mainContainer', color: 0xffffff, radius: {$calc: 'resourcesTotalRadius'}}},
-          {type: 'circle', props: ['store'], payload: {parentId: 'mainContainer', color: 0xf41f33, radius: {$calc: 'powerRadius'}}},
-          {type: 'circle', props: ['store'], payload: {parentId: 'mainContainer', color: 0xffe56d, radius: {$calc: 'energyRadius'}}},
-          {type: 'creepActions', props: '*', payload: {parentId: 'mainContainer'}},
         ],
       },
       flag: {
@@ -93,41 +114,6 @@ test('patchCreepMetadataForSmoothResourceTween and patchMetadataForDynamicDispla
     },
   };
 
-  assert.equal(patchCreepMetadataForSmoothResourceTween(mockMetadata), true);
-  // Idempotent second call must be a no-op
-  assert.equal(patchCreepMetadataForSmoothResourceTween(mockMetadata), false);
-
-  const calcIds = mockMetadata.objects.creep.calculations.map((c: any) => c.id);
-  assert.ok(calcIds.includes('resourcesTotalScale'));
-  assert.ok(calcIds.includes('powerScale'));
-  assert.ok(calcIds.includes('energyScale'));
-
-  const procs = mockMetadata.objects.creep.processors;
-  // Original 3 static circles replaced by 6 persistent circle + runAction pairs, sitting between userBadge and creepActions
-  const badgeIdx = procs.findIndex((p: any) => p.type === 'userBadge');
-  const actionsIdx = procs.findIndex((p: any) => p.type === 'creepActions');
-  assert.equal(actionsIdx - badgeIdx, 7);
-
-  const energyCircle = procs.find((p: any) => p.id === 'creepEnergyCircle');
-  assert.ok(energyCircle);
-  assert.equal(energyCircle.once, true);
-  assert.equal(energyCircle.payload.radius, 20);
-  assert.equal(energyCircle.payload.color, 0xffe56d);
-  assert.deepEqual(energyCircle.payload.scale, {
-    x: {$calc: 'energyScale'},
-    y: {$calc: 'energyScale'},
-  });
-
-  const energyAction = procs.find(
-    (p: any) => p.type === 'runAction' && p.payload?.id === 'creepEnergyCircle',
-  );
-  assert.ok(energyAction);
-  assert.deepEqual(energyAction.props, ['energyScale']);
-  assert.equal(energyAction.actions[0].action, 'Ease');
-  assert.equal(energyAction.actions[0].params[0].action, 'ScaleTo');
-  assert.equal(energyAction.actions[0].params[1], 'EASE_IN_OUT_QUAD');
-
-  // Dynamic display options patch makes flag text reactive to showFlagsNames and guards missing users
   assert.equal(patchMetadataForDynamicDisplayOptions(mockMetadata), true);
   assert.equal(patchMetadataForDynamicDisplayOptions(mockMetadata), false);
   const flagTextProc = mockMetadata.objects.flag.processors.find((p: any) => p.type === 'text');
@@ -205,10 +191,12 @@ test('normalizeOfficialRendererLayerOptions migrates legacy labels field and val
     swampTexture: 'static',
     grid: true,
   });
-  assert.equal(migrated.showMyNames, false);
+  assert.equal(migrated.showMySpawnNames, false);
+  assert.equal(migrated.showMyCreepNames, false);
   assert.equal(migrated.showFlagNames, false);
   assert.equal(migrated.showCreepSpeech, false);
-  assert.equal(migrated.showHostileNames, DEFAULT_OFFICIAL_RENDERER_LAYERS.showHostileNames);
+  assert.equal(migrated.showHostileSpawnNames, DEFAULT_OFFICIAL_RENDERER_LAYERS.showHostileSpawnNames);
+  assert.equal(migrated.showHostileCreepNames, DEFAULT_OFFICIAL_RENDERER_LAYERS.showHostileCreepNames);
   assert.equal(migrated.showDecorations, true);
   assert.equal(migrated.lighting, 'low');
   assert.equal(migrated.swampTexture, 'static');
@@ -415,7 +403,7 @@ test('powerBank pulse scales valid ticks and falls back only for invalid duratio
   assert.equal(computePowerBankPulseDuration(0.1, 0.66, 2), 0.1 * 0.66);
 });
 
-function loadPulseRenderer() {
+function loadRenderer() {
   const require = createRequire(import.meta.url);
   const context = vm.createContext({console});
   vm.runInContext('window = self = globalThis', context);
@@ -429,7 +417,7 @@ function loadPulseRenderer() {
 }
 
 test('powerBank patch preserves the once-only processor and all non-duration action parameters', () => {
-  const {RENDERER_METADATA: metadata} = loadPulseRenderer();
+  const {RENDERER_METADATA: metadata} = loadRenderer();
   const bank = metadata.objects.powerBank;
   const draw = bank.processors.find((p: any) => p.type === 'draw');
   const before = JSON.stringify(bank.processors, (_, value) =>
@@ -445,7 +433,7 @@ test('powerBank patch preserves the once-only processor and all non-duration act
 });
 
 test('compiled powerBank completes the same pulse cycles at 60 and 120 Hz across repeated ticks', t => {
-  const {GameRenderer, GameObject, World, ActionManager, RENDERER_METADATA: metadata} = loadPulseRenderer();
+  const {GameRenderer, GameObject, World, ActionManager, RENDERER_METADATA: metadata} = loadRenderer();
   assert.ok(patchPowerBankMetadataForSafePulseDuration(metadata));
   GameRenderer.compileMetadata(metadata);
 
@@ -511,4 +499,30 @@ test('metric bridge accepts screen samples only for the active host and known qu
       ...message, metrics: {...metrics, ...patch},
     })), null);
   }
+});
+
+test('name switches migrate independently, with explicit booleans taking priority', () => {
+  const names = (input: unknown) => {
+    const layers = normalizeOfficialRendererLayerOptions(input);
+    return [
+      layers.showMySpawnNames,
+      layers.showMyCreepNames,
+      layers.showHostileSpawnNames,
+      layers.showHostileCreepNames,
+    ];
+  };
+  assert.deepEqual(names({}), [true, false, true, false]);
+  assert.deepEqual(names({labels: true}), [true, true, true, false]);
+  assert.deepEqual(names({labels: false}), [false, false, true, false]);
+  const old = {labels: true, showMyNames: false, showHostileNames: true};
+  assert.deepEqual(names(old), [false, false, true, true]);
+  assert.deepEqual(names({showMyNames: true, showHostileNames: false}), [true, true, false, false]);
+  assert.deepEqual(names({
+    ...old,
+    showMySpawnNames: true,
+    showMyCreepNames: 'true',
+    showHostileCreepNames: false,
+  }), [true, false, true, false]);
+  assert.deepEqual(names({...old, showMyCreepNames: true, showHostileSpawnNames: false}),
+    [false, true, false, true]);
 });

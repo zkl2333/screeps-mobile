@@ -1,4 +1,4 @@
-import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive} from '../core/world-map-stats.ts';
+import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
 import {formatNumber} from '../core/format.ts';
 import {
   parseMapVisualData,
@@ -2251,7 +2251,7 @@ export class WorldMapRenderer {
           ownerUsername,
           stat?.ownerUserId ?? ownerUsername,
           isMe,
-          isReserved ? 0.84 : 1,
+          resolveOwnerBadgeAlpha(isReserved),
           null,
         );
       }
@@ -2383,18 +2383,23 @@ export class WorldMapRenderer {
     ctx.globalAlpha = alpha;
 
     const ringWidth = Math.max(1.4, Math.min(3, radius * 0.16));
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
-    ctx.fillStyle = haloColor || 'rgba(0, 0, 0, 0.88)';
-    ctx.fill();
+    const drawBackdrop = shouldDrawBadgeBackdrop(alpha, Boolean(badgeImg));
+    if (drawBackdrop) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
+      ctx.fillStyle = haloColor || 'rgba(0, 0, 0, 0.88)';
+      ctx.fill();
+    }
 
     if (badgeImg) {
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.clip();
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+      if (drawBackdrop) {
+        ctx.fillStyle = '#09090B';
+        ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+      }
       ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
       ctx.restore();
     } else {
