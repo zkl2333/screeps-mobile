@@ -541,7 +541,7 @@ export function createDemoLiveRoomSession(
     decayTime: baseTick + 4_100,
   });
 
-  // 3. 3 Spawns (with matching same-tile spawning creeps for Spawn1 & Spawn2)
+  // 3. 2 Spawns (with matching same-tile spawning creeps for Spawn1 & Spawn2)
   const spawn1Tpl = SPAWN_QUEUE_TEMPLATES[0];
   const spawn1Body = makeBody(spawn1Tpl.bodySpec);
   put({
@@ -610,20 +610,6 @@ export function createDemoLiveRoomSession(
     body: spawn2Body,
     store: {},
     storeCapacity: spawn2Tpl.storeCapacity,
-  });
-
-  put({
-    _id: 'demo_spawn_3',
-    type: 'spawn',
-    name: 'Spawn3',
-    x: 24,
-    y: 23,
-    user: DEMO_USER_ID,
-    hits: 5_000,
-    hitsMax: 5_000,
-    store: {energy: 280},
-    storeCapacityResource: {energy: 300},
-    spawning: null,
   });
 
   // 4. Storage, Terminal, Factory, Observer, PowerSpawn, Nuker
@@ -1395,7 +1381,7 @@ export function stepDemoLiveRoomState(prevState: LiveRoomState): LiveRoomState {
   const prevSite = prevState.objects.demo_site_1;
   const prevSiteProg = typeof prevSite?.progress === 'number' ? prevSite.progress : 2_040;
   const nextSiteProg = prevSiteProg >= 2_920 ? 1_200 : prevSiteProg + 40;
-  objectPatches.demo_site_1 = {progress: nextSiteProg};
+  if (prevSite) objectPatches.demo_site_1 = {progress: nextSiteProg};
 
   const prevStorageEnergy = Number(prevState.objects.demo_storage?.store?.energy ?? 580_000);
   objectPatches.demo_storage = {

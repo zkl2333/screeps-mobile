@@ -1,3 +1,4 @@
+import {editDemo, type DemoEdit} from '@core/room-tools';
 import {AppState} from 'react-native';
 import {
   httpInput, initialRoomData, PendingRoomPatches, reduceRoomInput,
@@ -12,11 +13,13 @@ import {create} from 'zustand';
 import {t} from '@core/i18n';
 import {BurstFrameThrottle} from '@core/console-frame-coalescer';
 import {
+  DEMO_USER_ID,
   createDemoLiveRoomSession,
   stepDemoLiveRoomState,
 } from '@core/live-room-demo';
 import {
   createEmptyLiveRoomState,
+  parseRoomFlags,
   formatRoomChannel,
   resolveLiveRoomWsStateChange,
   resolveRestSnapshotFinally,
@@ -175,6 +178,11 @@ function teardownActiveConnections(): void {
   latestLiveFrameAt = null;
 }
 
+function retainSelection(state: LiveRoomState, id: string | null) {
+  if (!id || state.objects[id]) return id;
+  return parseRoomFlags(state.flags).some(f => f.id === id) ? id : null;
+}
+
 interface LiveRoomStoreState {
   roomName: string | null;
   shard: string;
@@ -199,6 +207,7 @@ interface LiveRoomStoreState {
   ) => number;
   closeRoom: (lease: number) => boolean;
   togglePaused: () => void;
+  editDemoRoom: (edit: DemoEdit) => void;
   setPaused: (paused: boolean) => void;
   selectTile: (tile: LiveRoomTileCoord | null, preferredObjectId?: string | null) => void;
   selectObjectId: (objectId: string | null) => void;
@@ -494,7 +503,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           set({
             status: 'live', loading: false, error: null, lastFrameAt: frameAt,
             ...(!paused ? {
-              selectedObjectId: selectedObjectId && data.objects[selectedObjectId] ? selectedObjectId : null,
+              selectedObjectId: retainSelection(data, selectedObjectId),
               roomState: data,
             } : {}),
           });
@@ -580,6 +589,12 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       return true;
     },
 
+    editDemoRoom: edit => {
+      if (get().status !== 'demo') return;
+      latestLiveState = editDemo(latestLiveState, DEMO_USER_ID, edit);
+      set({roomState: latestLiveState, lastFrameAt: new Date().toISOString()});
+    },
+
     setPaused: nextPaused => {
       const wasPaused = get().paused;
       if (wasPaused === nextPaused) return;
@@ -596,7 +611,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         const {selectedObjectId} = get();
         set({
           paused: false,
-          selectedObjectId: selectedObjectId && latestLiveState.objects[selectedObjectId] ? selectedObjectId : null,
+          selectedObjectId: retainSelection(latestLiveState, selectedObjectId),
           roomState: latestLiveState,
         });
         if (mode === 'demo' && get().roomName) {

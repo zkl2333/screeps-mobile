@@ -1,3 +1,4 @@
+import type {Colors, Flag, Site} from './room-tools.ts';
 import {budgetFor} from './api-budget.ts';
 import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {t} from './i18n/index.ts';
@@ -93,6 +94,7 @@ export interface RequestOptions {
 
 export class ScreepsApiError extends Error {
   readonly status: number;
+  readonly serverError?: string;
   readonly endpoint: string;
   readonly rateLimit: RateLimitSnapshot | null;
 
@@ -101,9 +103,11 @@ export class ScreepsApiError extends Error {
     endpoint: string,
     message: string,
     rateLimit: RateLimitSnapshot | null = null,
+    serverError?: string,
   ) {
     super(message);
     this.name = 'ScreepsApiError';
+    this.serverError = serverError;
     this.status = status;
     this.endpoint = endpoint;
     this.rateLimit = rateLimit;
@@ -658,7 +662,7 @@ export class ScreepsApiClient {
       }
       if (!response.ok || data?.error) {
         const msg = formatApiErrorMessage(response.status, data?.error || rawText || response.statusText);
-        throw new ScreepsApiError(response.status, endpoint, msg, rateLimit);
+        throw new ScreepsApiError(response.status, endpoint, msg, rateLimit, data?.error ? String(data.error) : undefined);
       }
       return data as T;
     } catch (error: any) {
@@ -1023,6 +1027,65 @@ export class ScreepsApiClient {
       return null;
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async gameWrite<T extends {ok: number} = {ok: number}>(
+    action: string, params: object, shard?: string,
+  ) {
+    const target = shard?.trim() || undefined;
+    const endpoint = '/api/game/' + action;
+    const result = await this.post<T>(endpoint, target ? {...params, shard: target} : params, {}, {shard: target});
+    // A blank or non-JSON 200 response must not authorize replacing an existing name.
+    if (!result.ok) throw new ScreepsApiError(200, endpoint, t('world.tools.invalidReply'));
+    return result;
+  }
+
+  createFlag(room: string, flag: Flag, shard?: string) {
+    const {x, y, name, color, secondaryColor} = flag;
+    return this.gameWrite('create-flag', {room, x, y, name, color, secondaryColor}, shard);
+  }
+
+  changeFlagColor(name: string, {color, secondaryColor}: Colors, shard?: string) {
+    return this.gameWrite('change-flag-color', {name, color, secondaryColor}, shard);
+  }
+
+  removeFlag(name: string, shard?: string) {
+    return this.gameWrite('remove-flag', {name}, shard);
+  }
+
+  genUniqueFlagName(shard?: string) {
+    return this.gameWrite<{ok: number; name: string}>('gen-unique-flag-name', {}, shard);
+  }
+
+  checkUniqueFlagName(name: string, shard?: string) {
+    return this.gameWrite('check-unique-flag-name', {name}, shard);
+  }
+
+  createConstruction(room: string, {x, y, structureType, name}: Site, shard?: string) {
+    if (structureType === 'spawn' && !name?.trim()) throw new Error('invalid args');
+    return this.gameWrite<{ok: number; _id?: string}>('create-construction',
+      {room, x, y, structureType, name: structureType === 'spawn' ? name : undefined}, shard);
+  }
+
+  genUniqueObjectName(type: 'spawn', shard?: string) {
+    return this.gameWrite<{ok: number; name: string}>('gen-unique-object-name', {type}, shard);
+  }
+
+  checkUniqueObjectName(type: 'spawn', name: string, shard?: string) {
+    return this.gameWrite('check-unique-object-name', {type, name}, shard);
+  }
+
+  async removeConstructionSite(room: string, siteId: string, shard?: string) {
+    // Object intent: room, name 'remove', _id = site id, empty intent.
+    // Servers with a manual intent allowlist require a room target and the site id inside intent.
+    try {
+      return await this.gameWrite('add-object-intent', {room, name: 'remove', _id: siteId, intent: {}}, shard);
+    } catch (error) {
+      if (!(error instanceof ScreepsApiError) || error.serverError !== 'invalid params') throw error;
+      return this.gameWrite('add-object-intent', {
+        room, name: 'removeConstructionSite', _id: 'room', intent: {roomName: room, id: siteId},
+      }, shard);
     }
   }
 

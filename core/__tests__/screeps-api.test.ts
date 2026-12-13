@@ -640,3 +640,86 @@ test('ScreepsApiClient.getWorldStartRoom routes official, shard query, season, a
   await priv.getWorldStartRoom();
   assert.equal(calls[5].url, 'http://192.168.1.10:21025/api/user/world-start-room');
 });
+
+function roomWriter(replies: object[] = [], serverUrl = 'https://screeps.com') {
+  const calls: [string, unknown][] = [];
+  const client = new ScreepsApiClient({
+    serverUrl, token: 'test',
+    fetch: async (input, init) => {
+      assert.equal(init?.method, 'POST');
+      assert.equal(new Headers(init.headers).get('X-Token'), 'test');
+      calls.push([new URL(String(input)).pathname, JSON.parse(String(init.body))]);
+      return Response.json(replies.shift() ?? {ok: 1});
+    },
+  });
+  return {client, calls};
+}
+
+test('flag writes serialize colors, coordinates, names and seasonal Shard routing', async () => {
+  const {client, calls} = roomWriter([{ok: 1, name: 'Flag1'}]);
+  const shard = 'shardSeason';
+  const room = 'W1N1';
+  const colors = {color: 1, secondaryColor: 4};
+  const {name} = await client.genUniqueFlagName(shard);
+  await client.checkUniqueFlagName(name, shard);
+  await client.createFlag(room, {name, ...colors, x: 0, y: 49}, shard);
+  await client.changeFlagColor(name, colors, shard);
+  await client.removeFlag(name, shard);
+  assert.deepEqual(calls, [
+    ['/season/api/game/gen-unique-flag-name', {shard}],
+    ['/season/api/game/check-unique-flag-name', {shard, name: 'Flag1'}],
+    ['/season/api/game/create-flag', {room, shard, name, ...colors, x: 0, y: 49}],
+    ['/season/api/game/change-flag-color', {shard, name, ...colors}],
+    ['/season/api/game/remove-flag', {name, shard}],
+  ]);
+});
+
+test('Spawn name generation, validation, placement and site removal use authenticated game requests', async () => {
+  const {client, calls} = roomWriter([{ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}]);
+  const shard = 'shard2';
+  const room = 'E2N2';
+  const {name} = await client.genUniqueObjectName('spawn', shard);
+  await client.checkUniqueObjectName('spawn', name, shard);
+  const site = {x: 12, y: 9, name, structureType: 'spawn' as const};
+  const result = await client.createConstruction(room, site, shard);
+  await client.removeConstructionSite(room, result._id!, shard);
+  assert.deepEqual(calls, [
+    ['/api/game/gen-unique-object-name', {shard, type: 'spawn'}],
+    ['/api/game/check-unique-object-name', {shard, type: 'spawn', name: 'Base'}],
+    ['/api/game/create-construction', {shard, room, x: 12, y: 9, structureType: 'spawn', name: 'Base'}],
+    ['/api/game/add-object-intent', {shard, room, _id: 'abc', name: 'remove', intent: {}}],
+  ]);
+});
+
+test('unsharded writes omit blank Shard and non-Spawn names, reject unnamed Spawns before sending', async () => {
+  const {client, calls} = roomWriter([], 'https://private.example');
+  const pos = {x: 9, y: 4};
+  await client.createConstruction('W1N1', {...pos, structureType: 'road', name: 'unused'}, ' ');
+  await client.removeFlag('Flag1');
+  assert.throws(() => client.createConstruction('W1N1', {...pos, structureType: 'spawn'}));
+  assert.deepEqual(calls, [
+    ['/api/game/create-construction', {...pos, room: 'W1N1', structureType: 'road'}],
+    ['/api/game/remove-flag', {name: 'Flag1'}],
+  ]);
+});
+
+test('explicit invalid params switches to the room intent, ownership errors are never retried', async () => {
+  const {client, calls} = roomWriter([{error: 'invalid params'}, {ok: 1}, {error: 'not owner'}]);
+  await client.removeConstructionSite('E1S1', 'ab1');
+  assert.deepEqual(calls[1], ['/api/game/add-object-intent', {
+    room: 'E1S1', _id: 'room', name: 'removeConstructionSite', intent: {roomName: 'E1S1', id: 'ab1'},
+  }]);
+  await assert.rejects(client.removeConstructionSite('E1S1', 'ab2'), {serverError: 'not owner'});
+  assert.equal(calls.length, 3);
+});
+
+test('flag uniqueness checks preserve duplicate and unrelated service errors separately', async () => {
+  const {client} = roomWriter([{error: 'name exists'}, {error: 'full'}]);
+  await assert.rejects(client.checkUniqueFlagName('A'), {serverError: 'name exists'});
+  await assert.rejects(client.checkUniqueFlagName('B'), {serverError: 'full'});
+});
+
+test('a missing success marker cannot pass a uniqueness check', async () => {
+  const {client} = roomWriter([{}]);
+  await assert.rejects(client.checkUniqueFlagName('A'), ScreepsApiError);
+});

@@ -41,6 +41,7 @@ interface LiveRoomInspectorSheetProps {
   tileObjects: LiveRoomObject[];
   rawTileObjects?: LiveRoomObject[];
   activeObject: LiveRoomObject | null;
+  actions?: React.ReactNode;
   terrainChar: string | null;
   users: Record<string, LiveRoomUser>;
   gameTime: number | null;
@@ -66,6 +67,7 @@ export function LiveRoomInspectorSheet({
   tileObjects,
   rawTileObjects,
   activeObject,
+  actions,
   terrainChar,
   users,
   gameTime,
@@ -678,6 +680,7 @@ export function LiveRoomInspectorSheet({
             </View>
           </View>
         ))}
+        {actions}
       </ScrollView>
     </View>
   );

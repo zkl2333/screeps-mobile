@@ -5,13 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
-  History,
   Home,
   Layers,
   Maximize2,
   Minus,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   Search,
@@ -73,6 +70,8 @@ import {
   shouldApplyWorldStartRoom,
 } from '@core/world-start-room';
 import {AppIcon} from '@/components/AppIcon';
+import {InspectorActions, RoomActions, RoomToolDock} from '@/components/RoomToolControls';
+import {useRoomTools} from '@/components/useRoomTools';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RateLimitPill} from '@/components/RateLimitPill';
@@ -978,10 +977,17 @@ export default function WorldScreen() {
     return matchedLiveTerrain[effectiveSelectedTile.y * 50 + effectiveSelectedTile.x] ?? null;
   }, [effectiveSelectedTile, matchedLiveTerrain]);
 
+  const tools = useRoomTools({
+    room: isFocused ? focusedLiveRoom : null, shard, serverUrl, token,
+    omitShard: serverPreset === 'custom' && shard === 'shard0' && overview?.shardInfos?.length === 0,
+    demo: mode === 'demo', userId: effectiveUserId, frame: matchedLiveRoomState,
+  });
+
   const handleSelectLiveTile = useCallback(
     (tile: LiveRoomTileCoord, tappedRoomName?: string) => {
       if (!focusedLiveRoomRef.current) return;
       if (tappedRoomName && tappedRoomName !== focusedLiveRoomRef.current) return;
+      if (tools.place(tile)) return;
       const rawAt =
         normalizedLiveRoom.byTile.get(`${tile.x},${tile.y}`) ??
         getObjectsAtTile(matchedLiveRoomState.objects, tile.x, tile.y, normalizedLiveRoom.flags);
@@ -994,6 +1000,7 @@ export default function WorldScreen() {
       normalizedLiveRoom.byTile,
       normalizedLiveRoom.flags,
       selectLiveTile,
+      tools,
     ],
   );
 
@@ -1478,66 +1485,10 @@ export default function WorldScreen() {
               </View>
             </FloatingSurface>
 
-            {/* Right: Pause/Resume, Live Layers, History Replay, Room Stats */}
             <FloatingSurface style={styles.liveActionsCapsule}>
-              <View style={styles.liveActionsInner}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    livePaused ? t('screens.world.resumeLiveA11y') : t('screens.world.pauseLiveA11y')
-                  }
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    toggleLivePaused();
-                  }}
-                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
-                  <AppIcon
-                    sf={livePaused ? 'play.fill' : 'pause.fill'}
-                    size={15}
-                    color={livePaused ? palette.warning : palette.textPrimary}
-                    fallback={
-                      livePaused ? (
-                        <Play size={16} color={palette.warning} />
-                      ) : (
-                        <Pause size={16} color={palette.textPrimary} />
-                      )
-                    }
-                  />
-                </Pressable>
-
-                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('screens.world.displayOptionsA11y')}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setLiveLayerModalOpen(true);
-                  }}
-                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
-                  <AppIcon
-                    sf="square.3.layers.3d"
-                    size={16}
-                    color={palette.accent}
-                    fallback={<Layers size={16} color={palette.accent} />}
-                  />
-                </Pressable>
-
-                <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('screens.world.openHistoryA11y')}
-                  onPress={() => handleEnterRoomHistory(focusedLiveRoom)}
-                  style={({pressed}) => [styles.liveTopIconBtn, {opacity: pressed ? 0.65 : 1}]}>
-                  <AppIcon
-                    sf="clock.arrow.circlepath"
-                    size={16}
-                    color={palette.textPrimary}
-                    fallback={<History size={16} color={palette.textPrimary} />}
-                  />
-                </Pressable>
-              </View>
+              <RoomActions tools={tools} paused={livePaused} top={topOffset}
+                pause={toggleLivePaused} history={() => handleEnterRoomHistory(focusedLiveRoom)}
+                layers={() => setLiveLayerModalOpen(true)}/>
             </FloatingSurface>
           </View>
 
@@ -1883,6 +1834,11 @@ export default function WorldScreen() {
         </View>
       )}
 
+      {isLiveFocusMode && (
+        <RoomToolDock tools={tools} bottom={liveInspectorBottomInset} top={topOffset}
+          inspecting={!!effectiveSelectedTile}/>
+      )}
+
       {/* Adaptive Bottom Overlay: Live Inspector Sheet vs World Room Card / Gesture Hint */}
       {isLiveFocusMode ? (
         <LiveRoomInspectorSheet
@@ -1890,6 +1846,10 @@ export default function WorldScreen() {
           tileObjects={liveTileObjects}
           rawTileObjects={rawLiveTileObjects}
           activeObject={activeLiveObject}
+          actions={activeLiveObject && (
+            <InspectorActions tools={tools} object={activeLiveObject}
+              key={JSON.stringify([activeLiveObject._id, activeLiveObject.color, activeLiveObject.secondaryColor])}/>
+          )}
           terrainChar={selectedTerrainChar}
           users={matchedLiveRoomState.users}
           gameTime={matchedLiveRoomState.gameTime}
@@ -2202,18 +2162,6 @@ const styles = StyleSheet.create({
   },
   liveActionsCapsule: {
     borderRadius: RADIUS.pill,
-  },
-  liveActionsInner: {
-    height: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 2,
-  },
-  liveTopIconBtn: {
-    width: 38,
-    height: 42,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   vDivider: {
     width: StyleSheet.hairlineWidth,
