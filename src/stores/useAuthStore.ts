@@ -294,7 +294,9 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     cancelAddProfile: () => {
-      set({addingProfile: false, editingProfileId: null, error: null});
+      // Invalidate pending login work before it can activate a dismissed profile.
+      if (get().connecting) switches.begin();
+      set({connecting: false, addingProfile: false, editingProfileId: null, error: null});
     },
 
     hydrateSession: async () => {
