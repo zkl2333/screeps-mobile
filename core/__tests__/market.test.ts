@@ -17,7 +17,7 @@ import {
   buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
   calcCreateOrderFee, calcChangeOrderPriceFee, calcExtendOrderFee, formatExactCreditPrice,
   evaluateMarketDeal, evaluateCreateMarketOrder, evaluateChangeOrderPrice, evaluateExtendOrder,
-  normalizeCreditPrice, reconcileMarketDeals, resolveMarketDetailShard, withoutDemoMarketCache,
+  normalizeCreditPrice, reconcileMarketDeals, reconcileMyMarketOrders, resolveMarketDetailShard, withoutDemoMarketCache,
   type MarketOrderEntry, type PendingMarketOrders,
   buildMarketPricePaths,
   classifyMarketResource,
@@ -681,17 +681,18 @@ test('order validation checks owned rooms, limits and fee affordability', () => 
   assert.equal(evaluateExtendOrder({price: 1, addAmount: 2, availableCredits: 0.1}).canSubmit, true);
 });
 
-test('explicit zero and inactive orders cannot be filled even with a positive remainder', () => {
+test('explicit zero amounts, exhausted orders and inactive orders cannot be filled', () => {
   const orders = [
     orderFixture({amount: 0, remainingAmount: 4000, active: false}),
     orderFixture({amount: 0, remainingAmount: 4000}),
     orderFixture({amount: 80, active: false}),
+    orderFixture({amount: 80, remainingAmount: 0, active: true}),
     orderFixture({amount: 80, remainingAmount: 3}),
   ];
   const rows = buildOrderBookRows({orders, side: 'sell'});
-  assert.deepEqual(rows.map(row => row.tradableAmount), [3, 0, 0, 0]);
+  assert.deepEqual(rows.map(row => row.tradableAmount), [3, 0, 0, 0, 0]);
   assert.equal(rows.at(-1)?.cumulativeAmount, 3);
-  for (const order of orders.slice(0, 3)) {
+  for (const order of orders.slice(0, 4)) {
     const result = evaluateMarketDeal({order, amount: 1, availableCredits: 1000, accountResources: {}, terminal: null});
     assert.equal(result.maxOrderAmount, 0);
     assert.equal(result.maxFeasibleAmount, 0);
@@ -755,4 +756,34 @@ test('demo cleanup removes resource and index entries while preserving live cach
     [live]: 4,
   };
   assert.deepEqual(withoutDemoMarketCache(cache), {[live]: 4});
+});
+
+test('totals and fee affordability use integer milli-credits', () => {
+  const order = orderFixture({resourceType: 'pixel', price: 4.0005, amount: 1000, remainingAmount: 1000});
+  const deal = evaluateMarketDeal({order, amount: 1000, availableCredits: 4001, accountResources: {}, terminal: null});
+  assert.equal(deal.creditsTotal, 4001);
+  assert.equal(deal.canSubmit, true);
+  const created = evaluateCreateMarketOrder({
+    type: 'sell', resourceType: 'pixel', price: 1.001, totalAmount: 3,
+    availableCredits: 1, ownedTerminalRooms: [], activeOrderCountForShard: 0,
+  });
+  assert.equal(created.orderTotal, 3.003);
+  assert.equal(evaluateExtendOrder({price: 2, addAmount: 1, availableCredits: 0.3 - 0.2}).canSubmit, true);
+});
+
+test('my orders confirm only earlier own actions and preserve pending fills and later submissions', () => {
+  const atRequest = {cancelled: 1, extended: 2, repriced: 3, repeated: 4};
+  const state = {
+    pendingOrderActions: {
+      fill: 'deal', cancelled: 'cancel', extended: 'extend', repriced: 'changePrice',
+      repeated: 'changePrice', newOrder: 'cancel',
+    } as const,
+    pendingDealBooks: {fill: {key: 'book'}},
+    pendingOwnRevisions: {...atRequest, repeated: 5, newOrder: 6},
+  };
+  const next = reconcileMyMarketOrders(state, atRequest);
+  assert.deepEqual(next.pendingOrderActions, {fill: 'deal', repeated: 'changePrice', newOrder: 'cancel'});
+  assert.deepEqual(next.pendingOwnRevisions, {repeated: 5, newOrder: 6});
+  assert.equal(next.pendingDealBooks, state.pendingDealBooks);
+  assert.equal(state.pendingOrderActions.cancelled, 'cancel');
 });

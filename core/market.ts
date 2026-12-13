@@ -1185,7 +1185,7 @@ export interface MarketOrderBookRow {
 
 export function tradable(order: MarketOrderEntry): number {
   if (!order.active) return 0;
-  return Math.max(0, order.remainingAmount > 0 ? Math.min(order.amount, order.remainingAmount) : order.amount);
+  return Math.max(0, Math.min(order.amount, order.remainingAmount));
 }
 
 export function buildOrderBookRows({
@@ -1296,7 +1296,7 @@ export function evaluateMarketDeal({order, amount, availableCredits, accountReso
   const blockingReason = check(amount);
   return {
     isAccountItem, normalizedAmount, maxOrderAmount, maxFeasibleAmount: low,
-    creditsTotal: normalizedAmount * order.price, energyCost: cost(normalizedAmount),
+    creditsTotal: (normalizedAmount * milliPrice) / 1000, energyCost: cost(normalizedAmount),
     canSubmit: blockingReason === null, blockingReason,
   };
 }
@@ -1305,7 +1305,8 @@ type OrderBlock = 'invalid_price' | 'invalid_amount' | 'missing_room' | 'order_l
   'insufficient_credits_for_fee';
 
 function feeCheck(fee: number, credits: number, reason: OrderBlock | null) {
-  const blockingReason = reason ?? (credits >= fee ? null : 'insufficient_credits_for_fee');
+  const blockingReason = reason ??
+    (toMilliCredits(credits) >= toMilliCredits(fee) ? null : 'insufficient_credits_for_fee');
   return {fee, canSubmit: blockingReason === null, blockingReason};
 }
 
@@ -1331,7 +1332,7 @@ export function evaluateCreateMarketOrder({
   else if (!isAccountMarketResource(resourceType) && (!room || !new Set(ownedTerminalRooms).has(room))) reason = 'missing_room';
   else if (activeOrderCountForShard >= MARKET_MAX_ORDERS_PER_SHARD) reason = 'order_limit_reached';
   return {
-    normalizedPrice, normalizedAmount, orderTotal: normalizedPrice * normalizedAmount,
+    normalizedPrice, normalizedAmount, orderTotal: (toMilliCredits(normalizedPrice) * normalizedAmount) / 1000,
     ...feeCheck(fee, availableCredits, reason),
   };
 }
@@ -1382,4 +1383,19 @@ export function reconcileMarketDeals(
     delete pendingDealBooks[id];
   }
   return {pendingOrderActions, pendingDealBooks};
+}
+
+// Submission revisions distinguish consecutive operations of the same kind on one order.
+export function reconcileMyMarketOrders(
+  state: PendingMarketOrders & {pendingOwnRevisions: Record<string, number>},
+  atRequest: Readonly<Record<string, number>>,
+) {
+  const pendingOrderActions = {...state.pendingOrderActions};
+  const pendingOwnRevisions = {...state.pendingOwnRevisions};
+  for (const [id, revision] of Object.entries(atRequest)) {
+    if (pendingOwnRevisions[id] !== revision || pendingOrderActions[id] === 'deal') continue;
+    delete pendingOrderActions[id];
+    delete pendingOwnRevisions[id];
+  }
+  return {pendingOrderActions, pendingOwnRevisions, pendingDealBooks: state.pendingDealBooks};
 }

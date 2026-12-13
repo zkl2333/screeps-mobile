@@ -9,6 +9,7 @@ import {
   isIntershardOrderGroup,
   normalizeCreditPrice,
   reconcileMarketDeals,
+  reconcileMyMarketOrders,
   resolveMarketDetailShard,
   withoutDemoMarketCache,
   type PendingMarketOrders,
@@ -58,6 +59,8 @@ type Trade = {[K in keyof TradeInputs]: TradeInputs[K] & {action: K}}[keyof Trad
 type Submit<K extends keyof TradeInputs> = (params: MarketClientParams, input: TradeInputs[K]) => Promise<boolean>;
 
 interface MarketBucket extends PendingMarketOrders {
+  tradeRevision: number;
+  pendingOwnRevisions: Record<string, number>;
   tradeSubmitting: boolean;
   tradeError: string | null;
   preferredTerminalRoomByShard: Record<string, string>;
@@ -116,6 +119,8 @@ interface MarketState extends AccountState<MarketBucket> {
 const emptyBucket = (initialShard?: string): MarketBucket => ({
   tradeSubmitting: false,
   tradeError: null,
+  tradeRevision: 0,
+  pendingOwnRevisions: {},
   pendingOrderActions: {},
   pendingDealBooks: {},
   preferredTerminalRoomByShard: {},
@@ -263,11 +268,13 @@ export const useMarketStore = create<MarketState>((write, read) => {
         const api = new ScreepsApiClient({serverUrl: params.serverUrl, token: params.token ?? undefined});
         await sendTrade(api, trade, shard);
         if (!current()) return false;
-        // A read started before this write cannot confirm the new order state.
-        scope({...params, profileId: account.key})?.start('fetchMyOrders');
+        const revision = get().tradeRevision + 1;
         set(state => ({
+          tradeRevision: revision,
+          pendingOwnRevisions: trade.action === 'create' || trade.action === 'deal'
+            ? state.pendingOwnRevisions
+            : {...state.pendingOwnRevisions, [trade.orderId.trim()]: revision},
           myOrdersLoaded: false,
-          myOrdersLoading: false,
           pendingDealBooks: trade.action === 'deal' ? {
             ...state.pendingDealBooks,
             [trade.orderId.trim()]: {key: marketCacheKey(params,
@@ -472,17 +479,18 @@ export const useMarketStore = create<MarketState>((write, read) => {
       if (!force && get().myOrdersLoaded) return;
 
       account.start('fetchMyOrders');
-      if (params.mode === 'demo') {
-        const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
-        if (!current()) return;
-        set({
-          pendingOrderActions: {},
-          pendingDealBooks: {},
-          myOrderGroups: groups,
-          myOrdersLoaded: true,
+      const {pendingOwnRevisions, tradeRevision} = get();
+      const finish = (groups: MyMarketOrderGroup[]) => {
+        set(state => ({
+          ...reconcileMyMarketOrders(state, pendingOwnRevisions),
+          // A snapshot predating a write may confirm older actions but cannot replace newer data.
+          ...(state.tradeRevision === tradeRevision ? {myOrderGroups: groups, myOrdersLoaded: true} : {}),
           myOrdersLoading: false,
           myOrdersError: null,
-        });
+        }));
+      };
+      if (params.mode === 'demo') {
+        finish(get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups);
         return;
       }
 
@@ -495,14 +503,7 @@ export const useMarketStore = create<MarketState>((write, read) => {
         const payload = await api.getMyMarketOrders();
         if (!current()) return;
         const {groups} = normalizeMyMarketOrders(payload, params.defaultShard ?? 'shard0');
-        set({
-          pendingOrderActions: {},
-          pendingDealBooks: {},
-          myOrderGroups: groups,
-          myOrdersLoaded: true,
-          myOrdersLoading: false,
-          myOrdersError: null,
-        });
+        finish(groups);
       } catch (err: any) {
         if (!current()) return;
         set({
