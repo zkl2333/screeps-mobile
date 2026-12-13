@@ -19,13 +19,14 @@ export const format = {
     controller: 'Controller',
     constructionSite: 'Construction Site',
   },
+  statUnits: {energy: 'energy', parts: 'parts', power: 'power'},
   officialStats: {
     energyHarvested: 'Energy Harvested',
     energyConstruction: 'Construction Energy',
     energyControl: 'Controller Upgraded',
     energyCreeps: 'Spawning & Upkeep',
-    creepsProduced: 'Creeps Spawned',
-    creepsLost: 'Creeps Lost',
+    creepsProduced: 'Parts Produced',
+    creepsLost: 'Parts Lost',
     powerProcessed: 'Power Processed',
   },
   updated: {

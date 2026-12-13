@@ -21,6 +21,7 @@ import {useAuthStore} from '@/stores/useAuthStore';
 import {useOtaUpdateStore} from '@/stores/useOtaUpdateStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
+import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useTheme} from '@/theme/useTheme';
 import {hydrateAllCaches} from '@/utils/cache-manager';
 
@@ -34,6 +35,7 @@ function RootNavigator() {
   const token = useAuthStore(s => s.token);
   const addingProfile = useAuthStore(s => s.addingProfile);
   const hydrateSession = useAuthStore(s => s.hydrateSession);
+  const loadShortcuts = useWebShortcutsStore(s => s.loadShortcuts);
   const loadSettings = useSettingsStore(s => s.loadSettings);
   const themePreference = useSettingsStore(s => s.themePreference);
   const handleAppForeground = useAppUpdateStore(s => s.handleAppForeground);
@@ -48,9 +50,10 @@ function RootNavigator() {
 
   useEffect(() => {
     void loadSettings();
+    void loadShortcuts();
     void hydrateSession();
     void hydrateAllCaches();
-  }, [hydrateSession, loadSettings]);
+  }, [hydrateSession, loadSettings, loadShortcuts]);
 
   useEffect(() => {
     Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
@@ -196,6 +199,8 @@ function RootNavigator() {
         <Stack.Screen name="power-creeps" />
         <Stack.Screen name="cpu-shards" />
         <Stack.Screen name="branches" />
+        <Stack.Screen name="web-shortcuts" />
+        <Stack.Screen name="web-shortcut-viewer" />
         <Stack.Screen name="storage" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />
       </Stack>

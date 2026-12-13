@@ -169,7 +169,7 @@ export function WorldMapRoomCard({
   onOpenPlayerProfile,
   onClose,
 }: WorldMapRoomCardProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const [, refresh] = React.useReducer(n => n + 1, 0);
@@ -202,10 +202,10 @@ export function WorldMapRoomCard({
 
   const metricLabel = parseHeatMode(displayMode)
     ? modeMeta.label + ' · ' + (stat?.loadedModes[displayMode]
-      ? formatNumber(stat.metrics[displayMode] ?? 0, 'compact', locale)
+      ? formatNumber(stat.metrics[displayMode] ?? 0, 'compact', locale, compactNumberStylePreference)
       : '…')
     : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
-      ? t('components.worldRoomSheet.metricPower', {value: formatNumber(stat?.metrics.power0, 'compact', locale)})
+      ? t('components.worldRoomSheet.metricPower', {value: formatNumber(stat?.metrics.power0, 'compact', locale, compactNumberStylePreference)})
       : null;
 
   const fallbackBg = isDark ? 'rgba(28, 28, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
@@ -511,7 +511,7 @@ export function WorldMapMyRoomsModal({
   onSelectRoom,
   onClose,
 }: WorldMapMyRoomsModalProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
@@ -608,7 +608,7 @@ export function WorldMapMyRoomsModal({
                       {t('components.worldRoomSheet.myRoomMeta', {
                         rcl: room.rcl,
                         sources: room.sources,
-                        energy: formatNumber(room.storedEnergy, 'compact', locale),
+                        energy: formatNumber(room.storedEnergy, 'compact', locale, compactNumberStylePreference),
                       })}
                     </Text>
                   </View>

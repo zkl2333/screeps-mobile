@@ -59,7 +59,7 @@ export function MarketOrderBookModal({
   onClose,
   onRefresh,
 }: MarketOrderBookModalProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, appearance, isDark} = useTheme();
   const [side, setSide] = useState<OrderSideTab>('sell');
   const userSelectedSideRef = useRef(false);
@@ -284,7 +284,7 @@ export function MarketOrderBookModal({
               ) : null}
               <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
                 {t('components.orderBook.volume14d', {
-                  volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale),
+                  volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale, compactNumberStylePreference),
                 })}
               </Text>
             </View>
@@ -300,7 +300,7 @@ export function MarketOrderBookModal({
               </Text>
               <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
                 {t('components.orderBook.volumePrefix', {
-                  volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale),
+                  volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
                 })}
               </Text>
             </View>
@@ -314,7 +314,7 @@ export function MarketOrderBookModal({
               </Text>
               <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
                 {t('components.orderBook.volumePrefix', {
-                  volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale),
+                  volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
                 })}
               </Text>
             </View>
@@ -480,7 +480,7 @@ export function MarketOrderBookModal({
                             </Text>
                             <Text style={[styles.orderTotalValue, {color: palette.textMuted}]}>
                               {t('components.orderBook.totalValue', {
-                                value: formatNumber(Math.round(totalValue), 'compact', locale),
+                                value: formatNumber(Math.round(totalValue), 'compact', locale, compactNumberStylePreference),
                               })}
                             </Text>
                           </View>

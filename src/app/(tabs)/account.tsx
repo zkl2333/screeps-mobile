@@ -47,6 +47,7 @@ import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {AccountProfile} from '@/storage/secure-storage';
+import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
@@ -64,6 +65,7 @@ export default function AccountScreen() {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
+  const shortcutCount = useWebShortcutsStore(s => s.shortcuts.length);
 
   const themeOptions = useMemo<Array<{value: ThemePreference; label: string}>>(
     () => [
@@ -587,7 +589,7 @@ export default function AccountScreen() {
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.75}>
-                {formatNumber(overview?.account.money ?? 0, 'compact', locale)}
+                {formatNumber(overview?.account.money ?? 0, 'compact', locale, compactNumberStylePreference)}
               </Text>
             </View>
           </View>
@@ -751,10 +753,22 @@ export default function AccountScreen() {
             label={t('account.screen.branchesLabel')}
             value={t('account.screen.branchesValue')}
             showChevron
-            isLast
+            isLast={false}
             onPress={() => {
               void Haptics.selectionAsync();
               router.push('/branches');
+            }}
+          />
+          <GroupedRow
+            label={t('account.screen.shortcutsLabel')}
+            value={shortcutCount
+              ? t('account.screen.shortcutsCount', {count: shortcutCount})
+              : t('account.screen.shortcutsNone')}
+            showChevron
+            isLast
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/web-shortcuts');
             }}
           />
         </GroupedSection>

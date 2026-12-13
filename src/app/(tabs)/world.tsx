@@ -153,7 +153,7 @@ function FloatingSurface({children, style}: FloatingSurfaceProps) {
 
 export default function WorldScreen() {
   const {palette, isDark} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
@@ -1634,7 +1634,7 @@ export default function WorldScreen() {
                 <Text style={[styles.modePillText, {color: palette.textPrimary}]}>
                   {activeModeMeta.label}
                   {parseHeatMode(displayMode) && selectedRoomStat?.loadedModes[displayMode]
-                    ? ' · ' + formatNumber(selectedRoomStat.metrics[displayMode] ?? 0, 'compact', locale)
+                    ? ' · ' + formatNumber(selectedRoomStat.metrics[displayMode] ?? 0, 'compact', locale, compactNumberStylePreference)
                     : ''}
                 </Text>
                 {loadingStats ? (

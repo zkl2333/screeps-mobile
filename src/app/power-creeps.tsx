@@ -87,7 +87,7 @@ function renderSkillDots(level: number, activeColor: string, mutedColor: string)
 
 export default function PowerCreepsScreen() {
   const {palette} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
 
   const operatorPowers = useMemo(() => getOperatorPowers(locale), [locale]);
@@ -562,7 +562,7 @@ export default function PowerCreepsScreen() {
                   Lv.{gpl.level}
                 </Text>
                 <Text style={[styles.gplPointsText, {color: palette.textMuted}]}>
-                  {formatNumber(gpl.points, 'compact', locale)} power · {formatPercent(gpl.progressPercent)}
+                  {formatNumber(gpl.points, 'compact', locale, compactNumberStylePreference)} power · {formatPercent(gpl.progressPercent)}
                 </Text>
               </View>
             </View>

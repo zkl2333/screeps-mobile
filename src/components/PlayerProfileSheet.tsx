@@ -62,7 +62,7 @@ export function PlayerProfileSheet({
   onClose,
   onMessagePlayer,
 }: PlayerProfileSheetProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
   const ownerIdRef = useRef<string | null>(null);
@@ -316,7 +316,7 @@ export function PlayerProfileSheet({
                       {t('components.playerProfile.gclTitle', {level: profile.gclLevel})}
                     </Text>
                     <Text style={[styles.progressMeta, {color: palette.textSecondary}]}>
-                      {formatNumber(profile.gcl, 'compact', locale)} ·{' '}
+                      {formatNumber(profile.gcl, 'compact', locale, compactNumberStylePreference)} ·{' '}
                       {formatPercent(profile.gclProgressPercent)}
                     </Text>
                   </View>
@@ -329,7 +329,7 @@ export function PlayerProfileSheet({
                       {t('components.playerProfile.gplTitle', {level: profile.gplLevel})}
                     </Text>
                     <Text style={[styles.progressMeta, {color: palette.textSecondary}]}>
-                      {formatNumber(profile.power, 'compact', locale)} ·{' '}
+                      {formatNumber(profile.power, 'compact', locale, compactNumberStylePreference)} ·{' '}
                       {formatPercent(profile.gplProgressPercent)}
                     </Text>
                   </View>
@@ -352,7 +352,7 @@ export function PlayerProfileSheet({
                   <Text style={[styles.rankScore, {color: palette.textSecondary}]}>
                     {profile.worldScore !== null
                       ? t('components.playerProfile.scoreLabel', {
-                          score: formatNumber(profile.worldScore, 'compact', locale),
+                          score: formatNumber(profile.worldScore, 'compact', locale, compactNumberStylePreference),
                         })
                       : '—'}
                   </Text>
@@ -372,7 +372,7 @@ export function PlayerProfileSheet({
                   <Text style={[styles.rankScore, {color: palette.textSecondary}]}>
                     {profile.powerScore !== null
                       ? t('components.playerProfile.scoreLabel', {
-                          score: formatNumber(profile.powerScore, 'compact', locale),
+                          score: formatNumber(profile.powerScore, 'compact', locale, compactNumberStylePreference),
                         })
                       : '—'}
                   </Text>

@@ -735,8 +735,10 @@ export function createDemoOverviewStatsRawPayload(
   nowMs = Date.now(),
 ): ScreepsUserOverviewResponse {
   const cfg = DEMO_STAT_BASE[statName];
-  const pointCount = interval === 8 ? 8 : interval === 180 ? 12 : 7;
-  const stepMs = interval === 8 ? 8 * 60_000 : interval === 180 ? 2 * 60 * 60_000 : 24 * 60 * 60_000;
+  const pointCount = interval === 1440 ? 7 : 8;
+  const stepMs = interval * 60_000;
+  const bucketStart = Math.floor(nowMs / stepMs) * stepMs;
+  const progress = Math.max(0.25, Math.min(0.85, (nowMs - bucketStart) / stepMs));
   const intervalScale = interval === 8 ? 1 : interval === 180 ? 18 : 168;
 
   const shards: Record<string, {rooms: string[]; stats: Record<string, Array<{endTime: number; value: number}>>}> = {};
@@ -750,13 +752,14 @@ export function createDemoOverviewStatsRawPayload(
     const roomCount = shardCfg.rooms.length;
 
     for (let idx = 0; idx < pointCount; idx++) {
-      const endTime = nowMs - (pointCount - 1 - idx) * stepMs;
+      const endTime = bucketStart + stepMs - (pointCount - 1 - idx) * stepMs;
       const wave =
         Math.sin(idx * 0.72 + cfg.phase + shardCfg.phaseOffset) * 0.65 +
         Math.cos(idx * 0.38 + cfg.phase * 1.4 + shardCfg.phaseOffset) * 0.35;
+      const fraction = idx === pointCount - 1 ? progress : 1;
       const shardVal = Math.max(
         0,
-        Math.round((cfg.base + wave * cfg.amp) * shardCfg.weight * intervalScale),
+        Math.round((cfg.base + wave * cfg.amp) * shardCfg.weight * intervalScale * fraction),
       );
       grandTotal += shardVal;
 
@@ -792,7 +795,7 @@ export function createDemoOverviewStatsSeries(
   shardFilter = 'all',
 ): NormalizedStatSeries {
   const payload = createDemoOverviewStatsRawPayload(statName, interval, nowMs);
-  return normalizeOverviewSeries(payload, statName, interval, shardFilter);
+  return normalizeOverviewSeries(payload, statName, interval, shardFilter, {nowMs});
 }
 
 const DEMO_MARKET_BASE: Array<{code: string; count: number; basePrice: number; dailyVolume: number}> = [

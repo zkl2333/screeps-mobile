@@ -1,6 +1,13 @@
 import * as SecureStore from 'expo-secure-store';
 import {Platform} from 'react-native';
 
+import {estimateUtf8ByteLength} from '@core/persistent-cache';
+import {
+  deserializeWebShortcuts,
+  MAX_WEB_SHORTCUTS,
+  partitionWebShortcuts,
+  type WebShortcut,
+} from '@core/web-shortcuts';
 import type {OfficialBadgeParams} from '@core/badge';
 import {isCompactNumberStylePreference, type CompactNumberStylePreference} from '@core/format';
 import {isLanguagePreference, type LanguagePreference} from '@core/i18n';
@@ -247,4 +254,44 @@ export async function saveCompactNumberStylePreference(pref: CompactNumberStyleP
 export async function loadCompactNumberStylePreference(): Promise<CompactNumberStylePreference> {
   const val = await readItem(COMPACT_NUMBER_STYLE_KEY);
   return isCompactNumberStylePreference(val) ? val : 'auto';
+}
+
+const WEB_SHORTCUTS_KEY = 'screeps_mobile_web_shortcuts_v1';
+
+// Alternate slots so an interrupted write leaves the previous list readable.
+function shortcutParts(raw: string | null) {
+  const match = /^parts:([ab]):(\d+)$/.exec(raw ?? '');
+  if (!match || Number(match[2]) > MAX_WEB_SHORTCUTS) return [];
+  return Array.from({length: Number(match[2])}, (_, i) => WEB_SHORTCUTS_KEY + '_' + match[1] + i);
+}
+
+export async function loadWebShortcuts(): Promise<WebShortcut[]> {
+  const raw = await readItem(WEB_SHORTCUTS_KEY);
+  const keys = shortcutParts(raw);
+  if (!keys.length) return deserializeWebShortcuts(raw);
+  const parts = await Promise.all(keys.map(readItem));
+  const items = parts.flatMap(deserializeWebShortcuts);
+  return items
+    .filter((item, i) => items.findIndex(x => x.id === item.id) === i)
+    .slice(0, MAX_WEB_SHORTCUTS);
+}
+
+export async function saveWebShortcuts(shortcuts: WebShortcut[]) {
+  const previous = await readItem(WEB_SHORTCUTS_KEY);
+  const parts = partitionWebShortcuts(shortcuts, estimateUtf8ByteLength);
+  if (parts.length === 1) {
+    await writeItem(WEB_SHORTCUTS_KEY, parts[0]);
+  } else {
+    const slot = previous?.startsWith('parts:a:') ? 'b' : 'a';
+    const marker = 'parts:' + slot + ':' + parts.length;
+    const keys = shortcutParts(marker);
+    try {
+      for (const [i, key] of keys.entries()) await writeItem(key, parts[i]);
+      await writeItem(WEB_SHORTCUTS_KEY, marker);
+    } catch (error) {
+      await Promise.all(keys.map(deleteItem));
+      throw error;
+    }
+  }
+  await Promise.all(shortcutParts(previous).map(deleteItem));
 }

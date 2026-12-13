@@ -4,8 +4,7 @@ import test from 'node:test';
 import {createPlaceholderRoomSummary, type RoomSummary} from '../overview.ts';
 import {
   formatCompactTick,
-  isRoomLowTower,
-  sortRoomsByAlertPriority,
+  hasRoomIncomingNuke,
   summarizeEmpireRooms,
 } from '../overview-metrics.ts';
 import {
@@ -22,86 +21,58 @@ function makeRoom(name: string, shard: string, patch: Partial<RoomSummary> = {})
   };
 }
 
-test('summarizeEmpireRooms aggregates stored energy, creeps, shards, and defense alerts accurately', () => {
+test('summarizeEmpireRooms aggregates stored energy, creeps, shards, and objective nuke alerts only', () => {
   const empty = summarizeEmpireRooms([]);
   assert.equal(empty.roomCount, 0);
   assert.equal(empty.shardCount, 0);
   assert.equal(empty.totalStoredEnergy, 0);
-  assert.equal(empty.alertRoomCount, 0);
-  assert.equal(empty.hasCriticalAlert, false);
-  assert.equal(empty.hasWarningAlert, false);
+  assert.equal(empty.nukeRoomCount, 0);
+  assert.equal(empty.hasNukeAlert, false);
 
-  const healthyRooms = [
-    makeRoom('E1N1', 'shard2', {storedEnergy: 500_000, creeps: 12, towerCount: 6, towerMinEnergy: 950}),
-    makeRoom('W2S2', 'shardX', {storedEnergy: 320_000, creeps: 15, towerCount: 0, towerMinEnergy: null}),
+  // Passing hostile scouts or low tower energy do not trigger empire alerts
+  const nonNukeRooms = [
+    makeRoom('E1N1', 'shard2', {
+      storedEnergy: 500_000,
+      creeps: 12,
+      hostileCreeps: 2,
+      towerCount: 6,
+      towerMinEnergy: 950,
+    }),
+    makeRoom('W2S2', 'shardX', {
+      storedEnergy: 320_000,
+      creeps: 15,
+      towerCount: 2,
+      towerMinEnergy: 80,
+    }),
   ];
-  const healthy = summarizeEmpireRooms(healthyRooms);
-  assert.equal(healthy.roomCount, 2);
-  assert.equal(healthy.shardCount, 2);
-  assert.equal(healthy.totalCreeps, 27);
-  assert.equal(healthy.totalStoredEnergy, 820_000);
-  assert.equal(healthy.lowTowerRoomCount, 0);
-  assert.equal(healthy.alertRoomCount, 0);
-  assert.equal(healthy.hasCriticalAlert, false);
-  assert.equal(healthy.hasWarningAlert, false);
+  const nonNuke = summarizeEmpireRooms(nonNukeRooms);
+  assert.equal(nonNuke.roomCount, 2);
+  assert.equal(nonNuke.shardCount, 2);
+  assert.equal(nonNuke.totalCreeps, 27);
+  assert.equal(nonNuke.totalStoredEnergy, 820_000);
+  assert.equal(nonNuke.nukeRoomCount, 0);
+  assert.equal(nonNuke.hasNukeAlert, false);
 
-  // Only low-tower triggers warning state (not critical)
-  const lowTowerOnly = summarizeEmpireRooms([
-    ...healthyRooms,
-    makeRoom('W9N9', 'shard3', {storedEnergy: 100_000, creeps: 8, towerCount: 2, towerMinEnergy: 180}),
-  ]);
-  assert.equal(lowTowerOnly.lowTowerRoomCount, 1);
-  assert.equal(lowTowerOnly.alertRoomCount, 1);
-  assert.equal(lowTowerOnly.hasCriticalAlert, false);
-  assert.equal(lowTowerOnly.hasWarningAlert, true);
-
-  // Room with multiple simultaneous alerts counts once in alertRoomCount while incrementing each alert type
-  const mixed = summarizeEmpireRooms([
-    makeRoom('E1N1', 'shard2', {storedEnergy: 200_000, creeps: 10, towerCount: 4, towerMinEnergy: 800}),
+  // Rooms with incoming nukes count once per affected room regardless of projectile count
+  const withNukes = summarizeEmpireRooms([
+    ...nonNukeRooms,
     makeRoom('W12S23', 'shardX', {
       storedEnergy: 400_000,
       creeps: 14,
-      hostileCreeps: 3,
-      towerCount: 3,
-      towerMinEnergy: 120,
-      incomingNukes: {count: 1, minLandingTicks: 12_000},
+      incomingNukes: {count: 2, minLandingTicks: 12_000},
     }),
   ]);
-  assert.equal(mixed.hostileRoomCount, 1);
-  assert.equal(mixed.nukeRoomCount, 1);
-  assert.equal(mixed.lowTowerRoomCount, 1);
-  assert.equal(mixed.alertRoomCount, 1);
-  assert.equal(mixed.hasCriticalAlert, true);
-  assert.equal(mixed.hasWarningAlert, false);
+  assert.equal(withNukes.roomCount, 3);
+  assert.equal(withNukes.totalCreeps, 41);
+  assert.equal(withNukes.totalStoredEnergy, 1_220_000);
+  assert.equal(withNukes.nukeRoomCount, 1);
+  assert.equal(withNukes.hasNukeAlert, true);
 });
 
-test('isRoomLowTower distinguishes zero-tower rooms from depleted towers', () => {
-  assert.equal(isRoomLowTower({towerCount: 0, towerMinEnergy: null}), false);
-  assert.equal(isRoomLowTower({towerCount: 0, towerMinEnergy: 0}), false);
-  assert.equal(isRoomLowTower({towerCount: 2, towerMinEnergy: 299}), true);
-  assert.equal(isRoomLowTower({towerCount: 2, towerMinEnergy: 300}), false);
-  assert.equal(isRoomLowTower({towerCount: 2, towerMinEnergy: null}), false);
-});
-
-test('sortRoomsByAlertPriority places nukes, hostiles, and low towers first without mutating input', () => {
-  const normalA = makeRoom('E1N1', 'shard2', {towerCount: 2, towerMinEnergy: 800});
-  const lowTower = makeRoom('W9N9', 'shard3', {towerCount: 2, towerMinEnergy: 150});
-  const hostile = makeRoom('W12S23', 'shardX', {hostileCreeps: 2, towerCount: 2, towerMinEnergy: 900});
-  const nuke = makeRoom('W8S4', 'shard2', {incomingNukes: {count: 1, minLandingTicks: 5000}});
-  const normalB = makeRoom('E2N2', 'shard2', {towerCount: 2, towerMinEnergy: 700});
-
-  const input = [normalA, lowTower, normalB, hostile, nuke];
-  const sorted = sortRoomsByAlertPriority(input);
-
-  assert.deepEqual(
-    sorted.map(r => r.name),
-    ['W8S4', 'W12S23', 'W9N9', 'E1N1', 'E2N2'],
-  );
-  // Original array remains unchanged
-  assert.deepEqual(
-    input.map(r => r.name),
-    ['E1N1', 'W9N9', 'E2N2', 'W12S23', 'W8S4'],
-  );
+test('hasRoomIncomingNuke checks incoming nuke count accurately', () => {
+  assert.equal(hasRoomIncomingNuke({incomingNukes: {count: 0, minLandingTicks: null}}), false);
+  assert.equal(hasRoomIncomingNuke({incomingNukes: {count: 1, minLandingTicks: 5000}}), true);
+  assert.equal(hasRoomIncomingNuke({incomingNukes: {count: 3, minLandingTicks: 100}}), true);
 });
 
 test('formatCompactTick formats million, thousand, small, and invalid ticks cleanly', () => {

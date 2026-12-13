@@ -22,13 +22,14 @@ export const format: DeepStringRecord<typeof enFormat> = {
     controller: '控制器',
     constructionSite: '建筑工地',
   },
+  statUnits: {energy: '能量', parts: '部件', power: 'Power'},
   officialStats: {
     energyHarvested: '能量采集',
     energyConstruction: '建造投入',
     energyControl: '控制器升级',
     energyCreeps: '孵化与维护',
-    creepsProduced: '孵化数量',
-    creepsLost: '损耗单位',
+    creepsProduced: '部件生产',
+    creepsLost: '部件损失',
     powerProcessed: '超能处理',
   },
   updated: {

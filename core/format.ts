@@ -178,12 +178,13 @@ export function formatNumber(
 
   const abs = Math.abs(num);
   const sign = num < 0 ? '-' : '';
-  if (abs < 10_000) {
+  const style = resolveCompactNumberStyle(compactStyle, locale);
+  const threshold = compactUnits[style][0][0];
+  if (abs < threshold) {
     const rounded = Math.round(abs * 10) / 10;
     if (rounded === 0) return '0';
-    if (rounded < 10_000) return sign + formatGroupedDecimal(rounded, 1);
+    if (rounded < threshold) return sign + formatGroupedDecimal(rounded, 1);
   }
-  const style = resolveCompactNumberStyle(compactStyle, locale);
   return sign + formatCompactMagnitude(abs, style, 'number');
 }
 
@@ -269,6 +270,16 @@ export function formatStructureLabel(key: string, locale?: SupportedLocale): str
     return tDynamic(`format.structures.${key}`, locale ? {lng: locale} : undefined);
   }
   return key;
+}
+
+export function getOfficialStatUnitKind(statName: string): 'energy' | 'parts' | 'power' {
+  if (statName === 'creepsProduced' || statName === 'creepsLost') return 'parts';
+  if (statName === 'powerProcessed') return 'power';
+  return 'energy';
+}
+
+export function formatOfficialStatUnit(statName: string, locale?: SupportedLocale): string {
+  return tDynamic(`format.statUnits.${getOfficialStatUnitKind(statName)}`, locale ? {lng: locale} : undefined);
 }
 
 export function formatOfficialStatLabel(key: string, locale?: SupportedLocale): string {

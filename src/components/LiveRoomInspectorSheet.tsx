@@ -80,7 +80,7 @@ export function LiveRoomInspectorSheet({
   onOpenPlayerProfile,
   onClose,
 }: LiveRoomInspectorSheetProps) {
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const fallbackBg = isDark ? 'rgba(20, 22, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)';
@@ -363,8 +363,8 @@ export function LiveRoomInspectorSheet({
                   </Text>
                   <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
                     {report.hits.max
-                      ? `${formatHits(report.hits.current, locale)} / ${formatHits(report.hits.max, locale)}`
-                      : formatHits(report.hits.current, locale)}
+                      ? `${formatHits(report.hits.current, locale, compactNumberStylePreference)} / ${formatHits(report.hits.max, locale, compactNumberStylePreference)}`
+                      : formatHits(report.hits.current, locale, compactNumberStylePreference)}
                   </Text>
                 </View>
                 {report.hits.percent !== null ? (

@@ -17,6 +17,7 @@ export type OverviewInterval = 8 | 180 | 1440;
 export interface ChartPoint {
   endTime: number;
   value: number;
+  partial?: boolean;
   byShard?: Record<string, number>;
   allShardsValue?: number;
 }
@@ -25,6 +26,7 @@ export interface NormalizedStatSeries {
   statName: OfficialStatKey;
   interval: OverviewInterval;
   points: ChartPoint[];
+  hasPartialTail: boolean;
   total: number;
   average: number;
   peak: number;
@@ -36,6 +38,7 @@ export interface NormalizedStatSeries {
 
 export interface ChartPaths {
   linePath: string;
+  partialLinePath?: string;
   areaPath: string;
   coords: Array<{x: number; y: number; value: number; endTime: number}>;
   minVal: number;
@@ -65,6 +68,11 @@ function isValidIntervalBucketIndex(value: number, interval: OverviewInterval): 
   if (!Number.isFinite(value) || value <= 0 || value >= MIN_VALID_EPOCH_MS) return false;
   const bucketMs = value * interval * 60_000;
   return bucketMs >= MIN_VALID_EPOCH_MS && bucketMs <= MAX_VALID_EPOCH_MS;
+}
+
+export function resolveBucketEndEpochMs(endTime: number, interval: OverviewInterval): number | null {
+  if (isValidEpochMs(endTime)) return endTime;
+  return isValidIntervalBucketIndex(endTime, interval) ? endTime * interval * 60_000 : null;
 }
 
 function accumulatePointsFromArray(
@@ -305,6 +313,7 @@ export function normalizeOverviewSeries(
   statName: OfficialStatKey,
   interval: OverviewInterval,
   shardFilter?: string,
+  {nowMs = Date.now()}: {nowMs?: number} = {},
 ): NormalizedStatSeries {
   const payloadGametimes = Array.isArray(payload?.gametimes) ? payload.gametimes : [];
   const normalizedShardFilter =
@@ -406,6 +415,12 @@ export function normalizeOverviewSeries(
     allShardsSum = sortedPoints.reduce((acc, p) => acc + p.value, 0);
   }
 
+  for (const point of sortedPoints) {
+    const endMs = resolveBucketEndEpochMs(point.endTime, interval);
+    if (endMs !== null && endMs > nowMs) point.partial = true;
+  }
+  const completedPoints = sortedPoints.filter(p => !p.partial);
+  const statsBasis = completedPoints.length ? completedPoints : sortedPoints;
   const values = sortedPoints.map(p => p.value);
   const sum = values.reduce((acc, v) => acc + v, 0);
   const rawExplicitTotal = Number(payload?.totals?.[statName]);
@@ -430,15 +445,18 @@ export function normalizeOverviewSeries(
         ? rawExplicitTotal
         : 0;
 
-  const average = values.length > 0 ? sum / values.length : 0;
+  const average = statsBasis.length
+    ? statsBasis.reduce((acc, p) => acc + p.value, 0) / statsBasis.length
+    : 0;
   const peak = values.length > 0 ? Math.max(...values) : 0;
-  const min = values.length > 0 ? Math.min(...values) : 0;
-  const latest = values.length > 0 ? values[values.length - 1] : 0;
+  const min = statsBasis.length ? Math.min(...statsBasis.map(p => p.value)) : 0;
+  const latest = statsBasis[statsBasis.length - 1]?.value ?? 0;
 
   return {
     statName,
     interval,
     points: sortedPoints,
+    hasPartialTail: sortedPoints[sortedPoints.length - 1]?.partial === true,
     total,
     average,
     peak,
@@ -581,19 +599,26 @@ export function buildSmoothChartPaths(
     return {linePath, areaPath, coords, minVal, maxVal, isFlatZero};
   }
 
+  let partialLinePath: string | undefined;
   let linePath = `M${coords[0].x} ${coords[0].y}`;
   for (let i = 0; i < coords.length - 1; i++) {
     const p0 = coords[i];
     const p1 = coords[i + 1];
     const midX = Math.round(((p0.x + p1.x) / 2) * 100) / 100;
-    linePath += ` C${midX} ${p0.y}, ${midX} ${p1.y}, ${p1.x} ${p1.y}`;
+    const segment = ` C${midX} ${p0.y}, ${midX} ${p1.y}, ${p1.x} ${p1.y}`;
+    if (i === coords.length - 2 && points[i + 1].partial) {
+      partialLinePath = `M${p0.x} ${p0.y}${segment}`;
+    } else {
+      linePath += segment;
+    }
   }
   const first = coords[0];
-  const last = coords[coords.length - 1];
-  const areaPath = `${linePath} L${last.x} ${baseY} L${first.x} ${baseY} Z`;
+  const last = coords[coords.length - (partialLinePath ? 2 : 1)];
+  const areaPath = first === last ? '' : `${linePath} L${last.x} ${baseY} L${first.x} ${baseY} Z`;
 
   return {
     linePath,
+    partialLinePath,
     areaPath,
     coords,
     minVal,

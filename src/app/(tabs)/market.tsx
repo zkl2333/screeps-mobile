@@ -299,7 +299,7 @@ export default function MarketScreen() {
     let subtitleText: string;
     let accessibilityLabel: string;
     if (item.indexSource === 'mmo') {
-      const volumeText = formatNumber(item.volume14d ?? item.orderCount, 'compact', locale);
+      const volumeText = formatNumber(item.volume14d ?? item.orderCount, 'compact', locale, compactNumberStylePreference);
       subtitleText = t('screens.market.volume14d', {
         category: categoryLabel,
         volume: volumeText,

@@ -25,8 +25,7 @@ import {
 } from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {
-  isRoomLowTower,
-  sortRoomsByAlertPriority,
+  hasRoomIncomingNuke,
   summarizeEmpireRooms,
 } from '@core/overview-metrics';
 import {getServerPresets} from '@core/screeps-routing';
@@ -36,6 +35,7 @@ import {
   getShardColor,
   getShardSoftColor,
 } from '@core/shard-palette';
+import {ShortcutPicker} from '@/components/WebShortcutControls';
 import {AppIcon} from '@/components/AppIcon';
 import {OverviewStatsChart, type OverviewChartStyle} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
@@ -45,6 +45,7 @@ import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {ShardOverviewCard, type ShardOverviewItem} from '@/components/ShardOverviewCard';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
+import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
@@ -57,6 +58,7 @@ export default function OverviewScreen() {
   const {palette} = useTheme();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
+  const shortcuts = useWebShortcutsStore(s => s.shortcuts);
   const pathname = usePathname();
   const isFocused = pathname === '/' || pathname === '/index';
   const {width: screenWidth} = useWindowDimensions();
@@ -236,30 +238,16 @@ export default function OverviewScreen() {
     [overview?.rooms],
   );
 
-  const roomAlertSummary = useMemo(() => {
-    if (!empireMetrics.hasCriticalAlert && !empireMetrics.hasWarningAlert) {
+  const nukeAlertLabel = useMemo(() => {
+    if (!empireMetrics.hasNukeAlert) {
       return null;
     }
-    const parts: string[] = [];
-    if (empireMetrics.nukeRoomCount > 0) {
-      parts.push(t('screens.overview.defenseNuke', {count: empireMetrics.nukeRoomCount}));
-    }
-    if (empireMetrics.hostileRoomCount > 0) {
-      parts.push(t('screens.overview.defenseHostile', {count: empireMetrics.hostileRoomCount}));
-    }
-    if (empireMetrics.lowTowerRoomCount > 0) {
-      parts.push(t('screens.overview.defenseLowTower', {count: empireMetrics.lowTowerRoomCount}));
-    }
-    return {
-      tone: empireMetrics.hasCriticalAlert ? ('danger' as const) : ('warning' as const),
-      label: parts.join(' · '),
-    };
-  }, [empireMetrics, t]);
+    return t('screens.overview.defenseNuke', {count: empireMetrics.nukeRoomCount});
+  }, [empireMetrics.hasNukeAlert, empireMetrics.nukeRoomCount, t]);
 
   const filteredRooms = useMemo(() => {
     const rooms = overview?.rooms ?? [];
-    const scoped = selectedShard === 'all' ? rooms : rooms.filter(r => r.shard === selectedShard);
-    return sortRoomsByAlertPriority(scoped);
+    return selectedShard === 'all' ? rooms : rooms.filter(r => r.shard === selectedShard);
   }, [overview?.rooms, selectedShard]);
 
   const handleOpenLiveRoom = useCallback(
@@ -333,11 +321,6 @@ export default function OverviewScreen() {
   const cpuSoftColor =
     cpuRatio > 0.85 ? palette.dangerSoft : cpuRatio > 0.65 ? palette.warningSoft : palette.accentSoft;
 
-  const roomAlertColors =
-    roomAlertSummary?.tone === 'danger'
-      ? {bg: palette.dangerSoft, fg: palette.danger}
-      : {bg: palette.warningSoft, fg: palette.warning};
-
   const renderHeader = () => (
     <View style={styles.headerSections}>
       <View style={styles.largeHeader}>
@@ -364,12 +347,15 @@ export default function OverviewScreen() {
           </View>
         </View>
 
+        {shortcuts.length > 0 && <ShortcutPicker shortcuts={shortcuts} />}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('screens.overview.refreshA11y')}
+          hitSlop={shortcuts.length ? 4 : undefined}
           onPress={() => void handleRefresh(false)}
           style={({pressed}) => [
             styles.refreshBtn,
+            shortcuts.length > 0 && {width: 36, height: 36},
             {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
           ]}>
           {loading || refreshing ? (
@@ -536,7 +522,7 @@ export default function OverviewScreen() {
               </Text>
             </View>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatNumber(overview?.account.money ?? 0, 'compact', locale)}
+              {formatNumber(overview?.account.money ?? 0, 'compact', locale, compactNumberStylePreference)}
             </Text>
             <View style={styles.creditsFootRow}>
               <Text style={[styles.creditsSubText, {color: palette.textMuted}]} numberOfLines={1}>
@@ -575,17 +561,17 @@ export default function OverviewScreen() {
                 </Text>
               ) : null}
             </Text>
-            {roomAlertSummary ? (
+            {nukeAlertLabel ? (
               <>
                 <Text style={[styles.kpiStoredSub, {color: palette.textSecondary}]} numberOfLines={1}>
                   {t('screens.overview.totalStoredEnergy', {
-                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
+                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale, compactNumberStylePreference),
                   })}
                 </Text>
-                <View style={[styles.healthPill, {backgroundColor: roomAlertColors.bg}]}>
-                  <View style={[styles.healthDot, {backgroundColor: roomAlertColors.fg}]} />
-                  <Text style={[styles.healthText, {color: roomAlertColors.fg}]} numberOfLines={1}>
-                    {roomAlertSummary.label}
+                <View style={[styles.healthPill, {backgroundColor: palette.dangerSoft}]}>
+                  <View style={[styles.healthDot, {backgroundColor: palette.danger}]} />
+                  <Text style={[styles.healthText, {color: palette.danger}]} numberOfLines={1}>
+                    {nukeAlertLabel}
                   </Text>
                 </View>
               </>
@@ -593,7 +579,7 @@ export default function OverviewScreen() {
               <View style={styles.creditsFootRow}>
                 <Text style={[styles.creditsSubText, {color: palette.textMuted}]} numberOfLines={1}>
                   {t('screens.overview.totalStoredEnergy', {
-                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale),
+                    value: formatNumber(empireMetrics.totalStoredEnergy, 'compact', locale, compactNumberStylePreference),
                   })}
                 </Text>
                 <Text style={[styles.creditsActionText, {color: palette.accent}]} numberOfLines={1}>
@@ -791,10 +777,7 @@ export default function OverviewScreen() {
   );
 
   const renderRoomGridItem = ({item, index}: {item: RoomSummary; index: number}) => {
-    const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
-    const hasLowTower = isRoomLowTower(item);
-    const hasWarning = !hasCritical && hasLowTower;
-    const hasAlert = hasCritical || hasWarning;
+    const hasNuke = hasRoomIncomingNuke(item);
     const colIndex = index % gridColumns;
     const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
 
@@ -820,8 +803,7 @@ export default function OverviewScreen() {
             serverUrl={serverUrl}
             mode={mode}
             rcl={item.rcl}
-            hasAlert={hasAlert}
-            alertTone={hasCritical ? 'critical' : 'warning'}
+            hasAlert={hasNuke}
             borderRadius={12}
           />
 
@@ -835,20 +817,14 @@ export default function OverviewScreen() {
               </View>
               <Text style={[styles.gridShard, {color: palette.textMuted}]}>{item.shard}</Text>
             </View>
-            {hasCritical ? (
+            {hasNuke ? (
               <Text style={[styles.gridAlertSub, {color: palette.danger}]} numberOfLines={1}>
-                {item.incomingNukes.count > 0
-                  ? t('screens.overview.nukeBadge', {count: item.incomingNukes.count})
-                  : t('screens.overview.hostileBadge', {count: item.hostileCreeps})}
-              </Text>
-            ) : hasWarning ? (
-              <Text style={[styles.gridAlertSub, {color: palette.warning}]} numberOfLines={1}>
-                {t('screens.overview.lowTowerBadge', {energy: item.towerMinEnergy ?? 0})}
+                {t('screens.overview.nukeBadge', {count: item.incomingNukes.count})}
               </Text>
             ) : (
               <Text style={[styles.gridSub, {color: palette.textSecondary}]} numberOfLines={1}>
                 {t('screens.overview.gridSubSummary', {
-                  energy: formatNumber(item.storedEnergy, 'compact', locale),
+                  energy: formatNumber(item.storedEnergy, 'compact', locale, compactNumberStylePreference),
                   creeps: item.creeps,
                 })}
               </Text>
@@ -862,9 +838,7 @@ export default function OverviewScreen() {
   const renderRoomListItem = ({item, index}: {item: RoomSummary; index: number}) => {
     const isFirst = index === 0;
     const isLast = index === filteredRooms.length - 1;
-    const hasCritical = item.hostileCreeps > 0 || item.incomingNukes.count > 0;
-    const hasWarning = !hasCritical && isRoomLowTower(item);
-    const hasAlert = hasCritical || hasWarning;
+    const hasNuke = hasRoomIncomingNuke(item);
     const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
     const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
 
@@ -890,8 +864,7 @@ export default function OverviewScreen() {
               shard={item.shard}
               serverUrl={serverUrl}
               mode={mode}
-              hasAlert={hasAlert}
-              alertTone={hasCritical ? 'critical' : 'warning'}
+              hasAlert={hasNuke}
               showRclBadge={false}
               borderRadius={8}
             />
@@ -908,18 +881,10 @@ export default function OverviewScreen() {
                 <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
                   <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {item.rcl}</Text>
                 </View>
-                {hasCritical ? (
+                {hasNuke ? (
                   <View style={[styles.metaChip, {backgroundColor: palette.dangerSoft}]}>
                     <Text style={[styles.metaChipText, {color: palette.danger}]}>
-                      {item.incomingNukes.count > 0
-                        ? t('screens.overview.nukeBadge', {count: item.incomingNukes.count})
-                        : t('screens.overview.hostileBadge', {count: item.hostileCreeps})}
-                    </Text>
-                  </View>
-                ) : hasWarning ? (
-                  <View style={[styles.metaChip, {backgroundColor: palette.warningSoft}]}>
-                    <Text style={[styles.metaChipText, {color: palette.warning}]}>
-                      {t('screens.overview.lowTowerBadge', {energy: item.towerMinEnergy ?? 0})}
+                      {t('screens.overview.nukeBadge', {count: item.incomingNukes.count})}
                     </Text>
                   </View>
                 ) : null}
@@ -955,7 +920,7 @@ export default function OverviewScreen() {
               <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
               <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
                 {t('screens.overview.storageSummary', {
-                  energy: formatNumber(item.storageEnergy, 'compact', locale),
+                  energy: formatNumber(item.storageEnergy, 'compact', locale, compactNumberStylePreference),
                 })}
               </Text>
               <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>

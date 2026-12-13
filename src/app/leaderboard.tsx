@@ -251,7 +251,7 @@ export default function LeaderboardScreen() {
               <>
                 <Text style={[styles.myRankNumber, {color: palette.accent}]}>#{myRank.rank}</Text>
                 <Text style={[styles.myRankScore, {color: palette.textMuted}]}>
-                  {formatNumber(myRank.score, 'compact', locale)}
+                  {formatNumber(myRank.score, 'compact', locale, compactNumberStylePreference)}
                 </Text>
               </>
             ) : (
@@ -337,7 +337,7 @@ export default function LeaderboardScreen() {
 
           <View style={styles.scoreCol}>
             <Text style={[styles.scoreValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatNumber(item.score, 'compact', locale)}
+              {formatNumber(item.score, 'compact', locale, compactNumberStylePreference)}
             </Text>
             <Text style={[styles.scoreUnit, {color: palette.textMuted}]}>
               {t('screens.leaderboard.scoreUnit')}

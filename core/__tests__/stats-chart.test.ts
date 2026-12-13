@@ -7,6 +7,7 @@ import {
   buildSmoothChartPaths,
   formatChartTickLabel,
   normalizeOverviewSeries,
+  resolveBucketEndEpochMs,
 } from '../stats-chart.ts';
 
 test('normalizeOverviewSeries handles object arrays, numeric arrays, and empty payloads', () => {
@@ -177,7 +178,8 @@ test('normalizeOverviewSeries parses official multi-shard nested room stats and 
     },
   };
 
-  const allShards = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8);
+  const clock = {nowMs: 3743377 * 8 * 60_000};
+  const allShards = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'all', clock);
   assert.deepEqual(allShards.points, [
     {endTime: 3743370, value: 5620, byShard: {shard2: 5620}, allShardsValue: 5620},
     {endTime: 3743377, value: 7320, byShard: {shard2: 2320, shard3: 5000}, allShardsValue: 7320},
@@ -189,7 +191,7 @@ test('normalizeOverviewSeries parses official multi-shard nested room stats and 
   assert.equal(allShards.average, 6470);
   assert.equal(allShards.latest, 7320);
 
-  const shard2Only = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard2');
+  const shard2Only = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard2', clock);
   assert.deepEqual(shard2Only.points, [
     {endTime: 3743370, value: 5620, byShard: {shard2: 5620}, allShardsValue: 5620},
     {endTime: 3743377, value: 2320, byShard: {shard2: 2320}, allShardsValue: 7320},
@@ -198,7 +200,7 @@ test('normalizeOverviewSeries parses official multi-shard nested room stats and 
   assert.equal(shard2Only.total, 7940);
   assert.equal(shard2Only.allShardsTotal, 12_940);
 
-  const emptyShard0 = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard0');
+  const emptyShard0 = normalizeOverviewSeries(officialPayload, 'energyHarvested', 8, 'shard0', clock);
   assert.equal(emptyShard0.points.length, 0);
   assert.equal(emptyShard0.total, 0);
   assert.equal(emptyShard0.allShardsTotal, 12_940);
@@ -245,7 +247,8 @@ test('normalizeOverviewSeries aligns slightly offset epoch-ms buckets across sha
     },
   };
 
-  const merged = normalizeOverviewSeries(payload, 'energyHarvested', 8);
+  const clock = {nowMs: baseMs + stepMs * 4};
+  const merged = normalizeOverviewSeries(payload, 'energyHarvested', 8, 'all', clock);
   // Must collapse into 3 aligned buckets rather than 9 interleaved sawtooth points
   assert.equal(merged.points.length, 3);
   assert.deepEqual(
@@ -256,7 +259,7 @@ test('normalizeOverviewSeries aligns slightly offset epoch-ms buckets across sha
   assert.equal(merged.total, 121_700);
   assert.equal(merged.allShardsTotal, 121_700);
 
-  const shardXOnly = normalizeOverviewSeries(payload, 'energyHarvested', 8, 'shardX');
+  const shardXOnly = normalizeOverviewSeries(payload, 'energyHarvested', 8, 'shardX', clock);
   assert.equal(shardXOnly.points.length, 3);
   assert.equal(shardXOnly.total, 49_500);
   assert.equal(shardXOnly.allShardsTotal, 121_700);
@@ -352,4 +355,54 @@ test('formatChartTickLabel converts official interval bucket indices, epoch ms, 
   assert.equal(formatChartTickLabel(100, 8), '#100');
   // Invalid values
   assert.equal(formatChartTickLabel(0, 8), '—');
+});
+
+test('completed buckets determine average, minimum and latest while totals and peak include progress', () => {
+  const step = 8 * 60_000;
+  const index = 3_600_000;
+  const nowMs = index * step;
+  assert.equal(resolveBucketEndEpochMs(index, 8), nowMs);
+  assert.equal(resolveBucketEndEpochMs(nowMs, 8), nowMs);
+  assert.equal(resolveBucketEndEpochMs(42, 8), null);
+  for (const scale of [1, step]) {
+    for (const tail of [2, 90]) {
+      const stats = [20, 40, tail].map((value, i) => ({value, endTime: (index + i - 1) * scale}));
+      const series = normalizeOverviewSeries({stats}, 'energyControl', 8, 'all', {nowMs});
+      assert.deepEqual(series.points.map(p => !!p.partial), [false, false, true]);
+      assert.equal(series.hasPartialTail, true);
+      assert.deepEqual([series.average, series.min, series.latest], [30, 20, 40]);
+      assert.equal(series.peak, Math.max(40, tail));
+      assert.equal(series.total, 60 + tail);
+      assert.equal(series.allShardsTotal, series.total);
+      const only = normalizeOverviewSeries({stats: stats.slice(-1)}, 'energyControl', 8, 'all', {nowMs});
+      assert.deepEqual([only.average, only.min, only.latest], [tail, tail, tail]);
+      const closed = normalizeOverviewSeries({stats}, 'energyControl', 8, 'all', {nowMs: nowMs + step});
+      assert.equal(closed.hasPartialTail, false);
+      assert.equal(closed.latest, tail);
+    }
+  }
+});
+
+test('smooth paths end the filled area at the last completed point', () => {
+  const points = [{value: 2, endTime: 1}, {value: 4, endTime: 2}, {value: 1, endTime: 3, partial: true}];
+  const padding = {top: 0, bottom: 0, left: 0, right: 0};
+  const paths = buildSmoothChartPaths(points, 100, 100, padding, 10);
+  assert.equal(paths.linePath, 'M0 80 C25 80, 25 60, 50 60');
+  assert.equal(paths.areaPath, paths.linePath + ' L50 100 L0 100 Z');
+  assert.equal(paths.partialLinePath, 'M50 60 C75 60, 75 90, 100 90');
+  const pair = buildSmoothChartPaths(points.slice(1), 100, 100, padding, 10);
+  assert.equal(pair.linePath, 'M0 60');
+  assert.equal(pair.areaPath, '');
+  assert.equal(pair.partialLinePath, 'M0 60 C50 60, 50 90, 100 90');
+  assert.equal(buildSmoothChartPaths(points.slice(0, 2), 100, 100).partialLinePath, undefined);
+});
+
+test('demo intervals use the supplied clock and a single open bucket', () => {
+  const nowMs = Date.UTC(2030, 0, 1);
+  for (const interval of [8, 180, 1440] as const) {
+    const {points} = createDemoOverviewStatsSeries('energyHarvested', interval, nowMs);
+    assert.equal(points.length, interval === 1440 ? 7 : 8);
+    assert.deepEqual(points.filter(p => p.partial).map(p => p.endTime), [nowMs + interval * 60_000]);
+    assert.equal(points[points.length - 2].endTime, nowMs);
+  }
 });

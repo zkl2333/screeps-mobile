@@ -4,6 +4,8 @@ import {
   formatAxisNumber,
   formatHits,
   formatNumber,
+  formatOfficialStatUnit,
+  getOfficialStatUnitKind,
   getActiveCompactNumberStylePreference,
   isCompactNumberStylePreference,
   resolveCompactNumberStyle,
@@ -27,7 +29,13 @@ test('compact preferences validate and resolve independently of the UI language'
 test('compact numbers carry across units without affecting full precision', () => {
   for (const [value, zh, en] of [
     [0, '0', '0'],
-    [1_000, '1,000', '1,000'],
+    [999.94, '999.9', '999.9'],
+    [999.95, '1,000', '1k'],
+    [1_000, '1,000', '1k'],
+    [4_520, '4,520', '4.5k'],
+    [-4_520, '-4,520', '-4.5k'],
+    [9_999, '9,999', '10k'],
+    [9_999.95, '1万', '10k'],
     [9_999.96, '1万', '10k'],
     [10_000, '1万', '10k'],
     [999_949, '100万', '999.9k'],
@@ -70,5 +78,19 @@ test('omitted style follows active preference and explicit auto follows locale',
     assert.equal(formatHits(1e8, 'en'), '100M');
   } finally {
     setActiveCompactNumberStylePreference(previous);
+  }
+});
+
+test('overview units describe the measured quantity in each locale', () => {
+  for (const [names, kind, zh] of [
+    [['energyHarvested', 'energyControl', 'energyConstruction', 'energyCreeps'], 'energy', '能量'],
+    [['creepsProduced', 'creepsLost'], 'parts', '部件'],
+    [['powerProcessed'], 'power', 'Power'],
+  ] as const) {
+    for (const name of names) {
+      assert.equal(getOfficialStatUnitKind(name), kind);
+      assert.equal(formatOfficialStatUnit(name, 'zh-Hans'), zh);
+      assert.equal(formatOfficialStatUnit(name, 'en'), kind);
+    }
   }
 });

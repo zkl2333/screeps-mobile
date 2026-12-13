@@ -122,7 +122,7 @@ function FloatingGlass({children, style}: FloatingGlassProps) {
 
 export default function RoomHistoryScreen() {
   const {palette, isDark} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -1040,7 +1040,7 @@ export default function RoomHistoryScreen() {
                         {t('screens.liveRoom.myRoomMeta', {
                           rcl: room.rcl,
                           sources: room.sources,
-                          energy: formatNumber(room.storedEnergy, 'compact', locale),
+                          energy: formatNumber(room.storedEnergy, 'compact', locale, compactNumberStylePreference),
                         })}
                       </Text>
                     </View>
