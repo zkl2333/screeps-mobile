@@ -126,10 +126,6 @@ function postToRN(msg: Record<string, unknown>): void {
   }
 }
 
-function resolveDpr(): number {
-  return clampRoomDpr(window.devicePixelRatio);
-}
-
 function detectInitialHostMode(): HostMode {
   if (window.__SCREEPS_HOST_MODE__ === 'seamlessWorld') {
     return 'seamlessWorld';
@@ -354,6 +350,7 @@ class OfficialRoomHost {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.syncMetrics();
 
     this.cancelPendingSeamlessRender();
     this.cancelWebGLPrewarm();
@@ -433,7 +430,7 @@ class OfficialRoomHost {
       appTickerMaxFPS: this.renderer?.app?.ticker?.maxFPS,
       sharedTickerStarted: Boolean(this.PIXI?.Ticker?.shared?.started),
       animateCheckerActive: !!this.renderer?.animateCheckerTimer,
-      dpr: resolveDpr(),
+      dpr: this.resolveDpr(),
       webglBootInFlight: Boolean(this.webglBootPromise && !this.webglReady),
       webglPrewarmScheduled: Boolean(
         this.webglPrewarmRafId !== null || this.webglPrewarmTimerId !== null,
@@ -562,7 +559,7 @@ class OfficialRoomHost {
     const prevH = this.viewportH;
     this.measureViewport();
     if (prevW === this.viewportW && prevH === this.viewportH &&
-        this.renderer?.app?.renderer?.resolution === resolveDpr()) return;
+        this.renderer?.app?.renderer?.resolution === this.resolveDpr()) return;
 
     this.syncRendererSurface();
 
@@ -581,8 +578,12 @@ class OfficialRoomHost {
     this.requestRoomDraw();
   };
 
+  private resolveDpr(): number {
+    return clampRoomDpr(window.devicePixelRatio, this.layers.renderQuality);
+  }
+
   private syncRendererSurface(): void {
-    const dpr = resolveDpr();
+    const dpr = this.resolveDpr();
     if (this.renderer?.app?.renderer) {
       const pixiRenderer = this.renderer.app.renderer;
       if (pixiRenderer._view) {
@@ -757,7 +758,7 @@ class OfficialRoomHost {
     clipRect?: {x: number; y: number; width: number; height: number} | null,
   ): void {
     if (!this.overlayCtx) return;
-    const dpr = resolveDpr();
+    const dpr = this.resolveDpr();
     const targetW = Math.round(this.viewportW * dpr);
     const targetH = Math.round(this.viewportH * dpr);
     if (this.overlayCanvasEl.width !== targetW || this.overlayCanvasEl.height !== targetH) {
@@ -1239,10 +1240,74 @@ class OfficialRoomHost {
     if (roomKey) this.stageDecorations(roomKey, decorations);
   }
 
+  private applyLayerBudget(next: OfficialRendererLayerOptions): void {
+    const previous = this.layers;
+    this.layers = next;
+    if (previous.renderQuality !== next.renderQuality && this.webglReady) {
+      this.syncRendererSurface();
+      this.syncRenderLoop();
+    }
+    if (previous.showMetrics !== next.showMetrics || previous.renderQuality !== next.renderQuality) {
+      this.syncMetrics();
+    }
+  }
+
+  private stopMetrics?: () => void;
+
+  private syncMetrics(): void {
+    this.stopMetrics?.();
+    this.stopMetrics = undefined;
+    if (!this.layers.showMetrics || !this.webglReady || !this.activeRoomKey ||
+        !this.foreground || this.destroyed || (this.mode === 'seamlessWorld' && !this.focusedRoom)) return;
+
+    const pixi = this.renderer.app.renderer;
+    let since = performance.now();
+    let started = 0;
+    let depth = 0;
+    let frames = 0;
+    let elapsed = 0;
+    // Nested render textures are part of the screen draw, not additional frames.
+    const begin = () => {
+      if (depth++ === 0) started = pixi.renderingToScreen ? performance.now() : 0;
+    };
+    const end = () => {
+      if (--depth === 0 && started) {
+        frames++;
+        elapsed += performance.now() - started;
+      }
+    };
+    pixi.on('prerender', begin);
+    pixi.on('postrender', end);
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const {tilePx, offsetX, offsetY} = this.camera;
+      let objects = 0;
+      for (const obj of this.latestObjects) {
+        const x = offsetX + obj.x * tilePx;
+        const y = offsetY + obj.y * tilePx;
+        const node = this.renderer.world?.gameObjects?.[obj._id]?.rootContainer;
+        if (x < this.viewportW && x + tilePx > 0 && y < this.viewportH && y + tilePx > 0 &&
+            node?.worldVisible && node.renderable && node.worldAlpha > 0) objects++;
+      }
+      postToRN({type: 'roomMetrics', metrics: {
+        fps: frames * 1000 / Math.max(1, now - since),
+        frameMs: frames ? elapsed / frames : 0,
+        dpr: pixi.resolution, quality: this.layers.renderQuality, objects,
+      }});
+      since = now;
+      frames = elapsed = 0;
+    }, 500);
+    this.stopMetrics = () => {
+      window.clearInterval(timer);
+      pixi.off('prerender', begin);
+      pixi.off('postrender', end);
+    };
+  }
+
   private handleSetLayers(patch: Partial<OfficialRendererLayerOptions> | undefined): void {
     const prev = this.layers;
     const next = normalizeOfficialRendererLayerOptions(patch, prev);
-    this.layers = next;
+    this.applyLayerBudget(next);
 
     const lightingChanged = prev.lighting !== next.lighting;
     const swampChanged = prev.swampTexture !== next.swampTexture;
@@ -1384,7 +1449,7 @@ class OfficialRoomHost {
         patchPowerBankMetadataForSafePulseDuration(metadata);
         GameRenderer.compileMetadata(metadata);
 
-        const dpr = resolveDpr();
+        const dpr = this.resolveDpr();
         if (PIXI.settings?.RENDER_OPTIONS) {
           PIXI.settings.RENDER_OPTIONS.resolution = dpr;
           PIXI.settings.RENDER_OPTIONS.autoDensity = true;
@@ -1483,6 +1548,7 @@ class OfficialRoomHost {
           canvas.addEventListener('webglcontextlost', evt => {
             evt.preventDefault();
             this.webglReady = false;
+            this.syncMetrics();
             this.liveStageRenderedFrames = 0;
             postToRN({type: 'rendererError', message: 'WebGL context lost'});
           });
@@ -1572,6 +1638,7 @@ class OfficialRoomHost {
         this.beforeRenderHookRegistered = false;
         this.unobserve?.();
         this.webglReady = false;
+        this.syncMetrics();
 
         const message = err instanceof Error ? err.message : String(err || 'Renderer init failed');
         this.lastWebGLPrewarmError = message;
@@ -1602,7 +1669,7 @@ class OfficialRoomHost {
 
   // LOW - 1 runs after Application.render. Keep the final camera/proof/fade frame.
   private handleAfterWebGLRender = (): void => {
-    if (this.targetMaxFPS === 60) this.syncRenderLoop();
+    if (this.targetMaxFPS === roomRenderFPS('interactive', this.layers.renderQuality)) this.syncRenderLoop();
   };
 
   private syncRenderLoop(dirty = false, cameraChanged = false) {
@@ -1611,7 +1678,7 @@ class OfficialRoomHost {
       foreground: this.foreground, paused: this.paused, dirty, phase: this.presentation.phase,
       interacting: cameraChanged || !!this.gestures?.isInteracting() || !!this.seamlessGestures?.isInteracting(),
     });
-    const fps = roomRenderFPS(mode);
+    const fps = roomRenderFPS(mode, this.layers.renderQuality);
     if (fps !== this.targetMaxFPS) {
       if (fps) this.resumeLiveWebGL(fps);
       else this.pauseLiveWebGL();
@@ -1701,6 +1768,7 @@ class OfficialRoomHost {
     this.stageInView = false;
     this.syncPreview(null);
     this.activeRoomKey = null;
+    this.syncMetrics();
     this.appliedTerrainSig = null;
     this.lastTerrainObjects = [];
     this.lastGameTime = null;
@@ -1772,6 +1840,7 @@ class OfficialRoomHost {
     if (msg?.type === 'foreground') {
       const wasForeground = this.foreground;
       this.foreground = msg.payload;
+      if (wasForeground !== this.foreground) this.syncMetrics();
       this.paused = msg.paused ?? this.paused;
       this.presentation.setForeground(this.foreground);
       if (!this.foreground) {
@@ -2188,6 +2257,7 @@ class OfficialRoomHost {
 
     const previous = this.focusedRoom;
     this.focusedRoom = normalized;
+    this.syncMetrics();
     clearTimeout(this.focusTimer);
     const focusId = ++this.focusId;
     if (!normalized && previous && this.presentation.opacity > 0 && reason !== 'shard') {
@@ -2470,7 +2540,7 @@ class OfficialRoomHost {
       const prevLighting = this.layers.lighting;
       const prevSwamp = this.layers.swampTexture;
       const prevShowDecorations = this.layers.showDecorations;
-      this.layers = normalizeOfficialRendererLayerOptions(payload.layerOptions, this.layers);
+      this.applyLayerBudget(normalizeOfficialRendererLayerOptions(payload.layerOptions, this.layers));
       this.syncWorldDisplayOptions();
       if (prevLighting !== this.layers.lighting) {
         this.applyLightingVisualsToStage();
@@ -2506,6 +2576,7 @@ class OfficialRoomHost {
       this.latestObjects = [];
       this.latestUsers = {};
       this.activeRoomKey = roomKey;
+      this.syncMetrics();
       this.appliedTerrainSig = null;
       this.lastTerrainObjects = [];
       this.lastGameTime = null;

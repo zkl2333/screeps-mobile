@@ -1,3 +1,4 @@
+import {RoomMetricsHud, type MetricsHandle} from './RoomIndicators';
 import {RoomFeedback, useRoomFrameBridge} from './RoomFrameBridge';
 import * as Haptics from 'expo-haptics';
 import React, {
@@ -66,6 +67,7 @@ export interface OfficialRoomWebViewProps {
   gameTime: number | null;
   currentUserId: string | null;
   selectedTile: LiveRoomTileCoord | null;
+  metricsTop: number;
   layers: LiveRoomLayerOptions;
   tickDurationSeconds?: number;
   serverUrl?: string;
@@ -92,6 +94,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       gameTime,
       currentUserId,
       selectedTile,
+      metricsTop,
       layers,
       tickDurationSeconds,
       serverUrl,
@@ -498,12 +501,16 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       webViewReady,
     ]);
 
+    const metricsRef = useRef<MetricsHandle>(null);
     const handleWebViewMessage = useCallback(
       (event: WebViewMessageEvent) => {
         const parsed = parseOfficialRendererMessage(event.nativeEvent.data, webViewKey);
         if (!parsed) return;
 
         switch (parsed.type) {
+          case 'roomMetrics':
+            metricsRef.current?.update(parsed.metrics);
+            break;
           case 'frameReceived':
           case 'firstFrameDrawn':
             bridge.accept(parsed);
@@ -589,6 +596,9 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
             pointerEvents="none"
           />
         ) : null}
+        {layers.showMetrics && bridge.drawn && isFocused && (
+          <RoomMetricsHud key={bridge.epoch} ref={metricsRef} top={metricsTop} />
+        )}
         <RoomFeedback
           key={bridge.epoch}
           mode="history"

@@ -42,6 +42,8 @@ function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
     layers.visuals === DEFAULT_LIVE_ROOM_LAYERS.visuals &&
     layers.effects === DEFAULT_LIVE_ROOM_LAYERS.effects &&
     layers.grid === DEFAULT_LIVE_ROOM_LAYERS.grid &&
+    layers.renderQuality === DEFAULT_LIVE_ROOM_LAYERS.renderQuality &&
+    layers.showMetrics === DEFAULT_LIVE_ROOM_LAYERS.showMetrics &&
     layers.lighting === DEFAULT_LIVE_ROOM_LAYERS.lighting &&
     layers.swampTexture === DEFAULT_LIVE_ROOM_LAYERS.swampTexture
   );
@@ -51,6 +53,7 @@ export interface RoomDisplayOptionsSheetProps {
   visible: boolean;
   layers: LiveRoomLayerOptions;
   onToggleLayer: (key: LiveRoomBooleanLayerKey) => void;
+  onSetRenderQuality: (quality: LiveRoomLayerOptions['renderQuality']) => void;
   onSetLighting: (mode: RoomLightingMode) => void;
   onSetSwampTexture: (mode: RoomSwampTextureMode) => void;
   onResetDefaults: () => void;
@@ -62,6 +65,7 @@ export function RoomDisplayOptionsSheet({
   visible,
   layers,
   onToggleLayer,
+  onSetRenderQuality,
   onSetLighting,
   onSetSwampTexture,
   onResetDefaults,
@@ -74,6 +78,9 @@ export function RoomDisplayOptionsSheet({
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isAtDefault = isDefaultLayers(layers);
 
+  const qualityOptions = (['low', 'balanced', 'high'] as const).map(value => ({
+    value, label: t(`components.roomDisplayOptions.quality.${value}` as const),
+  }));
   const lightingOptions: ReadonlyArray<{value: RoomLightingMode; label: string}> = [
     {value: 'normal', label: t('components.roomDisplayOptions.lightingNormal')},
     {value: 'low', label: t('components.roomDisplayOptions.lightingLow')},
@@ -115,6 +122,11 @@ export function RoomDisplayOptionsSheet({
   ];
 
   const tacticalOverlayItems: ReadonlyArray<ToggleOptionItem> = [
+    {
+      key: 'showMetrics',
+      label: t('components.roomDisplayOptions.showMetrics'),
+      desc: t('components.roomDisplayOptions.showMetricsDesc'),
+    },
     {
       key: 'showDecorations',
       label: t('components.roomDisplayOptions.showDecorations'),
@@ -259,6 +271,19 @@ export function RoomDisplayOptionsSheet({
                 {backgroundColor: cardBg, borderColor: palette.separator},
               ]}>
               <View style={styles.segmentRow}>
+                <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                  {t('components.roomDisplayOptions.renderQuality')}
+                </Text>
+                <SegmentedControl
+                  size="compact"
+                  options={qualityOptions}
+                  value={layers.renderQuality}
+                  onChange={onSetRenderQuality}
+                />
+              </View>
+              <View style={[styles.segmentRow, {
+                borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator,
+              }]}>
                 <View style={styles.segmentHeader}>
                   <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
                     {t('components.roomDisplayOptions.lighting')}

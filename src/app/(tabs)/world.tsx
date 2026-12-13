@@ -76,6 +76,8 @@ import {AppIcon} from '@/components/AppIcon';
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {RateLimitPill} from '@/components/RateLimitPill';
+import {roomSafeMode} from '@core/room-safe-mode';
+import {SafeModeBadge} from '@/components/RoomIndicators';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {
   SeamlessWorldWebView,
@@ -1342,6 +1344,11 @@ export default function WorldScreen() {
     });
   };
 
+  const safeMode = useMemo(
+    () => roomSafeMode(matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs),
+    [matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs],
+  );
+  const setRenderQuality = useLiveRoomStore(s => s.setRenderQuality);
   const topOffset = Math.max(insets.top, 12) + 8;
   const floatingTabBottomOffset = computeFloatingBottomOffset({
     platform: Platform.OS,
@@ -1358,6 +1365,7 @@ export default function WorldScreen() {
     <View style={styles.root}>
       {/* Full-bleed unified dual-layer seamless world + WebGL live room viewport */}
       <SeamlessWorldWebView
+        metricsTop={topOffset + 56}
         ref={seamlessRef}
         shard={shard}
         serverUrl={serverUrl}
@@ -1427,7 +1435,11 @@ export default function WorldScreen() {
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={t('screens.world.switchMyRoomsA11y')}
+                  accessibilityLabel={[
+                    t('screens.world.switchMyRoomsA11y'),
+                    safeMode?.active && t('components.roomDisplayOptions.safeModeA11y', {ticks: safeMode.remainingTicks}),
+                    safeMode?.duration,
+                  ].filter(Boolean).join(', ')}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setMyRoomsOpen(true);
@@ -1460,6 +1472,7 @@ export default function WorldScreen() {
                         ? ` · #${formatNumber(matchedLiveRoomState.gameTime, 'full', locale)}`
                         : ''}
                     </Text>
+                    <SafeModeBadge state={safeMode} />
                   </View>
                 </Pressable>
               </View>
@@ -2029,6 +2042,7 @@ export default function WorldScreen() {
         visible={liveLayerModalOpen}
         layers={liveLayers}
         onToggleLayer={toggleLiveLayer}
+        onSetRenderQuality={setRenderQuality}
         onSetLighting={setLiveLighting}
         onSetSwampTexture={setLiveSwampTexture}
         onResetDefaults={resetLiveLayers}
@@ -2164,6 +2178,7 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
   },
   liveShardLabel: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '600',
     fontFamily: MONO_FONT,
@@ -2179,6 +2194,7 @@ const styles = StyleSheet.create({
     borderRadius: 3.25,
   },
   liveTickText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '600',
     fontFamily: MONO_FONT,

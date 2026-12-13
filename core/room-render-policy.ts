@@ -1,9 +1,32 @@
 import type {beginTransition} from './room-transition.ts';
 
-const MAX_DPR = 2;
+export type RoomRenderQuality = 'low' | 'balanced' | 'high';
 
-export function clampRoomDpr(raw: number) {
-  return Number.isFinite(raw) ? Math.min(MAX_DPR, Math.max(1, raw)) : 1;
+export function isRoomRenderQuality(value: unknown): value is RoomRenderQuality {
+  return value === 'low' || value === 'balanced' || value === 'high';
+}
+
+const budgets = {
+  low: {maxDpr: 1, live: 20, interactive: 45},
+  balanced: {maxDpr: 2, live: 30, interactive: 60},
+  high: {maxDpr: 3, live: 60, interactive: 60},
+};
+
+export interface RoomMetrics {
+  fps: number;
+  frameMs: number;
+  dpr: number;
+  quality: RoomRenderQuality;
+  objects: number;
+}
+
+export function formatRoomMetrics(m: RoomMetrics, qualityLabel: string, objectLabel: string) {
+  return [qualityLabel, Math.round(m.fps) + ' FPS', m.frameMs.toFixed(1) + ' ms',
+    'DPR ' + Number(m.dpr.toFixed(2)), m.objects + ' ' + objectLabel].join(' · ');
+}
+
+export function clampRoomDpr(raw: number, quality: RoomRenderQuality = 'balanced') {
+  return Number.isFinite(raw) ? Math.min(budgets[quality].maxDpr, Math.max(1, raw)) : 1;
 }
 
 interface RoomRenderInput {
@@ -22,6 +45,11 @@ export function roomRenderMode({foreground, paused, interacting, phase, dirty}: 
   return dirty ? 'oneShot' : 'stopped';
 }
 
-export function roomRenderFPS(mode: ReturnType<typeof roomRenderMode>) {
-  return mode === 'interactive' ? 60 : mode === 'live' ? 30 : 0;
+type RenderMode = ReturnType<typeof roomRenderMode>;
+
+export function roomRenderFPS(mode: RenderMode, quality: RoomRenderQuality): number;
+export function roomRenderFPS(mode: RenderMode): number;
+export function roomRenderFPS(mode: RenderMode, quality?: RoomRenderQuality) {
+  const budget = budgets[isRoomRenderQuality(quality) ? quality : 'balanced'];
+  return mode === 'interactive' || mode === 'live' ? budget[mode] : 0;
 }

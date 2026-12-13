@@ -54,6 +54,7 @@ export type LiveRoomLayerOptions = OfficialRendererLayerOptions;
 export type LiveRoomBooleanLayerKey =
   | 'showMyNames'
   | 'showHostileNames'
+  | 'showMetrics'
   | 'showFlags'
   | 'showFlagNames'
   | 'showCreepSpeech'
@@ -202,6 +203,7 @@ interface LiveRoomStoreState {
   selectTile: (tile: LiveRoomTileCoord | null, preferredObjectId?: string | null) => void;
   selectObjectId: (objectId: string | null) => void;
   toggleLayer: (layer: LiveRoomBooleanLayerKey) => void;
+  setRenderQuality: (quality: LiveRoomLayerOptions['renderQuality']) => void;
   setLighting: (mode: RoomLightingMode) => void;
   setSwampTexture: (mode: RoomSwampTextureMode) => void;
   resetLayers: () => void;
@@ -631,6 +633,15 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       });
     },
 
+    setRenderQuality: renderQuality => {
+      hasUserMutatedLayers = true;
+      set(state => {
+        if (state.layers.renderQuality === renderQuality) return state;
+        const layers = {...state.layers, renderQuality};
+        persistLayerOptions(layers);
+        return {layers};
+      });
+    },
     setLighting: mode => {
       hasUserMutatedLayers = true;
       set(state => {
