@@ -1037,7 +1037,7 @@ export class ScreepsApiClient {
     const endpoint = '/api/game/' + action;
     const result = await this.post<T>(endpoint, target ? {...params, shard: target} : params, {}, {shard: target});
     // A blank or non-JSON 200 response must not authorize replacing an existing name.
-    if (!result.ok) throw new ScreepsApiError(200, endpoint, t('world.tools.invalidReply'));
+    if (result?.ok !== 1) throw new ScreepsApiError(200, endpoint, t('world.tools.invalidReply'));
     return result;
   }
 
@@ -1046,12 +1046,12 @@ export class ScreepsApiClient {
     return this.gameWrite('create-flag', {room, x, y, name, color, secondaryColor}, shard);
   }
 
-  changeFlagColor(name: string, {color, secondaryColor}: Colors, shard?: string) {
-    return this.gameWrite('change-flag-color', {name, color, secondaryColor}, shard);
+  changeFlagColor(room: string, name: string, {color, secondaryColor}: Colors, shard?: string) {
+    return this.gameWrite('change-flag-color', {room, name, color, secondaryColor}, shard);
   }
 
-  removeFlag(name: string, shard?: string) {
-    return this.gameWrite('remove-flag', {name}, shard);
+  removeFlag(room: string, name: string, shard?: string) {
+    return this.gameWrite('remove-flag', {room, name}, shard);
   }
 
   genUniqueFlagName(shard?: string) {
@@ -1076,17 +1076,10 @@ export class ScreepsApiClient {
     return this.gameWrite('check-unique-object-name', {type, name}, shard);
   }
 
-  async removeConstructionSite(room: string, siteId: string, shard?: string) {
-    // Object intent: room, name 'remove', _id = site id, empty intent.
-    // Servers with a manual intent allowlist require a room target and the site id inside intent.
-    try {
-      return await this.gameWrite('add-object-intent', {room, name: 'remove', _id: siteId, intent: {}}, shard);
-    } catch (error) {
-      if (!(error instanceof ScreepsApiError) || error.serverError !== 'invalid params') throw error;
-      return this.gameWrite('add-object-intent', {
-        room, name: 'removeConstructionSite', _id: 'room', intent: {roomName: room, id: siteId},
-      }, shard);
-    }
+  removeConstructionSite(room: string, siteId: string, shard?: string) {
+    return this.gameWrite('add-object-intent', {
+      room, _id: 'room', name: 'removeConstructionSite', intent: [{id: siteId, roomName: room}],
+    }, shard);
   }
 
   sendConsole(expression: string, shard?: string): Promise<ScreepsConsolePostResponse> {

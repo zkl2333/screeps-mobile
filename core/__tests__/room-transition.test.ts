@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {beginTransition, planFrame, resolveRoomFeedback, stepTransition} from '../room-transition.ts';
+import {displayFlagsRev, beginTransition, planFrame, resolveRoomFeedback, stepTransition} from '../room-transition.ts';
 import {mergePendingSeamlessFrame} from '../../renderer-web/seamless-pending-frame.ts';
 
 const id = {roomKey: 'A', enterId: 3, viewId: 1};
@@ -91,4 +91,11 @@ test('cold queue keeps reset, drops stale expansion and never inherits across ge
   assert.ok(merged.forceRoomReset);
   const fresh = mergePendingSeamlessFrame(initial, {...base, revision: {...rev, enterId: 4}}, false);
   assert.equal(fresh.payload.terrainEncoded, undefined);
+});
+
+test('same tick projection changes and rollback each deliver an object frame', () => {
+  const first = {...rev, flagsRev: displayFlagsRev(rev.flagsRev, false, true)};
+  assert.equal(planFrame(rev, first), 'objects');
+  assert.equal(planFrame(first, {...first, flagsRev: displayFlagsRev(first.flagsRev,false,false)}), 'skip');
+  assert.equal(planFrame(first, {...first, flagsRev: displayFlagsRev(first.flagsRev,false,true)}), 'objects');
 });

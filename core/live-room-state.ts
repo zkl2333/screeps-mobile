@@ -160,6 +160,8 @@ export interface LiveRoomFlag {
 }
 
 export interface LiveRoomState {
+  /** Present only on a projected display frame. */
+  localRevision?: string;
   version?: import('./room-frame-policy.ts').RoomVersion;
   gameTime: number | null;
   objects: Record<string, LiveRoomObject>;
@@ -718,7 +720,7 @@ export function parseRoomFlags(rawFlags: unknown, roomName = ''): LiveRoomFlag[]
     if (!entry) continue;
     const parts = entry.split('~');
     if (parts.length < 5) continue;
-    const name = parts[0] || 'Flag';
+    const name = (parts[0] || 'Flag').replaceAll('$VLINE$', '|').replaceAll('$TILDE$', '~');
     const color = Number(parts[1]) || 10;
     const secondaryColor = Number(parts[2]) || color;
     const hasRoom = parts.length >= 6 && /^[EW]\d+[NS]\d+$/i.test(parts[3]);

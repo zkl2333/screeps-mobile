@@ -19,6 +19,12 @@ export function sameRoom(a: RoomIdentity, b: RoomIdentity): boolean {
   return a.roomKey === b.roomKey && a.enterId === b.enterId && a.viewId === b.viewId;
 }
 
+// The WebView also plans frames. Use its existing flags revision for display-only
+// changes so objectRev keeps its server ordering and zero still means untrusted.
+export function displayFlagsRev(previous: number, flagsChanged: boolean, editsChanged: boolean) {
+  return previous + Number(flagsChanged || editsChanged);
+}
+
 export function planFrame(prev: FrameRevision | null, next: FrameRevision) {
   if (!prev || !sameRoom(prev, next)) return 'reset';
   if (prev.terrainRev !== next.terrainRev) return 'terrain';

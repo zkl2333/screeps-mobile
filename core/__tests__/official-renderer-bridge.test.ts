@@ -14,7 +14,8 @@ import {
   resolveUserBadgeDataUri,
   type OfficialRendererInboundMessage,
 } from '../official-renderer-bridge.ts';
-import type {LiveRoomState} from '../live-room-state.ts';
+import {createEmptyLiveRoomState, type LiveRoomState} from '../live-room-state.ts';
+import {projectRoom} from '../room-tools.ts';
 
 function makeTerrainString(overrides: Record<string, string> = {}): string {
   const chars = Array.from({length: 2500}, () => '0');
@@ -482,4 +483,20 @@ test('renderer proof and frame receipt are distinct, view-specific messages', ()
   assert.equal(parseOfficialRendererMessage('{"type":"firstFrameDrawn"}'), null);
   const receipt = {type: 'frameReceived', seq: 11, viewId: 4};
   assert.deepEqual(parseOfficialRendererMessage(JSON.stringify(receipt)), receipt);
+});
+
+test('removing the last flag or construction site delivers an explicit empty frame', () => {
+  for (const edit of [{kind:'delete',name:'A'}, {kind:'cancel',id:'s'}] as const) {
+    const state = createEmptyLiveRoomState();
+    if (edit.kind === 'delete') state.flags = 'A~10~1~2~3';
+    else state.objects.s = {_id:'s',user:'me',type:'constructionSite',structureType:'road',x:1,y:2};
+    const render = (roomState: LiveRoomState) => prepareOfficialRendererPayload({
+      roomState,roomName:'W1N1',currentUserId:'me',encodedTerrain:null,
+    });
+    assert.equal(render(state).objects.length,1);
+    const empty = render(projectRoom(state,'me',[{edit,serial:1,expires:20}]));
+    assert.deepEqual(empty.objects,[]);
+    assert.deepEqual(empty.flags,[]);
+    assert.equal(empty.confirmedEmpty,true);
+  }
 });

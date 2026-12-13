@@ -1641,3 +1641,18 @@ test('demo room spawning spawns merge same-tile spawning creeps and provide body
   checkSpawnTile(stepped, 'demo_spawn_1', 23, 21);
   checkSpawnTile(stepped, 'demo_spawn_2', 25, 21);
 });
+
+test('wire flag escapes are decoded after splitting entries and fields', () => {
+  assert.deepEqual(parseRoomFlags('a$TILDE$b$VLINE$c~1~2~W1N1~3~4|d~2~3~5~6').map(f => f.name),
+    ['a~b|c','d']);
+});
+
+test('an empty flags patch and final site tombstone clear both inspector entries', () => {
+  const before = applyRoomDelta(createEmptyLiveRoomState(), {
+    flags: 'last~10~10~3~4',
+    objects: {s: {_id:'s',type:'constructionSite',structureType:'road',x:3,y:4,user:'me'}},
+  });
+  const after = applyRoomDelta(before, {flags:'', objects:{s:null}});
+  assert.equal(normalizeRoomObjects(before,'me','W1N1').byTile.get('3,4')?.length,2);
+  assert.equal(normalizeRoomObjects(after,'me','W1N1').byTile.has('3,4'),false);
+});

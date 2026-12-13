@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {createDemoLiveRoomSession, DEMO_USER_ID, stepDemoLiveRoomState} from '../live-room-demo.ts';
 import {createEmptyLiveRoomState, parseRoomFlags, type LiveRoomObject} from '../live-room-state.ts';
-import {buildings, demoNames, editDemo, findOwnSite, placementError, roomRules, validColor,
+import {settleEdit, projectRoom, reconcileEdits, type PendingEdit, buildings, demoNames, editDemo, findOwnSite, placementError, roomRules, validColor,
   validFlagName, validTile, type Building} from '../room-tools.ts';
 
 const user = 'me';
@@ -20,8 +20,8 @@ function check(structureType: Building, objects: LiveRoomObject[] = [], terrain 
   return placementError(roomRules(state(8, user, objects), user), terrain, {...pos, structureType});
 }
 
-test('flag input trims outer spaces and rejects delimiters and invalid lengths', () => {
-  for (const name of ['', '   ', 'a|b', '~b', 'a'.repeat(61)]) assert.ok(!validFlagName(name));
+test('flag input trims outer spaces and rejects invalid lengths', () => {
+  for (const name of ['', '   ', 'a'.repeat(61)]) assert.ok(!validFlagName(name));
   assert.ok(validFlagName('  ' + '旗'.repeat(60) + ' '));
 });
 
@@ -59,11 +59,12 @@ test('all 16 building types unlock and saturate at each controller level with ow
   }
 });
 
-test('neutral rooms allow only remote construction and ignore other players’ sites in usage', () => {
+test('neutral rooms allow only remote construction and count other players’ sites in usage', () => {
   const neutral = state(0, '', [object('constructionSite', {structureType: 'container', user:'other'})]);
   const {quota} = roomRules(neutral, user);
-  assert.deepEqual(buildings.filter(type => !quota(type).reason).sort(), ['constructedWall','container','road']);
-  assert.equal(quota('container').used, 0);
+  assert.deepEqual(buildings.filter(type => !quota(type).reason).sort(), ['container','road']);
+  assert.equal(quota('container').used, 1);
+  assert.equal(quota('constructedWall').limit, 0);
 });
 
 test('enemy ownership, reservation and active safe mode block remote construction', () => {
@@ -106,6 +107,8 @@ test('roads can tunnel through both wall encodings, extractors require minerals'
 });
 
 test('compatible overlays allow a road with a container or a rampart over a structure', () => {
+  assert.equal(check('extension', [object('road')]), null);
+  assert.equal(check('rampart', [object('road')]), null);
   assert.equal(check('road', [object('container')]), null);
   assert.equal(check('container', [object('road'),object('rampart')]), null);
   assert.equal(check('rampart', [object('tower')]), null);
@@ -121,7 +124,7 @@ test('duplicates and unfinished overlays are rejected even on compatible tiles',
   assert.equal(check('rampart', [site]), 'occupied');
 });
 
-test('late undo matches only own construction site at requested tile and type', () => {
+test('site reconciliation matches only own construction site at requested tile and type', () => {
   const site = {...tile, structureType: 'road' as const};
   const mine = object('constructionSite', {...site,user});
   assert.equal(findOwnSite([{...mine,user:'other'},{...mine,x:8},{...mine,structureType:'tower'},mine],user,site), mine);
@@ -166,4 +169,78 @@ test('Demo road progress reflects terrain cost without changing other buildings'
   assert.equal(build('road', '2'), 1500);
   assert.equal(build('road', '1'), 45000);
   assert.equal(build('spawn', '2'), 15000);
+});
+
+test('controller ownership permits cancelling foreign sites, reservation alone does not', () => {
+  const site = object('constructionSite', {user:'other', structureType:'spawn'});
+  const s = state(1,user,[site]);
+  assert.equal(roomRules(s,user).quota('spawn').reason, 'full');
+  assert.ok(roomRules(s,user).canCancel(site));
+  assert.equal(editDemo(s,user,{kind:'cancel',id:site._id}).objects[site._id], undefined);
+  s.objects.controller.user = undefined;
+  s.objects.controller.reservation = {user};
+  assert.ok(!roomRules(s,user).canCancel(site));
+  assert.ok(roomRules(s,'other').canCancel(site));
+});
+
+test('special flag names survive Demo encoding, projected movement, rollback and stream handoff', () => {
+  const flag = {...tile,name:'a|~b|',color:10,secondaryColor:2};
+  const s = editDemo(state(),user,{kind:'flag',flag});
+  assert.equal(s.flags,'a$VLINE$$TILDE$b$VLINE$~10~2~10~20');
+  const moved: PendingEdit = {serial:1,expires:20,edit:{kind:'flag',flag:{...flag,x:14}}};
+  const view = projectRoom(s,user,[moved]);
+  assert.deepEqual(parseRoomFlags(view.flags).map(f => [f.name,f.x]),[[flag.name,14]]);
+  assert.equal(parseRoomFlags(projectRoom(s,user,[]).flags)[0].x,10);
+  assert.deepEqual(reconcileEdits(editDemo(s,user,moved.edit),user,[moved],1),[]);
+  const del: PendingEdit = {serial:2,expires:20,edit:{kind:'delete',name:flag.name}};
+  assert.equal(projectRoom(s,user,[del]).flags,'');
+  assert.deepEqual(reconcileEdits(state(),user,[del],1),[]);
+});
+
+test('projected site waits for a usable id, reconciles without duplication and expires offline', () => {
+  const s = state();
+  const site = {...tile,structureType:'road' as const};
+  const edit = {kind:'build' as const,id:'pending:1',room,site};
+  const item = {serial:1,expires:20,edit};
+  const view = projectRoom(s,user,[item]);
+  assert.ok(!roomRules(view,user).canCancel(view.objects[edit.id]));
+  assert.ok(!(edit.id in s.objects));
+  assert.deepEqual(reconcileEdits(s,user,[item],20),[]);
+  const live = editDemo(s,user,{...edit,id:'real'});
+  assert.equal(roomRules(projectRoom(live,user,[item]),user).sites,1);
+  assert.deepEqual(reconcileEdits(live,user,[item],1),[]);
+  const del: PendingEdit = {serial:2,expires:20,edit:{kind:'cancel',id:'real'}};
+  assert.equal(projectRoom(live,user,[del]).objects.real,undefined);
+  assert.equal(projectRoom(live,user,[]).objects.real._id,'real');
+  assert.deepEqual(reconcileEdits(s,user,[del],1),[]);
+});
+
+test('a returned id enables immediate cancellation and a failed cancel restores only its site', () => {
+  const s = {...state(),gameTime:12};
+  const edit = {kind:'build' as const,id:'pending:1',room,site:{...tile,structureType:'road' as const}};
+  const pending = [{serial:1,expires:20,edit}];
+  const created = settleEdit(pending,1,{tick:12,id:'real'});
+  assert.notEqual(projectRoom(s,user,pending).localRevision,projectRoom(s,user,created).localRevision);
+  assert.equal(projectRoom(s,user,pending).localRevision,
+    projectRoom(s,user,settleEdit(pending,1,{tick:12})).localRevision);
+  const both: PendingEdit[] = [...created,{serial:2,expires:21,edit:{kind:'cancel',id:'real'}}];
+  assert.equal(projectRoom(s,user,both).objects.real,undefined);
+  const restored = projectRoom(s,user,settleEdit(both,2,null));
+  assert.ok(roomRules(restored,user).canCancel(restored.objects.real));
+  assert.equal(restored.objects[edit.id],undefined);
+  const accepted = settleEdit(both,2,{tick:12});
+  assert.equal(reconcileEdits(s,user,accepted,2).length,2);
+  assert.deepEqual(reconcileEdits({...s,gameTime:13},user,accepted,2),[]);
+});
+
+test('a single server update can confirm both movement and a later color change', () => {
+  const flag = {...tile,name:'A',color:10,secondaryColor:10};
+  const colors = {color:1,secondaryColor:3};
+  const edits: PendingEdit[] = [
+    {serial:1,expires:20,edit:{kind:'flag',flag}},
+    {serial:2,expires:21,edit:{kind:'color',name:'A',colors}},
+  ];
+  const s = editDemo(state(),user,{kind:'flag',flag:{...flag,...colors,x:3}});
+  assert.equal(reconcileEdits(s,user,edits,1).length,2);
+  assert.deepEqual(reconcileEdits(editDemo(s,user,{kind:'flag',flag:{...flag,...colors}}),user,edits,2),[]);
 });

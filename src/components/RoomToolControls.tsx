@@ -65,7 +65,7 @@ function Swatches({colors, onChange}: {colors: Colors; onChange: (colors: Colors
         {flagColors.map(code => (
           <Pressable key={code} style={s.swatch} accessibilityRole="button"
             accessibilityLabel={title + ' ' + code} accessibilityState={{selected: colors[key] === code}}
-            onPress={() => onChange({...colors, [key]: code})}>
+            onPress={() => onChange(key === 'color' ? {color: code, secondaryColor: code} : {...colors, secondaryColor: code})}>
             <View style={[s.ring, {borderColor: colors[key] === code ? p.textPrimary : 'transparent'}]}>
               <View style={[s.fill, {backgroundColor: getFlagColorHex(code), borderColor: p.borderStrong}]}/>
             </View>
@@ -81,8 +81,8 @@ export function InspectorActions({tools, object}: Props & {object: LiveRoomObjec
   const {t} = useAppTranslation();
   const {name, x, y, color = 1, secondaryColor = color} = object;
   const [pair, setPair] = useState({color, secondaryColor});
-  if (object.type === 'constructionSite' && tools.user && object.user === tools.user) {
-    return <Pressable style={s.action} onPress={() => tools.remove({id: object._id, tile: {x,y}})}>
+  if (tools.rules.canCancel(object)) {
+    return <Pressable style={s.action} onPress={() => tools.remove({id: object._id})}>
       <Text style={{color: p.danger}}>{t('world.tools.cancelSite')}</Text>
     </Pressable>;
   }
@@ -108,22 +108,16 @@ export function RoomToolDock({tools, bottom, inspecting, top}: Props & {
 }) {
   const {palette: p} = useTheme();
   const {t} = useAppTranslation();
-  const {mode, building, rules, notice, remove} = tools;
-  const input = mode === 'flag' || (mode === 'build' && building === 'spawn');
+  const {mode, building, rules, notice, draft, canConfirm} = tools;
+  const isFlag = draft?.kind === 'Flag';
   const panel = [s.panel, {backgroundColor: p.bgElevated, borderColor: p.border}];
   if (mode === 'view' && !notice) return null;
   return <KeyboardAvoidingView pointerEvents="box-none" behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     style={[s.dock, inspecting ? {top: top + 54} : {bottom}]}>
     {notice && <View style={[...panel, s.row, s.toast]}>
-      <Text style={{color: p.textPrimary, flexShrink: 1}} numberOfLines={3}>
-        {notice.site && !notice.id ? t('world.tools.sync') : notice.text}
+      <Text style={{color: notice.failed ? p.danger : p.textPrimary, flexShrink: 1}} numberOfLines={3}>
+        {notice.text}
       </Text>
-      {(notice.flag || notice.id) && <Pressable hitSlop={8} onPress={() => {
-        if (notice.flag) remove({flag: notice.flag}, true);
-        if (notice.id && notice.site) remove({id: notice.id, tile: notice.site}, true);
-      }}>
-        <Text style={{fontWeight: '700', color: p.accent}}>{t('world.tools.undo')}</Text>
-      </Pressable>}
     </View>}
     {mode !== 'view' && <View style={panel}>
       {typeof mode === 'object' && <View style={[s.row, {gap: 10}]}>
@@ -132,7 +126,7 @@ export function RoomToolDock({tools, bottom, inspecting, top}: Props & {
           <Text style={{color: p.accent}}>{t('common.actions.cancel')}</Text>
         </Pressable>
       </View>}
-      {mode === 'flag' && <Swatches colors={tools.colors} onChange={tools.setColors}/>}
+      {mode === 'flag' && <Text style={{color: p.textPrimary, textAlign: 'center'}}>{t('world.tools.pick')}</Text>}
       {mode === 'build' && <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {buildings.map(type => {
           const {used, limit, reason, unlock} = rules.quota(type);
@@ -145,12 +139,36 @@ export function RoomToolDock({tools, bottom, inspecting, top}: Props & {
           </Pressable>;
         })}
       </ScrollView>}
-      {input && <TextInput style={[s.input, {backgroundColor: p.bgInput, color: p.textPrimary}]}
-        autoCapitalize="none" autoCorrect={false} returnKeyType="done" placeholderTextColor={p.textSecondary}
-        placeholder={t(mode === 'flag' ? 'world.tools.flagName' : 'world.tools.spawnName')}
-        value={mode === 'flag' ? tools.flagName : tools.spawnName}
-        onChangeText={mode === 'flag' ? tools.setFlagName : tools.setSpawnName}/>}
     </View>}
+    {draft && <Modal transparent animationType="fade" onRequestClose={tools.dismiss}>
+      <KeyboardAvoidingView style={s.dialog} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={[...panel, {maxHeight: '88%', width: '100%', maxWidth: 440, flexGrow: 0}]}
+          contentContainerStyle={{gap: 9, padding: 6}} keyboardShouldPersistTaps="handled">
+          <Text style={{color: p.textPrimary, fontWeight: '600'}}>
+            {t(isFlag ? 'world.tools.flagName' : 'world.tools.spawnName')} · ({draft.tile.x}, {draft.tile.y})
+          </Text>
+          <TextInput style={[s.input, {backgroundColor: p.bgInput, color: p.textPrimary}]}
+            autoCapitalize="none" autoCorrect={false} returnKeyType="done" selectTextOnFocus
+            accessibilityLabel={t(isFlag ? 'world.tools.flagName' : 'world.tools.spawnName')}
+            value={draft.name} onChangeText={tools.changeName}/>
+          {isFlag && <Swatches colors={tools.colors} onChange={tools.setColors}/>}
+          {draft.status !== 'ready' && <Text accessibilityLiveRegion="polite"
+            style={{color: draft.status === 'error' ? p.danger : draft.status === 'duplicate' ? p.warning : p.textSecondary}}>
+            {draft.error ?? (draft.status === 'duplicate'
+              ? t(isFlag ? 'world.tools.overwrite' : 'world.tools.taken')
+              : t(draft.status === 'loading' ? 'world.tools.generating' : 'world.tools.checking'))}
+          </Text>}
+          <View style={[s.row, {justifyContent: 'space-around'}]}>
+            <Pressable accessibilityRole="button" style={s.action} onPress={tools.dismiss}>
+              <Text style={{color: p.textSecondary}}>{t('common.actions.cancel')}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={s.action} disabled={!canConfirm} onPress={tools.confirm}>
+              <Text style={{color: canConfirm ? p.accent : p.textSecondary, fontWeight: '700'}}>{t('world.tools.confirm')}</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Modal>}
   </KeyboardAvoidingView>;
 }
 
@@ -158,6 +176,7 @@ const s = StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center'},
   icon: {width: 35, height: 38, borderRadius: 18, alignItems: 'center', justifyContent: 'center'},
   dot: {position: 'absolute', top: 6, right: 5, width: 6, height: 6, borderRadius: 3},
+  dialog: {flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12},
   scrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.18)', alignItems: 'flex-end', paddingHorizontal: 12},
   menuItem: {gap: 10, paddingHorizontal: 8, minHeight: 40},
   dock: {position: 'absolute', left: 10, right: 10, gap: 7, zIndex: 30},

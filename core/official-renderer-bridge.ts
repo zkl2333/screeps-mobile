@@ -891,6 +891,8 @@ export function prepareOfficialRendererPayload(
     shard: cleanShard,
     terrainEncoded: validTerrain,
     objects: objectsArray,
+    confirmedEmpty: objectsArray.length === 0 &&
+      (!!roomState.localRevision || (roomState.version?.confirmedEmpty ?? !Object.keys(roomState.objects).length)),
     users: safeUsers,
     flags: parsedFlags,
     visual: typeof roomState?.visual === 'string' ? roomState.visual : '',

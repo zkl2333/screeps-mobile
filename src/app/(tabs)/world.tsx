@@ -885,7 +885,7 @@ export default function WorldScreen() {
   // Strictly match live room state for inspector & HUD
   const {
     terrainEncoded: matchedLiveTerrain,
-    roomState: matchedLiveRoomState,
+    roomState: authoritativeRoomState,
   } = useMemo(
     () =>
       selectActiveRoomFrameData({
@@ -911,6 +911,13 @@ export default function WorldScreen() {
     ],
   );
 
+  const tools = useRoomTools({
+    room: isFocused ? focusedLiveRoom : null, shard, serverUrl, token,
+    omitShard: serverPreset === 'custom' && shard === 'shard0' && overview?.shardInfos?.length === 0,
+    demo: mode === 'demo', userId: effectiveUserId, frame: authoritativeRoomState,
+  });
+
+  const matchedLiveRoomState = tools.view;
   const normalizedLiveRoom = useMemo(
     () =>
       focusedLiveRoom
@@ -976,12 +983,6 @@ export default function WorldScreen() {
     }
     return matchedLiveTerrain[effectiveSelectedTile.y * 50 + effectiveSelectedTile.x] ?? null;
   }, [effectiveSelectedTile, matchedLiveTerrain]);
-
-  const tools = useRoomTools({
-    room: isFocused ? focusedLiveRoom : null, shard, serverUrl, token,
-    omitShard: serverPreset === 'custom' && shard === 'shard0' && overview?.shardInfos?.length === 0,
-    demo: mode === 'demo', userId: effectiveUserId, frame: matchedLiveRoomState,
-  });
 
   const handleSelectLiveTile = useCallback(
     (tile: LiveRoomTileCoord, tappedRoomName?: string) => {
@@ -1399,7 +1400,7 @@ export default function WorldScreen() {
         liveStoreRoomName={liveStoreRoomName}
         liveStoreShard={liveStoreShard}
         liveTerrainEncoded={liveTerrainEncoded}
-        liveRoomState={liveRoomState}
+        liveRoomState={matchedLiveRoomState}
         liveSelectedTile={effectiveSelectedTile}
         liveLayers={liveLayers}
         onVisibleWindowChange={handleVisibleWindowChange}

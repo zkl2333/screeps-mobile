@@ -4,7 +4,7 @@ import {FLAG_COLOR_HEX, parseRoomFlags, type LiveRoomActionTarget as Tile,
 export const flagColors = Object.keys(FLAG_COLOR_HEX).map(Number);
 export const validColor = (n: number) => Number.isInteger(n) && n >= 1 && n <= 10;
 export const validFlagName = (name: string) =>
-  name.trim().length > 0 && name.trim().length <= 60 && !/[|~]/.test(name);
+  name.trim().length > 0 && name.trim().length <= 60;
 export const validTile = ({x, y}: Tile) =>
   [x, y].every(n => Number.isInteger(n) && n >= 0 && n < 50);
 
@@ -43,21 +43,24 @@ export function roomRules(state: LiveRoomState, user: string, globalSites = 0) {
   let sites = 0;
   for (const o of objects) {
     const site = o.type === 'constructionSite';
-    if (site && o.user !== user) continue;
-    if (site) sites++;
+    if (site && o.user === user) sites++;
     const type = site ? o.structureType : o.type;
     if (type) counts.set(type, (counts.get(type) ?? 0) + 1);
   }
   function quota(type: Building) {
-    const remote = ['road', 'container', 'constructedWall'].includes(type);
+    const remote = limits[type][0] > 0;
     const level = controller?.level ?? 0;
-    const limit = restricted ? 0 : mine ? limits[type][level] ?? 0 : remote ? limits[type][8] : 0;
+    const limit = restricted ? 0 : mine ? limits[type][level] ?? 0 : limits[type][0];
     const used = counts.get(type) ?? 0;
     const reason = restricted ?? (!mine && !remote ? 'ownership' : !limit ? 'locked'
       : used >= limit ? 'full' : Math.max(globalSites, sites) >= 100 ? 'global' : null);
     return {used, limit, reason, unlock: limits[type].findIndex(n => n > 0)} as const;
   }
-  return {quota, objects, sites};
+  function canCancel(o: LiveRoomObject) {
+    return o.type === 'constructionSite' && !o._id.startsWith('pending:') &&
+      !!user && (mine || o.user === user);
+  }
+  return {quota, objects, sites, canCancel};
 }
 
 export function placementError(rules: ReturnType<typeof roomRules>, terrain: string | null,
@@ -78,10 +81,10 @@ export function placementError(rules: ReturnType<typeof roomRules>, terrain: str
     if (o.type === type || (o.type === 'constructionSite' && o.structureType === type)) return 'duplicate';
     if (['constructionSite','controller','source','portal','keeperLair','deposit','invaderCore'].includes(o.type)) return 'occupied';
     if (o.type === 'mineral' && type !== 'extractor' && type !== 'road') return 'occupied';
-    if (!buildings.includes(o.type as Building)) continue;
+    if (o.type === 'road' || !buildings.includes(o.type as Building)) continue;
     if (type === 'constructedWall' || o.type === 'constructedWall') return 'occupied';
     if (type === 'rampart' || o.type === 'rampart') continue;
-    if (type === 'road' && o.type === 'container' || type === 'container' && o.type === 'road') continue;
+    if (type === 'road' && o.type === 'container') continue;
     return 'occupied';
   }
   return rules.quota(type).reason;
@@ -114,20 +117,24 @@ export type DemoEdit =
   | {kind: 'build'; id: string; site: Site; room: string; terrain?: string}
   | {kind: 'cancel'; id: string};
 
+function siteObject(edit: Extract<DemoEdit, {kind: 'build'}>, user: string): LiveRoomObject {
+  const {structureType, x, y} = edit.site;
+  const cell = edit.terrain?.[y * 50 + x];
+  const factor = structureType !== 'road' ? 1 : cell === '2' ? 5 : cell === '1' || cell === '3' ? 150 : 1;
+  return {...edit.site, room: edit.room, _id: edit.id, type: 'constructionSite',
+    user, progress: 0, progressTotal: costs[structureType] * factor};
+}
+
 export function editDemo(state: LiveRoomState, user: string, edit: DemoEdit): LiveRoomState {
   if (edit.kind === 'build' || edit.kind === 'cancel') {
     const objects = {...state.objects};
     if (edit.kind === 'cancel') {
       const site = objects[edit.id];
-      if (site?.type !== 'constructionSite' || site.user !== user) return state;
+      if (!site || !roomRules(state, user).canCancel(site)) return state;
       delete objects[edit.id];
     } else {
       if (objects[edit.id]) return state;
-      const {structureType, x, y} = edit.site;
-      const cell = edit.terrain?.[y * 50 + x];
-      const factor = structureType !== 'road' ? 1 : cell === '2' ? 5 : cell === '1' || cell === '3' ? 150 : 1;
-      objects[edit.id] = {...edit.site, room: edit.room, _id: edit.id, type: 'constructionSite',
-        user, progress: 0, progressTotal: costs[structureType] * factor};
+      objects[edit.id] = siteObject(edit, user);
     }
     return {...state, objects};
   }
@@ -143,5 +150,86 @@ export function editDemo(state: LiveRoomState, user: string, edit: DemoEdit): Li
   } else {
     flags = flags.filter(f => f.name !== edit.name);
   }
-  return {...state, flags: flags.map(f => [f.name,f.color,f.secondaryColor,f.x,f.y].join('~')).join('|')};
+  return {...state, flags: flags.map(f => [
+    f.name.replaceAll('|', () => '$VLINE$').replaceAll('~', () => '$TILDE$'),
+    f.color, f.secondaryColor, f.x, f.y,
+  ].join('~')).join('|')};
+}
+
+export type PendingEdit = {
+  serial: number;
+  edit: DemoEdit;
+  expires: number;
+  acceptedAt?: number | null;
+};
+
+function editKey(edit: DemoEdit) {
+  if ('id' in edit) return 'site:' + edit.id;
+  return 'flag:' + (edit.kind === 'flag' ? edit.flag.name : edit.name);
+}
+
+export function settleEdit(pending: PendingEdit[], serial: number,
+  result: {tick: number | null; id?: string} | null) {
+  if (!result) return pending.filter(item => item.serial !== serial);
+  return pending.map(item => {
+    if (item.serial !== serial) return item;
+    const edit = item.edit.kind === 'build' && result.id
+      ? {...item.edit, id: result.id} : item.edit;
+    return {...item, edit, acceptedAt: result.tick};
+  });
+}
+
+export function reconcileEdits(state: LiveRoomState, user: string, pending: PendingEdit[], now: number) {
+  if (!pending.length) return pending;
+  const flags = new Map(parseRoomFlags(state.flags).map(f => [f.name, f]));
+  const objects = Object.values(state.objects);
+  const confirmed = new Map<string, number>();
+  const placements = new Map<string, Tile>();
+  for (const {edit, serial, acceptedAt} of pending) {
+    const key = editKey(edit);
+    let matches: boolean;
+    if (edit.kind === 'build') {
+      placements.set(key, edit.site);
+      matches = !!findOwnSite(objects, user, edit.site);
+    } else if (edit.kind === 'cancel' || edit.kind === 'delete') {
+      const absent = edit.kind === 'cancel' ? !state.objects[edit.id] : !flags.has(edit.name);
+      // A create and delete can land in one tick without an intermediate object.
+      matches = absent && (!placements.has(key) ||
+        (acceptedAt != null && state.gameTime != null && state.gameTime > acceptedAt));
+    } else {
+      if (edit.kind === 'flag') placements.set(key, edit.flag);
+      const pos = placements.get(key);
+      const f = flags.get(edit.kind === 'flag' ? edit.flag.name : edit.name);
+      const pair = edit.kind === 'flag' ? edit.flag : edit.colors;
+      matches = !!f && f.color === pair.color && f.secondaryColor === pair.secondaryColor &&
+        (!pos || (f.x === pos.x && f.y === pos.y));
+    }
+    if (matches) confirmed.set(key, serial);
+  }
+  const next = pending.filter(({serial, edit, expires}) =>
+    expires > now && serial > (confirmed.get(editKey(edit)) ?? -1));
+  return next.length === pending.length ? pending : next;
+}
+
+export function projectRoom(state: LiveRoomState, user: string, pending: PendingEdit[]): LiveRoomState {
+  if (!pending.length) return state;
+  let view = state;
+  let objects: LiveRoomState['objects'] | undefined;
+  const authoritative = Object.values(state.objects);
+  for (const {edit} of pending) {
+    if (edit.kind === 'build') {
+      if (findOwnSite(authoritative, user, edit.site)) continue;
+      objects ??= {...state.objects};
+      objects[edit.id] ??= siteObject(edit, user);
+    } else if (edit.kind === 'cancel') {
+      objects ??= {...state.objects};
+      delete objects[edit.id];
+    } else {
+      view = editDemo(view, user, edit);
+    }
+  }
+  // HTTP acknowledgements alone do not change the display. An assigned site id does.
+  const localRevision = JSON.stringify(pending.map(({serial, edit}) =>
+    edit.kind === 'build' ? [serial, edit.id] : serial));
+  return {...view, objects: objects ?? state.objects, localRevision};
 }

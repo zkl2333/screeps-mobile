@@ -8,7 +8,7 @@ import {
 } from '@core/official-renderer-bridge';
 import {createRoomTickDurationEstimatorState, estimateNextTickDuration} from '@core/room-tick-duration';
 import {
-  planFrame, resolveRoomFeedback, roomFeedbackDelays, sameRoom,
+  displayFlagsRev, planFrame, resolveRoomFeedback, roomFeedbackDelays, sameRoom,
   type FrameRevision, type RoomFeedbackInput,
 } from '@core/room-transition';
 import type {NormalizedRoomDecorationItem} from '@core/room-decorations';
@@ -96,7 +96,9 @@ export function useRoomFrameBridge(options: Options) {
       const rev: FrameRevision = {
         ...id, terrainRev: (prior?.rev.terrainRev ?? 0) + Number(!!terrain && terrain !== prior?.terrain),
         objectRev: trusted ? objectRev : 0, wallRev: 0, usersRev: version?.usersRev ?? 0,
-        flagsRev: version?.flagsRev ?? 0, clockRev: version?.clockRev ?? objectRev,
+        flagsRev: displayFlagsRev(prior?.rev.flagsRev ?? 0,
+          prior?.state.version?.flagsRev !== version?.flagsRev, prior?.state.localRevision !== state.localRevision),
+        clockRev: version?.clockRev ?? objectRev,
       };
       const plan = planFrame(prior?.rev ?? null, rev);
       if (plan === 'skip' && prior?.state.visual === state.visual) return;
@@ -119,7 +121,7 @@ export function useRoomFrameBridge(options: Options) {
         payload.focusId = focusId;
         payload.seq = seq;
         if (reset) payload.decorations = opts.decorations();
-        payload.confirmedEmpty = version?.confirmedEmpty ?? (trusted && !Object.keys(state.objects).length);
+        payload.confirmedEmpty = trusted && payload.confirmedEmpty;
         opts.send({type: reset ? 'setRoom' : 'updateFrame', payload});
       }
       estimator.current = estimate.state;

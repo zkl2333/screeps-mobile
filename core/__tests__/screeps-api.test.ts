@@ -655,62 +655,57 @@ function roomWriter(replies: object[] = [], serverUrl = 'https://screeps.com') {
   return {client, calls};
 }
 
-test('flag writes serialize colors, coordinates, names and seasonal Shard routing', async () => {
-  const {client, calls} = roomWriter([{ok: 1, name: 'Flag1'}]);
-  const shard = 'shardSeason';
-  const room = 'W1N1';
-  const colors = {color: 1, secondaryColor: 4};
-  const {name} = await client.genUniqueFlagName(shard);
-  await client.checkUniqueFlagName(name, shard);
-  await client.createFlag(room, {name, ...colors, x: 0, y: 49}, shard);
-  await client.changeFlagColor(name, colors, shard);
-  await client.removeFlag(name, shard);
-  assert.deepEqual(calls, [
-    ['/season/api/game/gen-unique-flag-name', {shard}],
-    ['/season/api/game/check-unique-flag-name', {shard, name: 'Flag1'}],
-    ['/season/api/game/create-flag', {room, shard, name, ...colors, x: 0, y: 49}],
-    ['/season/api/game/change-flag-color', {shard, name, ...colors}],
-    ['/season/api/game/remove-flag', {name, shard}],
-  ]);
-});
-
-test('Spawn name generation, validation, placement and site removal use authenticated game requests', async () => {
-  const {client, calls} = roomWriter([{ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}]);
-  const shard = 'shard2';
-  const room = 'E2N2';
-  const {name} = await client.genUniqueObjectName('spawn', shard);
-  await client.checkUniqueObjectName('spawn', name, shard);
-  const site = {x: 12, y: 9, name, structureType: 'spawn' as const};
-  const result = await client.createConstruction(room, site, shard);
-  await client.removeConstructionSite(room, result._id!, shard);
-  assert.deepEqual(calls, [
-    ['/api/game/gen-unique-object-name', {shard, type: 'spawn'}],
-    ['/api/game/check-unique-object-name', {shard, type: 'spawn', name: 'Base'}],
-    ['/api/game/create-construction', {shard, room, x: 12, y: 9, structureType: 'spawn', name: 'Base'}],
-    ['/api/game/add-object-intent', {shard, room, _id: 'abc', name: 'remove', intent: {}}],
-  ]);
-});
+for (const shard of ['shard2', 'shardSeason', undefined]) {
+  test(`room writes route and serialize all nine operations for ${shard ?? 'unsharded'}`, async () => {
+    const {client, calls} = roomWriter([{ok: 1, name: 'A'}, ...Array(4).fill({ok: 1}),
+      {ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}]);
+    const room = 'W1N1';
+    const colors = {color: 1, secondaryColor: 4};
+    const {name} = await client.genUniqueFlagName(shard);
+    await client.checkUniqueFlagName(name, shard);
+    await client.createFlag(room, {name, ...colors, x: 0, y: 49}, shard);
+    await client.changeFlagColor(room, name, colors, shard);
+    await client.removeFlag(room, name, shard);
+    const spawn = await client.genUniqueObjectName('spawn', shard);
+    await client.checkUniqueObjectName('spawn', spawn.name, shard);
+    const result = await client.createConstruction(room,
+      {x: 12, y: 9, name: spawn.name, structureType: 'spawn'}, shard);
+    await client.removeConstructionSite(room, result._id!, shard);
+    const path = shard === 'shardSeason' ? '/season/api/game/' : '/api/game/';
+    const route = shard ? {shard} : {};
+    assert.deepEqual(calls, [
+      [path + 'gen-unique-flag-name', route],
+      [path + 'check-unique-flag-name', {...route, name: 'A'}],
+      [path + 'create-flag', {...route, room, name: 'A', ...colors, x: 0, y: 49}],
+      [path + 'change-flag-color', {...route, room, name: 'A', ...colors}],
+      [path + 'remove-flag', {...route, room, name: 'A'}],
+      [path + 'gen-unique-object-name', {...route, type: 'spawn'}],
+      [path + 'check-unique-object-name', {...route, type: 'spawn', name: 'Base'}],
+      [path + 'create-construction', {...route, room, x: 12, y: 9, structureType: 'spawn', name: 'Base'}],
+      [path + 'add-object-intent', {...route, room, _id: 'room', name: 'removeConstructionSite',
+        intent: [{id: 'abc', roomName: room}]}],
+    ]);
+  });
+}
 
 test('unsharded writes omit blank Shard and non-Spawn names, reject unnamed Spawns before sending', async () => {
   const {client, calls} = roomWriter([], 'https://private.example');
   const pos = {x: 9, y: 4};
-  await client.createConstruction('W1N1', {...pos, structureType: 'road', name: 'unused'}, ' ');
-  await client.removeFlag('Flag1');
+  assert.equal((await client.createConstruction('W1N1', {...pos, structureType: 'road', name: 'unused'}, ' '))._id, undefined);
+  await client.removeFlag('W1N1', 'Flag1');
   assert.throws(() => client.createConstruction('W1N1', {...pos, structureType: 'spawn'}));
   assert.deepEqual(calls, [
     ['/api/game/create-construction', {...pos, room: 'W1N1', structureType: 'road'}],
-    ['/api/game/remove-flag', {name: 'Flag1'}],
+    ['/api/game/remove-flag', {room: 'W1N1', name: 'Flag1'}],
   ]);
 });
 
-test('explicit invalid params switches to the room intent, ownership errors are never retried', async () => {
-  const {client, calls} = roomWriter([{error: 'invalid params'}, {ok: 1}, {error: 'not owner'}]);
-  await client.removeConstructionSite('E1S1', 'ab1');
-  assert.deepEqual(calls[1], ['/api/game/add-object-intent', {
-    room: 'E1S1', _id: 'room', name: 'removeConstructionSite', intent: {roomName: 'E1S1', id: 'ab1'},
-  }]);
-  await assert.rejects(client.removeConstructionSite('E1S1', 'ab2'), {serverError: 'not owner'});
-  assert.equal(calls.length, 3);
+test('removal never retries errors or accepts ambiguous success markers', async () => {
+  for (const reply of [{error: 'invalid params'}, {error: 'not owner'}, {ok: 0}, {ok: 2}, {ok: '1'}]) {
+    const {client, calls} = roomWriter([reply]);
+    await assert.rejects(client.removeConstructionSite('E1S1', 'ab1'), ScreepsApiError);
+    assert.equal(calls.length, 1);
+  }
 });
 
 test('flag uniqueness checks preserve duplicate and unrelated service errors separately', async () => {
