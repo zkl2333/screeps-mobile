@@ -82,19 +82,13 @@ export function InspectorActions({tools, object}: Props & {object: LiveRoomObjec
   const {name, x, y, color = 1, secondaryColor = color} = object;
   const [pair, setPair] = useState({color, secondaryColor});
   const kind = tools.actionFor(object._id);
-  const spawning = object.type === 'spawn' && tools.spawningUnit(object._id);
-  if (kind || spawning) {
-    const locked = kind && tools.busy({kind, id: object._id});
-    return <View>
-      {kind && <Pressable disabled={!!locked} style={s.action} onPress={() => tools.remove(kind, object)}>
-        <Text style={{color: p.danger}}>
-          {t(`world.tools.${locked ?? (kind === 'cancel' ? 'cancelSite' : kind)}`)}
-        </Text>
-      </Pressable>}
-      {spawning && <Pressable style={s.action} onPress={() => tools.remove('suicide', spawning)}>
-        <Text style={{color: p.danger}}>{t('world.tools.suicide')} · {spawning.name}</Text>
-      </Pressable>}
-    </View>;
+  if (kind) {
+    const locked = tools.busy({kind, id: object._id});
+    return <Pressable disabled={!!locked} style={s.action} onPress={() => tools.remove(kind, object)}>
+      <Text style={{color: p.danger}}>
+        {t(`world.tools.${locked ?? (kind === 'cancel' ? 'cancelSite' : kind)}`)}
+      </Text>
+    </Pressable>;
   }
   if (object.type !== 'flag' || !name) return null;
   return <View>

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {createDemoLiveRoomSession, DEMO_USER_ID, stepDemoLiveRoomState} from '../live-room-demo.ts';
 import {createEmptyLiveRoomState, parseRoomFlags, type LiveRoomObject} from '../live-room-state.ts';
-import {cancelSiteCheck, destroyStructureCheck, flagActionCheck, resolveRoomToolError, suicideCreepCheck,
+import {cancelSiteCheck, confirmationSnapshot, destroyStructureCheck, flagActionCheck, resolveRoomToolError, suicideCreepCheck,
   suicidePowerCreepCheck, editKey, settleEdit, projectRoom, reconcileEdits, type PendingEdit, buildings, demoNames, editDemo, findOwnSite, placementError, roomRules, validColor,
   validFlagName, validTile, type Building} from '../room-tools.ts';
 
@@ -397,4 +397,40 @@ test('only an explicitly empty own site can bypass confirmation', () => {
       assert.equal(cancelSiteCheck(s,user,{...site,progress:0}).requiresConfirmation,owner !== user || progress !== 0);
     }
   }
+});
+
+test('unit confirmation follows movement but rejects identity and ownership changes', () => {
+  for (const [kind, type] of [['suicide', 'creep'], ['suicidePowerCreep', 'powerCreep']] as const) {
+    const unit = object(type, {user, name: 'Scout'});
+    const snapshot = (o: LiveRoomObject) => confirmationSnapshot(kind, o, null);
+    assert.equal(snapshot(unit), snapshot({...unit, x: 11, y: 21}));
+    for (const change of [{_id: 'replacement'}, {name: 'Other'}, {user: 'other'}, {type: 'spawn'}]) {
+      assert.notEqual(snapshot(unit), snapshot({...unit, ...change}));
+    }
+  }
+});
+
+test('site confirmation tolerates progress changes while retaining site identity and position', () => {
+  const site = object('constructionSite', {user, structureType: 'road', progress: 1, progressTotal: 300});
+  const snapshot = (o: LiveRoomObject) => confirmationSnapshot('cancel', o, null);
+  assert.equal(snapshot(site), snapshot({...site, progress: 42, progressTotal: 1500}));
+  for (const change of [{_id: 'replacement'}, {structureType: 'tower'}, {user: 'other'}, {x: 11}, {y: 21}]) {
+    assert.notEqual(snapshot(site), snapshot({...site, ...change}));
+  }
+});
+
+test('structure confirmation detects new spawning, stored resources and last Spawn risks', () => {
+  const spawn = object('spawn', {name: 'Base', user, store: {energy: 0}});
+  const snapshot = (o: LiveRoomObject, others: LiveRoomObject[] = []) => {
+    const risk = destroyStructureCheck(state(8, user, [o, ...others]), user, o);
+    assert.equal(risk.reason, null);
+    return confirmationSnapshot('destroy', o, risk);
+  };
+  const initial = snapshot(spawn);
+  assert.notEqual(initial, snapshot({...spawn, spawning: {name: 'Scout'}}));
+  assert.notEqual(initial, snapshot({...spawn, store: {energy: 1}}));
+  assert.notEqual(initial, snapshot(spawn, [{...spawn, _id: 'second', name: 'Backup'}]));
+  assert.notEqual(initial, snapshot({...spawn, x: 11}));
+  const wall = object('constructedWall', {user, decayTime: 100});
+  assert.notEqual(snapshot(wall), snapshot(wall, [{...wall, _id: 'second'}]));
 });

@@ -2,8 +2,8 @@ import * as Haptics from 'expo-haptics';
 import {useEffect, useLayoutEffect, useMemo, useReducer, useState} from 'react';
 import {Alert, Keyboard} from 'react-native';
 
-import {findSpawningCreepForSpawn, parseRoomFlags, type LiveRoomObject, type LiveRoomActionTarget as Tile, type LiveRoomState} from '@core/live-room-state';
-import {buildings, objectChecks, flagActionCheck, destroyStructureCheck, editKey, resolveRoomToolError, validColor,
+import {parseRoomFlags, type LiveRoomObject, type LiveRoomActionTarget as Tile, type LiveRoomState} from '@core/live-room-state';
+import {buildings, confirmationSnapshot, objectChecks, flagActionCheck, destroyStructureCheck, editKey, resolveRoomToolError, validColor,
   demoNames, placementError, projectRoom, reconcileEdits, settleEdit, roomRules, validFlagName, validTile,
   type Building, type Colors, type DemoEdit, type Flag, type PendingEdit, type Site} from '@core/room-tools';
 import {ScreepsApiClient} from '@core/screeps-api';
@@ -282,11 +282,6 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
     if (!reason || reason === 'protectedWall' || reason === 'hostileInRoom') return 'destroy';
   }
 
-  function spawningUnit(id: string) {
-    const creep = findSpawningCreepForSpawn(frame.objects[id], Object.values(frame.objects));
-    return creep && user && creep.user === user ? creep : null;
-  }
-
   function remove(kind: keyof typeof objectChecks, selected: LiveRoomObject) {
     const id = selected._id;
     const edit = {kind, id};
@@ -320,8 +315,7 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
         }
       }
       const quickCancel = cancel?.requiresConfirmation === false;
-      const snapshot = JSON.stringify([o._id, o.type, o.structureType, o.name, o.user, o.x, o.y,
-        o.progress, o.progressTotal, risk]);
+      const snapshot = confirmationSnapshot(kind, o, risk);
       return {quickCancel, snapshot, body: lines.join('\n')};
     }
     const initial = review();
@@ -360,7 +354,7 @@ export function useRoomTools({room, shard, omitShard, serverUrl, token, userId, 
     dismiss: () => setDraft(null), changeName: (name: string) => {
       if (draft) setDraft({...draft, name, status: 'checking', error: undefined});
     }, confirm, canConfirm, notice, rules, place, remove, view, hint,
-    actionFor, spawningUnit, busy, flagAction, dismissNotice: () => setNotice(null)};
+    actionFor, busy, flagAction, dismissNotice: () => setNotice(null)};
 }
 
 export type RoomTools = ReturnType<typeof useRoomTools>;

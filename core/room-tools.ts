@@ -166,6 +166,19 @@ export const objectChecks = {
   cancel: cancelSiteCheck,
 };
 
+export function confirmationSnapshot(kind: keyof typeof objectChecks, o: LiveRoomObject,
+  risk: ReturnType<typeof destroyStructureCheck> | null) {
+  switch (kind) {
+    case 'suicide':
+    case 'suicidePowerCreep':
+      return JSON.stringify([o._id, o.type, o.name, o.user]);
+    case 'cancel':
+      return JSON.stringify([o._id, o.type, o.structureType, o.user, o.x, o.y]);
+    case 'destroy':
+      return JSON.stringify([o._id, o.type, o.name, o.user, o.x, o.y, risk]);
+  }
+}
+
 export type DemoEdit =
   | {kind: 'flag'; flag: Flag}
   | {kind: 'color'; name: string; colors: Colors}
