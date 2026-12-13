@@ -1109,8 +1109,15 @@ export function isIntershardOrderGroup(shard: string | null | undefined): boolea
   return String(shard ?? '').trim().toLowerCase() === 'intershard';
 }
 
+// Shift the decimal exponent before rounding so e.g. 4.0005 lands exactly on 4000.5.
+export function toMilliCredits(price: number): number {
+  if (!Number.isFinite(price)) return NaN;
+  const [digits, exponent = '0'] = String(price).split('e');
+  return Math.round(Number(`${digits}e${Number(exponent) + 3}`));
+}
+
 export function normalizeCreditPrice(price: number): number {
-  return Math.round(price * 1000) / 1000;
+  return toMilliCredits(price) / 1000;
 }
 
 export function formatExactCreditPrice(price: number | null | undefined, locale?: SupportedLocale): string {
@@ -1150,15 +1157,15 @@ function marketFee(milliPrice: number, amount: number) {
 }
 
 export function calcCreateOrderFee(price: number, totalAmount: number): number {
-  return marketFee(Math.round(price * 1000), totalAmount);
+  return marketFee(toMilliCredits(price), totalAmount);
 }
 
 export function calcChangeOrderPriceFee(oldPrice: number, newPrice: number, remainingAmount: number): number {
-  return marketFee(Math.round(newPrice * 1000) - Math.round(oldPrice * 1000), remainingAmount);
+  return marketFee(toMilliCredits(newPrice) - toMilliCredits(oldPrice), remainingAmount);
 }
 
 export function calcExtendOrderFee(price: number, addAmount: number): number {
-  return marketFee(Math.round(price * 1000), addAmount);
+  return marketFee(toMilliCredits(price), addAmount);
 }
 
 export type OrderBookSortMode = 'price_asc' | 'price_desc' | 'effective_price' | 'amount_desc' | 'distance_asc';
@@ -1176,8 +1183,9 @@ export interface MarketOrderBookRow {
   singleRatio: number;
 }
 
-function tradable(order: MarketOrderEntry) {
-  return order.amount > 0 ? order.amount : order.remainingAmount;
+export function tradable(order: MarketOrderEntry): number {
+  if (!order.active) return 0;
+  return Math.max(0, order.remainingAmount > 0 ? Math.min(order.amount, order.remainingAmount) : order.amount);
 }
 
 export function buildOrderBookRows({
@@ -1261,9 +1269,9 @@ export function evaluateMarketDeal({order, amount, availableCredits, accountReso
   const energy = terminal?.store.energy ?? 0;
   const sendingEnergy = !purchasing && order.resourceType === 'energy';
   // Compare in milli-credits so decimal balances at the exact limit remain spendable.
-  const milliPrice = Math.round(order.price * 1000);
+  const milliPrice = toMilliCredits(order.price);
   const affordable = milliPrice > 0 && Number.isFinite(availableCredits)
-    ? Math.floor(Math.round(availableCredits * 1000) / milliPrice) : 0;
+    ? Math.floor(toMilliCredits(availableCredits) / milliPrice) : 0;
 
   function check(qty: number): DealBlock | null {
     if (!Number.isSafeInteger(qty) || qty <= 0) return 'invalid_amount';
@@ -1342,4 +1350,36 @@ export function evaluateExtendOrder({price, addAmount, availableCredits}: {
 }) {
   const fee = calcExtendOrderFee(price, addAmount);
   return feeCheck(fee, availableCredits, Number.isSafeInteger(addAmount) && addAmount > 0 ? null : 'invalid_amount');
+}
+
+export function resolveMarketDetailShard(shard: string, selectedShard: string, defaultShard?: string): string {
+  for (const candidate of [shard, selectedShard, defaultShard]) {
+    if (candidate?.trim() && !isIntershardOrderGroup(candidate)) return candidate.trim();
+  }
+  return 'shard0';
+}
+
+export function withoutDemoMarketCache<T>(cache: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(cache).filter(([key]) =>
+    !key.startsWith('["demo",') && !key.startsWith('demo:')));
+}
+
+export interface PendingMarketOrders {
+  pendingOrderActions: Record<string, 'deal' | 'changePrice' | 'extend' | 'cancel'>;
+  pendingDealBooks: Record<string, {key: string}>;
+}
+
+// A fill may remove the order from the book. Match its original book and submission
+// identity so a delayed refresh cannot acknowledge a newer fill of the same order.
+export function reconcileMarketDeals(
+  state: PendingMarketOrders, atRequest: PendingMarketOrders['pendingDealBooks'], bookKey: string,
+): PendingMarketOrders {
+  const pendingOrderActions = {...state.pendingOrderActions};
+  const pendingDealBooks = {...state.pendingDealBooks};
+  for (const [id, submission] of Object.entries(atRequest)) {
+    if (submission.key !== bookKey || pendingDealBooks[id] !== submission) continue;
+    if (pendingOrderActions[id] === 'deal') delete pendingOrderActions[id];
+    delete pendingDealBooks[id];
+  }
+  return {pendingOrderActions, pendingDealBooks};
 }

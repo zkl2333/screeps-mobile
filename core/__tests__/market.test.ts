@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {marketCacheKey} from '../cache-keys.ts';
 
 import {
   getActiveCompactNumberStylePreference,
@@ -16,7 +17,8 @@ import {
   buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
   calcCreateOrderFee, calcChangeOrderPriceFee, calcExtendOrderFee, formatExactCreditPrice,
   evaluateMarketDeal, evaluateCreateMarketOrder, evaluateChangeOrderPrice, evaluateExtendOrder,
-  type MarketOrderEntry,
+  normalizeCreditPrice, reconcileMarketDeals, resolveMarketDetailShard, withoutDemoMarketCache,
+  type MarketOrderEntry, type PendingMarketOrders,
   buildMarketPricePaths,
   classifyMarketResource,
   formatCompactCredits,
@@ -596,8 +598,10 @@ function orderFixture(patch: Partial<MarketOrderEntry> = {}): MarketOrderEntry {
 
 test('full depth recalculates after filtering and uses shipping costs in both directions', () => {
   const orders = [
-    orderFixture(), orderFixture({id: 'Near', price: 3, amount: 0, remainingAmount: 50, roomName: 'E1S1'}),
-    orderFixture({id: 'npc', price: 2, amount: 200, roomName: 'E10S10', isNpc: true}),
+    orderFixture(), buildMarketOrderBook([
+      {_id: 'Near', type: 'sell', price: 3, remainingAmount: 50, roomName: 'E1S1'},
+    ], 'H', 'shard0').sellOrders[0],
+    orderFixture({id: 'npc', price: 2, amount: 200, remainingAmount: 200, roomName: 'E10S10', isNpc: true}),
   ];
   const input = {orders, side: 'sell' as const, targetRoomName: 'E1S1', energyUnitPrice: 2,
     myOrderIds: new Set(['far']), myRoomNames: new Set(['E1S1', 'E10S10'])};
@@ -675,4 +679,80 @@ test('order validation checks owned rooms, limits and fee affordability', () => 
   assert.equal(evaluateChangeOrderPrice({...change, newPrice: 0.9}).canSubmit, true);
   assert.equal(evaluateExtendOrder({price: 1, addAmount: 0, availableCredits: 1}).blockingReason, 'invalid_amount');
   assert.equal(evaluateExtendOrder({price: 1, addAmount: 2, availableCredits: 0.1}).canSubmit, true);
+});
+
+test('explicit zero and inactive orders cannot be filled even with a positive remainder', () => {
+  const orders = [
+    orderFixture({amount: 0, remainingAmount: 4000, active: false}),
+    orderFixture({amount: 0, remainingAmount: 4000}),
+    orderFixture({amount: 80, active: false}),
+    orderFixture({amount: 80, remainingAmount: 3}),
+  ];
+  const rows = buildOrderBookRows({orders, side: 'sell'});
+  assert.deepEqual(rows.map(row => row.tradableAmount), [3, 0, 0, 0]);
+  assert.equal(rows.at(-1)?.cumulativeAmount, 3);
+  for (const order of orders.slice(0, 3)) {
+    const result = evaluateMarketDeal({order, amount: 1, availableCredits: 1000, accountResources: {}, terminal: null});
+    assert.equal(result.maxOrderAmount, 0);
+    assert.equal(result.maxFeasibleAmount, 0);
+    assert.equal(result.canSubmit, false);
+    assert.equal(result.blockingReason, 'exceeds_order');
+  }
+});
+
+test('decimal half milli-credits round consistently for prices, fees and affordability', () => {
+  assert.equal(normalizeCreditPrice(4.0005), 4.001);
+  assert.equal(normalizeCreditPrice(4.000499999999999), 4);
+  assert.equal(normalizeCreditPrice(1e-7), 0);
+  assert.equal(calcCreateOrderFee(4.0005, 1), 0.201);
+  assert.equal(calcChangeOrderPriceFee(4, 4.0005, 20), 0.001);
+  assert.equal(calcChangeOrderPriceFee(4.0005, 4.002, 20), 0.001);
+  assert.equal(calcExtendOrderFee(4.0005, 20), 4.001);
+  const input = {amount: 1, accountResources: {}, terminal: null};
+  const order = orderFixture({resourceType: 'pixel', price: 4.0005});
+  assert.equal(evaluateMarketDeal({...input, order, availableCredits: 4}).maxFeasibleAmount, 0);
+  assert.equal(evaluateMarketDeal({...input, order: {...order, price: 4.001}, availableCredits: 4.0005}).canSubmit, true);
+});
+
+test('detail routing maps account groups and blanks to a real selected shard', () => {
+  assert.equal(resolveMarketDetailShard(' InterShard ', ' shard2 ', 'shard1'), 'shard2');
+  assert.equal(resolveMarketDetailShard(' ', 'shard2'), 'shard2');
+  assert.equal(resolveMarketDetailShard(' shard3 ', 'shard2'), 'shard3');
+  assert.equal(resolveMarketDetailShard('', 'intershard', ' shard1 '), 'shard1');
+  assert.equal(resolveMarketDetailShard('', ''), 'shard0');
+});
+
+test('book refresh only acknowledges fills submitted for this book before the request', () => {
+  const params = {serverUrl: 'https://example.test', mode: 'live'};
+  const key = marketCacheKey(params, 'shard1', 'H');
+  const snapshot = {
+    filled: {key}, repeated: {key},
+    other: {key: marketCacheKey(params, 'shard1', 'O')},
+    elsewhere: {key: marketCacheKey(params, 'shard2', 'H')},
+  };
+  const state: PendingMarketOrders = {
+    pendingOrderActions: {
+      filled: 'deal', repeated: 'deal', other: 'deal', elsewhere: 'deal',
+      a: 'changePrice', b: 'extend', c: 'cancel',
+    },
+    pendingDealBooks: {...snapshot, repeated: {key}},
+  };
+  const next = reconcileMarketDeals(state, snapshot, key);
+  assert.deepEqual(next.pendingOrderActions, {
+    repeated: 'deal', other: 'deal', elsewhere: 'deal', a: 'changePrice', b: 'extend', c: 'cancel',
+  });
+  assert.equal(next.pendingDealBooks.filled, undefined);
+  assert.equal(state.pendingOrderActions.filled, 'deal');
+});
+
+test('demo cleanup removes resource and index entries while preserving live cache keys', () => {
+  const demo = {serverUrl: '', mode: 'demo'};
+  const live = marketCacheKey({serverUrl: 'https://demo.example', mode: 'live'}, 'shard0', 'pixel');
+  const cache = {
+    [marketCacheKey(demo, 'shard0')]: 1,
+    [marketCacheKey(demo, 'shard2', 'pixel')]: 2,
+    'demo:shard0:H': 3,
+    [live]: 4,
+  };
+  assert.deepEqual(withoutDemoMarketCache(cache), {[live]: 4});
 });

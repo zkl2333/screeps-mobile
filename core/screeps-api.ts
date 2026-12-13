@@ -322,7 +322,7 @@ export interface ScreepsMarketOrderRaw {
   user?: string;
   active?: boolean;
   type: 'buy' | 'sell';
-  amount: number;
+  amount?: number;
   remainingAmount: number;
   totalAmount?: number;
   resourceType?: string;
@@ -1181,7 +1181,7 @@ export class ScreepsApiClient {
   }
 
   getMarketOrders(resourceType: string, shard?: string): Promise<ScreepsMarketOrdersResponse> {
-    if (isAccountMarketResource(resourceType)) shard = undefined;
+    if (isAccountMarketResource(resourceType) || isIntershardOrderGroup(shard)) shard = undefined;
     return this.get<ScreepsMarketOrdersResponse>(
       '/api/game/market/orders',
       {resourceType, ...(shard ? {shard} : {})},
@@ -1190,9 +1190,10 @@ export class ScreepsApiClient {
   }
 
   getMarketStats(resourceType: string, shard?: string): Promise<ScreepsMarketStatsResponse> {
+    if (isAccountMarketResource(resourceType) || isIntershardOrderGroup(shard)) shard = undefined;
     return this.get<ScreepsMarketStatsResponse>(
       '/api/game/market/stats',
-      {resourceType, shard},
+      {resourceType, ...(shard ? {shard} : {})},
       {shard},
     );
   }

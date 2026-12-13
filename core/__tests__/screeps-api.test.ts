@@ -806,7 +806,7 @@ test('badge client errors never retry and rate limiting is reported once', async
   }
 });
 
-test('market reads omit shard routing for account resources only', async () => {
+test('market reads omit shard routing for account resources and intershard groups', async () => {
   const urls: string[] = [];
   const client = new ScreepsApiClient({
     serverUrl: 'https://screeps.com',
@@ -818,7 +818,13 @@ test('market reads omit shard routing for account resources only', async () => {
   for (const code of ['pixel', 'cpuUnlock', 'accessKey', 'token']) {
     await client.getMarketOrders(code, 'shardSeason');
     assert.equal(urls.pop(), `https://screeps.com/api/game/market/orders?resourceType=${code}`);
+    await client.getMarketStats(code, 'shardSeason');
+    assert.equal(urls.pop(), `https://screeps.com/api/game/market/stats?resourceType=${code}`);
   }
+  await client.getMarketStats('energy', ' InterShard ');
+  assert.equal(urls.pop(), 'https://screeps.com/api/game/market/stats?resourceType=energy');
+  await client.getMarketStats('energy', 'shard1');
+  assert.equal(urls.pop(), 'https://screeps.com/api/game/market/stats?resourceType=energy&shard=shard1');
   await client.getMarketOrders('energy', 'shard0');
   assert.equal(urls.pop(), 'https://screeps.com/api/game/market/orders?resourceType=energy&shard=shard0');
 });
