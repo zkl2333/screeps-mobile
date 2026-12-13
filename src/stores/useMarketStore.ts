@@ -8,6 +8,7 @@ import {
   canApplyDemoOrderAction,
   globalMarketServerUrl,
   isValidMarketOrdersPayload,
+  isValidMarketStatsPayload,
   isValidMyMarketOrdersPayload,
   resolveGlobalMarketWriteShard,
   isAccountMarketResource,
@@ -265,12 +266,12 @@ export const useMarketStore = create<MarketState>((write, read) => {
     const isGlobal = ('resourceType' in trade && isAccountMarketResource(trade.resourceType)) ||
       isIntershardOrderGroup(orderShard);
     const selected = get().selectedShard.trim() || params.defaultShard?.trim();
-    const writeShard = isGlobal
-      ? resolveGlobalMarketWriteShard(orderShard, selected, params.defaultShard, 'shard0')
-      : orderShard || selected;
     const detailShard = resolveMarketDetailShard(
       orderShard || get().selectedResource?.shard || '', selected ?? '', params.defaultShard,
     );
+    const writeShard = isGlobal
+      ? resolveGlobalMarketWriteShard(orderShard, detailShard, selected, params.defaultShard, 'shard0')
+      : detailShard;
     set({tradeSubmitting: true, tradeError: null});
     try {
       if (params.mode === 'demo') {
@@ -420,14 +421,16 @@ export const useMarketStore = create<MarketState>((write, read) => {
       const fetchStats = options?.forceStats || !cached ||
         Date.now() - (read().statsFetchedAtByKey[key] ?? 0) >= MARKET_STATS_TTL_MS;
       const latest = beginPublic(key);
-      function cacheDetail(book: MarketOrderBookSummary, history: NormalizedMarketHistory | null) {
-        if (latest()) write(state => ({
+      function cacheDetail(book: MarketOrderBookSummary, history: NormalizedMarketHistory | null): boolean {
+        const accepted = latest();
+        if (accepted) write(state => ({
           orderBookByKey: {...state.orderBookByKey, [key]: book},
           ...(history ? {
             statsByKey: {...state.statsByKey, [key]: history},
             statsFetchedAtByKey: {...state.statsFetchedAtByKey, [key]: Date.now()},
           } : {}),
         }));
+        return accepted;
       }
       const isStale = () => {
         if (!current()) return true;
@@ -464,11 +467,12 @@ export const useMarketStore = create<MarketState>((write, read) => {
         if (isStale()) return;
         if (!isValidMarketOrdersPayload(ordersPayload)) throw new Error(t('stores.market.fetchDepthFailed'));
         const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
-        const history = statsPayload ? normalizeMarketStats(statsPayload, resourceType, shard) : null;
-        cacheDetail(book, history);
+        const history = isValidMarketStatsPayload(statsPayload)
+          ? normalizeMarketStats(statsPayload, resourceType, shard) : null;
+        const accepted = cacheDetail(book, history);
         set(state => ({
           detailLoading: false, detailError: null,
-          ...reconcileMarketDeals(state, pending, key),
+          ...(accepted ? reconcileMarketDeals(state, pending, key) : {}),
         }));
       } catch (err: any) {
         if (isStale()) return;
@@ -498,9 +502,11 @@ export const useMarketStore = create<MarketState>((write, read) => {
       const {pendingOwnRevisions, tradeRevision} = get();
       const finish = (groups: MyMarketOrderGroup[]) => {
         set(state => ({
-          ...reconcileMyMarketOrders(state, pendingOwnRevisions),
-          // A snapshot predating a write may confirm older actions but cannot replace newer data.
-          ...(state.tradeRevision === tradeRevision ? {myOrderGroups: groups, myOrdersLoaded: true} : {}),
+          ...(state.tradeRevision === tradeRevision ? {
+            ...reconcileMyMarketOrders(state, pendingOwnRevisions),
+            myOrderGroups: groups,
+            myOrdersLoaded: true,
+          } : {}),
           myOrdersLoading: false,
           myOrdersError: null,
         }));

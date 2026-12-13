@@ -902,7 +902,8 @@ export function normalizeMarketStats(
   resourceType: string,
   shard: string,
 ): NormalizedMarketHistory {
-  const rawList = Array.isArray(payload) ? payload : payload?.stats ?? payload?.list ?? [];
+  const rawList = Array.isArray(payload) ? payload :
+    Array.isArray(payload?.stats) ? payload.stats : Array.isArray(payload?.list) ? payload.list : [];
   const points: MarketPricePoint[] = [];
 
   for (const item of rawList) {
@@ -1371,6 +1372,13 @@ export function isValidMarketOrdersPayload(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return false;
   const {ok, list} = payload as Record<string, unknown>;
   return ok !== 0 && Array.isArray(list);
+}
+
+export function isValidMarketStatsPayload(payload: unknown): boolean {
+  if (Array.isArray(payload)) return true;
+  if (!payload || typeof payload !== 'object') return false;
+  const {ok, stats, list} = payload as Record<string, unknown>;
+  return ok !== 0 && (Array.isArray(stats) || Array.isArray(list));
 }
 
 export function isValidMyMarketOrdersPayload(payload: unknown): boolean {

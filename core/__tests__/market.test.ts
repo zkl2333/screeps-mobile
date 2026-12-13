@@ -17,6 +17,7 @@ import {
   canApplyDemoOrderAction,
   globalMarketServerUrl,
   isValidMarketOrdersPayload,
+  isValidMarketStatsPayload,
   isValidMyMarketOrdersPayload,
   resolveGlobalMarketWriteShard,
   buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
@@ -794,6 +795,9 @@ test('my orders confirm only earlier own actions and preserve pending fills and 
 });
 
 test('global writes skip seasonal routes while the detail key stays on the open book', () => {
+  const opened = resolveMarketDetailShard('shard1', 'shard0');
+  assert.equal(opened, 'shard1');
+  assert.equal(resolveGlobalMarketWriteShard(undefined, opened, 'shard0'), 'shard1');
   assert.equal(resolveGlobalMarketWriteShard(' shard3 ', 'shard2'), 'shard3');
   assert.equal(resolveGlobalMarketWriteShard('intershard', 'shardSeason', ' shard1 '), 'shard1');
   assert.equal(resolveGlobalMarketWriteShard(' ', null, undefined, ' SHARDSEASON '), 'shard0');
@@ -828,4 +832,18 @@ test('demo order management is restricted to own orders and deals to external or
   }
   assert.equal(canApplyDemoOrderAction('deal', 'mine', own), false);
   assert.equal(canApplyDemoOrderAction('deal', 'external', own), true);
+});
+
+test('stats cache accepts only successful array payloads and uses a valid list when stats is malformed', () => {
+  for (const invalid of [null, undefined, {}, {ok: 0}, {ok: 0, stats: []}, {ok: 0, list: []},
+    {stats: 'malformed'}, {stats: {}}, {ok: 1, list: false}]) {
+    assert.equal(isValidMarketStatsPayload(invalid), false);
+  }
+  for (const valid of [[], {stats: []}, {ok: 1, list: []}]) {
+    assert.equal(isValidMarketStatsPayload(valid), true);
+  }
+  const list = [{date: '2026-12-01', avgPrice: 7}];
+  const mixed: {list: typeof list} = Object.assign({list}, {stats: {}});
+  assert.equal(isValidMarketStatsPayload(mixed), true);
+  assert.deepEqual(normalizeMarketStats(mixed, 'H', 'shard1'), normalizeMarketStats(list, 'H', 'shard1'));
 });
