@@ -7,7 +7,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
-#### Live room tools (flags, construction, structure destroy & unit suicide), room safe-mode/quality settings, world-map stats layers & search, and shared active shard (0.2.0 OTA updates)
+#### Live room tools (flags, construction, structure destroy & unit suicide), room safe-mode/quality settings, world-map stats layers & search, shared active shard, and mineral label cleanup (0.2.0 OTA updates)
+- **Standardize Chinese mineral & compressed bar labels**: Fixed Chinese mineral labels across Market and World Map so only real elements (`H` Hydrogen, `O` Oxygen) and `X` (Catalyst) are translated while fictional minerals keep their original names and symbols (`Utrium (U)`, `Lemergium (L)`, `Keanium (K)`, `Zynthium (Z)`, `Ghodium (G)`), and aligned base compounds (`ZK`, `UL`) and compressed bars/melt accordingly.
 - **Live room tools: flags, construction sites, structure destruction & unit self-destruct**: Upgraded the live room header to a single-row 4-button cluster (`Flag` / `Build` / `Focus` / `More`) with three-state switching (`View` / `Flag` / `Build`), added flag creation/recoloring/relocation/removal, 16-structure construction placement & cancellation, structure destruction, Creep self-destruct, and deployed PowerCreep room self-destruct (returning to respawn cooldown while keeping the account character), complete with same-tick local projection, confirmation alerts with risk details (stored resources, spawning Spawn, last Spawn, linked novice walls), snapshot guards against movement/progress churn, bilingual error feedback, and full Demo Mode support.
 - **Room safe-mode indicator & render quality settings**: Added live room safe-mode status and countdown indicators in the room header, plus persistent rendering performance/quality controls in Room Display Options.
 - **World-map visual upgrades, 21 statistical overlays & player/random search**: Added world-map safe-mode border highlights, respawn/novice zone overlays with countdowns, removed redundant green ownership rings, and added all 21 statistical map layers alongside player search and random room navigation.
@@ -25,7 +26,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
-#### 实时房间插旗/建造/销毁工具、房间安全模式与画质设置、大地图 21 档统计图层与搜索及活跃 Shard 同步（0.2.0 热更新批次）
+#### 实时房间插旗/建造/销毁工具、房间安全模式与画质设置、大地图 21 档统计图层与搜索、活跃 Shard 同步及元素矿文案规范（0.2.0 热更新批次）
+- **统一元素矿与压缩矿中文文案**：修正市场页与世界地图中 5 种游戏虚构矿的中文显示（仅 `H` 氢、`O` 氧、`X` 催化剂使用中文，`U/L/K/Z/G` 统一保留 `Utrium` / `Lemergium` / `Keanium` / `Zynthium` / `Ghodium` 原词与代码，并同步修正 `ZK`/`UL` 合剂与压缩 `U/L/Z/K` 棒、熔融 `G` 文案）。
 - **实时房间插旗、建工地、建筑销毁与单位自毁**：将实时房间顶栏升级为单层 4 键工具区（查看 / 插旗 / 建造三态切换，暂停与历史回放收入 `⋯` 菜单），完整支持旗帜新建/改色/移位/删除、16 种建筑工地放置与取消、建筑销毁、Creep 自毁及已部署 PowerCreep 房内自毁（退出房间进入重生冷却，保留账号角色）；支持同 tick 本地即时回显、附带风险明细（存货转废墟、在孵 Spawn、最后一个 Spawn、连带计时墙等）的二次确认弹窗、移动与建造进度防误拦校验、完整双语报错提示及演示模式全流程体验。
 - **房间安全模式提示与渲染性能/画质设置**：在实时房间顶栏新增安全模式状态与剩余倒计时提示，并在房间显示设置中新增持久化渲染性能与画质档位开关。
 - **大地图视觉升级、21 档统计图层与玩家/随机房间搜索**：在大地图新增安全模式高亮边框、重生/新手区蓝色遮罩与倒计时，移除冗余的绿色控制环，并补齐 21 档统计图层切换、玩家搜索与随机房间定位功能。
