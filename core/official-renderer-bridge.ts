@@ -1,3 +1,4 @@
+import {isRoomRenderQuality, type RoomMetrics, type RoomRenderQuality} from './room-render-policy.ts';
 import type {FrameRevision} from './room-transition.ts';
 import {
   buildFallbackBadgeSvg,
@@ -35,6 +36,7 @@ export type {
   SeamlessWorldOutboundMessage,
 } from './seamless-map.ts';
 
+export type {RoomRenderQuality} from './room-render-policy.ts';
 export type RoomLightingMode = 'normal' | 'low' | 'disabled';
 export type RoomSwampTextureMode = 'animated' | 'static' | 'disabled';
 
@@ -48,6 +50,8 @@ export interface OfficialRendererLayerOptions {
   visuals: boolean;
   effects: boolean;
   grid: boolean;
+  renderQuality: RoomRenderQuality;
+  showMetrics: boolean;
   lighting: RoomLightingMode;
   swampTexture: RoomSwampTextureMode;
 }
@@ -62,6 +66,8 @@ export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
   visuals: true,
   effects: true,
   grid: false,
+  renderQuality: 'balanced',
+  showMetrics: false,
   lighting: 'normal',
   swampTexture: 'animated',
 };
@@ -115,6 +121,8 @@ export function normalizeOfficialRendererLayerOptions(
     visuals: typeof obj.visuals === 'boolean' ? obj.visuals : base.visuals,
     effects: typeof obj.effects === 'boolean' ? obj.effects : base.effects,
     grid: typeof obj.grid === 'boolean' ? obj.grid : base.grid,
+    renderQuality: isRoomRenderQuality(obj.renderQuality) ? obj.renderQuality : base.renderQuality,
+    showMetrics: typeof obj.showMetrics === 'boolean' ? obj.showMetrics : base.showMetrics,
     lighting,
     swampTexture,
   };
@@ -188,6 +196,7 @@ export type OfficialRendererInboundMessage =
   | SeamlessWorldInboundMessage;
 
 export type OfficialRendererOutboundMessage =
+  | {type: 'roomMetrics'; metrics: RoomMetrics}
   | {type: 'frameReceived'; seq: number; viewId: number}
   | {type: 'firstFrameDrawn'; viewId: number; enterId: number; roomKey: string; focusId: number}
   | {type: 'ready'; protocol?: number}
@@ -913,6 +922,15 @@ export function parseOfficialRendererMessage(
 
   if (viewId !== undefined && parsed.hostViewId !== undefined && parsed.hostViewId !== viewId) return null;
   switch (parsed.type) {
+    case 'roomMetrics': {
+      const m = parsed.metrics;
+      if (!isPlainObject(m) || !isRoomRenderQuality(m.quality)) return null;
+      const {fps, frameMs, dpr, objects} = m;
+      if (typeof fps !== 'number' || typeof frameMs !== 'number' ||
+          typeof dpr !== 'number' || typeof objects !== 'number' ||
+          ![fps, frameMs, dpr, objects].every(n => Number.isFinite(n) && n >= 0)) return null;
+      return {type: 'roomMetrics', metrics: {fps, frameMs, dpr, objects, quality: m.quality}};
+    }
     case 'frameReceived':
       if (typeof parsed.seq !== 'number' || typeof parsed.viewId !== 'number') return null;
       return {type: 'frameReceived', seq: parsed.seq, viewId: parsed.viewId};

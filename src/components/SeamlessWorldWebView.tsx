@@ -1,3 +1,4 @@
+import {RoomMetricsHud, type MetricsHandle} from './RoomIndicators';
 import {RoomFeedback, useRoomFrameBridge} from './RoomFrameBridge';
 import * as Haptics from 'expo-haptics';
 import React, {
@@ -177,6 +178,7 @@ export interface SeamlessWorldWebViewProps {
   liveTerrainEncoded: string | null;
   liveRoomState: LiveRoomState;
   liveSelectedTile: LiveRoomTileCoord | null;
+  metricsTop: number;
   liveLayers: LiveRoomLayerOptions;
 
   onVisibleWindowChange: (window: VisibleRoomWindow) => void;
@@ -223,6 +225,7 @@ export const SeamlessWorldWebView = forwardRef<
     liveTerrainEncoded,
     liveRoomState,
     liveSelectedTile,
+    metricsTop,
     liveLayers,
     onVisibleWindowChange,
     onUserCameraInteract,
@@ -1037,6 +1040,7 @@ export const SeamlessWorldWebView = forwardRef<
     }
   }, [engineError, injectMessage, suppressVisibleWindowInteraction, worldReady]);
 
+  const metricsRef = useRef<MetricsHandle>(null);
   const handleWebViewMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const rawData = event.nativeEvent.data;
@@ -1046,6 +1050,10 @@ export const SeamlessWorldWebView = forwardRef<
         return;
       }
 
+      if (parsed.type === 'roomMetrics') {
+        metricsRef.current?.update(parsed.metrics);
+        return;
+      }
       if (parsed.type !== 'frameReceived') setLastBridgeEvent(parsed.type);
 
       switch (parsed.type) {
@@ -1262,6 +1270,9 @@ export const SeamlessWorldWebView = forwardRef<
         />
       ) : null}
 
+      {liveLayers.showMetrics && focusedLiveRoom && bridge.drawn && !engineError && isScreenFocused && (
+        <RoomMetricsHud key={bridge.epoch} ref={metricsRef} top={metricsTop} />
+      )}
       {!!focusedLiveRoom && !engineError && !maskVisible && isScreenFocused && (
         <RoomFeedback key={bridge.epoch} mode="seamless" drawn={bridge.drawn} terrain={!!matchedLiveTerrain}
           objects={trusted} source={matchedLiveRoomState.version?.source} />

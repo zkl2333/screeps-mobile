@@ -458,6 +458,7 @@ export function createDemoLiveRoomSession(
     progress: 0,
     progressTotal: 0,
     downgradeTime: baseTick + 198_400,
+    ...(shard === 'shard0' && roomName === 'W14N23' ? {safeMode: baseTick + 18_200} : {}),
     safeModeAvailable: 4,
     safeModeCooldown: baseTick - 10,
     sign: {

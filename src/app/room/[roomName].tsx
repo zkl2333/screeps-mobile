@@ -49,6 +49,8 @@ import {
 import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {OfficialRoomWebView} from '@/components/OfficialRoomWebView';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
+import {roomSafeMode} from '@core/room-safe-mode';
+import {SafeModeBadge} from '@/components/RoomIndicators';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
 import {SegmentedControl} from '@/components/SegmentedControl';
@@ -442,6 +444,11 @@ export default function RoomHistoryScreen() {
     ? (HISTORY_TICK_DURATION_SEC[historySpeed] ?? 0.38)
     : 0;
 
+  const safeMode = useMemo(
+    () => roomSafeMode(roomState.objects, displayedTick),
+    [roomState.objects, displayedTick],
+  );
+  const setRenderQuality = useLiveRoomStore(s => s.setRenderQuality);
   const topOffset = Math.max(insets.top, 10) + 6;
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
@@ -451,6 +458,7 @@ export default function RoomHistoryScreen() {
       {/* Full-bleed 50x50 History Replay Canvas (WebGL default, SVG fallback) */}
       {renderEngine === 'webgl' ? (
         <OfficialRoomWebView
+          metricsTop={topOffset + 56}
           ref={canvasRef}
           enterId={historyEnterId}
           seekId={seekId}
@@ -513,7 +521,11 @@ export default function RoomHistoryScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t('screens.liveRoom.switchRoomA11y')}
+                accessibilityLabel={[
+                  t('screens.liveRoom.switchRoomA11y'),
+                  safeMode?.active && t('components.roomDisplayOptions.safeModeA11y', {ticks: safeMode.remainingTicks}),
+                  safeMode?.duration,
+                ].filter(Boolean).join(', ')}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setRoomsModalOpen(true);
@@ -538,6 +550,7 @@ export default function RoomHistoryScreen() {
                       ? ` · #${formatNumber(displayedTick, 'full', locale)}`
                       : ''}
                   </Text>
+                  <SafeModeBadge state={safeMode} />
                 </View>
               </Pressable>
             </View>
@@ -881,6 +894,7 @@ export default function RoomHistoryScreen() {
         visible={layerModalOpen}
         layers={layers}
         onToggleLayer={toggleLayer}
+        onSetRenderQuality={setRenderQuality}
         onSetLighting={setLighting}
         onSetSwampTexture={setSwampTexture}
         onResetDefaults={resetLayers}

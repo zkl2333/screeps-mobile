@@ -10,6 +10,7 @@ import {
   DEFAULT_OFFICIAL_RENDERER_LAYERS,
   inferCreepStoreCapacityFromBody,
   normalizeOfficialRendererLayerOptions,
+  parseOfficialRendererMessage,
   prepareOfficialRendererPayload,
 } from '../official-renderer-bridge.ts';
 import {
@@ -484,4 +485,30 @@ test('compiled powerBank completes the same pulse cycles at 60 and 120 Hz across
   assert.equal(cycles[0], cycles[1]);
   // Sequence advances at frame boundaries and uses one update to report completion.
   assert.ok(Math.abs(cycles[0] - 30 / DEFAULT_TICK_DURATION_SECONDS) <= 1);
+});
+
+test('legacy layers migrate and partial patches preserve valid display preferences', () => {
+  const legacy = normalizeOfficialRendererLayerOptions({labels: true});
+  assert.equal(legacy.renderQuality, 'balanced');
+  assert.equal(legacy.showMetrics, false);
+  const updated = normalizeOfficialRendererLayerOptions({renderQuality: 'high', showMetrics: true}, legacy);
+  assert.equal(updated.renderQuality, 'high');
+  assert.equal(updated.showMetrics, true);
+  assert.deepEqual(normalizeOfficialRendererLayerOptions({renderQuality: 'auto', showMetrics: 0}, updated), updated);
+  const reset = normalizeOfficialRendererLayerOptions({renderQuality: 'low', showMetrics: false}, updated);
+  assert.equal(reset.renderQuality, 'low');
+  assert.equal(reset.showMetrics, false);
+});
+
+test('metric bridge accepts screen samples only for the active host and known quality', () => {
+  const metrics = {quality: 'balanced', fps: 29.7, frameMs: 4.8, dpr: 2, objects: 82};
+  const message = {type: 'roomMetrics', metrics};
+  const raw = JSON.stringify({...message, hostViewId: 5});
+  assert.deepEqual(parseOfficialRendererMessage(raw, 5), message);
+  assert.equal(parseOfficialRendererMessage(raw, 4), null);
+  for (const patch of [{fps: -1}, {objects: null}, {quality: 'other'}]) {
+    assert.equal(parseOfficialRendererMessage(JSON.stringify({
+      ...message, metrics: {...metrics, ...patch},
+    })), null);
+  }
 });

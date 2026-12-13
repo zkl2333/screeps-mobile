@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {clampRoomDpr, roomRenderFPS, roomRenderMode} from '../room-render-policy.ts';
+import {clampRoomDpr, formatRoomMetrics, roomRenderFPS, roomRenderMode} from '../room-render-policy.ts';
 import {beginTransition, stepTransition} from '../room-transition.ts';
 
 const idle = {foreground: true, paused: true, interacting: false, phase: 'live', dirty: false} as const;
@@ -49,4 +49,22 @@ test('blur overrides proof, gestures and pending draws, including prewarm before
     }
   }
   assert.equal(roomRenderMode({...idle, paused: false, phase: undefined}), 'stopped');
+});
+
+test('quality limits device resolution and budgets both idle and gesture rendering', () => {
+  for (const [quality, dpr, live, moving] of [
+    ['low', 1, 20, 45], ['balanced', 2, 30, 60], ['high', 3, 60, 60],
+  ] as const) {
+    assert.equal(clampRoomDpr(4, quality), dpr);
+    assert.equal(clampRoomDpr(1.5, quality), Math.min(dpr, 1.5));
+    assert.equal(roomRenderFPS('live', quality), live);
+    assert.equal(roomRenderFPS('interactive', quality), moving);
+    assert.equal(roomRenderFPS('oneShot', quality), 0);
+    assert.equal(roomRenderFPS('stopped', quality), 0);
+  }
+});
+
+test('HUD keeps fractional resolution and rounds frame timings', () => {
+  assert.equal(formatRoomMetrics({quality: 'high', fps: 59.87, frameMs: 6.16, dpr: 2.625, objects: 26}, '高清', '对象'),
+    '高清 · 60 FPS · 6.2 ms · DPR 2.63 · 26 对象');
 });
