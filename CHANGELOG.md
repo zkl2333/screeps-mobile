@@ -7,6 +7,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+#### Startup & Overview
+- Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
+
 #### Market
 - Redesigned the Market header, My Orders filterable compact cards, and trade sheets with frameless resource icons, restrained rounded corners, a dedicated resource picker view, a single-screen 3-step create-order flow, and a sticky semantic submit bar.
 - Sanitized invalid room names (such as literal `"undefined"`, `"null"`, or placeholder strings) on account items (`pixel`, `cpuUnlock`, `accessKey`, `token`), regular orders, and Credits ledger routes, distinguishing global account items from unknown rooms.
@@ -15,6 +18,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Split live-room rendering controls in Display Options into independent **Resolution (DPR)** (`1× / 2× / 3×`, default `3×`) and **Frame Rate (FPS)** (`20 / 30 / 60 / Native`, default `60`) selectors with automatic migration from legacy quality presets, auto-boosting `20/30 FPS` to `60 FPS` during pan/zoom gestures, fixing integer frame-interval truncation in the PixiJS ticker so locked frame rates hold steady across 60–120 Hz displays, and streamlining the performance HUD readout.
+- Upgraded the Creep body-parts panel with 30 standard boost compound tiers (`T1 / T2 / T3` color-coded badges and header tier summary), compact per-category stats with effective combat/output breakdown for all 8 part types, cleaner proportional black damage/destroyed overlays, and integer SVG canvas padding to eliminate right/bottom dot edge clipping.
+- Guarded room controller safe-mode visual effects when `gameTime` is not yet initialized so safe-mode rings and glow do not flash prematurely.
 - Changed default live-room render quality to High (up to native 3× DPR) and dynamically labeled each preset in Display Options with the device's effective DPR and FPS budget.
 - Redesigned the Creep body-parts panel with 3-state colored dots (intact, partially filled wounded, and hollow slashed destroyed parts), tappable per-slot inspection with boost hints, and a first-appearance-ordered category breakdown.
 - Anchored zoom controls to the bottom-right thumb zone across World Map, Live Room, and Room History replay without layout jump on map-to-room switches, automatically yielding when bottom sheets or tool docks open.
@@ -25,6 +31,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Synced World Map Canvas resolution with the independent `maxDpr` setting (`1× / 2× / 3×`).
+- Refined World Map safe-mode indicators to a translucent flush yellow inner border drawn beneath player badges and room labels, and switched Novice/Respawn zone overlays to clean full-cell translucent shading without glowing outer outlines or double-stacking on claimable masks.
 - Enabled up to native 3× DPR on the World Map Canvas synced with the active render quality preset, and switched room thumbnail smoothing to physical-pixel thresholds for sharper zoom clarity.
 - Restored color legends for the 3 primary World Map layers (Terrain, Controller Level, Mineral) in the layer menu and added a lightweight collapsible legend bar on the map screen.
 - Fixed Season server scoreboard parsing, ranking offsets, inline badges, and default score handling; the Season server now opens directly on the Season scoreboard with personal rank lookup and server-side search pagination.
@@ -57,6 +65,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
+#### 启动与总览
+- 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
+
 #### 市场
 - 翻新市场页顶栏、我的挂单交互式筛选与紧凑 2 行卡片，以及新建/吃单/管理弹窗：去除资源图标外框套娃与过圆胶囊，改为二级选资源视图、一屏 3 段式下单流与吸底语义提交栏。
 - 清洗跨 Shard 账号物品（`pixel`、`cpuUnlock`、`accessKey`、`token`）、普通挂单与资金流水中的无效房间名（如字面 `undefined`、`null`、`No_ROOM` 与无效房名），并在界面区分全局账号物品与未知房间文案。
@@ -65,6 +76,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 将实时房间显示设置拆分为独立的**分辨率（DPR）**（`1× / 2× / 3×`，默认 `3×`）与**帧率上限（FPS）**（`20 / 30 / 60 / 原生`，默认 `60`）两项分段开关，自动迁移旧版画质档位配置；拖拽缩放时自动将 `20/30 FPS` 临时升至 `60 FPS` 保持跟手，修复 PixiJS 渲染时钟整数截断导致的锁帧掉帧问题（60–120 Hz 屏幕全档稳帧），并精简性能监控条展示。
+- 升级 Creep 身体部件面板：识别全部 30 种标准强化化合物的 `T1 / T2 / T3` 档位与三色分层，新增顶栏档位摘要、精炼分类统计行及全部 8 类部件的有效实战数值折算（攻伤/破甲/治疗/承伤/容量/疲劳与采建修效率），统一受损与损毁圆点为按真实掉血比例自顶向下覆盖的纯黑遮罩，并采用整数画布留边修复圆点右下边缘轻微裁剪。
+- 修复房间控制器安全模式特效在 `gameTime` 尚未就绪时误触发闪现的问题。
 - 实时房间默认画质调整为高清（最高原生 3× DPR），并在显示设置弹窗中动态标注当前设备各档位的实际生效 DPR 与帧率上限。
 - 重构 Creep 身体部件面板：用三态原色圆点区分完好、受损与损毁部件，支持点选单格查看精确血量与化合物强化提示，并改为按实际承伤顺序排列的带单位分类表。
 - 将大地图、实时房间与历史回放页的右侧缩放条统一落至右下角顺手区域，实现大小地图切换零跳变并在底部卡片或工具条弹出时自动让路。
@@ -75,6 +89,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 大地图 Canvas 同步跟随独立的分辨率（`maxDpr`）设置渲染。
+- 优化大地图安全模式提示为贴内边的半透明黄色细框（绘于玩家头像与房间名下方），并将新手区与重生区改为简洁的半透明整格铺底，去除发光外框并避免与可占领高亮遮罩双重叠加。
 - 大地图 Canvas 接入画质策略支持最高 3× 原生 DPR，并按实际物理像素阈值关闭房间缩略图模糊插值，提升缩放锐度。
 - 在地图显示模式弹窗中恢复纯地形、势力归属与矿物分布 3 项常用图层图例，并在大地图主屏新增轻量可展开的当前图层图例条。
 - 修复赛季服积分榜数据解析、1 基排名偏移、内嵌头像与缺省 0 分展示；连接赛季服时默认进入赛季榜，补齐「我的赛季排名」与服务端搜索分页。

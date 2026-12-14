@@ -1,5 +1,5 @@
 import type {RoomMap2Data} from './room-map2.ts';
-import type {RoomRenderQuality} from './room-render-policy.ts';
+import type {RoomDprCap} from './room-render-policy.ts';
 import {isValidRoomName} from './screeps-routing.ts';
 import {
   resolveWorldMapLod,
@@ -42,7 +42,7 @@ export interface SeamlessWorldSyncState {
   showMapVisuals?: boolean;
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
-  renderQuality?: RoomRenderQuality;
+  maxDpr?: RoomDprCap;
   roomsByKey: Record<string, MapRoomStat>;
   usersById: Record<string, MapRoomUser>;
   terrainsByKey: Record<string, string>;
@@ -469,10 +469,10 @@ export function computeWorldDataDelta(
   }
 
   if (
-    nextState.renderQuality !== undefined &&
-    (isInitial || prevSnapshot.renderQuality !== nextState.renderQuality)
+    nextState.maxDpr !== undefined &&
+    (isInitial || prevSnapshot.maxDpr !== nextState.maxDpr)
   ) {
-    payload.renderQuality = nextState.renderQuality;
+    payload.maxDpr = nextState.maxDpr;
     hasChanges = true;
   }
 

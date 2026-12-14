@@ -5,7 +5,9 @@ import {Platform} from 'react-native';
 import type {OfficialBadgeParams} from '@core/badge';
 import {t, tDynamic} from '@core/i18n';
 import {
+  buildOverviewStatsCacheKey,
   buildPlayerProfileCacheKey,
+  matchesProfileScopedCacheKey,
   normalizeCacheServerUrl,
   normalizePlayerProfileCacheKey,
   normalizePlayerProfileCacheSeason,
@@ -17,6 +19,9 @@ import {
   type PersistentCacheReadResult,
 } from '@core/persistent-cache';
 import type {HistoryChunkFrameCache} from '@core/room-history';
+import type {ScreepsUserOverviewResponse} from '@core/screeps-api';
+import {isOverviewStatsPayloadValid} from '@core/startup-bootstrap';
+import type {OfficialStatKey, OverviewInterval} from '@core/stats-chart';
 import {
   buildStorageOverviewSummary,
   computeStorageSegments,
@@ -47,6 +52,7 @@ import {
 
 export type {StorageCategoryId, StorageCategorySummary, StorageSegment};
 export {
+  buildOverviewStatsCacheKey,
   buildPlayerProfileCacheKey,
   normalizeCacheServerUrl,
   normalizePlayerProfileCacheSeason,
@@ -77,6 +83,8 @@ const HISTORY_CHUNK_MAX_ENTRIES = 16;
 const HISTORY_CHUNK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const OVERVIEW_SNAPSHOT_MAX_ENTRIES = 16;
 const OVERVIEW_SNAPSHOT_TTL_MS = 3 * 60 * 1000; // 3 minutes (SWR)
+const OVERVIEW_STATS_MAX_ENTRIES = 32;
+const OVERVIEW_STATS_TTL_MS = 3 * 60 * 1000; // 3 minutes (SWR)
 
 const CATEGORY_COLORS: Record<
   StorageCategoryId,
@@ -154,6 +162,10 @@ function validateOverviewSnapshot(raw: unknown): OverviewSnapshot | null {
   return raw as unknown as OverviewSnapshot;
 }
 
+function validateOverviewStatsPayload(raw: unknown): ScreepsUserOverviewResponse | null {
+  return isOverviewStatsPayloadValid(raw) ? raw : null;
+}
+
 const terrainStorage = createPlatformJsonStorage({
   fileName: 'terrain-v1.json',
   webKey: 'terrain_v1',
@@ -177,6 +189,11 @@ const historyChunkStorage = createPlatformJsonStorage({
 const overviewSnapshotStorage = createPlatformJsonStorage({
   fileName: 'overview-v1.json',
   webKey: 'overview_v1',
+});
+
+const overviewStatsStorage = createPlatformJsonStorage({
+  fileName: 'overview-stats-v1.json',
+  webKey: 'overview_stats_v1',
 });
 
 export const terrainCache = new PersistentJsonCache<string>({
@@ -218,6 +235,14 @@ export const overviewSnapshotCache = new PersistentJsonCache<OverviewSnapshot>({
   ttlMs: OVERVIEW_SNAPSHOT_TTL_MS,
   staleWhileRevalidate: true,
   validateValue: validateOverviewSnapshot,
+});
+
+export const overviewStatsCache = new PersistentJsonCache<ScreepsUserOverviewResponse>({
+  storage: overviewStatsStorage,
+  maxEntries: OVERVIEW_STATS_MAX_ENTRIES,
+  ttlMs: OVERVIEW_STATS_TTL_MS,
+  staleWhileRevalidate: true,
+  validateValue: validateOverviewStatsPayload,
 });
 
 const clearHooksByCategory: Record<StorageCategoryId, Set<() => void>> = {
@@ -476,9 +501,60 @@ export function setCachedOverviewSnapshot(
   overviewSnapshotCache.set(key, snapshot);
 }
 
+export function getCachedOverviewStats(
+  serverUrl: string | null | undefined,
+  profileId: string | null | undefined,
+  statName: OfficialStatKey,
+  interval: OverviewInterval,
+): PersistentCacheReadResult<ScreepsUserOverviewResponse> | null {
+  const key = buildOverviewStatsCacheKey(serverUrl, profileId, statName, interval);
+  if (!key) return null;
+  return overviewStatsCache.getEntry(key);
+}
+
+export function setCachedOverviewStats(
+  serverUrl: string | null | undefined,
+  profileId: string | null | undefined,
+  statName: OfficialStatKey,
+  interval: OverviewInterval,
+  payload: ScreepsUserOverviewResponse | null | undefined,
+): void {
+  if (!payload) return;
+  const key = buildOverviewStatsCacheKey(serverUrl, profileId, statName, interval);
+  if (!key) return;
+  overviewStatsCache.set(key, payload);
+}
+
+export function clearCachedOverviewForProfile(profileId: string | null | undefined): void {
+  const cleanProfile = typeof profileId === 'string' ? profileId.trim() : '';
+  if (!cleanProfile) return;
+  for (const [key] of overviewSnapshotCache.entriesSnapshot()) {
+    if (matchesProfileScopedCacheKey(key, cleanProfile)) {
+      overviewSnapshotCache.delete(key);
+    }
+  }
+  for (const [key] of overviewStatsCache.entriesSnapshot()) {
+    if (matchesProfileScopedCacheKey(key, cleanProfile)) {
+      overviewStatsCache.delete(key);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Hydration & Persistence Flush
 // ---------------------------------------------------------------------------
+
+/**
+ * Idempotently hydrates only the two lightweight startup overview caches
+ * (overview snapshot + overview stats series) so cold launch avoids reading
+ * large terrain/user/history cache files on the critical path.
+ */
+export function hydrateStartupOverviewCaches(): Promise<void> {
+  return Promise.all([
+    overviewSnapshotCache.hydrate(),
+    overviewStatsCache.hydrate(),
+  ]).then(() => undefined);
+}
 
 /**
  * Idempotently hydrates all managed persistent caches in parallel without blocking initial render.
@@ -494,6 +570,7 @@ export function hydrateAllCaches(): Promise<void> {
       playerProfileCache.hydrate(),
       historyChunkCache.hydrate(),
       overviewSnapshotCache.hydrate(),
+      overviewStatsCache.hydrate(),
     ]).then(() => undefined);
   }
   return hydrateAllPromise;
@@ -508,6 +585,7 @@ export async function flushAllCachePersistence(): Promise<void> {
     playerProfileCache.flushPersistence(),
     historyChunkCache.flushPersistence(),
     overviewSnapshotCache.flushPersistence(),
+    overviewStatsCache.flushPersistence(),
   ]);
 }
 
@@ -742,6 +820,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
 
   const historyStats = historyChunkCache.getStats();
   const overviewStats = overviewSnapshotCache.getStats();
+  const overviewSeriesStats = overviewStatsCache.getStats();
   const snapshotsBytes =
     resolveManagedBytes(
       historyStats.entryCount,
@@ -752,8 +831,14 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       overviewStats.entryCount,
       overviewStats.bytes,
       overviewSnapshotStorage.getDiskBytes(),
+    ) +
+    resolveManagedBytes(
+      overviewSeriesStats.entryCount,
+      overviewSeriesStats.bytes,
+      overviewStatsStorage.getDiskBytes(),
     );
-  const snapshotsEntryCount = historyStats.entryCount + overviewStats.entryCount;
+  const overviewSnapshotsCount = overviewStats.entryCount + overviewSeriesStats.entryCount;
+  const snapshotsEntryCount = historyStats.entryCount + overviewSnapshotsCount;
 
   const pickColor = (id: StorageCategoryId) =>
     isDark ? CATEGORY_COLORS[id].darkColor : CATEGORY_COLORS[id].lightColor;
@@ -818,7 +903,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       subtitle: buildCategorySubtitle('snapshots', {
         entryCount: historyStats.entryCount,
         measured: true,
-        secondaryCount: overviewStats.entryCount,
+        secondaryCount: overviewSnapshotsCount,
       }),
     },
   ];
@@ -878,7 +963,11 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
       runClearHooks('profiles');
       break;
     case 'snapshots':
-      await Promise.all([historyChunkCache.clear(), overviewSnapshotCache.clear()]);
+      await Promise.all([
+        historyChunkCache.clear(),
+        overviewSnapshotCache.clear(),
+        overviewStatsCache.clear(),
+      ]);
       runClearHooks('snapshots');
       break;
   }

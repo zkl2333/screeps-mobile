@@ -10,16 +10,20 @@ import {
 } from '../live-room-demo.ts';
 import {
   buildObjectInspectSections,
+  computeCreepBodyCategoryCombatMetrics,
   CONTROLLER_LEVEL_PROGRESS_TOTAL,
   CREEP_BODY_PART_COLORS,
+  formatCreepBodyCombatSummary,
   formatSpawnDirectionArrows,
   getCreepBodyBoostHint,
+  getCreepBodyBoostTier,
   getObjectDisplayTitle,
   getObjectTypeLabel,
   groupCreepBodyPartsInOrder,
   normalizeSpawnDirections,
   SCREEPS_DIRECTION_ARROWS,
   summarizeCreepBody,
+  summarizeCreepBodyBoostTiers,
   summarizeObjectStore,
 } from '../live-room-inspector.ts';
 import {
@@ -1735,9 +1739,10 @@ test('groupCreepBodyPartsInOrder preserves first-appearance order and aggregates
   assert.equal(moveCat.hits, 140);
   assert.equal(moveCat.hitsMax, 300);
   assert.deepEqual(moveCat.boosts, [
-    {boost: 'XZHO2', count: 2},
-    {boost: 'ZO', count: 1},
+    {boost: 'XZHO2', count: 2, tier: 3},
+    {boost: 'ZO', count: 1, tier: 1},
   ]);
+  assert.deepEqual(moveCat.combat, {kind: 'move', fatigue: 12});
 
   assert.equal(attackCat.totalCount, 1);
   assert.equal(attackCat.activeCount, 1);
@@ -1745,7 +1750,8 @@ test('groupCreepBodyPartsInOrder preserves first-appearance order and aggregates
   assert.equal(attackCat.destroyedCount, 0);
   assert.equal(attackCat.hits, 100);
   assert.equal(attackCat.hitsMax, 100);
-  assert.deepEqual(attackCat.boosts, [{boost: 'XUH2O', count: 1}]);
+  assert.deepEqual(attackCat.boosts, [{boost: 'XUH2O', count: 1, tier: 3}]);
+  assert.deepEqual(attackCat.combat, {kind: 'attack', melee: 120});
 
   assert.equal(healCat.totalCount, 3);
   assert.equal(healCat.activeCount, 2);
@@ -1753,15 +1759,40 @@ test('groupCreepBodyPartsInOrder preserves first-appearance order and aggregates
   assert.equal(healCat.destroyedCount, 1);
   assert.equal(healCat.hits, 200);
   assert.equal(healCat.hitsMax, 300);
-  assert.deepEqual(healCat.boosts, [{boost: 'XLHO2', count: 2}]);
+  assert.deepEqual(healCat.boosts, [{boost: 'XLHO2', count: 2, tier: 3}]);
+  assert.deepEqual(healCat.combat, {kind: 'heal', heal: 96, rangedHeal: 32});
 
   assert.equal(toughCat.totalCount, 1);
   assert.equal(toughCat.activeCount, 1);
   assert.equal(toughCat.woundedCount, 0);
   assert.equal(toughCat.destroyedCount, 0);
   assert.deepEqual(toughCat.boosts, []);
+  assert.deepEqual(toughCat.combat, {kind: 'tough', ehp: 100});
 
   assert.deepEqual(groupCreepBodyPartsInOrder([]), []);
+});
+
+test('groupCreepBodyPartsInOrder sorts category boosts by tier desc, count desc, then code asc', () => {
+  const summary = summarizeCreepBody([
+    {type: 'work', hits: 100, boost: 'CUSTOM_X'},
+    {type: 'work', hits: 100, boost: 'CUSTOM_X'},
+    {type: 'work', hits: 100, boost: 'CUSTOM_X'},
+    {type: 'work', hits: 100, boost: 'UO'},
+    {type: 'work', hits: 100, boost: 'UO'},
+    {type: 'work', hits: 100, boost: 'GH'},
+    {type: 'work', hits: 100, boost: 'GH'},
+    {type: 'work', hits: 100, boost: 'XLH2O'},
+    {type: 'work', hits: 100, boost: 'LH2O'},
+  ]);
+
+  assert.ok(summary);
+  assert.deepEqual(summary.categories[0].boosts, [
+    {boost: 'XLH2O', count: 1, tier: 3},
+    {boost: 'LH2O', count: 1, tier: 2},
+    {boost: 'GH', count: 2, tier: 1},
+    {boost: 'UO', count: 2, tier: 1},
+    {boost: 'CUSTOM_X', count: 3, tier: null},
+  ]);
 });
 
 test('getCreepBodyBoostHint resolves official boost modifiers across locales and ignores unknown inputs', () => {
@@ -1771,4 +1802,269 @@ test('getCreepBodyBoostHint resolves official boost modifiers across locales and
   assert.match(getCreepBodyBoostHint('XGHO2', 'en') ?? '', /-70%/);
   assert.equal(getCreepBodyBoostHint(null, 'en'), null);
   assert.equal(getCreepBodyBoostHint('UNKNOWN_MINERAL', 'en'), null);
+});
+
+test('getCreepBodyBoostTier classifies T1/T2/T3 compounds, trims whitespace, and ignores unknowns', () => {
+  assert.equal(getCreepBodyBoostTier('GO'), 1);
+  assert.equal(getCreepBodyBoostTier('UH'), 1);
+  assert.equal(getCreepBodyBoostTier('UO'), 1);
+  assert.equal(getCreepBodyBoostTier('LH'), 1);
+  assert.equal(getCreepBodyBoostTier('GH'), 1);
+
+  assert.equal(getCreepBodyBoostTier('GHO2'), 2);
+  assert.equal(getCreepBodyBoostTier('KHO2'), 2);
+  assert.equal(getCreepBodyBoostTier('UHO2'), 2);
+  assert.equal(getCreepBodyBoostTier('ZH2O'), 2);
+
+  assert.equal(getCreepBodyBoostTier('XGHO2'), 3);
+  assert.equal(getCreepBodyBoostTier('  XLHO2  '), 3);
+  assert.equal(getCreepBodyBoostTier('XUHO2'), 3);
+  assert.equal(getCreepBodyBoostTier('XKH2O'), 3);
+
+  assert.equal(getCreepBodyBoostTier(null), null);
+  assert.equal(getCreepBodyBoostTier(undefined), null);
+  assert.equal(getCreepBodyBoostTier('   '), null);
+  assert.equal(getCreepBodyBoostTier('PRIVATE_BOOST'), null);
+});
+
+test('summarizeCreepBodyBoostTiers aggregates uniform, mixed, unboosted, and unknown boosts', () => {
+  const uniformT3 = summarizeCreepBody([
+    {type: 'tough', hits: 100, boost: 'XGHO2'},
+    {type: 'heal', hits: 100, boost: 'XLHO2'},
+    {type: 'move', hits: 100, boost: 'XZHO2'},
+  ]);
+  assert.ok(uniformT3);
+  assert.deepEqual(summarizeCreepBodyBoostTiers(uniformT3.orderedParts), {
+    boostedCount: 3,
+    tiers: [3],
+    minTier: 3,
+    maxTier: 3,
+  });
+
+  const mixedTiers = summarizeCreepBody([
+    {type: 'tough', hits: 100, boost: 'XGHO2'},
+    {type: 'move', hits: 100, boost: 'ZO'},
+    {type: 'heal', hits: 100, boost: 'LHO2'},
+    {type: 'move', hits: 100},
+  ]);
+  assert.ok(mixedTiers);
+  assert.deepEqual(summarizeCreepBodyBoostTiers(mixedTiers.orderedParts), {
+    boostedCount: 3,
+    tiers: [1, 2, 3],
+    minTier: 1,
+    maxTier: 3,
+  });
+
+  const unboosted = summarizeCreepBody([
+    {type: 'work', hits: 100},
+    {type: 'carry', hits: 100},
+  ]);
+  assert.ok(unboosted);
+  assert.deepEqual(summarizeCreepBodyBoostTiers(unboosted.orderedParts), {
+    boostedCount: 0,
+    tiers: [],
+    minTier: null,
+    maxTier: null,
+  });
+
+  const unknownOnly = summarizeCreepBody([
+    {type: 'attack', hits: 100, boost: 'MYSTERY_CHEM'},
+    {type: 'attack', hits: 100, boost: 'MYSTERY_CHEM'},
+  ]);
+  assert.ok(unknownOnly);
+  assert.deepEqual(summarizeCreepBodyBoostTiers(unknownOnly.orderedParts), {
+    boostedCount: 2,
+    tiers: [],
+    minTier: null,
+    maxTier: null,
+  });
+});
+
+test('computeCreepBodyCategoryCombatMetrics and formatCreepBodyCombatSummary cover all 8 part types and inactive states', () => {
+  // TOUGH: 1 destroyed XGHO2 (ignored) + 1 damaged XGHO2 (60 HP -> 200 EHP) + 1 GHO2 (100 HP -> 200 EHP) + 1 GO (100 HP -> 142.857) + 1 plain (100 HP -> 100)
+  const toughBody = summarizeCreepBody([
+    {type: 'tough', hits: 0, boost: 'XGHO2'},
+    {type: 'tough', hits: 60, boost: 'XGHO2'},
+    {type: 'tough', hits: 100, boost: 'GHO2'},
+    {type: 'tough', hits: 100, boost: 'GO'},
+    {type: 'tough', hits: 100},
+    {type: 'move', hits: 100, boost: 'XZHO2'},
+  ]);
+  assert.ok(toughBody);
+  const toughMetrics = computeCreepBodyCategoryCombatMetrics('tough', toughBody.orderedParts);
+  assert.deepEqual(toughMetrics, {kind: 'tough', ehp: 643});
+  assert.equal(formatCreepBodyCombatSummary(toughMetrics, 'zh-Hans'), '等效承伤 643 EHP');
+  assert.equal(formatCreepBodyCombatSummary(toughMetrics, 'en'), '643 EHP');
+
+  // ATTACK / RANGED_ATTACK / HEAL / MOVE / CARRY / CLAIM
+  const combatBody = summarizeCreepBody([
+    {type: 'attack', hits: 100, boost: 'XUH2O'},
+    {type: 'attack', hits: 100, boost: 'UH'},
+    {type: 'attack', hits: 0, boost: 'XUH2O'},
+    {type: 'ranged_attack', hits: 100, boost: 'XKHO2'},
+    {type: 'ranged_attack', hits: 50, boost: 'KHO2'},
+    {type: 'heal', hits: 100, boost: 'XLHO2'},
+    {type: 'heal', hits: 100},
+    {type: 'move', hits: 100, boost: 'XZHO2'},
+    {type: 'move', hits: 100, boost: 'UH'}, // mismatched boost must fall back to 1x
+    {type: 'carry', hits: 100, boost: 'XKH2O'},
+    {type: 'carry', hits: 100, boost: 'KH2O'},
+    {type: 'claim', hits: 100},
+    {type: 'claim', hits: 20},
+    {type: 'claim', hits: 0},
+  ]);
+  assert.ok(combatBody);
+
+  const attackMetrics = computeCreepBodyCategoryCombatMetrics('attack', combatBody.orderedParts);
+  assert.deepEqual(attackMetrics, {kind: 'attack', melee: 180});
+  assert.equal(formatCreepBodyCombatSummary(attackMetrics, 'zh-Hans'), '近战攻击 180/t');
+  assert.equal(formatCreepBodyCombatSummary(attackMetrics, 'en'), 'Melee 180/t');
+
+  const rangedMetrics = computeCreepBodyCategoryCombatMetrics(
+    'ranged_attack',
+    combatBody.orderedParts,
+  );
+  assert.deepEqual(rangedMetrics, {kind: 'ranged_attack', ranged: 70});
+  assert.equal(formatCreepBodyCombatSummary(rangedMetrics, 'zh-Hans'), '远程攻击 70/t');
+  assert.equal(formatCreepBodyCombatSummary(rangedMetrics, 'en'), 'Ranged 70/t');
+
+  const healMetrics = computeCreepBodyCategoryCombatMetrics('heal', combatBody.orderedParts);
+  assert.deepEqual(healMetrics, {kind: 'heal', heal: 60, rangedHeal: 20});
+  assert.equal(
+    formatCreepBodyCombatSummary(healMetrics, 'zh-Hans'),
+    '近疗 60/t · 远疗 20/t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(healMetrics, 'en'),
+    'Heal 60/t · Ranged 20/t',
+  );
+
+  const moveMetrics = computeCreepBodyCategoryCombatMetrics('move', combatBody.orderedParts);
+  assert.deepEqual(moveMetrics, {kind: 'move', fatigue: 10});
+  assert.equal(formatCreepBodyCombatSummary(moveMetrics, 'zh-Hans'), '疲劳消减 -10/t');
+  assert.equal(formatCreepBodyCombatSummary(moveMetrics, 'en'), 'Fatigue -10/t');
+
+  const carryMetrics = computeCreepBodyCategoryCombatMetrics('carry', combatBody.orderedParts);
+  assert.deepEqual(carryMetrics, {kind: 'carry', capacity: 350});
+  assert.equal(formatCreepBodyCombatSummary(carryMetrics, 'zh-Hans'), '载重容量 350');
+  assert.equal(formatCreepBodyCombatSummary(carryMetrics, 'en'), 'Capacity 350');
+
+  const claimMetrics = computeCreepBodyCategoryCombatMetrics('claim', combatBody.orderedParts);
+  assert.deepEqual(claimMetrics, {kind: 'claim', reserve: 2, downgrade: 600});
+  assert.equal(
+    formatCreepBodyCombatSummary(claimMetrics, 'zh-Hans'),
+    '预订 +2/t · 削弱 600t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(claimMetrics, 'en'),
+    'Reserve +2/t · Downgrade -600t',
+  );
+
+  // All destroyed -> inactive
+  const destroyedBody = summarizeCreepBody([
+    {type: 'heal', hits: 0, boost: 'XLHO2'},
+    {type: 'heal', hits: 0, boost: 'XLHO2'},
+  ]);
+  assert.ok(destroyedBody);
+  const inactiveMetrics = computeCreepBodyCategoryCombatMetrics('heal', destroyedBody.orderedParts);
+  assert.deepEqual(inactiveMetrics, {kind: 'inactive'});
+  assert.equal(formatCreepBodyCombatSummary(inactiveMetrics, 'zh-Hans'), '已失效（0 生效）');
+  assert.equal(formatCreepBodyCombatSummary(inactiveMetrics, 'en'), 'Inactive (0 active)');
+
+  // Unknown part type returns null summary
+  assert.equal(formatCreepBodyCombatSummary({kind: 'unknown'}, 'en'), null);
+});
+
+test('WORK combat metrics distinguish unboosted, single-direction, harvest 3/5/7x, and mixed boosts', () => {
+  // Unboosted WORK -> shows harvest, build, upgrade
+  const plainWork = summarizeCreepBody([
+    {type: 'work', hits: 100},
+    {type: 'work', hits: 100},
+    {type: 'work', hits: 100},
+  ]);
+  assert.ok(plainWork);
+  const plainMetrics = plainWork.categories[0].combat;
+  assert.deepEqual(plainMetrics, {
+    kind: 'work',
+    harvest: 6,
+    build: 15,
+    repair: 300,
+    dismantle: 150,
+    upgrade: 3,
+    boostedKinds: [],
+  });
+  assert.equal(
+    formatCreepBodyCombatSummary(plainMetrics, 'zh-Hans'),
+    '采集 6/t · 建造 15/t · 升级 3/t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(plainMetrics, 'en'),
+    'Harvest 6/t · Build 15/t · Upgrade 3/t',
+  );
+
+  // Harvest boosts UO (3x), UHO2 (5x), XUHO2 (7x) -> 2*(3+5+7) = 30/t
+  const harvestWork = summarizeCreepBody([
+    {type: 'work', hits: 100, boost: 'UO'},
+    {type: 'work', hits: 100, boost: 'UHO2'},
+    {type: 'work', hits: 100, boost: 'XUHO2'},
+  ]);
+  assert.ok(harvestWork);
+  const harvestMetrics = harvestWork.categories[0].combat;
+  assert.equal(harvestMetrics.kind, 'work');
+  assert.equal(harvestMetrics.harvest, 30);
+  assert.deepEqual(harvestMetrics.boostedKinds, ['harvest']);
+  assert.equal(formatCreepBodyCombatSummary(harvestMetrics, 'zh-Hans'), '采集 30/t');
+  assert.equal(formatCreepBodyCombatSummary(harvestMetrics, 'en'), 'Harvest 30/t');
+
+  // Single buildRepair boost (6 XLH2O) -> 60 build, 1,200 repair
+  const builderWork = summarizeCreepBody(
+    Array.from({length: 6}, () => ({type: 'work', hits: 100, boost: 'XLH2O'})),
+  );
+  assert.ok(builderWork);
+  assert.equal(
+    formatCreepBodyCombatSummary(builderWork.categories[0].combat, 'zh-Hans'),
+    '建造 60/t · 维修 1,200/t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(builderWork.categories[0].combat, 'en'),
+    'Build 60/t · Repair 1,200/t',
+  );
+
+  // Single dismantle boost (20 XZH2O) -> 4,000 dismantle
+  const dismantlerWork = summarizeCreepBody(
+    Array.from({length: 20}, () => ({type: 'work', hits: 100, boost: 'XZH2O'})),
+  );
+  assert.ok(dismantlerWork);
+  assert.equal(
+    formatCreepBodyCombatSummary(dismantlerWork.categories[0].combat, 'zh-Hans'),
+    '拆除 4,000/t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(dismantlerWork.categories[0].combat, 'en'),
+    'Dismantle 4,000/t',
+  );
+
+  // Mixed XLH2O (6) + GH2O (4) + plain (2) -> build 90, repair 1,800, upgrade 15.2
+  const mixedWork = summarizeCreepBody([
+    ...Array.from({length: 6}, () => ({type: 'work', hits: 100, boost: 'XLH2O'})),
+    ...Array.from({length: 4}, () => ({type: 'work', hits: 100, boost: 'GH2O'})),
+    ...Array.from({length: 2}, () => ({type: 'work', hits: 100})),
+  ]);
+  assert.ok(mixedWork);
+  assert.equal(
+    formatCreepBodyCombatSummary(mixedWork.categories[0].combat, 'zh-Hans'),
+    '建造 90/t · 维修 1,800/t · 升级 15.2/t',
+  );
+  assert.equal(
+    formatCreepBodyCombatSummary(mixedWork.categories[0].combat, 'en'),
+    'Build 90/t · Repair 1,800/t · Upgrade 15.2/t',
+  );
+
+  // Fractional build output (1 LH -> 7.5 build, 150 repair)
+  const lhWork = summarizeCreepBody([{type: 'work', hits: 100, boost: 'LH'}]);
+  assert.ok(lhWork);
+  assert.equal(
+    formatCreepBodyCombatSummary(lhWork.categories[0].combat, 'en'),
+    'Build 7.5/t · Repair 150/t',
+  );
 });

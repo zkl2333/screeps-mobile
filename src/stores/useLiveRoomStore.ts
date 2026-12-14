@@ -30,9 +30,12 @@ import {
   DEFAULT_OFFICIAL_RENDERER_LAYERS,
   normalizeOfficialRendererLayerOptions,
   type OfficialRendererLayerOptions,
+  type RoomDprCap,
   type RoomLightingMode,
   type RoomSwampTextureMode,
+  type RoomTargetFps,
 } from '@core/official-renderer-bridge';
+import {isRoomDprCap, isRoomTargetFps} from '@core/room-render-policy';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {ScreepsWsClient} from '@core/screeps-ws';
@@ -43,7 +46,13 @@ import {
   setCachedTerrain,
 } from '@/utils/cache-manager';
 
-export type {LiveRoomConnectionStatus, RoomLightingMode, RoomSwampTextureMode};
+export type {
+  LiveRoomConnectionStatus,
+  RoomDprCap,
+  RoomLightingMode,
+  RoomSwampTextureMode,
+  RoomTargetFps,
+};
 
 export interface LiveRoomConnectionParams {
   serverUrl: string;
@@ -214,7 +223,8 @@ interface LiveRoomStoreState {
   selectTile: (tile: LiveRoomTileCoord | null, preferredObjectId?: string | null) => void;
   selectObjectId: (objectId: string | null) => void;
   toggleLayer: (layer: LiveRoomBooleanLayerKey) => void;
-  setRenderQuality: (quality: LiveRoomLayerOptions['renderQuality']) => void;
+  setMaxDpr: (maxDpr: RoomDprCap) => void;
+  setMaxFps: (maxFps: RoomTargetFps) => void;
   setLighting: (mode: RoomLightingMode) => void;
   setSwampTexture: (mode: RoomSwampTextureMode) => void;
   resetLayers: () => void;
@@ -653,11 +663,20 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
       });
     },
 
-    setRenderQuality: renderQuality => {
+    setMaxDpr: maxDpr => {
       hasUserMutatedLayers = true;
       set(state => {
-        if (state.layers.renderQuality === renderQuality) return state;
-        const layers = {...state.layers, renderQuality};
+        if (state.layers.maxDpr === maxDpr) return state;
+        const layers = {...state.layers, maxDpr};
+        persistLayerOptions(layers);
+        return {layers};
+      });
+    },
+    setMaxFps: maxFps => {
+      hasUserMutatedLayers = true;
+      set(state => {
+        if (state.layers.maxFps === maxFps) return state;
+        const layers = {...state.layers, maxFps};
         persistLayerOptions(layers);
         return {layers};
       });
@@ -736,6 +755,16 @@ void displayOptionsStorage.read().then(raw => {
     const parsed = JSON.parse(raw);
     const hydrated = normalizeOfficialRendererLayerOptions(parsed, DEFAULT_LIVE_ROOM_LAYERS);
     useLiveRoomStore.setState({layers: hydrated});
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      ('renderQuality' in parsed ||
+        !isRoomDprCap((parsed as Record<string, unknown>).maxDpr) ||
+        !isRoomTargetFps((parsed as Record<string, unknown>).maxFps))
+    ) {
+      persistLayerOptions(hydrated);
+    }
   } catch {
     // Ignore corrupted persisted preference file
   }

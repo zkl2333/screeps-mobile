@@ -68,6 +68,7 @@ function getRoomBadges(
   nowMs: number,
   locale: ReturnType<typeof useAppTranslation>['locale'],
   t: ReturnType<typeof useAppTranslation>['t'],
+  isDark: boolean,
   clock?: ShardClock | null,
 ): Array<{label: string; bg: string; color: string}> {
   const parsed = parseRoomName(roomName);
@@ -144,8 +145,8 @@ function getRoomBadges(
     const until = safeModeDeadline(stat.safeModeUntil, clock);
     tags.push({
       label: timed(t('world.safeMode'), until),
-      bg: 'rgba(255,214,10,0.22)',
-      color: '#FFD60A',
+      bg: isDark ? 'rgba(255, 232, 0, 0.16)' : 'rgba(255, 232, 0, 0.28)',
+      color: isDark ? '#CABE52' : '#7A5B00',
     });
   }
 
@@ -180,7 +181,7 @@ export function WorldMapRoomCard({
   }, [stat]);
   const nowMs = Date.now();
   const unavailable = stat?.status === 'closed' || stat?.status === 'out of borders' || isZoneActive(stat?.openTime, nowMs);
-  const tags = getRoomBadges(roomName, stat, nowMs, locale, t, shardClock);
+  const tags = getRoomBadges(roomName, stat, nowMs, locale, t, isDark, shardClock);
   const modeMeta = getDisplayModeMeta(displayMode, locale);
   const isMe = Boolean(stat?.ownerUserId && currentUserId && stat.ownerUserId === currentUserId);
   const ownerUserId = stat?.ownerUserId ?? null;

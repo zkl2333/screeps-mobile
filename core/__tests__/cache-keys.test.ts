@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  buildOverviewStatsCacheKey,
   buildPlayerProfileCacheKey,
+  matchesProfileScopedCacheKey,
   normalizePlayerProfileCacheKey,
   normalizePlayerProfileCacheSeason,
 } from '../cache-keys.ts';
@@ -137,4 +139,100 @@ test('normalizePlayerProfileCacheKey self-heals legacy 2-segment keys on hydrati
   assert.equal(cache.get('https://screeps.com|latest|alice'), null);
   assert.equal(storage.writeCount, 1);
   assert.ok(storage.value && !storage.value.includes('"https://screeps.com|alice"'));
+});
+
+test('buildOverviewStatsCacheKey normalizes server URL, defaults profileId, isolates 4 dimensions, and rejects invalid inputs', () => {
+  const keyDefaultUndef = buildOverviewStatsCacheKey(
+    ' https://screeps.com/// ',
+    undefined,
+    ' energyHarvested ',
+    8,
+  );
+  const keyDefaultEmpty = buildOverviewStatsCacheKey(
+    'https://screeps.com',
+    '   ',
+    'energyHarvested',
+    8,
+  );
+  const keyDefaultNull = buildOverviewStatsCacheKey(
+    'https://screeps.com/',
+    null,
+    'energyHarvested',
+    8,
+  );
+
+  assert.equal(keyDefaultUndef, 'https://screeps.com|default|energyHarvested|8');
+  assert.equal(keyDefaultEmpty, keyDefaultUndef);
+  assert.equal(keyDefaultNull, keyDefaultUndef);
+
+  // 4-dimensional isolation: server, profile, statName, interval
+  const kBase = buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', 8);
+  const kDiffServer = buildOverviewStatsCacheKey('https://screeps.com/ptr/', 'acc_1', 'energyHarvested', 8);
+  const kDiffProfile = buildOverviewStatsCacheKey('https://screeps.com', 'acc_2', 'energyHarvested', 8);
+  const kDiffStat = buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyControl', 8);
+  const kDiffInterval24h = buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', 180);
+  const kDiffInterval7d = buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', 1440);
+
+  assert.equal(kBase, 'https://screeps.com|acc_1|energyHarvested|8');
+  assert.equal(kDiffServer, 'https://screeps.com/ptr|acc_1|energyHarvested|8');
+  assert.equal(kDiffInterval24h, 'https://screeps.com|acc_1|energyHarvested|180');
+  assert.equal(kDiffInterval7d, 'https://screeps.com|acc_1|energyHarvested|1440');
+
+  const uniqueKeys = new Set([
+    kBase,
+    kDiffServer,
+    kDiffProfile,
+    kDiffStat,
+    kDiffInterval24h,
+    kDiffInterval7d,
+  ]);
+  assert.equal(uniqueKeys.size, 6);
+
+  // Invalid inputs return null
+  assert.equal(buildOverviewStatsCacheKey('', 'acc_1', 'energyHarvested', 8), null);
+  assert.equal(buildOverviewStatsCacheKey('   ', 'acc_1', 'energyHarvested', 8), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', '', 8), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', '   ', 8), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', 0), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', 60), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', -8), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', Number.NaN), null);
+  assert.equal(buildOverviewStatsCacheKey('https://screeps.com', 'acc_1', 'energyHarvested', undefined), null);
+});
+
+test('matchesProfileScopedCacheKey matches exact 2nd segment without prefix collisions', () => {
+  // Exact matches across 2-segment overview snapshot keys and 4-segment stats keys
+  assert.equal(matchesProfileScopedCacheKey('https://screeps.com|acc_1', 'acc_1'), true);
+  assert.equal(matchesProfileScopedCacheKey('https://screeps.com|acc_1', ' acc_1 '), true);
+  assert.equal(
+    matchesProfileScopedCacheKey('https://screeps.com|acc_1|energyHarvested|8', 'acc_1'),
+    true,
+  );
+  assert.equal(
+    matchesProfileScopedCacheKey('https://screeps.com/ptr|acc_1|creepsProduced|1440', 'acc_1'),
+    true,
+  );
+
+  // No prefix collision between acc_1 and acc_10 / acc_1_alt
+  assert.equal(matchesProfileScopedCacheKey('https://screeps.com|acc_10', 'acc_1'), false);
+  assert.equal(
+    matchesProfileScopedCacheKey('https://screeps.com|acc_10|energyHarvested|8', 'acc_1'),
+    false,
+  );
+  assert.equal(
+    matchesProfileScopedCacheKey('https://screeps.com|acc_1_alt|energyHarvested|8', 'acc_1'),
+    false,
+  );
+
+  // Segment position matters (must not match 1st or 3rd segment)
+  assert.equal(
+    matchesProfileScopedCacheKey('https://acc_1.example.com|acc_2|acc_1|8', 'acc_1'),
+    false,
+  );
+
+  // Malformed keys or empty profileId return false
+  assert.equal(matchesProfileScopedCacheKey('acc_1', 'acc_1'), false);
+  assert.equal(matchesProfileScopedCacheKey('|acc_1', 'acc_1'), false);
+  assert.equal(matchesProfileScopedCacheKey('https://screeps.com|acc_1', ''), false);
+  assert.equal(matchesProfileScopedCacheKey('https://screeps.com|acc_1', '   '), false);
 });

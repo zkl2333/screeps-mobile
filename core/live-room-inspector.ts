@@ -167,9 +167,45 @@ export interface CreepBodyPartSlot {
   status: CreepBodyPartSlotStatus;
 }
 
+export type CreepBodyBoostTier = 1 | 2 | 3;
+
+export type CreepBodyWorkBoostKind =
+  | 'harvest'
+  | 'buildRepair'
+  | 'dismantle'
+  | 'upgrade';
+
+export interface CreepBodyBoostTierSummary {
+  boostedCount: number;
+  tiers: CreepBodyBoostTier[];
+  minTier: CreepBodyBoostTier | null;
+  maxTier: CreepBodyBoostTier | null;
+}
+
+export type CreepBodyCombatMetrics =
+  | {kind: 'inactive'}
+  | {kind: 'tough'; ehp: number}
+  | {kind: 'attack'; melee: number}
+  | {kind: 'ranged_attack'; ranged: number}
+  | {kind: 'heal'; heal: number; rangedHeal: number}
+  | {kind: 'move'; fatigue: number}
+  | {kind: 'carry'; capacity: number}
+  | {kind: 'claim'; reserve: number; downgrade: number}
+  | {
+      kind: 'work';
+      harvest: number;
+      build: number;
+      repair: number;
+      dismantle: number;
+      upgrade: number;
+      boostedKinds: CreepBodyWorkBoostKind[];
+    }
+  | {kind: 'unknown'};
+
 export interface CreepBodyCategoryBoost {
   boost: string;
   count: number;
+  tier: CreepBodyBoostTier | null;
 }
 
 export interface CreepBodyCategorySummary {
@@ -183,6 +219,7 @@ export interface CreepBodyCategorySummary {
   hits: number;
   hitsMax: number;
   boosts: CreepBodyCategoryBoost[];
+  combat: CreepBodyCombatMetrics;
 }
 
 export interface CreepBodySummary {
@@ -538,43 +575,183 @@ export function summarizeObjectStore(obj: LiveRoomObject): ObjectStoreSummary {
   return {used, capacity, resources};
 }
 
-const CREEP_BODY_BOOST_SPECS: Readonly<
-  Record<string, {effectKey: string; value: string}>
-> = {
-  UH: {effectKey: 'attack', value: '+100%'},
-  UH2O: {effectKey: 'attack', value: '+200%'},
-  XUH2O: {effectKey: 'attack', value: '+300%'},
-  UO: {effectKey: 'harvest', value: '+200%'},
-  UHO2: {effectKey: 'harvest', value: '+400%'},
-  XUHO2: {effectKey: 'harvest', value: '+600%'},
-  KH: {effectKey: 'carry', value: '+100%'},
-  KH2O: {effectKey: 'carry', value: '+200%'},
-  XKH2O: {effectKey: 'carry', value: '+300%'},
-  KO: {effectKey: 'ranged', value: '+100%'},
-  KHO2: {effectKey: 'ranged', value: '+200%'},
-  XKHO2: {effectKey: 'ranged', value: '+300%'},
-  LH: {effectKey: 'buildRepair', value: '+50%'},
-  LH2O: {effectKey: 'buildRepair', value: '+80%'},
-  XLH2O: {effectKey: 'buildRepair', value: '+100%'},
-  LO: {effectKey: 'heal', value: '+100%'},
-  LHO2: {effectKey: 'heal', value: '+200%'},
-  XLHO2: {effectKey: 'heal', value: '+300%'},
-  ZH: {effectKey: 'dismantle', value: '+100%'},
-  ZH2O: {effectKey: 'dismantle', value: '+200%'},
-  XZH2O: {effectKey: 'dismantle', value: '+300%'},
-  ZO: {effectKey: 'move', value: '+100%'},
-  ZHO2: {effectKey: 'move', value: '+200%'},
-  XZHO2: {effectKey: 'move', value: '+300%'},
-  GH: {effectKey: 'upgrade', value: '+50%'},
-  GH2O: {effectKey: 'upgrade', value: '+80%'},
-  XGH2O: {effectKey: 'upgrade', value: '+100%'},
-  GO: {effectKey: 'tough', value: '-30%'},
-  GHO2: {effectKey: 'tough', value: '-50%'},
-  XGHO2: {effectKey: 'tough', value: '-70%'},
+interface CreepBodyBoostSpec {
+  effectKey: string;
+  value: string;
+  tier: CreepBodyBoostTier;
+  partType: 'tough' | 'attack' | 'ranged_attack' | 'heal' | 'move' | 'carry' | 'work';
+  multiplier: number;
+  workKind?: CreepBodyWorkBoostKind;
+}
+
+const CREEP_BODY_BOOST_SPECS: Readonly<Record<string, CreepBodyBoostSpec>> = {
+  UH: {effectKey: 'attack', value: '+100%', tier: 1, partType: 'attack', multiplier: 2},
+  UH2O: {effectKey: 'attack', value: '+200%', tier: 2, partType: 'attack', multiplier: 3},
+  XUH2O: {effectKey: 'attack', value: '+300%', tier: 3, partType: 'attack', multiplier: 4},
+  UO: {
+    effectKey: 'harvest',
+    value: '+200%',
+    tier: 1,
+    partType: 'work',
+    multiplier: 3,
+    workKind: 'harvest',
+  },
+  UHO2: {
+    effectKey: 'harvest',
+    value: '+400%',
+    tier: 2,
+    partType: 'work',
+    multiplier: 5,
+    workKind: 'harvest',
+  },
+  XUHO2: {
+    effectKey: 'harvest',
+    value: '+600%',
+    tier: 3,
+    partType: 'work',
+    multiplier: 7,
+    workKind: 'harvest',
+  },
+  KH: {effectKey: 'carry', value: '+100%', tier: 1, partType: 'carry', multiplier: 2},
+  KH2O: {effectKey: 'carry', value: '+200%', tier: 2, partType: 'carry', multiplier: 3},
+  XKH2O: {effectKey: 'carry', value: '+300%', tier: 3, partType: 'carry', multiplier: 4},
+  KO: {effectKey: 'ranged', value: '+100%', tier: 1, partType: 'ranged_attack', multiplier: 2},
+  KHO2: {effectKey: 'ranged', value: '+200%', tier: 2, partType: 'ranged_attack', multiplier: 3},
+  XKHO2: {effectKey: 'ranged', value: '+300%', tier: 3, partType: 'ranged_attack', multiplier: 4},
+  LH: {
+    effectKey: 'buildRepair',
+    value: '+50%',
+    tier: 1,
+    partType: 'work',
+    multiplier: 1.5,
+    workKind: 'buildRepair',
+  },
+  LH2O: {
+    effectKey: 'buildRepair',
+    value: '+80%',
+    tier: 2,
+    partType: 'work',
+    multiplier: 1.8,
+    workKind: 'buildRepair',
+  },
+  XLH2O: {
+    effectKey: 'buildRepair',
+    value: '+100%',
+    tier: 3,
+    partType: 'work',
+    multiplier: 2,
+    workKind: 'buildRepair',
+  },
+  LO: {effectKey: 'heal', value: '+100%', tier: 1, partType: 'heal', multiplier: 2},
+  LHO2: {effectKey: 'heal', value: '+200%', tier: 2, partType: 'heal', multiplier: 3},
+  XLHO2: {effectKey: 'heal', value: '+300%', tier: 3, partType: 'heal', multiplier: 4},
+  ZH: {
+    effectKey: 'dismantle',
+    value: '+100%',
+    tier: 1,
+    partType: 'work',
+    multiplier: 2,
+    workKind: 'dismantle',
+  },
+  ZH2O: {
+    effectKey: 'dismantle',
+    value: '+200%',
+    tier: 2,
+    partType: 'work',
+    multiplier: 3,
+    workKind: 'dismantle',
+  },
+  XZH2O: {
+    effectKey: 'dismantle',
+    value: '+300%',
+    tier: 3,
+    partType: 'work',
+    multiplier: 4,
+    workKind: 'dismantle',
+  },
+  ZO: {effectKey: 'move', value: '+100%', tier: 1, partType: 'move', multiplier: 2},
+  ZHO2: {effectKey: 'move', value: '+200%', tier: 2, partType: 'move', multiplier: 3},
+  XZHO2: {effectKey: 'move', value: '+300%', tier: 3, partType: 'move', multiplier: 4},
+  GH: {
+    effectKey: 'upgrade',
+    value: '+50%',
+    tier: 1,
+    partType: 'work',
+    multiplier: 1.5,
+    workKind: 'upgrade',
+  },
+  GH2O: {
+    effectKey: 'upgrade',
+    value: '+80%',
+    tier: 2,
+    partType: 'work',
+    multiplier: 1.8,
+    workKind: 'upgrade',
+  },
+  XGH2O: {
+    effectKey: 'upgrade',
+    value: '+100%',
+    tier: 3,
+    partType: 'work',
+    multiplier: 2,
+    workKind: 'upgrade',
+  },
+  GO: {effectKey: 'tough', value: '-30%', tier: 1, partType: 'tough', multiplier: 0.7},
+  GHO2: {effectKey: 'tough', value: '-50%', tier: 2, partType: 'tough', multiplier: 0.5},
+  XGHO2: {effectKey: 'tough', value: '-70%', tier: 3, partType: 'tough', multiplier: 0.3},
 };
 
+const WORK_BOOST_KIND_ORDER: readonly CreepBodyWorkBoostKind[] = [
+  'harvest',
+  'buildRepair',
+  'dismantle',
+  'upgrade',
+];
+
 /**
- * Return a concise localized effect hint for an official Screeps boost compound
+ * Return the tier (1 | 2 | 3) for a standard Screeps boost compound,
+ * or null for empty or unrecognized compounds.
+ */
+export function getCreepBodyBoostTier(
+  boost: string | null | undefined,
+): CreepBodyBoostTier | null {
+  if (!boost || typeof boost !== 'string') return null;
+  const spec = CREEP_BODY_BOOST_SPECS[boost.trim()];
+  return spec ? spec.tier : null;
+}
+
+/**
+ * Summarize boosted part count and sorted unique boost tiers across a creep body.
+ */
+export function summarizeCreepBodyBoostTiers(
+  orderedParts: readonly CreepBodyPartSlot[],
+): CreepBodyBoostTierSummary {
+  if (!Array.isArray(orderedParts) || orderedParts.length === 0) {
+    return {boostedCount: 0, tiers: [], minTier: null, maxTier: null};
+  }
+  let boostedCount = 0;
+  const tierSet = new Set<CreepBodyBoostTier>();
+  for (const slot of orderedParts) {
+    if (!slot || typeof slot.boost !== 'string') continue;
+    const trimmed = slot.boost.trim();
+    if (!trimmed) continue;
+    boostedCount += 1;
+    const tier = getCreepBodyBoostTier(trimmed);
+    if (tier !== null) {
+      tierSet.add(tier);
+    }
+  }
+  const tiers = [...tierSet].sort((a, b) => a - b);
+  return {
+    boostedCount,
+    tiers,
+    minTier: tiers.length > 0 ? tiers[0] : null,
+    maxTier: tiers.length > 0 ? tiers[tiers.length - 1] : null,
+  };
+}
+
+/**
+ * Return a concise localized effect hint for a standard Screeps boost compound
  * (e.g. "+300% fatigue reduction" for XZHO2), or null for unknown boosts.
  */
 export function getCreepBodyBoostHint(
@@ -589,6 +766,257 @@ export function getCreepBodyBoostHint(
     value: spec.value,
     ...opts,
   });
+}
+
+function roundToOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function formatCombatMetricNumber(value: number, locale?: SupportedLocale): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = roundToOneDecimal(value);
+  return formatNumber(rounded === 0 ? 0 : rounded, 'full', locale);
+}
+
+/**
+ * Compute effective per-tick or effective-HP combat metrics for a single body part
+ * category, counting only active slots (hits > 0) matching `partType`.
+ */
+export function computeCreepBodyCategoryCombatMetrics(
+  partType: string,
+  slots: readonly CreepBodyPartSlot[],
+): CreepBodyCombatMetrics {
+  if (!partType || !Array.isArray(slots) || slots.length === 0) {
+    return {kind: 'inactive'};
+  }
+
+  let activeCount = 0;
+  let ehpSum = 0;
+  let meleeSum = 0;
+  let rangedSum = 0;
+  let healSum = 0;
+  let rangedHealSum = 0;
+  let fatigueSum = 0;
+  let capacitySum = 0;
+  let harvestSum = 0;
+  let buildSum = 0;
+  let repairSum = 0;
+  let dismantleSum = 0;
+  let upgradeSum = 0;
+  const workBoostedSet = new Set<CreepBodyWorkBoostKind>();
+
+  for (const slot of slots) {
+    if (!slot || slot.type !== partType) continue;
+    const hits =
+      typeof slot.hits === 'number' && Number.isFinite(slot.hits) ? slot.hits : 0;
+    if (hits <= 0) continue;
+
+    activeCount += 1;
+    const boostCode =
+      typeof slot.boost === 'string' && slot.boost.trim() ? slot.boost.trim() : null;
+    const spec = boostCode ? CREEP_BODY_BOOST_SPECS[boostCode] : undefined;
+
+    switch (partType) {
+      case 'tough': {
+        const damageMult = spec && spec.partType === 'tough' ? spec.multiplier : 1;
+        ehpSum += hits / damageMult;
+        break;
+      }
+      case 'attack': {
+        const mult = spec && spec.partType === 'attack' ? spec.multiplier : 1;
+        meleeSum += 30 * mult;
+        break;
+      }
+      case 'ranged_attack': {
+        const mult = spec && spec.partType === 'ranged_attack' ? spec.multiplier : 1;
+        rangedSum += 10 * mult;
+        break;
+      }
+      case 'heal': {
+        const mult = spec && spec.partType === 'heal' ? spec.multiplier : 1;
+        healSum += 12 * mult;
+        rangedHealSum += 4 * mult;
+        break;
+      }
+      case 'move': {
+        const mult = spec && spec.partType === 'move' ? spec.multiplier : 1;
+        fatigueSum += 2 * mult;
+        break;
+      }
+      case 'carry': {
+        const mult = spec && spec.partType === 'carry' ? spec.multiplier : 1;
+        capacitySum += 50 * mult;
+        break;
+      }
+      case 'work': {
+        const workKind = spec && spec.partType === 'work' ? spec.workKind : undefined;
+        if (workKind) {
+          workBoostedSet.add(workKind);
+        }
+        const harvestMult = workKind === 'harvest' && spec ? spec.multiplier : 1;
+        const buildMult = workKind === 'buildRepair' && spec ? spec.multiplier : 1;
+        const dismantleMult = workKind === 'dismantle' && spec ? spec.multiplier : 1;
+        const upgradeMult = workKind === 'upgrade' && spec ? spec.multiplier : 1;
+
+        harvestSum += 2 * harvestMult;
+        buildSum += 5 * buildMult;
+        repairSum += 100 * buildMult;
+        dismantleSum += 50 * dismantleMult;
+        upgradeSum += 1 * upgradeMult;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (activeCount === 0) {
+    return {kind: 'inactive'};
+  }
+
+  switch (partType) {
+    case 'tough':
+      return {kind: 'tough', ehp: Math.round(ehpSum)};
+    case 'attack':
+      return {kind: 'attack', melee: Math.round(meleeSum)};
+    case 'ranged_attack':
+      return {kind: 'ranged_attack', ranged: Math.round(rangedSum)};
+    case 'heal':
+      return {
+        kind: 'heal',
+        heal: Math.round(healSum),
+        rangedHeal: Math.round(rangedHealSum),
+      };
+    case 'move':
+      return {kind: 'move', fatigue: Math.round(fatigueSum)};
+    case 'carry':
+      return {kind: 'carry', capacity: Math.round(capacitySum)};
+    case 'claim':
+      return {kind: 'claim', reserve: activeCount, downgrade: activeCount * 300};
+    case 'work':
+      return {
+        kind: 'work',
+        harvest: roundToOneDecimal(harvestSum),
+        build: roundToOneDecimal(buildSum),
+        repair: roundToOneDecimal(repairSum),
+        dismantle: roundToOneDecimal(dismantleSum),
+        upgrade: roundToOneDecimal(upgradeSum),
+        boostedKinds: WORK_BOOST_KIND_ORDER.filter(kind => workBoostedSet.has(kind)),
+      };
+    default:
+      return {kind: 'unknown'};
+  }
+}
+
+/**
+ * Format effective combat metrics for a body part category into a concise
+ * localized summary string, or null for unrecognized part types.
+ */
+export function formatCreepBodyCombatSummary(
+  metrics: CreepBodyCombatMetrics,
+  locale?: SupportedLocale,
+): string | null {
+  const opts = locale ? {lng: locale} : undefined;
+  switch (metrics.kind) {
+    case 'inactive':
+      return t('components.inspectorSheet.bodyCombat.inactive', opts);
+    case 'tough':
+      return t('components.inspectorSheet.bodyCombat.tough', {
+        ehp: formatCombatMetricNumber(metrics.ehp, locale),
+        ...opts,
+      });
+    case 'attack':
+      return t('components.inspectorSheet.bodyCombat.attack', {
+        power: formatCombatMetricNumber(metrics.melee, locale),
+        ...opts,
+      });
+    case 'ranged_attack':
+      return t('components.inspectorSheet.bodyCombat.rangedAttack', {
+        power: formatCombatMetricNumber(metrics.ranged, locale),
+        ...opts,
+      });
+    case 'heal':
+      return t('components.inspectorSheet.bodyCombat.heal', {
+        heal: formatCombatMetricNumber(metrics.heal, locale),
+        rangedHeal: formatCombatMetricNumber(metrics.rangedHeal, locale),
+        ...opts,
+      });
+    case 'move':
+      return t('components.inspectorSheet.bodyCombat.move', {
+        fatigue: formatCombatMetricNumber(metrics.fatigue, locale),
+        ...opts,
+      });
+    case 'carry':
+      return t('components.inspectorSheet.bodyCombat.carry', {
+        capacity: formatCombatMetricNumber(metrics.capacity, locale),
+        ...opts,
+      });
+    case 'claim':
+      return t('components.inspectorSheet.bodyCombat.claim', {
+        reserve: formatCombatMetricNumber(metrics.reserve, locale),
+        downgrade: formatCombatMetricNumber(metrics.downgrade, locale),
+        ...opts,
+      });
+    case 'work': {
+      const segments: string[] = [];
+      if (metrics.boostedKinds.length === 0) {
+        segments.push(
+          t('components.inspectorSheet.bodyCombat.workHarvest', {
+            value: formatCombatMetricNumber(metrics.harvest, locale),
+            ...opts,
+          }),
+          t('components.inspectorSheet.bodyCombat.workBuild', {
+            value: formatCombatMetricNumber(metrics.build, locale),
+            ...opts,
+          }),
+          t('components.inspectorSheet.bodyCombat.workUpgrade', {
+            value: formatCombatMetricNumber(metrics.upgrade, locale),
+            ...opts,
+          }),
+        );
+      } else {
+        for (const kind of metrics.boostedKinds) {
+          if (kind === 'harvest') {
+            segments.push(
+              t('components.inspectorSheet.bodyCombat.workHarvest', {
+                value: formatCombatMetricNumber(metrics.harvest, locale),
+                ...opts,
+              }),
+            );
+          } else if (kind === 'buildRepair') {
+            segments.push(
+              t('components.inspectorSheet.bodyCombat.workBuild', {
+                value: formatCombatMetricNumber(metrics.build, locale),
+                ...opts,
+              }),
+              t('components.inspectorSheet.bodyCombat.workRepair', {
+                value: formatCombatMetricNumber(metrics.repair, locale),
+                ...opts,
+              }),
+            );
+          } else if (kind === 'dismantle') {
+            segments.push(
+              t('components.inspectorSheet.bodyCombat.workDismantle', {
+                value: formatCombatMetricNumber(metrics.dismantle, locale),
+                ...opts,
+              }),
+            );
+          } else if (kind === 'upgrade') {
+            segments.push(
+              t('components.inspectorSheet.bodyCombat.workUpgrade', {
+                value: formatCombatMetricNumber(metrics.upgrade, locale),
+                ...opts,
+              }),
+            );
+          }
+        }
+      }
+      return segments.length > 0 ? segments.join(' · ') : null;
+    }
+    case 'unknown':
+    default:
+      return null;
+  }
 }
 
 /**
@@ -613,6 +1041,7 @@ export function groupCreepBodyPartsInOrder(
       hits: number;
       hitsMax: number;
       boostCounts: Map<string, number>;
+      slots: CreepBodyPartSlot[];
     }
   >();
 
@@ -631,6 +1060,7 @@ export function groupCreepBodyPartsInOrder(
         hits: 0,
         hitsMax: 0,
         boostCounts: new Map<string, number>(),
+        slots: [],
       };
       grouped.set(slot.type, entry);
     }
@@ -660,6 +1090,7 @@ export function groupCreepBodyPartsInOrder(
     if (boostCode) {
       entry.boostCounts.set(boostCode, (entry.boostCounts.get(boostCode) ?? 0) + 1);
     }
+    entry.slots.push({...slot, hits, maxHits, boost: boostCode});
   }
 
   return [...grouped.values()].map(entry => ({
@@ -673,8 +1104,18 @@ export function groupCreepBodyPartsInOrder(
     hits: entry.hits,
     hitsMax: entry.hitsMax,
     boosts: [...entry.boostCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([boost, count]) => ({boost, count})),
+      .map(([boost, count]) => ({
+        boost,
+        count,
+        tier: getCreepBodyBoostTier(boost),
+      }))
+      .sort((a, b) => {
+        const tierDiff = (b.tier ?? 0) - (a.tier ?? 0);
+        if (tierDiff !== 0) return tierDiff;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.boost.localeCompare(b.boost);
+      }),
+    combat: computeCreepBodyCategoryCombatMetrics(entry.type, entry.slots),
   }));
 }
 

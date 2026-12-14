@@ -28,6 +28,10 @@ import {
   type AccountProfile,
   type ProfileAuthMode,
 } from '@/storage/secure-storage';
+import {
+  clearCachedOverviewForProfile,
+  hydrateStartupOverviewCaches,
+} from '@/utils/cache-manager';
 import {activateSharedShard, activeShardsReady, dropSharedShard} from './activeShard';
 import {useCodeBranchesStore} from './useCodeBranchesStore';
 import {useConsoleStore} from './useConsoleStore';
@@ -61,6 +65,7 @@ function privateStores() {
 
 function dropAccount(key: string) {
   for (const store of privateStores()) store.dropAccount(key);
+  clearCachedOverviewForProfile(key);
   return dropSharedShard(key);
 }
 
@@ -205,6 +210,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
     const {id, serverUrl, userId, defaultShard, serverPreset, username, badge} = profile;
     savedProfileId = id;
     activateStores(id, defaultShard, serverUrl, serverPreset);
+    useOverviewStore.getState().seedFromCache({
+      serverUrl,
+      profileId: id,
+      userId,
+      mode: 'live',
+    });
     set({
       hydrated: true,
       mode: 'live',
@@ -303,7 +314,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (get().hydrated) return;
       const seq = switches.begin();
       // Legacy migration can itself write profiles and credentials.
-      const [store] = await Promise.all([enqueue(loadAccountProfilesStore), activeShardsReady]);
+      const [store] = await Promise.all([
+        enqueue(loadAccountProfilesStore),
+        activeShardsReady,
+        hydrateStartupOverviewCaches(),
+      ]);
       if (!switches.isCurrent(seq)) return;
       savedProfileId = store.activeProfileId;
       const active = store.activeProfileId

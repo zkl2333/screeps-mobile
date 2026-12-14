@@ -18,6 +18,8 @@ import {
   computeSafeInvaderCoreTtl,
   computeSafeSpawnSpawningAngle,
   INVADER_CORE_MAX_TTL,
+  isControllerSafeModeActive,
+  patchControllerMetadataForSafeMode,
   patchCreepMetadataForAccurateResourceOverlay,
   shouldShowCreepOtherResourceCircle,
   patchInvaderCoreMetadataForSafeTimers,
@@ -475,28 +477,48 @@ test('compiled powerBank completes the same pulse cycles at 60 and 120 Hz across
   assert.ok(Math.abs(cycles[0] - 30 / DEFAULT_TICK_DURATION_SECONDS) <= 1);
 });
 
-test('legacy layers migrate to high quality default and partial patches preserve explicit preferences', () => {
+test('legacy layers migrate renderQuality into independent maxDpr/maxFps with explicit fields taking priority', () => {
   const legacy = normalizeOfficialRendererLayerOptions({labels: true});
-  assert.equal(legacy.renderQuality, 'high');
+  assert.equal(legacy.maxDpr, 3);
+  assert.equal(legacy.maxFps, 60);
   assert.equal(legacy.showMetrics, false);
-  const updated = normalizeOfficialRendererLayerOptions({renderQuality: 'balanced', showMetrics: true}, legacy);
-  assert.equal(updated.renderQuality, 'balanced');
-  assert.equal(updated.showMetrics, true);
-  assert.deepEqual(normalizeOfficialRendererLayerOptions({renderQuality: 'auto', showMetrics: 0}, updated), updated);
-  const reset = normalizeOfficialRendererLayerOptions({renderQuality: 'low', showMetrics: false}, updated);
-  assert.equal(reset.renderQuality, 'low');
-  assert.equal(reset.showMetrics, false);
-  const explicitHigh = normalizeOfficialRendererLayerOptions({renderQuality: 'high'}, reset);
-  assert.equal(explicitHigh.renderQuality, 'high');
+
+  const fromLow = normalizeOfficialRendererLayerOptions({renderQuality: 'low', showMetrics: true});
+  assert.equal(fromLow.maxDpr, 1);
+  assert.equal(fromLow.maxFps, 20);
+  assert.equal(fromLow.showMetrics, true);
+
+  const fromBalanced = normalizeOfficialRendererLayerOptions({renderQuality: 'balanced'});
+  assert.equal(fromBalanced.maxDpr, 2);
+  assert.equal(fromBalanced.maxFps, 30);
+
+  const fromHigh = normalizeOfficialRendererLayerOptions({renderQuality: 'high'}, fromLow);
+  assert.equal(fromHigh.maxDpr, 3);
+  assert.equal(fromHigh.maxFps, 60);
+
+  // Explicit valid maxDpr/maxFps override legacy renderQuality; missing field still inherits from renderQuality
+  const mixedA = normalizeOfficialRendererLayerOptions({renderQuality: 'low', maxFps: 'native'});
+  assert.equal(mixedA.maxDpr, 1);
+  assert.equal(mixedA.maxFps, 'native');
+
+  const mixedB = normalizeOfficialRendererLayerOptions({renderQuality: 'balanced', maxDpr: 3});
+  assert.equal(mixedB.maxDpr, 3);
+  assert.equal(mixedB.maxFps, 30);
+
+  // Invalid values fall back to base
+  assert.deepEqual(
+    normalizeOfficialRendererLayerOptions({renderQuality: 'auto', maxDpr: 4, maxFps: 120, showMetrics: 0}, mixedA),
+    mixedA,
+  );
 });
 
-test('metric bridge accepts screen samples only for the active host and known quality', () => {
-  const metrics = {quality: 'balanced', fps: 29.7, frameMs: 4.8, dpr: 2, objects: 82};
+test('metric bridge accepts screen samples only for the active host with valid numeric metrics', () => {
+  const metrics = {fps: 29.7, frameMs: 4.8, dpr: 2, objects: 82};
   const message = {type: 'roomMetrics', metrics};
   const raw = JSON.stringify({...message, hostViewId: 5});
   assert.deepEqual(parseOfficialRendererMessage(raw, 5), message);
   assert.equal(parseOfficialRendererMessage(raw, 4), null);
-  for (const patch of [{fps: -1}, {objects: null}, {quality: 'other'}]) {
+  for (const patch of [{fps: -1}, {objects: null}, {dpr: -0.5}, {frameMs: 'bad'}]) {
     assert.equal(parseOfficialRendererMessage(JSON.stringify({
       ...message, metrics: {...metrics, ...patch},
     })), null);
@@ -527,4 +549,91 @@ test('name switches migrate independently, with explicit booleans taking priorit
   }), [true, false, true, false]);
   assert.deepEqual(names({...old, showMyCreepNames: true, showHostileSpawnNames: false}),
     [false, true, false, true]);
+});
+
+test('isControllerSafeModeActive guards gameTime <= 0 and expired safeMode timestamps', () => {
+  // Frame #1 where gameTime is 0 or missing must never activate an expired historical safeMode
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 12_345}, stateExtra: {gameTime: 0}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 12_345}, stateExtra: {}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 12_345}, stateExtra: {gameTime: -1}}),
+    false,
+  );
+
+  // Expired or invalid safeMode values -> false
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 10_000}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 9_999}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 0}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+  assert.equal(isControllerSafeModeActive(), false);
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: Number.NaN}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: Number.POSITIVE_INFINITY}, stateExtra: {gameTime: 10_000}}),
+    false,
+  );
+
+  // Active safe mode with positive finite gameTime -> true
+  assert.equal(
+    isControllerSafeModeActive({state: {safeMode: 15_000}, stateExtra: {gameTime: 10_000}}),
+    true,
+  );
+});
+
+test('patchControllerMetadataForSafeMode idempotently guards safeMode processors without altering visuals', () => {
+  assert.equal(patchControllerMetadataForSafeMode(null), false);
+  assert.equal(patchControllerMetadataForSafeMode({objects: {controller: {processors: []}}}), false);
+
+  const {RENDERER_METADATA: metadata} = loadRenderer();
+  const controller = metadata.objects.controller;
+  const ringProc = controller.processors.find((p: any) => p?.id === 'safeMode1');
+  const rippleProc = controller.processors.find(
+    (p: any) =>
+      p?.type === 'sprite' &&
+      p?.layer === 'effects' &&
+      p?.payload?.texture === 'glow' &&
+      p?.payload?.tint === 16765312,
+  );
+  assert.ok(ringProc, 'expected safeMode1 circle processor in controller metadata');
+  assert.ok(rippleProc, 'expected safeMode effects glow sprite processor in controller metadata');
+
+  const ringPayloadBefore = JSON.stringify(ringProc.payload);
+  const ringActionsBefore = JSON.stringify(ringProc.actions);
+  const ripplePayloadBefore = JSON.stringify(rippleProc.payload);
+  const rippleActionsBefore = JSON.stringify(rippleProc.actions);
+
+  assert.equal(patchControllerMetadataForSafeMode(metadata), true);
+  assert.equal(patchControllerMetadataForSafeMode(metadata), false);
+
+  assert.equal(ringProc.shouldRun, isControllerSafeModeActive);
+  assert.equal(rippleProc.shouldRun, isControllerSafeModeActive);
+  assert.equal(JSON.stringify(ringProc.payload), ringPayloadBefore);
+  assert.equal(JSON.stringify(ringProc.actions), ringActionsBefore);
+  assert.equal(JSON.stringify(rippleProc.payload), ripplePayloadBefore);
+  assert.equal(JSON.stringify(rippleProc.actions), rippleActionsBefore);
+
+  assert.equal(ringProc.shouldRun({state: {safeMode: 12_000}, stateExtra: {gameTime: 0}}), false);
+  assert.equal(ringProc.shouldRun({state: {safeMode: 12_000}, stateExtra: {gameTime: 10_000}}), true);
+  assert.equal(rippleProc.shouldRun({state: {safeMode: 12_000}, stateExtra: {gameTime: 0}}), false);
+  assert.equal(rippleProc.shouldRun({state: {safeMode: 12_000}, stateExtra: {gameTime: 10_000}}), true);
 });

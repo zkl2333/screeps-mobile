@@ -275,3 +275,57 @@ export function patchPowerBankMetadataForSafePulseDuration(
   bank.__screepsSafePulsePatched = true;
   return true;
 }
+
+/**
+ * Evaluates whether a controller's safe mode is active while guarding against
+ * `gameTime <= 0` (e.g. initial frames before tick sync) so expired historical
+ * `safeMode` timestamps cannot falsely trigger safe-mode visual effects.
+ */
+export function isControllerSafeModeActive(params?: {
+  state?: {safeMode?: unknown};
+  stateExtra?: {gameTime?: unknown};
+}): boolean {
+  const safeMode = Number(params?.state?.safeMode);
+  const gameTime = Number(params?.stateExtra?.gameTime);
+  return (
+    Number.isFinite(safeMode) &&
+    safeMode > 0 &&
+    Number.isFinite(gameTime) &&
+    gameTime > 0 &&
+    safeMode > gameTime
+  );
+}
+
+/**
+ * Idempotently patches controller safe-mode effect processors to require a
+ * positive finite `gameTime` in `shouldRun` without altering original colors,
+ * geometry, alpha, or animation timings.
+ *
+ * Must be called BEFORE `GameRenderer.compileMetadata(metadata)`.
+ */
+export function patchControllerMetadataForSafeMode(metadata: any): boolean {
+  const controller = metadata?.objects?.controller;
+  if (!Array.isArray(controller?.processors) || controller.__screepsSafeModeGuardPatched) {
+    return false;
+  }
+
+  let patched = false;
+  for (const proc of controller.processors) {
+    if (!proc || typeof proc !== 'object') continue;
+    const isSafeModeRing = proc.id === 'safeMode1';
+    const isSafeModeRipple =
+      proc.type === 'sprite' &&
+      proc.layer === 'effects' &&
+      proc.payload?.texture === 'glow' &&
+      proc.payload?.tint === 16765312;
+    if (isSafeModeRing || isSafeModeRipple) {
+      proc.shouldRun = isControllerSafeModeActive;
+      patched = true;
+    }
+  }
+
+  if (patched) {
+    controller.__screepsSafeModeGuardPatched = true;
+  }
+  return patched;
+}

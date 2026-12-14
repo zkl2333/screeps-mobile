@@ -1,8 +1,11 @@
 import {
-  DEFAULT_ROOM_RENDER_QUALITY,
-  isRoomRenderQuality,
+  DEFAULT_ROOM_DPR_CAP,
+  DEFAULT_ROOM_TARGET_FPS,
+  isRoomDprCap,
+  isRoomTargetFps,
+  type RoomDprCap,
   type RoomMetrics,
-  type RoomRenderQuality,
+  type RoomTargetFps,
 } from './room-render-policy.ts';
 import type {FrameRevision} from './room-transition.ts';
 import {
@@ -41,7 +44,7 @@ export type {
   SeamlessWorldOutboundMessage,
 } from './seamless-map.ts';
 
-export type {RoomRenderQuality} from './room-render-policy.ts';
+export type {RoomDprCap, RoomTargetFps} from './room-render-policy.ts';
 export type RoomLightingMode = 'normal' | 'low' | 'disabled';
 export type RoomSwampTextureMode = 'animated' | 'static' | 'disabled';
 
@@ -57,7 +60,8 @@ export interface OfficialRendererLayerOptions {
   visuals: boolean;
   effects: boolean;
   grid: boolean;
-  renderQuality: RoomRenderQuality;
+  maxDpr: RoomDprCap;
+  maxFps: RoomTargetFps;
   showMetrics: boolean;
   lighting: RoomLightingMode;
   swampTexture: RoomSwampTextureMode;
@@ -75,10 +79,17 @@ export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
   visuals: true,
   effects: true,
   grid: false,
-  renderQuality: DEFAULT_ROOM_RENDER_QUALITY,
+  maxDpr: DEFAULT_ROOM_DPR_CAP,
+  maxFps: DEFAULT_ROOM_TARGET_FPS,
   showMetrics: false,
   lighting: 'normal',
   swampTexture: 'animated',
+};
+
+const LEGACY_RENDER_QUALITY_PRESETS: Record<string, {maxDpr: RoomDprCap; maxFps: RoomTargetFps}> = {
+  low: {maxDpr: 1, maxFps: 20},
+  balanced: {maxDpr: 2, maxFps: 30},
+  high: {maxDpr: 3, maxFps: 60},
 };
 
 export function normalizeOfficialRendererLayerOptions(
@@ -94,6 +105,12 @@ export function normalizeOfficialRendererLayerOptions(
   const legacyMyNames = typeof obj.showMyNames === 'boolean' ? obj.showMyNames : legacyLabels;
   const legacyHostileNames =
     typeof obj.showHostileNames === 'boolean' ? obj.showHostileNames : undefined;
+
+  const legacyQuality =
+    typeof obj.renderQuality === 'string' &&
+    Object.prototype.hasOwnProperty.call(LEGACY_RENDER_QUALITY_PRESETS, obj.renderQuality)
+      ? LEGACY_RENDER_QUALITY_PRESETS[obj.renderQuality]
+      : undefined;
 
   const lighting: RoomLightingMode =
     obj.lighting === 'normal' || obj.lighting === 'low' || obj.lighting === 'disabled'
@@ -142,7 +159,8 @@ export function normalizeOfficialRendererLayerOptions(
     visuals: typeof obj.visuals === 'boolean' ? obj.visuals : base.visuals,
     effects: typeof obj.effects === 'boolean' ? obj.effects : base.effects,
     grid: typeof obj.grid === 'boolean' ? obj.grid : base.grid,
-    renderQuality: isRoomRenderQuality(obj.renderQuality) ? obj.renderQuality : base.renderQuality,
+    maxDpr: isRoomDprCap(obj.maxDpr) ? obj.maxDpr : (legacyQuality?.maxDpr ?? base.maxDpr),
+    maxFps: isRoomTargetFps(obj.maxFps) ? obj.maxFps : (legacyQuality?.maxFps ?? base.maxFps),
     showMetrics: typeof obj.showMetrics === 'boolean' ? obj.showMetrics : base.showMetrics,
     lighting,
     swampTexture,
@@ -936,12 +954,12 @@ export function parseOfficialRendererMessage(
   switch (parsed.type) {
     case 'roomMetrics': {
       const m = parsed.metrics;
-      if (!isPlainObject(m) || !isRoomRenderQuality(m.quality)) return null;
+      if (!isPlainObject(m)) return null;
       const {fps, frameMs, dpr, objects} = m;
       if (typeof fps !== 'number' || typeof frameMs !== 'number' ||
           typeof dpr !== 'number' || typeof objects !== 'number' ||
           ![fps, frameMs, dpr, objects].every(n => Number.isFinite(n) && n >= 0)) return null;
-      return {type: 'roomMetrics', metrics: {fps, frameMs, dpr, objects, quality: m.quality}};
+      return {type: 'roomMetrics', metrics: {fps, frameMs, dpr, objects}};
     }
     case 'frameReceived':
       if (typeof parsed.seq !== 'number' || typeof parsed.viewId !== 'number') return null;

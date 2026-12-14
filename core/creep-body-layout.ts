@@ -143,6 +143,73 @@ export function computeCreepBodyMatrixMetrics(
   };
 }
 
+export interface CreepBodyDotCanvasMetrics {
+  canvasSize: number;
+  center: number;
+  outerRadius: number;
+  bleed: number;
+}
+
+/**
+ * Compute an integer-sized SVG canvas with symmetric anti-aliasing bleed around
+ * a circular body-part dot so half-point diameters do not clip along the right
+ * or bottom edges on iOS CoreGraphics.
+ */
+export function computeCreepBodyDotCanvasMetrics(
+  outerSize: number,
+  bleedPx = 1,
+): CreepBodyDotCanvasMetrics {
+  if (!Number.isFinite(outerSize) || outerSize <= 0) {
+    return {canvasSize: 0, center: 0, outerRadius: 0, bleed: 0};
+  }
+  const safeBleed = Number.isFinite(bleedPx) && bleedPx >= 0 ? bleedPx : 1;
+  const canvasSize = Math.ceil(outerSize + safeBleed * 2);
+  const center = canvasSize / 2;
+  const outerRadius = outerSize / 2;
+  const bleed = (canvasSize - outerSize) / 2;
+  return {canvasSize, center, outerRadius, bleed};
+}
+
+export interface CreepBodyDamageOverlay {
+  visible: boolean;
+  deadRatio: number;
+  coverHeight: number;
+}
+
+/**
+ * Compute inner dark overlay geometry for a damaged or destroyed body-part dot
+ * using the standard 1/13-inset inner radius and exact missing-HP proportion.
+ */
+export function computeCreepBodyDamageOverlay(
+  deadOverlayRadius: number,
+  hits: number,
+  maxHits: number,
+): CreepBodyDamageOverlay {
+  if (
+    !Number.isFinite(deadOverlayRadius) ||
+    deadOverlayRadius <= 0 ||
+    !Number.isFinite(maxHits) ||
+    maxHits <= 0 ||
+    !Number.isFinite(hits) ||
+    hits >= maxHits
+  ) {
+    return {visible: false, deadRatio: 0, coverHeight: 0};
+  }
+  if (hits <= 0) {
+    return {
+      visible: true,
+      deadRatio: 1,
+      coverHeight: deadOverlayRadius * 2,
+    };
+  }
+  const deadRatio = Math.max(0, Math.min(1, 1 - hits / maxHits));
+  return {
+    visible: true,
+    deadRatio,
+    coverHeight: deadOverlayRadius * 2 * deadRatio,
+  };
+}
+
 export interface CreepBodySlotLike {
   index: number;
   type: string;

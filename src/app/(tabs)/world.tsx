@@ -1359,7 +1359,8 @@ export default function WorldScreen() {
     () => roomSafeMode(matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs),
     [matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs],
   );
-  const setRenderQuality = useLiveRoomStore(s => s.setRenderQuality);
+  const setMaxDpr = useLiveRoomStore(s => s.setMaxDpr);
+  const setMaxFps = useLiveRoomStore(s => s.setMaxFps);
   const topOffset = Math.max(insets.top, 12) + 8;
   const floatingTabBottomOffset = computeFloatingBottomOffset({
     platform: Platform.OS,
@@ -2091,7 +2092,8 @@ export default function WorldScreen() {
         visible={liveLayerModalOpen}
         layers={liveLayers}
         onToggleLayer={toggleLiveLayer}
-        onSetRenderQuality={setRenderQuality}
+        onSetMaxDpr={setMaxDpr}
+        onSetMaxFps={setMaxFps}
         onSetLighting={setLiveLighting}
         onSetSwampTexture={setLiveSwampTexture}
         onResetDefaults={resetLiveLayers}

@@ -1,9 +1,9 @@
 import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
 import {
   clampRoomDpr,
-  DEFAULT_ROOM_RENDER_QUALITY,
+  DEFAULT_ROOM_DPR_CAP,
   shouldSmoothWorldRoomTile,
-  type RoomRenderQuality,
+  type RoomDprCap,
 } from '../core/room-render-policy.ts';
 import {formatNumber} from '../core/format.ts';
 import {
@@ -29,9 +29,7 @@ import {
   type WorldMapLodDecision,
 } from '../core/seamless-map.ts';
 import {
-  formatRoomName,
   getWorldBoundsFromSize,
-  isWithinWorldBounds,
   type RoomSectorKind,
   type WorldBounds,
 } from '../core/world-coords.ts';
@@ -115,18 +113,10 @@ export interface TileFailureTransition {
 
 export type RoomZoneKind = 'novice' | 'respawn' | null;
 
-export interface ZoneOuterEdges {
-  top: boolean;
-  right: boolean;
-  bottom: boolean;
-  left: boolean;
-}
-
-interface LineSegment {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
+export interface SafeModeFrameGeometry {
+  strokeStyle: string;
+  lineWidth: number;
+  inset: number;
 }
 
 interface CachedBadgeEntry {
@@ -159,7 +149,7 @@ export interface CachedRoomMap2CanvasEntry {
 
 export function resolveWorldMapDpr(
   rawDpr?: number,
-  quality: RoomRenderQuality = DEFAULT_ROOM_RENDER_QUALITY,
+  maxDpr: RoomDprCap = DEFAULT_ROOM_DPR_CAP,
 ): number {
   const candidate =
     rawDpr !== undefined
@@ -167,7 +157,7 @@ export function resolveWorldMapDpr(
       : typeof window !== 'undefined'
         ? Number(window.devicePixelRatio || 1)
         : 1;
-  return Math.min(clampRoomDpr(candidate, quality), WORLD_MAP_MAX_DPR);
+  return Math.min(clampRoomDpr(candidate, maxDpr), WORLD_MAP_MAX_DPR);
 }
 
 export function isRoomMap2CacheEntryValid(
@@ -306,23 +296,37 @@ export function resolveRoomZoneKind(
   return null;
 }
 
-export function computeZoneOuterEdges(
-  wx: number,
-  wy: number,
-  zoneKind: Exclude<RoomZoneKind, null>,
-  getNeighborZone: (neighborRoomName: string, neighborWx: number, neighborWy: number) => RoomZoneKind,
-): ZoneOuterEdges {
-  const topName = formatRoomName(wx, wy - 1);
-  const rightName = formatRoomName(wx + 1, wy);
-  const bottomName = formatRoomName(wx, wy + 1);
-  const leftName = formatRoomName(wx - 1, wy);
-
+/**
+ * Resolves the standard translucent edge-aligned yellow frame geometry for a safe-mode room cell.
+ * Line width scales smoothly in `[1, 3]` px as `cellPx` moves across `[50, 150]` px with no glow.
+ */
+export function resolveSafeModeFrameGeometry(cellPx: number): SafeModeFrameGeometry | null {
+  if (!Number.isFinite(cellPx)) {
+    return null;
+  }
+  const lineWidth = Math.max(1, Math.min(3, cellPx / 50));
+  const inset = Math.max(1, lineWidth / 2);
+  if (cellPx <= inset * 2) {
+    return null;
+  }
   return {
-    top: getNeighborZone(topName, wx, wy - 1) !== zoneKind,
-    right: getNeighborZone(rightName, wx + 1, wy) !== zoneKind,
-    bottom: getNeighborZone(bottomName, wx, wy + 1) !== zoneKind,
-    left: getNeighborZone(leftName, wx - 1, wy) !== zoneKind,
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth,
+    inset,
   };
+}
+
+/**
+ * Resolves the standard translucent full-cell fill color for active Novice / Respawn zones.
+ */
+export function resolveWorldZoneOverlayFill(zoneKind: RoomZoneKind): string | null {
+  if (zoneKind === 'novice') {
+    return 'rgba(87, 255, 89, 0.10)';
+  }
+  if (zoneKind === 'respawn') {
+    return 'rgba(0, 110, 255, 0.15)';
+  }
+  return null;
 }
 
 export type ClaimableMaskStatInput = Partial<
@@ -804,7 +808,7 @@ export interface WorldMapRenderParams {
   camera: SeamlessCamera;
   focusedRoom: string | null;
   liveStageVisible: boolean;
-  renderQuality?: RoomRenderQuality;
+  maxDpr?: RoomDprCap;
 }
 
 export class WorldMapRenderer {
@@ -1521,9 +1525,9 @@ export class WorldMapRenderer {
   }
 
   public render(params: WorldMapRenderParams): SeamlessVisibleWindow {
-    const {viewport, camera, focusedRoom, renderQuality} = params;
+    const {viewport, camera, focusedRoom, maxDpr} = params;
     this.roomFocused = !!focusedRoom;
-    const effectiveDpr = resolveWorldMapDpr(params.dpr, renderQuality);
+    const effectiveDpr = resolveWorldMapDpr(params.dpr, maxDpr);
     const width = Math.max(1, Math.round(viewport.width));
     const height = Math.max(1, Math.round(viewport.height));
 
@@ -1605,21 +1609,7 @@ export class WorldMapRenderer {
     const activeGraffitiKeys = new Set<string>();
     const nextVisibleTileCandidates = new Map<string, PendingTileRequest>();
     const desiredTileCandidates: PendingTileRequest[] = [];
-    const noviceOuterSegments: LineSegment[] = [];
-    const safeRooms: Array<{rx: number; ry: number}> = [];
-    const respawnOuterSegments: LineSegment[] = [];
-    const zoneLineWidth = cellPx >= 64 ? 2.4 : cellPx >= 28 ? 1.8 : 1.3;
-    const zoneInset = Math.min(cellPx * 0.25, Math.max(0.75, zoneLineWidth * 0.5));
-    const getNeighborZone = (
-      neighborRoomName: string,
-      neighborWx: number,
-      neighborWy: number,
-    ): RoomZoneKind => {
-      if (!isWithinWorldBounds(neighborWx, neighborWy, this.bounds)) {
-        return null;
-      }
-      return resolveRoomZoneKind(this.rooms.get(neighborRoomName), nowMs);
-    };
+    const isClaimMaskActive = showClaimMask(this.displayMode, this.highlightClaimableRooms);
 
     this.activeTileKeys = activeTileKeys;
     this.activeTerrainKeys = activeTerrainKeys;
@@ -1649,47 +1639,6 @@ export class WorldMapRenderer {
           desiredTileCandidates,
         );
 
-        const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
-        if (!isClosedRoom) {
-          if (stat && isSafeModeActive(stat, nowMs, this.shardClock)) safeRooms.push({rx, ry});
-          const zoneKind = resolveRoomZoneKind(stat, nowMs);
-          if (zoneKind) {
-            ctx.fillStyle =
-              zoneKind === 'novice' ? 'rgba(52, 199, 89, 0.045)' : 'rgba(59, 130, 246, 0.06)';
-            ctx.fillRect(rx, ry, cellPx, cellPx);
-
-            const edges = computeZoneOuterEdges(cell.wx, cell.wy, zoneKind, getNeighborZone);
-            const targetSegments =
-              zoneKind === 'novice' ? noviceOuterSegments : respawnOuterSegments;
-            const leftX = rx + (edges.left ? zoneInset : 0);
-            const rightX = rx + cellPx - (edges.right ? zoneInset : 0);
-            const topY = ry + (edges.top ? zoneInset : 0);
-            const bottomY = ry + cellPx - (edges.bottom ? zoneInset : 0);
-            if (edges.top) {
-              targetSegments.push({x1: leftX, y1: ry + zoneInset, x2: rightX, y2: ry + zoneInset});
-            }
-            if (edges.bottom) {
-              targetSegments.push({
-                x1: leftX,
-                y1: ry + cellPx - zoneInset,
-                x2: rightX,
-                y2: ry + cellPx - zoneInset,
-              });
-            }
-            if (edges.left) {
-              targetSegments.push({x1: rx + zoneInset, y1: topY, x2: rx + zoneInset, y2: bottomY});
-            }
-            if (edges.right) {
-              targetSegments.push({
-                x1: rx + cellPx - zoneInset,
-                y1: topY,
-                x2: rx + cellPx - zoneInset,
-                y2: bottomY,
-              });
-            }
-          }
-        }
-
         if (showRoomMap2) {
           const map2 = this.roomMap2.get(cell.roomName);
           if (map2) {
@@ -1701,7 +1650,8 @@ export class WorldMapRenderer {
           }
         }
 
-        if (showClaimMask(this.displayMode, this.highlightClaimableRooms)) {
+        const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
+        if (isClaimMaskActive) {
           const claimableMaskFill = resolveOfficialClaimableMaskFill(
             cell.sectorKind,
             stat,
@@ -1710,6 +1660,26 @@ export class WorldMapRenderer {
           if (claimableMaskFill) {
             ctx.fillStyle = claimableMaskFill;
             ctx.fillRect(rx, ry, cellPx, cellPx);
+          }
+        } else if (!isClosedRoom) {
+          const zoneFill = resolveWorldZoneOverlayFill(resolveRoomZoneKind(stat, nowMs));
+          if (zoneFill) {
+            ctx.fillStyle = zoneFill;
+            ctx.fillRect(rx, ry, cellPx, cellPx);
+          }
+        }
+
+        if (!isClosedRoom && stat && isSafeModeActive(stat, nowMs, this.shardClock)) {
+          const safeFrame = resolveSafeModeFrameGeometry(cellPx);
+          if (safeFrame) {
+            ctx.strokeStyle = safeFrame.strokeStyle;
+            ctx.lineWidth = safeFrame.lineWidth;
+            ctx.strokeRect(
+              rx + safeFrame.inset,
+              ry + safeFrame.inset,
+              cellPx - safeFrame.inset * 2,
+              cellPx - safeFrame.inset * 2,
+            );
           }
         }
 
@@ -1800,26 +1770,6 @@ export class WorldMapRenderer {
       ctx.stroke();
     }
 
-    // 3.5 Novice (green) & Respawn (blue) outer zone perimeters
-    if (noviceOuterSegments.length > 0) {
-      this.drawZoneOuterSegments(
-        ctx,
-        noviceOuterSegments,
-        '#34C759',
-        'rgba(52, 199, 89, 0.24)',
-        zoneLineWidth,
-      );
-    }
-    if (respawnOuterSegments.length > 0) {
-      this.drawZoneOuterSegments(
-        ctx,
-        respawnOuterSegments,
-        '#3B82F6',
-        'rgba(59, 130, 246, 0.24)',
-        zoneLineWidth,
-      );
-    }
-
     // World outer border
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1.5;
@@ -1828,19 +1778,6 @@ export class WorldMapRenderer {
     // 3.8 Game.map.visual continuous cross-room vector overlay
     if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
       this.drawMapVisualLayer(ctx, camera, width, height);
-    }
-
-    if (safeRooms.length) {
-      ctx.save();
-      ctx.strokeStyle = '#FFD60A';
-      ctx.lineWidth = Math.min(4, Math.max(1, cellPx * 0.045));
-      ctx.shadowColor = 'rgba(255, 214, 10, 0.22)';
-      ctx.shadowBlur = ctx.lineWidth * 2;
-      const inset = Math.min(cellPx * 0.22, 3 + ctx.lineWidth / 2);
-      for (const {rx, ry} of safeRooms) {
-        ctx.strokeRect(rx + inset, ry + inset, cellPx - 2 * inset, cellPx - 2 * inset);
-      }
-      ctx.restore();
     }
 
     // 4. Selected room highlight & live focus frame on top so borders never get clipped
@@ -1860,36 +1797,6 @@ export class WorldMapRenderer {
 
     ctx.restore();
     return visibleWindow;
-  }
-
-  private drawZoneOuterSegments(
-    ctx: CanvasRenderingContext2D,
-    segments: readonly LineSegment[],
-    strokeColor: string,
-    glowColor: string,
-    lineWidth: number,
-  ): void {
-    if (segments.length === 0) return;
-    ctx.save();
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-
-    // Soft outer glow stroke
-    ctx.beginPath();
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.lineTo(seg.x2, seg.y2);
-    }
-    ctx.strokeStyle = glowColor;
-    ctx.lineWidth = lineWidth * 2.4;
-    ctx.stroke();
-
-    // Crisp outer perimeter stroke
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = lineWidth;
-    ctx.stroke();
-    ctx.restore();
   }
 
   private drawRoomTerrain(

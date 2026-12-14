@@ -12,7 +12,6 @@ import {
   buildRoomSkinCacheKey,
   canScheduleTileEntry,
   computeDynamicCacheLimit,
-  computeZoneOuterEdges,
   evaluateTileFailureTransition,
   hasLandscapeSkin,
   isRoomMap2CacheEntryValid,
@@ -22,8 +21,10 @@ import {
   resolveOwnerModeCellTint,
   resolveRoomSkinPalette,
   resolveRoomZoneKind,
+  resolveSafeModeFrameGeometry,
   resolveWorldMapDpr,
   resolveWorldMapLod,
+  resolveWorldZoneOverlayFill,
   WORLD_CACHE_VISIBLE_HEADROOM,
   WORLD_GRAFFITI_MIN_CELL_PX,
   WORLD_GRID_LINE_COLOR,
@@ -562,7 +563,7 @@ test('mergePendingSeamlessFrame does not leak reset flags or terrain across diff
   assert.equal(updatedTerrain.payload.terrainEncoded, terrainB);
 });
 
-test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to 3x per renderQuality and disable tile smoothing at >=150 physical px', t => {
+test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to 3x per maxDpr and disable tile smoothing at >=150 physical px', t => {
   const {createdImages} = installFakeDom(t);
 
   assert.equal(WORLD_MAP_MAX_DPR, 3);
@@ -574,8 +575,8 @@ test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to
   assert.equal(resolveWorldMapDpr(2), 2);
   assert.equal(resolveWorldMapDpr(3), 3);
   assert.equal(resolveWorldMapDpr(4), 3);
-  assert.equal(resolveWorldMapDpr(3, 'balanced'), 2);
-  assert.equal(resolveWorldMapDpr(3, 'low'), 1);
+  assert.equal(resolveWorldMapDpr(3, 2), 2);
+  assert.equal(resolveWorldMapDpr(3, 1), 1);
 
   let lastTransform: number[] | null = null;
   const tileSmoothingStates: boolean[] = [];
@@ -600,14 +601,14 @@ test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to
     tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
   });
 
-  // 1) High quality on 3x screen renders backing canvas at 3x
+  // 1) maxDpr 3 on 3x screen renders backing canvas at 3x
   renderer.render({
     viewport: {width: 390, height: 844},
     dpr: 3,
     camera: {offsetX: 0, offsetY: 0, cellPx: 88},
     focusedRoom: null,
     liveStageVisible: false,
-    renderQuality: 'high',
+    maxDpr: 3,
   });
 
   assert.equal(mainCanvas.width, 390 * 3);
@@ -618,7 +619,7 @@ test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to
 
   // Mark tiles loaded and re-render at cellPx=88:
   // - At 3x (88*3 = 264 >= 150 physical px), tile smoothing is OFF for sharp pixel edges
-  // - At 1x ('low', 88*1 = 88 < 150 physical px), tile smoothing is ON for downscale anti-aliasing
+  // - At 1x (88*1 = 88 < 150 physical px), tile smoothing is ON for downscale anti-aliasing
   for (const img of createdImages) {
     img.onload?.();
   }
@@ -629,24 +630,24 @@ test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to
     camera: {offsetX: 0, offsetY: 0, cellPx: 88},
     focusedRoom: null,
     liveStageVisible: false,
-    renderQuality: 'high',
+    maxDpr: 3,
   });
   assert.ok(tileSmoothingStates.length > 0);
   assert.ok(tileSmoothingStates.every(s => s === false));
 
-  // Balanced caps at 2x
+  // maxDpr 2 caps at 2x
   renderer.render({
     viewport: {width: 200, height: 200},
     dpr: 3,
     camera: {offsetX: 0, offsetY: 0, cellPx: 88},
     focusedRoom: null,
     liveStageVisible: false,
-    renderQuality: 'balanced',
+    maxDpr: 2,
   });
   assert.equal(mainCanvas.width, 200 * 2);
   assert.deepEqual(lastTransform, [2, 0, 0, 2, 0, 0]);
 
-  // Low caps at 1x -> 88*1 < 150 -> smoothing enabled
+  // maxDpr 1 caps at 1x -> 88*1 < 150 -> smoothing enabled
   tileSmoothingStates.length = 0;
   renderer.render({
     viewport: {width: 200, height: 200},
@@ -654,7 +655,7 @@ test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to
     camera: {offsetX: 0, offsetY: 0, cellPx: 88},
     focusedRoom: null,
     liveStageVisible: false,
-    renderQuality: 'low',
+    maxDpr: 1,
   });
   assert.equal(mainCanvas.width, 200);
   assert.deepEqual(lastTransform, [1, 0, 0, 1, 0, 0]);
@@ -1063,7 +1064,50 @@ test('WorldMapRenderer retries failed tiles with backoff, notifies onTileImageEr
   }
 });
 
-test('computeZoneOuterEdges computes outer perimeter only without interior grid seams across quadrants and adjacent zone types', () => {
+test('resolveSafeModeFrameGeometry scales lineWidth smoothly in [1, 3] px and returns null for tiny or invalid cells', () => {
+  // Tiny or non-finite cells cannot fit a 2*inset frame -> null
+  for (const invalidCellPx of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -10, 0, 1, 2]) {
+    assert.equal(resolveSafeModeFrameGeometry(invalidCellPx), null);
+  }
+
+  // Far zoom (cellPx <= 50): 1px stroke inset by 1px to avoid grid line overlap
+  assert.deepEqual(resolveSafeModeFrameGeometry(20), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 1,
+    inset: 1,
+  });
+  assert.deepEqual(resolveSafeModeFrameGeometry(50), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 1,
+    inset: 1,
+  });
+
+  // Mid zoom (50 < cellPx < 150): continuous transition
+  assert.deepEqual(resolveSafeModeFrameGeometry(100), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 2,
+    inset: 1,
+  });
+  assert.deepEqual(resolveSafeModeFrameGeometry(125), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 2.5,
+    inset: 1.25,
+  });
+
+  // Close zoom (cellPx >= 150): capped at 3px stroke inset by 1.5px (flush to room edges)
+  assert.deepEqual(resolveSafeModeFrameGeometry(150), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 3,
+    inset: 1.5,
+  });
+  assert.deepEqual(resolveSafeModeFrameGeometry(300), {
+    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    lineWidth: 3,
+    inset: 1.5,
+  });
+});
+
+test('resolveRoomZoneKind and resolveWorldZoneOverlayFill resolve full-cell translucent zone fills', () => {
   const nowMs = 1_700_000_000_000;
   const future = nowMs + 86_400_000;
   const past = nowMs - 1000;
@@ -1073,53 +1117,9 @@ test('computeZoneOuterEdges computes outer perimeter only without interior grid 
   assert.equal(resolveRoomZoneKind({noviceUntil: past, respawnUntil: past}, nowMs), null);
   assert.equal(resolveRoomZoneKind(undefined, nowMs), null);
 
-  // 3x3 novice block centered on (0, 0) = E0S0 -> spans W0N0..E1S1 across quadrant axes
-  const zones = new Map<string, 'novice' | 'respawn'>([
-    ['W0N0', 'novice'],
-    ['E0N0', 'novice'],
-    ['E1N0', 'novice'],
-    ['W0S0', 'novice'],
-    ['E0S0', 'novice'],
-    ['E1S0', 'novice'],
-    ['W0S1', 'novice'],
-    ['E0S1', 'novice'],
-    ['E1S1', 'novice'],
-    // Respawn zone directly east of E1S0
-    ['E2S0', 'respawn'],
-  ]);
-  const lookup = (name: string) => zones.get(name) ?? null;
-
-  // Interior room E0S0 (0,0) has NO outer edges at all
-  assert.deepEqual(computeZoneOuterEdges(0, 0, 'novice', lookup), {
-    top: false,
-    right: false,
-    bottom: false,
-    left: false,
-  });
-
-  // Top-left corner W0N0 (-1,-1) only draws top & left outer edges
-  assert.deepEqual(computeZoneOuterEdges(-1, -1, 'novice', lookup), {
-    top: true,
-    right: false,
-    bottom: false,
-    left: true,
-  });
-
-  // East edge E1S0 (1,0) borders respawn E2S0 -> right edge MUST be drawn because zone types differ
-  assert.deepEqual(computeZoneOuterEdges(1, 0, 'novice', lookup), {
-    top: false,
-    right: true,
-    bottom: false,
-    left: false,
-  });
-
-  // Isolated respawn room E2S0 (2,0) draws all 4 outer edges
-  assert.deepEqual(computeZoneOuterEdges(2, 0, 'respawn', lookup), {
-    top: true,
-    right: true,
-    bottom: true,
-    left: true,
-  });
+  assert.equal(resolveWorldZoneOverlayFill('novice'), 'rgba(87, 255, 89, 0.10)');
+  assert.equal(resolveWorldZoneOverlayFill('respawn'), 'rgba(0, 110, 255, 0.15)');
+  assert.equal(resolveWorldZoneOverlayFill(null), null);
 });
 
 test('resolveOwnerModeCellTint keeps terrain-visible owner0 clean and applies soft tint only in macro overview', () => {

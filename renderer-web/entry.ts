@@ -1,8 +1,10 @@
 import {
   clampRoomDpr,
-  isRoomRenderQuality,
-  roomRenderFPS,
+  isRoomDprCap,
+  resolveRoomRenderLoopTarget,
   roomRenderMode,
+  type RoomRenderMode,
+  type RoomTargetFps,
 } from '../core/room-render-policy.ts';
 import {DecorationStage} from './decoration-stage.ts';
 import {planFrame, sameRoom} from '../core/room-transition.ts';
@@ -18,6 +20,7 @@ import {
 } from '../core/official-renderer-bridge.ts';
 import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
 import {
+  patchControllerMetadataForSafeMode,
   patchCreepMetadataForAccurateResourceOverlay,
   patchInvaderCoreMetadataForSafeTimers,
   patchMetadataForDynamicDisplayOptions,
@@ -216,7 +219,9 @@ class OfficialRoomHost {
   private lastWebGLPrewarmError: string | null = null;
   private webglPaused = true;
   private paused = false;
-  private targetMaxFPS = 0;
+  private renderLoopMode: RoomRenderMode = 'stopped';
+  private targetFps: RoomTargetFps | null = null;
+  private targetTickerMaxFPS: number | null = null;
   private pendingTextures = new WeakSet<object>();
   private textureDrawRaf: number | null = null;
   private failed = false;
@@ -431,7 +436,11 @@ class OfficialRoomHost {
       renderPaused: this.webglPaused,
       foreground: this.foreground,
       paused: this.paused,
-      targetMaxFPS: this.targetMaxFPS,
+      renderLoopMode: this.renderLoopMode,
+      targetFps: this.targetFps,
+      targetTickerMaxFPS: this.targetTickerMaxFPS,
+      maxDpr: this.layers.maxDpr,
+      maxFps: this.layers.maxFps,
       appTickerMaxFPS: this.renderer?.app?.ticker?.maxFPS,
       sharedTickerStarted: Boolean(this.PIXI?.Ticker?.shared?.started),
       animateCheckerActive: !!this.renderer?.animateCheckerTimer,
@@ -584,7 +593,7 @@ class OfficialRoomHost {
   };
 
   private resolveDpr(): number {
-    return clampRoomDpr(window.devicePixelRatio, this.layers.renderQuality);
+    return clampRoomDpr(window.devicePixelRatio, this.layers.maxDpr);
   }
 
   private syncRendererSurface(): void {
@@ -1248,15 +1257,18 @@ class OfficialRoomHost {
   private applyLayerBudget(next: OfficialRendererLayerOptions): void {
     const previous = this.layers;
     this.layers = next;
-    const qualityChanged = previous.renderQuality !== next.renderQuality;
-    if (qualityChanged && this.webglReady) {
+    const dprChanged = previous.maxDpr !== next.maxDpr;
+    const fpsChanged = previous.maxFps !== next.maxFps;
+    if (dprChanged && this.webglReady) {
       this.syncRendererSurface();
+    }
+    if (fpsChanged && this.webglReady) {
       this.syncRenderLoop();
     }
-    if (qualityChanged && this.mode === 'seamlessWorld' && this.worldInitialized) {
+    if (dprChanged && this.mode === 'seamlessWorld' && this.worldInitialized) {
       this.scheduleSeamlessRender();
     }
-    if (previous.showMetrics !== next.showMetrics || qualityChanged) {
+    if (previous.showMetrics !== next.showMetrics || dprChanged || fpsChanged) {
       this.syncMetrics();
     }
   }
@@ -1301,7 +1313,8 @@ class OfficialRoomHost {
       postToRN({type: 'roomMetrics', metrics: {
         fps: frames * 1000 / Math.max(1, now - since),
         frameMs: frames ? elapsed / frames : 0,
-        dpr: pixi.resolution, quality: this.layers.renderQuality, objects,
+        dpr: pixi.resolution,
+        objects,
       }});
       since = now;
       frames = elapsed = 0;
@@ -1458,6 +1471,7 @@ class OfficialRoomHost {
         patchSpawnMetadataForSafeSpawningAndLighting(metadata);
         patchInvaderCoreMetadataForSafeTimers(metadata);
         patchPowerBankMetadataForSafePulseDuration(metadata);
+        patchControllerMetadataForSafeMode(metadata);
         GameRenderer.compileMetadata(metadata);
 
         const dpr = this.resolveDpr();
@@ -1694,7 +1708,7 @@ class OfficialRoomHost {
 
   // LOW - 1 runs after Application.render. Keep the final camera/proof/fade frame.
   private handleAfterWebGLRender = (): void => {
-    if (this.targetMaxFPS === roomRenderFPS('interactive', this.layers.renderQuality)) this.syncRenderLoop();
+    if (this.renderLoopMode === 'interactive') this.syncRenderLoop();
   };
 
   private syncRenderLoop(dirty = false, cameraChanged = false) {
@@ -1703,10 +1717,22 @@ class OfficialRoomHost {
       foreground: this.foreground, paused: this.paused, dirty, phase: this.presentation.phase,
       interacting: cameraChanged || !!this.gestures?.isInteracting() || !!this.seamlessGestures?.isInteracting(),
     });
-    const fps = roomRenderFPS(mode, this.layers.renderQuality);
-    if (fps !== this.targetMaxFPS) {
-      if (fps) this.resumeLiveWebGL(fps);
-      else this.pauseLiveWebGL();
+    const target = resolveRoomRenderLoopTarget(mode, this.layers.maxFps);
+    if (target.active) {
+      this.renderLoopMode = mode;
+      if (
+        this.webglPaused ||
+        this.targetTickerMaxFPS !== target.pixiMaxFps ||
+        this.targetFps !== target.targetFps ||
+        !this.renderer?.app?.ticker?.started
+      ) {
+        this.resumeLiveWebGL(mode as 'live' | 'interactive', target.targetFps, target.pixiMaxFps);
+      }
+    } else {
+      this.renderLoopMode = mode;
+      if (!this.webglPaused || this.targetTickerMaxFPS !== null) {
+        this.pauseLiveWebGL(mode as 'stopped' | 'oneShot');
+      }
     }
     return mode;
   }
@@ -1745,8 +1771,10 @@ class OfficialRoomHost {
     }
   }
 
-  private pauseLiveWebGL(): void {
-    this.targetMaxFPS = 0;
+  private pauseLiveWebGL(mode: 'stopped' | 'oneShot' = 'stopped'): void {
+    this.renderLoopMode = mode;
+    this.targetFps = null;
+    this.targetTickerMaxFPS = null;
     if (this.renderer?.animateCheckerTimer != null) {
       clearTimeout(this.renderer.animateCheckerTimer);
       this.renderer.animateCheckerTimer = null;
@@ -1766,12 +1794,18 @@ class OfficialRoomHost {
     }
   }
 
-  private resumeLiveWebGL(fps: number): void {
+  private resumeLiveWebGL(
+    mode: 'live' | 'interactive',
+    targetFps: RoomTargetFps,
+    pixiMaxFps: number,
+  ): void {
     const ticker = this.renderer.app.ticker;
     const shared = this.PIXI.Ticker.shared;
-    this.targetMaxFPS = fps;
-    ticker.maxFPS = fps;
-    shared.maxFPS = fps;
+    this.renderLoopMode = mode;
+    this.targetFps = targetFps;
+    this.targetTickerMaxFPS = pixiMaxFps;
+    ticker.maxFPS = pixiMaxFps;
+    shared.maxFPS = pixiMaxFps;
     shared.autoStart = true;
     if (shared.count > 0) shared.start();
     if (this.webglPaused || !ticker.started) {
@@ -2041,8 +2075,8 @@ class OfficialRoomHost {
     this.focusedRoom = null;
     this.lastVisibleWindowSig = '';
 
-    if (isRoomRenderQuality(payload.renderQuality)) {
-      this.layers = {...this.layers, renderQuality: payload.renderQuality};
+    if (isRoomDprCap(payload.maxDpr)) {
+      this.layers = {...this.layers, maxDpr: payload.maxDpr};
     }
 
     this.worldRenderer.initWorld(payload);
@@ -2114,10 +2148,10 @@ class OfficialRoomHost {
 
     this.worldRenderer.applyWorldData(payload);
     if (
-      isRoomRenderQuality(payload.renderQuality) &&
-      payload.renderQuality !== this.layers.renderQuality
+      isRoomDprCap(payload.maxDpr) &&
+      payload.maxDpr !== this.layers.maxDpr
     ) {
-      this.applyLayerBudget({...this.layers, renderQuality: payload.renderQuality});
+      this.applyLayerBudget({...this.layers, maxDpr: payload.maxDpr});
     }
     if (payload.currentUserId !== undefined) {
       this.currentUserId = payload.currentUserId;
@@ -2397,11 +2431,11 @@ class OfficialRoomHost {
       this.worldRenderCount += 1;
       visibleWindow = this.worldRenderer.render({
         viewport,
-        dpr: resolveWorldMapDpr(undefined, this.layers.renderQuality),
+        dpr: resolveWorldMapDpr(undefined, this.layers.maxDpr),
         camera: this.seamlessCamera,
         focusedRoom: this.focusedRoom,
         liveStageVisible: this.liveStageVisible,
-        renderQuality: this.layers.renderQuality,
+        maxDpr: this.layers.maxDpr,
       });
     }
 

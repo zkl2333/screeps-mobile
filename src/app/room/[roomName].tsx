@@ -449,7 +449,8 @@ export default function RoomHistoryScreen() {
     () => roomSafeMode(roomState.objects, displayedTick),
     [roomState.objects, displayedTick],
   );
-  const setRenderQuality = useLiveRoomStore(s => s.setRenderQuality);
+  const setMaxDpr = useLiveRoomStore(s => s.setMaxDpr);
+  const setMaxFps = useLiveRoomStore(s => s.setMaxFps);
   const topOffset = Math.max(insets.top, 10) + 6;
   const scrubberBottomOffset = Math.max(insets.bottom, 10) + 6;
   const [scrubberHeight, setScrubberHeight] = useState(132);
@@ -941,7 +942,8 @@ export default function RoomHistoryScreen() {
         visible={layerModalOpen}
         layers={layers}
         onToggleLayer={toggleLayer}
-        onSetRenderQuality={setRenderQuality}
+        onSetMaxDpr={setMaxDpr}
+        onSetMaxFps={setMaxFps}
         onSetLighting={setLighting}
         onSetSwampTexture={setSwampTexture}
         onResetDefaults={resetLayers}

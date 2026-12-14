@@ -148,7 +148,7 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
   {
     id: 'owner0',
     statName: 'owner0',
-    legendColors: ['#30D158', '#5AC8FA', '#34C759', '#3B82F6', '#FFD60A'],
+    legendColors: ['#30D158', '#5AC8FA', '#57FF59', '#006EFF', '#FFE800'],
   },
   {
     id: 'claim0',

@@ -15,7 +15,10 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
   formatEffectiveDpr,
-  resolveEffectiveRoomRenderBudget,
+  resolveEffectiveInteractiveFps,
+  resolveEffectiveRoomDpr,
+  type RoomDprCap,
+  type RoomTargetFps,
 } from '@core/room-render-policy';
 import {AppIcon} from '@/components/AppIcon';
 import {SegmentedControl} from '@/components/SegmentedControl';
@@ -49,7 +52,8 @@ function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
     layers.visuals === DEFAULT_LIVE_ROOM_LAYERS.visuals &&
     layers.effects === DEFAULT_LIVE_ROOM_LAYERS.effects &&
     layers.grid === DEFAULT_LIVE_ROOM_LAYERS.grid &&
-    layers.renderQuality === DEFAULT_LIVE_ROOM_LAYERS.renderQuality &&
+    layers.maxDpr === DEFAULT_LIVE_ROOM_LAYERS.maxDpr &&
+    layers.maxFps === DEFAULT_LIVE_ROOM_LAYERS.maxFps &&
     layers.showMetrics === DEFAULT_LIVE_ROOM_LAYERS.showMetrics &&
     layers.lighting === DEFAULT_LIVE_ROOM_LAYERS.lighting &&
     layers.swampTexture === DEFAULT_LIVE_ROOM_LAYERS.swampTexture
@@ -60,7 +64,8 @@ export interface RoomDisplayOptionsSheetProps {
   visible: boolean;
   layers: LiveRoomLayerOptions;
   onToggleLayer: (key: LiveRoomBooleanLayerKey) => void;
-  onSetRenderQuality: (quality: LiveRoomLayerOptions['renderQuality']) => void;
+  onSetMaxDpr: (maxDpr: RoomDprCap) => void;
+  onSetMaxFps: (maxFps: RoomTargetFps) => void;
   onSetLighting: (mode: RoomLightingMode) => void;
   onSetSwampTexture: (mode: RoomSwampTextureMode) => void;
   onResetDefaults: () => void;
@@ -72,7 +77,8 @@ export function RoomDisplayOptionsSheet({
   visible,
   layers,
   onToggleLayer,
-  onSetRenderQuality,
+  onSetMaxDpr,
+  onSetMaxFps,
   onSetLighting,
   onSetSwampTexture,
   onResetDefaults,
@@ -85,49 +91,32 @@ export function RoomDisplayOptionsSheet({
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isAtDefault = isDefaultLayers(layers);
 
-  const qualityTiers = (['low', 'balanced', 'high'] as const).map(value => ({
-    value,
-    label: t(`components.roomDisplayOptions.quality.${value}` as const),
-    budget: resolveEffectiveRoomRenderBudget(PixelRatio.get(), value),
-  }));
-  const qualityOptions = qualityTiers.map(({value, label}) => ({value, label}));
-  const activeQualityBudget =
-    qualityTiers.find(item => item.value === layers.renderQuality)?.budget ??
-    resolveEffectiveRoomRenderBudget(PixelRatio.get(), layers.renderQuality);
-  const activeQualityDpr = formatEffectiveDpr(activeQualityBudget.effectiveDpr);
-  const activeQualityMeta =
-    activeQualityBudget.liveFps === activeQualityBudget.interactiveFps
-      ? t('components.roomDisplayOptions.qualityFpsSame', {
-          dpr: activeQualityDpr,
-          fps: activeQualityBudget.liveFps,
-        })
-      : t('components.roomDisplayOptions.qualityFpsSplit', {
-          dpr: activeQualityDpr,
-          liveFps: activeQualityBudget.liveFps,
-          interactiveFps: activeQualityBudget.interactiveFps,
-        });
-  const activeQualityDesc =
-    activeQualityBudget.quality === 'high'
-      ? activeQualityBudget.sharesDprWithBalanced
-        ? t('components.roomDisplayOptions.qualityDescHighSameDpr', {
-            deviceDpr: formatEffectiveDpr(activeQualityBudget.deviceDpr),
-            dpr: activeQualityDpr,
-            liveFps: activeQualityBudget.liveFps,
-          })
-        : t('components.roomDisplayOptions.qualityDescHigh', {
-            dpr: activeQualityDpr,
-            liveFps: activeQualityBudget.liveFps,
-          })
-      : activeQualityBudget.quality === 'low'
-        ? t('components.roomDisplayOptions.qualityDescLow', {
-            dpr: activeQualityDpr,
-            liveFps: activeQualityBudget.liveFps,
-            interactiveFps: activeQualityBudget.interactiveFps,
-          })
-        : t('components.roomDisplayOptions.qualityDescBalanced', {
-            dpr: activeQualityDpr,
-            liveFps: activeQualityBudget.liveFps,
-            interactiveFps: activeQualityBudget.interactiveFps,
+  const dprOptions: ReadonlyArray<{value: '1' | '2' | '3'; label: string}> = [
+    {value: '1', label: '1x'},
+    {value: '2', label: '2x'},
+    {value: '3', label: '3x'},
+  ];
+  const dprBudget = resolveEffectiveRoomDpr(PixelRatio.get(), layers.maxDpr);
+  const effectiveDprLabel = formatEffectiveDpr(dprBudget.effectiveDpr);
+  const dprMeta = dprBudget.cappedByDevice
+    ? t('components.roomDisplayOptions.dprMetaCapped', {dpr: effectiveDprLabel})
+    : effectiveDprLabel;
+
+  const fpsOptions: ReadonlyArray<{value: '20' | '30' | '60' | 'native'; label: string}> = [
+    {value: '20', label: '20'},
+    {value: '30', label: '30'},
+    {value: '60', label: '60'},
+    {value: 'native', label: t('components.roomDisplayOptions.fpsNative')},
+  ];
+  const fpsSegmentValue = String(layers.maxFps) as '20' | '30' | '60' | 'native';
+  const fpsMeta =
+    layers.maxFps === 'native'
+      ? t('components.roomDisplayOptions.fpsMetaNative')
+      : layers.maxFps === 60
+        ? t('components.roomDisplayOptions.fpsMetaFixed', {fps: 60})
+        : t('components.roomDisplayOptions.fpsMetaBoost', {
+            liveFps: layers.maxFps,
+            interactiveFps: resolveEffectiveInteractiveFps(layers.maxFps),
           });
   const lightingOptions: ReadonlyArray<{value: RoomLightingMode; label: string}> = [
     {value: 'normal', label: t('components.roomDisplayOptions.lightingNormal')},
@@ -331,42 +320,48 @@ export function RoomDisplayOptionsSheet({
               <View style={styles.segmentRow}>
                 <View style={styles.segmentHeader}>
                   <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
-                    {t('components.roomDisplayOptions.renderQuality')}
+                    {t('components.roomDisplayOptions.maxDpr')}
                   </Text>
                   <Text style={[styles.segmentMeta, styles.segmentMetaMono, {color: palette.textSecondary}]}>
-                    {activeQualityMeta}
+                    {dprMeta}
                   </Text>
                 </View>
                 <SegmentedControl
                   size="compact"
-                  options={qualityOptions}
-                  value={layers.renderQuality}
-                  onChange={onSetRenderQuality}
+                  options={dprOptions}
+                  value={String(layers.maxDpr) as '1' | '2' | '3'}
+                  onChange={next => onSetMaxDpr(Number(next) as RoomDprCap)}
                 />
-                <View style={styles.qualityTierSpecsRow}>
-                  {qualityTiers.map(({value, budget}) => {
-                    const selected = value === layers.renderQuality;
-                    return (
-                      <Text
-                        key={value}
-                        numberOfLines={1}
-                        style={[
-                          styles.qualityTierSpec,
-                          {
-                            color: selected ? palette.accent : palette.textMuted,
-                            fontWeight: selected ? '600' : '500',
-                          },
-                        ]}>
-                        {t('components.roomDisplayOptions.qualityTierSpec', {
-                          dpr: formatEffectiveDpr(budget.effectiveDpr),
-                          liveFps: budget.liveFps,
-                        })}
-                      </Text>
-                    );
-                  })}
-                </View>
                 <Text style={[styles.rowDesc, {color: palette.textSecondary}]}>
-                  {activeQualityDesc}
+                  {t('components.roomDisplayOptions.maxDprDesc')}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.segmentRow,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: palette.separator,
+                  },
+                ]}>
+                <View style={styles.segmentHeader}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('components.roomDisplayOptions.maxFps')}
+                  </Text>
+                  <Text style={[styles.segmentMeta, styles.segmentMetaMono, {color: palette.textSecondary}]}>
+                    {fpsMeta}
+                  </Text>
+                </View>
+                <SegmentedControl
+                  size="compact"
+                  options={fpsOptions}
+                  value={fpsSegmentValue}
+                  onChange={next =>
+                    onSetMaxFps(next === 'native' ? 'native' : (Number(next) as 20 | 30 | 60))
+                  }
+                />
+                <Text style={[styles.rowDesc, {color: palette.textSecondary}]}>
+                  {t('components.roomDisplayOptions.maxFpsDesc')}
                 </Text>
               </View>
               <View style={[styles.segmentRow, {
@@ -526,17 +521,6 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   segmentMetaMono: {
-    fontVariant: ['tabular-nums'],
-  },
-  qualityTierSpecsRow: {
-    flexDirection: 'row',
-    gap: 2,
-    paddingHorizontal: 3,
-  },
-  qualityTierSpec: {
-    flex: 1,
-    fontSize: 11,
-    textAlign: 'center',
     fontVariant: ['tabular-nums'],
   },
   toggleRow: {

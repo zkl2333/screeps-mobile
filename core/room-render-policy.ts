@@ -1,69 +1,63 @@
 import type {beginTransition} from './room-transition.ts';
 
-export type RoomRenderQuality = 'low' | 'balanced' | 'high';
+export type RoomDprCap = 1 | 2 | 3;
+export type RoomTargetFps = 20 | 30 | 60 | 'native';
 
-export const DEFAULT_ROOM_RENDER_QUALITY: RoomRenderQuality = 'high';
+export const DEFAULT_ROOM_DPR_CAP: RoomDprCap = 3;
+export const DEFAULT_ROOM_TARGET_FPS: RoomTargetFps = 60;
 export const WORLD_MAP_TILE_SOURCE_PX = 150;
 
-export function isRoomRenderQuality(value: unknown): value is RoomRenderQuality {
-  return value === 'low' || value === 'balanced' || value === 'high';
+export function isRoomDprCap(value: unknown): value is RoomDprCap {
+  return value === 1 || value === 2 || value === 3;
 }
 
-const budgets = {
-  low: {maxDpr: 1, live: 20, interactive: 45},
-  balanced: {maxDpr: 2, live: 30, interactive: 60},
-  high: {maxDpr: 3, live: 60, interactive: 60},
-};
+export function isRoomTargetFps(value: unknown): value is RoomTargetFps {
+  return value === 20 || value === 30 || value === 60 || value === 'native';
+}
 
-export interface EffectiveRoomRenderBudget {
-  quality: RoomRenderQuality;
+export interface EffectiveRoomDpr {
   deviceDpr: number;
+  maxDpr: RoomDprCap;
   effectiveDpr: number;
-  maxDpr: number;
-  liveFps: number;
-  interactiveFps: number;
-  sharesDprWithBalanced: boolean;
+  cappedByDevice: boolean;
 }
 
 export interface RoomMetrics {
   fps: number;
   frameMs: number;
   dpr: number;
-  quality: RoomRenderQuality;
   objects: number;
 }
 
-export function formatRoomMetrics(m: RoomMetrics, qualityLabel: string, objectLabel: string) {
-  return [qualityLabel, Math.round(m.fps) + ' FPS', m.frameMs.toFixed(1) + ' ms',
-    'DPR ' + Number(m.dpr.toFixed(2)), m.objects + ' ' + objectLabel].join(' · ');
+export function formatRoomMetrics(m: RoomMetrics, objectLabel: string): string {
+  return [
+    Math.round(m.fps) + ' FPS',
+    m.frameMs.toFixed(1) + ' ms',
+    'DPR ' + Number(m.dpr.toFixed(2)),
+    m.objects + ' ' + objectLabel,
+  ].join(' · ');
 }
 
-export function clampRoomDpr(raw: number, quality: RoomRenderQuality = DEFAULT_ROOM_RENDER_QUALITY) {
-  const safeQuality = isRoomRenderQuality(quality) ? quality : DEFAULT_ROOM_RENDER_QUALITY;
-  return Number.isFinite(raw) ? Math.min(budgets[safeQuality].maxDpr, Math.max(1, raw)) : 1;
+export function clampRoomDpr(raw: number, maxDpr: RoomDprCap = DEFAULT_ROOM_DPR_CAP): number {
+  const safeMaxDpr = isRoomDprCap(maxDpr) ? maxDpr : DEFAULT_ROOM_DPR_CAP;
+  return Number.isFinite(raw) ? Math.min(safeMaxDpr, Math.max(1, raw)) : 1;
 }
 
 /**
- * Resolves the effective DPR and FPS budget on the current device for a quality preset.
+ * Resolves the effective DPR on the current device for a user-selected DPR cap.
  */
-export function resolveEffectiveRoomRenderBudget(
+export function resolveEffectiveRoomDpr(
   deviceDpr: number,
-  quality: RoomRenderQuality = DEFAULT_ROOM_RENDER_QUALITY,
-): EffectiveRoomRenderBudget {
-  const safeQuality = isRoomRenderQuality(quality) ? quality : DEFAULT_ROOM_RENDER_QUALITY;
-  const safeDeviceDpr = Number.isFinite(deviceDpr) && deviceDpr > 0 ? deviceDpr : 1;
-  const budget = budgets[safeQuality];
-  const effectiveDpr = clampRoomDpr(safeDeviceDpr, safeQuality);
-  const balancedDpr = clampRoomDpr(safeDeviceDpr, 'balanced');
+  maxDpr: RoomDprCap = DEFAULT_ROOM_DPR_CAP,
+): EffectiveRoomDpr {
+  const safeMaxDpr = isRoomDprCap(maxDpr) ? maxDpr : DEFAULT_ROOM_DPR_CAP;
+  const safeDeviceDpr = Number.isFinite(deviceDpr) && deviceDpr > 0 ? Math.max(1, deviceDpr) : 1;
+  const effectiveDpr = clampRoomDpr(safeDeviceDpr, safeMaxDpr);
   return {
-    quality: safeQuality,
     deviceDpr: safeDeviceDpr,
+    maxDpr: safeMaxDpr,
     effectiveDpr,
-    maxDpr: budget.maxDpr,
-    liveFps: budget.live,
-    interactiveFps: budget.interactive,
-    sharesDprWithBalanced:
-      safeQuality === 'high' && Math.abs(effectiveDpr - balancedDpr) < 1e-6,
+    cappedByDevice: safeMaxDpr > effectiveDpr + 1e-6,
   };
 }
 
@@ -105,11 +99,53 @@ export function roomRenderMode({foreground, paused, interacting, phase, dirty}: 
   return dirty ? 'oneShot' : 'stopped';
 }
 
-type RenderMode = ReturnType<typeof roomRenderMode>;
+export type RoomRenderMode = ReturnType<typeof roomRenderMode>;
 
-export function roomRenderFPS(mode: RenderMode, quality: RoomRenderQuality): number;
-export function roomRenderFPS(mode: RenderMode): number;
-export function roomRenderFPS(mode: RenderMode, quality?: RoomRenderQuality) {
-  const budget = budgets[isRoomRenderQuality(quality) ? quality : DEFAULT_ROOM_RENDER_QUALITY];
-  return mode === 'interactive' || mode === 'live' ? budget[mode] : 0;
+export type RoomRenderLoopTarget =
+  | {active: false}
+  | {active: true; targetFps: RoomTargetFps; pixiMaxFps: number};
+
+export function resolveEffectiveInteractiveFps(
+  maxFps: RoomTargetFps = DEFAULT_ROOM_TARGET_FPS,
+): RoomTargetFps {
+  const safe = isRoomTargetFps(maxFps) ? maxFps : DEFAULT_ROOM_TARGET_FPS;
+  return safe === 'native' ? 'native' : 60;
+}
+
+/**
+ * PIXI Ticker.update truncates `delta = (currentTime - _lastFrame) | 0` to integer milliseconds
+ * before checking `delta < _minElapsedMS`. Setting `maxFPS = 60` yields `_minElapsedMS = 16.667`,
+ * which rejects 16ms quantized frames on 60Hz WebKit and drops output to ~40 FPS.
+ * Keeping `_minElapsedMS` strictly below `Math.floor(1000 / targetFps)` prevents truncation drops.
+ */
+export function resolvePixiTickerMaxFps(
+  targetFps: RoomTargetFps = DEFAULT_ROOM_TARGET_FPS,
+): number {
+  const safe = isRoomTargetFps(targetFps) ? targetFps : DEFAULT_ROOM_TARGET_FPS;
+  if (safe === 'native') return 0;
+  const minMs = Math.max(1, Math.floor(1000 / safe) - 0.1);
+  return 1000 / minMs;
+}
+
+export function resolveRoomRenderLoopTarget(
+  mode: RoomRenderMode,
+  maxFps: RoomTargetFps = DEFAULT_ROOM_TARGET_FPS,
+): RoomRenderLoopTarget {
+  const safe = isRoomTargetFps(maxFps) ? maxFps : DEFAULT_ROOM_TARGET_FPS;
+  if (mode === 'live') {
+    return {
+      active: true,
+      targetFps: safe,
+      pixiMaxFps: resolvePixiTickerMaxFps(safe),
+    };
+  }
+  if (mode === 'interactive') {
+    const targetFps = resolveEffectiveInteractiveFps(safe);
+    return {
+      active: true,
+      targetFps,
+      pixiMaxFps: resolvePixiTickerMaxFps(targetFps),
+    };
+  }
+  return {active: false};
 }

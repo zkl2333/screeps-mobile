@@ -1,15 +1,21 @@
 import {setRoomForeground} from '@/stores/useLiveRoomStore';
 import {DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments} from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import {StatusBar} from 'expo-status-bar';
-import React, {useEffect, useRef} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {I18nextProvider} from 'react-i18next';
-import {ActivityIndicator, AppState, Appearance, Platform, StyleSheet, View} from 'react-native';
+import {AppState, Appearance, Platform, StyleSheet, View} from 'react-native';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 
 import {normalizeCacheServerUrl} from '@core/cache-keys';
 import {i18n} from '@core/i18n';
 import {registerApiRateLimitObserver} from '@core/screeps-api';
+import {
+  STARTUP_SPLASH_FADE_DURATION_MS,
+  STARTUP_SPLASH_FALLBACK_TIMEOUT_MS,
+  isStartupSplashReady,
+} from '@core/startup-bootstrap';
 import {
   appWsLifecycleController,
   handleAppWsLifecycleStateChange,
@@ -25,7 +31,48 @@ import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useTheme} from '@/theme/useTheme';
 import {hydrateAllCaches} from '@/utils/cache-manager';
 
-function RootNavigator() {
+if (Platform.OS !== 'web') {
+  try {
+    SplashScreen.setOptions({
+      duration: STARTUP_SPLASH_FADE_DURATION_MS,
+      fade: true,
+    });
+  } catch {
+    // Ignore unsupported splash animation options on older hosts
+  }
+  void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+}
+
+function scheduleAfterStartupReveal(task: () => void): () => void {
+  const globalWithIdle = globalThis as typeof globalThis & {
+    requestIdleCallback?: (cb: () => void, options?: {timeout?: number}) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  let idleId: number | null = null;
+  const timer = setTimeout(() => {
+    if (typeof globalWithIdle.requestIdleCallback === 'function') {
+      idleId = globalWithIdle.requestIdleCallback(
+        () => {
+          idleId = null;
+          task();
+        },
+        {timeout: 1000},
+      );
+      return;
+    }
+    task();
+  }, STARTUP_SPLASH_FADE_DURATION_MS);
+
+  return () => {
+    clearTimeout(timer);
+    if (idleId !== null && typeof globalWithIdle.cancelIdleCallback === 'function') {
+      globalWithIdle.cancelIdleCallback(idleId);
+      idleId = null;
+    }
+  };
+}
+
+function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
   const {palette, isDark} = useTheme();
   const hydrated = useAuthStore(s => s.hydrated);
   const mode = useAuthStore(s => s.mode);
@@ -37,6 +84,7 @@ function RootNavigator() {
   const hydrateSession = useAuthStore(s => s.hydrateSession);
   const loadShortcuts = useWebShortcutsStore(s => s.loadShortcuts);
   const loadSettings = useSettingsStore(s => s.loadSettings);
+  const settingsLoaded = useSettingsStore(s => s.loaded);
   const themePreference = useSettingsStore(s => s.themePreference);
   const handleAppForeground = useAppUpdateStore(s => s.handleAppForeground);
   const checkAllUpdates = useOtaUpdateStore(s => s.checkAllUpdates);
@@ -44,20 +92,74 @@ function RootNavigator() {
   const syncRateLimitAccount = useRateLimitStore(s => s.syncAccountContext);
   const syncRateLimitTokenStatus = useRateLimitStore(s => s.syncTokenStatus);
   const handleRateLimitForeground = useRateLimitStore(s => s.handleAppForeground);
+  const [fallbackElapsed, setFallbackElapsed] = useState(false);
   const silentUpdateCheckedRef = useRef(false);
+  const splashRevealedRef = useRef(false);
+  const deferredCachesStartedRef = useRef(false);
   const segments = useSegments();
   const router = useRouter();
+
+  const splashReady = isStartupSplashReady({
+    settingsLoaded,
+    authHydrated: hydrated,
+    authMode: mode,
+    inLoginRoute: segments[0] === 'login',
+    fallbackElapsed,
+  });
+  const canRevealApp = splashReady && (rootLayoutReady || fallbackElapsed);
 
   useEffect(() => {
     void loadSettings();
     void loadShortcuts();
     void hydrateSession();
-    void hydrateAllCaches();
   }, [hydrateSession, loadSettings, loadShortcuts]);
 
   useEffect(() => {
+    if (!settingsLoaded) return;
     Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
-  }, [themePreference]);
+  }, [settingsLoaded, themePreference]);
+
+  useEffect(() => {
+    if (splashReady || splashRevealedRef.current) return;
+    const timer = setTimeout(() => {
+      setFallbackElapsed(true);
+    }, STARTUP_SPLASH_FALLBACK_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [splashReady]);
+
+  useEffect(() => {
+    if (!canRevealApp) return;
+    let cancelled = false;
+    let rafId: number | null = null;
+
+    if (Platform.OS === 'web') {
+      splashRevealedRef.current = true;
+    } else if (!splashRevealedRef.current) {
+      rafId = requestAnimationFrame(() => {
+        if (cancelled || splashRevealedRef.current) return;
+        splashRevealedRef.current = true;
+        void SplashScreen.hideAsync().catch(() => undefined);
+      });
+    }
+
+    const cancelDeferredCaches = !deferredCachesStartedRef.current
+      ? scheduleAfterStartupReveal(() => {
+          if (cancelled || deferredCachesStartedRef.current) return;
+          deferredCachesStartedRef.current = true;
+          void hydrateAllCaches();
+        })
+      : null;
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      cancelDeferredCaches?.();
+    };
+  }, [canRevealApp]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -204,10 +306,8 @@ function RootNavigator() {
         <Stack.Screen name="storage" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />
       </Stack>
-      {!hydrated ? (
-        <View style={[styles.splashOverlay, {backgroundColor: palette.bgBase}]}>
-          <ActivityIndicator size="large" color={palette.accent} />
-        </View>
+      {Platform.OS === 'web' && !splashReady && !splashRevealedRef.current ? (
+        <View style={[StyleSheet.absoluteFill, {backgroundColor: palette.bgBase}]} />
       ) : null}
       {Platform.OS === 'android' ? <AppUpdateModal /> : null}
       <OtaUpdateBanner />
@@ -216,11 +316,16 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
+  const [rootLayoutReady, setRootLayoutReady] = useState(Platform.OS === 'web');
+  const handleRootLayout = useCallback(() => {
+    setRootLayoutReady(prev => (prev ? prev : true));
+  }, []);
+
   return (
-    <GestureHandlerRootView style={styles.root}>
+    <GestureHandlerRootView style={styles.root} onLayout={handleRootLayout}>
       <SafeAreaProvider>
         <I18nextProvider i18n={i18n}>
-          <RootNavigator />
+          <RootNavigator rootLayoutReady={rootLayoutReady} />
         </I18nextProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
@@ -230,10 +335,5 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-  },
-  splashOverlay: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

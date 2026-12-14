@@ -4,8 +4,10 @@ import {
   clampRoomDpr,
   formatEffectiveDpr,
   formatRoomMetrics,
-  resolveEffectiveRoomRenderBudget,
-  roomRenderFPS,
+  resolveEffectiveInteractiveFps,
+  resolveEffectiveRoomDpr,
+  resolvePixiTickerMaxFps,
+  resolveRoomRenderLoopTarget,
   roomRenderMode,
   shouldSmoothWorldRoomTile,
 } from '../room-render-policy.ts';
@@ -13,51 +15,79 @@ import {beginTransition, stepTransition} from '../room-transition.ts';
 
 const idle = {foreground: true, paused: true, interacting: false, phase: 'live', dirty: false} as const;
 
-test('room resolution preserves fractional scales, defaults to high (3x), and handles invalid device readings', () => {
+function simulatePixiTickerFps(
+  pixiMaxFps: number,
+  refreshHz: number,
+  quantization: 'exact' | 'floor' | 'round',
+  durationSec = 10,
+): number {
+  // Mirrors node_modules/@pixi/ticker/lib/Ticker.js update() & maxFPS setter verbatim.
+  const minElapsedMS = pixiMaxFps === 0 ? 0 : 1 / (Math.max(10, pixiMaxFps) / 1e3);
+  const totalSteps = Math.round(refreshHz * durationSec);
+  let lastTime = 0;
+  let lastFrame = 0;
+  let emitted = 0;
+
+  for (let i = 1; i <= totalSteps; i++) {
+    const rawTime = (i * 1000) / refreshHz;
+    const currentTime =
+      quantization === 'exact'
+        ? rawTime
+        : quantization === 'floor'
+          ? Math.floor(rawTime)
+          : Math.round(rawTime);
+    if (currentTime > lastTime) {
+      if (minElapsedMS) {
+        const delta = (currentTime - lastFrame) | 0;
+        if (delta < minElapsedMS) {
+          continue;
+        }
+        lastFrame = currentTime - (delta % minElapsedMS);
+      }
+      emitted++;
+    }
+    lastTime = currentTime;
+  }
+
+  return emitted / durationSec;
+}
+
+test('room resolution preserves fractional scales, caps to maxDpr (default 3x), and handles invalid device readings', () => {
   for (const value of [-Infinity, -1, 0, 0.75, 1, NaN, Infinity]) assert.equal(clampRoomDpr(value), 1);
   assert.equal(clampRoomDpr(1.5), 1.5);
   assert.equal(clampRoomDpr(2), 2);
   assert.equal(clampRoomDpr(3), 3);
   assert.equal(clampRoomDpr(3.5), 3);
-  assert.equal(clampRoomDpr(3.5, 'balanced'), 2);
-  assert.equal(clampRoomDpr(3.5, 'low'), 1);
+  assert.equal(clampRoomDpr(3.5, 2), 2);
+  assert.equal(clampRoomDpr(3.5, 1), 1);
+  assert.equal(clampRoomDpr(1.5, 1), 1);
+  assert.equal(clampRoomDpr(1.5, 2), 1.5);
 });
 
-test('playback, motion, pause and invalidation determine the continuous frame budget', () => {
-  for (const paused of [false, true]) {
-    const modes = [false, true, true, false].map(interacting =>
-      roomRenderMode({...idle, interacting, paused}));
-    assert.deepEqual(modes.map(roomRenderFPS), paused ? [0, 60, 60, 0] : [60, 60, 60, 60]);
-    assert.deepEqual(modes.map(m => roomRenderFPS(m, 'balanced')), paused ? [0, 60, 60, 0] : [30, 60, 60, 30]);
-  }
-  assert.equal(roomRenderMode({...idle, dirty: true}), 'oneShot');
-  assert.equal(roomRenderMode(idle), 'stopped');
-  assert.equal(roomRenderMode({...idle, dirty: true, paused: false}), 'live');
-});
-
-test('resolveEffectiveRoomRenderBudget computes device-effective DPR, FPS, and same-DPR indicator', () => {
-  // 3x phone: each quality tier scales DPR 1x -> 2x -> 3x
-  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'low'), {
-    quality: 'low', deviceDpr: 3, effectiveDpr: 1, maxDpr: 1, liveFps: 20, interactiveFps: 45, sharesDprWithBalanced: false,
+test('resolveEffectiveRoomDpr reports device-capped DPR and formats effective scale cleanly', () => {
+  assert.deepEqual(resolveEffectiveRoomDpr(3, 1), {
+    deviceDpr: 3, maxDpr: 1, effectiveDpr: 1, cappedByDevice: false,
   });
-  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'balanced'), {
-    quality: 'balanced', deviceDpr: 3, effectiveDpr: 2, maxDpr: 2, liveFps: 30, interactiveFps: 60, sharesDprWithBalanced: false,
+  assert.deepEqual(resolveEffectiveRoomDpr(3, 2), {
+    deviceDpr: 3, maxDpr: 2, effectiveDpr: 2, cappedByDevice: false,
   });
-  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'high'), {
-    quality: 'high', deviceDpr: 3, effectiveDpr: 3, maxDpr: 3, liveFps: 60, interactiveFps: 60, sharesDprWithBalanced: false,
+  assert.deepEqual(resolveEffectiveRoomDpr(3, 3), {
+    deviceDpr: 3, maxDpr: 3, effectiveDpr: 3, cappedByDevice: false,
   });
 
-  // 2x iPad/iPhone: High shares 2x DPR with Standard and boosts live FPS to 60
-  const ipadHigh = resolveEffectiveRoomRenderBudget(2, 'high');
-  assert.equal(ipadHigh.effectiveDpr, 2);
-  assert.equal(ipadHigh.liveFps, 60);
-  assert.equal(ipadHigh.sharesDprWithBalanced, true);
-  assert.equal(resolveEffectiveRoomRenderBudget(2, 'balanced').sharesDprWithBalanced, false);
+  // 2x iPad/iPhone: selecting 3x caps at 2x device max
+  const ipad3x = resolveEffectiveRoomDpr(2, 3);
+  assert.equal(ipad3x.effectiveDpr, 2);
+  assert.equal(ipad3x.cappedByDevice, true);
+  assert.equal(resolveEffectiveRoomDpr(2, 2).cappedByDevice, false);
 
   // Fractional Android DPR & invalid fallback
-  assert.equal(resolveEffectiveRoomRenderBudget(2.625, 'high').effectiveDpr, 2.625);
-  assert.equal(resolveEffectiveRoomRenderBudget(2.625, 'balanced').effectiveDpr, 2);
-  assert.equal(resolveEffectiveRoomRenderBudget(Number.NaN, 'high').effectiveDpr, 1);
+  const android3x = resolveEffectiveRoomDpr(2.625, 3);
+  assert.equal(android3x.effectiveDpr, 2.625);
+  assert.equal(android3x.cappedByDevice, true);
+  assert.equal(resolveEffectiveRoomDpr(2.625, 2).effectiveDpr, 2);
+  assert.equal(resolveEffectiveRoomDpr(2.625, 2).cappedByDevice, false);
+  assert.equal(resolveEffectiveRoomDpr(Number.NaN, 3).effectiveDpr, 1);
 
   assert.equal(formatEffectiveDpr(2), '2x');
   assert.equal(formatEffectiveDpr(2.625), '2.63x');
@@ -83,6 +113,92 @@ test('shouldSmoothWorldRoomTile disables smoothing once physical tile size reach
   assert.equal(shouldSmoothWorldRoomTile(0, 3), false);
   assert.equal(shouldSmoothWorldRoomTile(-10, 2), false);
   assert.equal(shouldSmoothWorldRoomTile(Number.NaN, 2), false);
+});
+
+test('playback, motion, pause and invalidation determine render loop activation and FPS targets', () => {
+  for (const paused of [false, true]) {
+    const modes = [false, true, true, false].map(interacting =>
+      roomRenderMode({...idle, interacting, paused}));
+    const targets60 = modes.map(m => resolveRoomRenderLoopTarget(m, 60));
+    assert.deepEqual(
+      targets60.map(t => (t.active ? t.targetFps : null)),
+      paused ? [null, 60, 60, null] : [60, 60, 60, 60],
+    );
+
+    const targets30 = modes.map(m => resolveRoomRenderLoopTarget(m, 30));
+    assert.deepEqual(
+      targets30.map(t => (t.active ? t.targetFps : null)),
+      paused ? [null, 60, 60, null] : [30, 60, 60, 30],
+    );
+
+    const targets20 = modes.map(m => resolveRoomRenderLoopTarget(m, 20));
+    assert.deepEqual(
+      targets20.map(t => (t.active ? t.targetFps : null)),
+      paused ? [null, 60, 60, null] : [20, 60, 60, 20],
+    );
+
+    // Native never throttles down to 60 during interaction and still stops cleanly when paused
+    const targetsNative = modes.map(m => resolveRoomRenderLoopTarget(m, 'native'));
+    assert.deepEqual(
+      targetsNative.map(t => (t.active ? t.targetFps : null)),
+      paused ? [null, 'native', 'native', null] : ['native', 'native', 'native', 'native'],
+    );
+    assert.deepEqual(
+      targetsNative.map(t => (t.active ? t.pixiMaxFps : null)),
+      paused ? [null, 0, 0, null] : [0, 0, 0, 0],
+    );
+  }
+
+  assert.equal(roomRenderMode({...idle, dirty: true}), 'oneShot');
+  assert.equal(roomRenderMode(idle), 'stopped');
+  assert.equal(roomRenderMode({...idle, dirty: true, paused: false}), 'live');
+
+  // Stopped & oneShot always deactivate ticker even under native mode
+  for (const maxFps of [20, 30, 60, 'native'] as const) {
+    assert.deepEqual(resolveRoomRenderLoopTarget('stopped', maxFps), {active: false});
+    assert.deepEqual(resolveRoomRenderLoopTarget('oneShot', maxFps), {active: false});
+  }
+
+  assert.equal(resolveEffectiveInteractiveFps(20), 60);
+  assert.equal(resolveEffectiveInteractiveFps(30), 60);
+  assert.equal(resolveEffectiveInteractiveFps(60), 60);
+  assert.equal(resolveEffectiveInteractiveFps('native'), 'native');
+});
+
+test('resolvePixiTickerMaxFps prevents integer-truncation frame drops across 60/80/90/120Hz and 1ms quantization', () => {
+  // Verify the integer-truncation trap: subtracting only 0.5ms leaves _minElapsedMS = 16.167 > 16,
+  // causing 60Hz 1ms-quantized timestamps (16/17/17ms) to drop to 40 FPS.
+  const halfMsTrap = 1000 / (1000 / 60 - 0.5);
+  assert.equal(simulatePixiTickerFps(halfMsTrap, 60, 'floor'), 40);
+  assert.equal(simulatePixiTickerFps(halfMsTrap, 60, 'round'), 40);
+
+  for (const refreshHz of [60, 80, 90, 120] as const) {
+    for (const quantization of ['exact', 'floor', 'round'] as const) {
+      const nativeActual = simulatePixiTickerFps(resolvePixiTickerMaxFps('native'), refreshHz, quantization);
+      assert.equal(nativeActual, refreshHz, `native @ ${refreshHz}Hz (${quantization})`);
+
+      const fps60 = simulatePixiTickerFps(resolvePixiTickerMaxFps(60), refreshHz, quantization);
+      assert.ok(
+        fps60 >= 59.5 && fps60 <= 63,
+        `60 FPS target @ ${refreshHz}Hz (${quantization}) got ${fps60}`,
+      );
+      if (refreshHz === 60) {
+        assert.equal(fps60, 60, `60 FPS target @ 60Hz (${quantization}) must not drop frames`);
+      }
+
+      const fps30 = simulatePixiTickerFps(resolvePixiTickerMaxFps(30), refreshHz, quantization);
+      assert.ok(
+        fps30 >= 29.5 && fps30 <= 31,
+        `30 FPS target @ ${refreshHz}Hz (${quantization}) got ${fps30}`,
+      );
+
+      const fps20 = simulatePixiTickerFps(resolvePixiTickerMaxFps(20), refreshHz, quantization);
+      assert.ok(
+        fps20 >= 19.5 && fps20 <= 21,
+        `20 FPS target @ ${refreshHz}Hz (${quantization}) got ${fps20}`,
+      );
+    }
+  }
 });
 
 test('paused rooms finish screen proof, reveal and reverse fade even without input', () => {
@@ -113,20 +229,13 @@ test('blur overrides proof, gestures and pending draws, including prewarm before
   assert.equal(roomRenderMode({...idle, paused: false, phase: undefined}), 'stopped');
 });
 
-test('quality limits device resolution and budgets both idle and gesture rendering', () => {
-  for (const [quality, dpr, live, moving] of [
-    ['low', 1, 20, 45], ['balanced', 2, 30, 60], ['high', 3, 60, 60],
-  ] as const) {
-    assert.equal(clampRoomDpr(4, quality), dpr);
-    assert.equal(clampRoomDpr(1.5, quality), Math.min(dpr, 1.5));
-    assert.equal(roomRenderFPS('live', quality), live);
-    assert.equal(roomRenderFPS('interactive', quality), moving);
-    assert.equal(roomRenderFPS('oneShot', quality), 0);
-    assert.equal(roomRenderFPS('stopped', quality), 0);
-  }
-});
-
-test('HUD keeps fractional resolution and rounds frame timings', () => {
-  assert.equal(formatRoomMetrics({quality: 'high', fps: 59.87, frameMs: 6.16, dpr: 2.625, objects: 26}, '高清', '对象'),
-    '高清 · 60 FPS · 6.2 ms · DPR 2.63 · 26 对象');
+test('HUD formats FPS, frame time, fractional DPR, and object count without quality tier prefix', () => {
+  assert.equal(
+    formatRoomMetrics({fps: 59.87, frameMs: 6.16, dpr: 2.625, objects: 26}, '对象'),
+    '60 FPS · 6.2 ms · DPR 2.63 · 26 对象',
+  );
+  assert.equal(
+    formatRoomMetrics({fps: 60, frameMs: 1.1, dpr: 3, objects: 15}, 'obj'),
+    '60 FPS · 1.1 ms · DPR 3 · 15 obj',
+  );
 });

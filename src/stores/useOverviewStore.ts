@@ -19,9 +19,12 @@ import type {
 import {normalizeOverviewSeries} from '@core/stats-chart';
 import {
   getCachedOverviewSnapshot,
+  getCachedOverviewStats,
   overviewSnapshotCache,
+  overviewStatsCache,
   registerCacheClearHook,
   setCachedOverviewSnapshot,
+  setCachedOverviewStats,
 } from '@/utils/cache-manager';
 
 export type RoomViewMode = 'grid' | 'list';
@@ -50,6 +53,12 @@ interface OverviewState extends AccountState<OverviewBucket> {
   roomViewMode: RoomViewMode;
   setSelectedShard: (shard: string) => void;
   setRoomViewMode: (mode: RoomViewMode) => void;
+  seedFromCache: (params: {
+    serverUrl: string;
+    profileId?: string | null;
+    userId?: string | null;
+    mode: 'live' | 'demo';
+  }) => {overviewSeeded: boolean; statsSeeded: boolean};
   loadDemoOverview: () => void;
   refreshOverview: (
     params: {
@@ -113,6 +122,58 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
 
     setRoomViewMode: roomViewMode => write({roomViewMode}),
 
+    seedFromCache: params => {
+      if (params.mode !== 'live') {
+        return {overviewSeeded: false, statsSeeded: false};
+      }
+      const account = scope(params);
+      if (!account) {
+        return {overviewSeeded: false, statsSeeded: false};
+      }
+      const {get, set} = account;
+      const profileKey = account.key;
+      const state = get();
+      const patch: Partial<OverviewBucket> = {};
+      let overviewSeeded = false;
+      let statsSeeded = false;
+
+      const cachedOverview = getCachedOverviewSnapshot(params.serverUrl, profileKey);
+      if (cachedOverview && isOverviewMatchingAccount(cachedOverview.value, params)) {
+        overviewSeeded = true;
+        patch.overview = cachedOverview.value;
+        patch.loading = false;
+        patch.refreshing = false;
+        patch.error = null;
+        patch.lastLiveContext = {serverUrl: params.serverUrl, profileId: profileKey};
+      }
+
+      const statName = state.statsStatName;
+      const interval = state.statsInterval;
+      const shardFilter = state.selectedShard;
+      const cachedStats = getCachedOverviewStats(params.serverUrl, profileKey, statName, interval);
+      if (cachedStats) {
+        statsSeeded = true;
+        const rawKey = statsCacheKey(statName, interval);
+        const cacheKey = `${rawKey}:${shardFilter}`;
+        const normalized = normalizeOverviewSeries(
+          cachedStats.value,
+          statName,
+          interval,
+          shardFilter,
+        );
+        patch.statsSeries = normalized;
+        patch.statsRawCache = {...state.statsRawCache, [rawKey]: cachedStats.value};
+        patch.statsCache = {...state.statsCache, [cacheKey]: normalized};
+        patch.statsLoading = false;
+        patch.statsError = null;
+      }
+
+      if (overviewSeeded || statsSeeded) {
+        set(patch);
+      }
+      return {overviewSeeded, statsSeeded};
+    },
+
     loadDemoOverview: () => {
       const account = scope({mode: 'demo'});
       if (!account) return;
@@ -164,19 +225,39 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
           const cached = getCachedOverviewSnapshot(params.serverUrl, profileKey);
           if (cached && isOverviewMatchingAccount(cached.value, params)) {
             seededFromCache = true;
-            set({
-              overview: cached.value,
-              loading: false,
-              refreshing: false,
-              error: null,
-            });
+            const currentState = get();
+            if (
+              currentState.overview !== cached.value ||
+              currentState.loading ||
+              currentState.refreshing ||
+              currentState.error !== null
+            ) {
+              set({
+                overview: cached.value,
+                loading: false,
+                refreshing: false,
+                error: null,
+              });
+            }
             if (!cached.isStale) {
-              if (!get().statsSeries) {
+              if (!overviewStatsCache.isHydrated()) {
+                await overviewStatsCache.hydrate();
+                if (!current()) return null;
+              }
+              const statName = get().statsStatName;
+              const interval = get().statsInterval;
+              const cachedStats = getCachedOverviewStats(
+                params.serverUrl,
+                profileKey,
+                statName,
+                interval,
+              );
+              if (!get().statsSeries || cachedStats?.isStale) {
                 void read().fetchStatsSeries(
                   {...params, profileId: profileKey},
-                  get().statsStatName,
-                  get().statsInterval,
-                  false,
+                  statName,
+                  interval,
+                  Boolean(cachedStats?.isStale),
                 );
               }
               return cached.value;
@@ -238,6 +319,7 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
       if (!account) return;
       const {get, set, current} = account;
       account.start('stats');
+      const profileKey = account.key;
       const statName = nextStatName ?? get().statsStatName;
       const interval = nextInterval ?? get().statsInterval;
       const shardFilter = get().selectedShard;
@@ -280,7 +362,43 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
         return;
       }
 
-      set({statsLoading: true, statsError: null});
+      if (!overviewStatsCache.isHydrated()) {
+        await overviewStatsCache.hydrate();
+        if (!current()) return;
+      }
+
+      const activeShardBeforeFetch = get().selectedShard;
+      const activeCacheKeyBeforeFetch = `${rawKey}:${activeShardBeforeFetch}`;
+      const cachedDisk = getCachedOverviewStats(params.serverUrl, profileKey, statName, interval);
+      if (cachedDisk) {
+        const normalizedDisk = normalizeOverviewSeries(
+          cachedDisk.value,
+          statName,
+          interval,
+          activeShardBeforeFetch,
+        );
+        set(state => ({
+          statsSeries: normalizedDisk,
+          statsRawCache: {...state.statsRawCache, [rawKey]: cachedDisk.value},
+          statsCache: {...state.statsCache, [activeCacheKeyBeforeFetch]: normalizedDisk},
+          statsLoading: false,
+          statsError: null,
+        }));
+        if (!force && !cachedDisk.isStale) {
+          return;
+        }
+      }
+
+      const currentSeries = get().statsSeries;
+      const hasMatchingSeries = Boolean(
+        currentSeries &&
+          currentSeries.statName === statName &&
+          currentSeries.interval === interval,
+      );
+      if (!hasMatchingSeries) {
+        set({statsLoading: true, statsError: null});
+      }
+
       try {
         const api = new ScreepsApiClient({
           serverUrl: params.serverUrl,
@@ -288,6 +406,7 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
         });
         const payload = await api.getUserOverview(interval, statName);
         if (!current()) return;
+        setCachedOverviewStats(params.serverUrl, profileKey, statName, interval, payload);
         const activeShardFilter = get().selectedShard;
         const normalized = normalizeOverviewSeries(payload, statName, interval, activeShardFilter);
         const activeCacheKey = `${rawKey}:${activeShardFilter}`;
@@ -303,6 +422,11 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
           };
         });
       } catch (err: any) {
+        if (!current()) return;
+        if (hasMatchingSeries) {
+          set({statsLoading: false});
+          return;
+        }
         set({
           statsLoading: false,
           statsError: err?.message ? String(err.message) : t('stores.overview.statsFetchFailed'),
@@ -340,8 +464,10 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
 registerCacheClearHook('snapshots', () => {
   useOverviewStore.setState(state => ({
     lastLiveContext: null,
+    statsRawCache: {},
+    statsCache: {},
     buckets: Object.fromEntries(Object.entries(state.buckets).map(([key, bucket]) =>
-      [key, {...bucket, lastLiveContext: null}],
+      [key, {...bucket, lastLiveContext: null, statsRawCache: {}, statsCache: {}}],
     )),
   }));
 });

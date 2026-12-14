@@ -10,9 +10,9 @@ import {useTheme} from '@/theme/useTheme';
 export function SafeModeBadge({state}: {state: ReturnType<typeof roomSafeMode>}) {
   const {isDark} = useTheme();
   if (!state?.active) return null;
-  const color = isDark ? '#FFD60A' : '#694000';
+  const color = isDark ? '#FFD180' : '#694000';
   return (
-    <View style={[styles.badge, {backgroundColor: isDark ? '#423609' : '#FFEB96'}]}>
+    <View style={[styles.badge, {backgroundColor: isDark ? '#3D3115' : '#FFEB96'}]}>
       <Shield size={10} strokeWidth={2.5} color={color} />
       <Text numberOfLines={1} style={[styles.value, {color}]}>{state.label}</Text>
     </View>
@@ -27,12 +27,11 @@ export const RoomMetricsHud = forwardRef<MetricsHandle, {top: number}>(function 
   const {isDark, palette} = useTheme();
   const {t} = useAppTranslation();
   if (!sample) return null;
-  const quality = t(`components.roomDisplayOptions.quality.${sample.quality}` as const);
   return (
     <View pointerEvents="none" style={[styles.hud, {top, backgroundColor: isDark
       ? 'rgba(15,15,18,0.82)' : 'rgba(255,255,255,0.88)'}]}>
       <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.value, {color: palette.textPrimary}]}>
-        {formatRoomMetrics(sample, quality, t('components.roomDisplayOptions.objectUnit'))}
+        {formatRoomMetrics(sample, t('components.roomDisplayOptions.objectUnit'))}
       </Text>
     </View>
   );

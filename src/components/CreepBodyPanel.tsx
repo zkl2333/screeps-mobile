@@ -9,10 +9,12 @@ import {
   Text,
   View,
 } from 'react-native';
-import Svg, {Circle, ClipPath, Defs, G, Line, Rect} from 'react-native-svg';
+import Svg, {Circle, ClipPath, Defs, G, Rect} from 'react-native-svg';
 
 import {
   BODY_MATRIX_COLS,
+  computeCreepBodyDamageOverlay,
+  computeCreepBodyDotCanvasMetrics,
   computeCreepBodyMatrixMetrics,
   getCreepBodyLayoutSignature,
   reconcileSelectedBodySlotIndex,
@@ -21,11 +23,15 @@ import {
 } from '@core/creep-body-layout';
 import {formatNumber} from '@core/format';
 import {
+  type CreepBodyBoostTier,
   type CreepBodyCategorySummary,
   type CreepBodyPartSlot,
   type CreepBodySummary,
+  formatCreepBodyCombatSummary,
   getCreepBodyBoostHint,
+  getCreepBodyBoostTier,
   groupCreepBodyPartsInOrder,
+  summarizeCreepBodyBoostTiers,
 } from '@core/live-room-inspector';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS} from '@/theme/tokens';
@@ -33,6 +39,48 @@ import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 export {BODY_MATRIX_COLS};
+
+interface BoostTierVisual {
+  textColor: string;
+  bgColor: string;
+  borderColor?: string;
+}
+
+function getBoostTierVisual(
+  tier: CreepBodyBoostTier | null,
+  isDark: boolean,
+  fallbackText: string,
+  fallbackBg: string,
+): BoostTierVisual {
+  if (tier === 1) {
+    return isDark
+      ? {textColor: '#38BDF8', bgColor: 'rgba(56, 189, 248, 0.16)'}
+      : {textColor: '#0369A1', bgColor: 'rgba(2, 132, 199, 0.12)'};
+  }
+  if (tier === 2) {
+    return isDark
+      ? {textColor: '#FBBF24', bgColor: 'rgba(251, 191, 36, 0.16)'}
+      : {textColor: '#B45309', bgColor: 'rgba(217, 119, 6, 0.14)'};
+  }
+  if (tier === 3) {
+    return isDark
+      ? {
+          textColor: '#C084FC',
+          bgColor: 'rgba(192, 132, 252, 0.18)',
+          borderColor: 'rgba(192, 132, 252, 0.34)',
+        }
+      : {
+          textColor: '#7E22CE',
+          bgColor: 'rgba(147, 51, 234, 0.13)',
+          borderColor: 'rgba(147, 51, 234, 0.28)',
+        };
+  }
+  return {textColor: fallbackText, bgColor: fallbackBg};
+}
+
+function formatBoostBadgeCode(boost: string, tier: CreepBodyBoostTier | null): string {
+  return tier !== null ? `T${tier}·${boost}` : boost;
+}
 
 function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPartSlot[][] {
   const rows: CreepBodyPartSlot[][] = [];
@@ -45,8 +93,8 @@ function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPart
 interface BodyPartDotProps {
   slot: CreepBodyPartSlot;
   baseDotSize: number;
-  boostBorderWidth: number;
   boostDotSize: number;
+  deadOverlayRadius: number;
   isDark: boolean;
   clipId: string;
 }
@@ -54,163 +102,82 @@ interface BodyPartDotProps {
 function BodyPartDot({
   slot,
   baseDotSize,
-  boostBorderWidth,
   boostDotSize,
+  deadOverlayRadius,
   isDark,
   clipId,
 }: BodyPartDotProps) {
   const isBoosted = Boolean(slot.boost);
   const isWhiteTough = slot.type === 'tough';
   const outerSize = isBoosted ? boostDotSize : baseDotSize;
-  const center = outerSize / 2;
+  const {canvasSize, center, outerRadius} = computeCreepBodyDotCanvasMetrics(outerSize);
   const innerRadius = baseDotSize / 2;
-  const recessBg = isDark ? '#090D16' : '#1E293B';
-  const lightToughEdge = !isDark && isWhiteTough ? 'rgba(15, 23, 42, 0.30)' : null;
+  const overlay = computeCreepBodyDamageOverlay(
+    deadOverlayRadius,
+    slot.hits,
+    slot.maxHits,
+  );
+  const skipInnerCoreForIntactBoostedTough =
+    isBoosted && slot.status === 'intact' && isWhiteTough;
 
-  const renderInnerCore = () => {
-    if (slot.status === 'intact') {
-      return (
-        <>
-          <Circle cx={center} cy={center} r={innerRadius} fill={slot.color} />
-          {lightToughEdge && !isBoosted ? (
-            <Circle
-              cx={center}
-              cy={center}
-              r={Math.max(1, innerRadius - 0.45)}
-              fill="none"
-              stroke={lightToughEdge}
-              strokeWidth={0.9}
-            />
-          ) : null}
-        </>
-      );
-    }
+  if (canvasSize <= 0) return null;
 
-    if (slot.status === 'damaged') {
-      const ringWidth = Math.max(1.8, baseDotSize * 0.15);
-      const coreRadius = Math.max(1.5, innerRadius - ringWidth);
-      const visualRatio = Math.max(0.16, Math.min(0.84, slot.healthPercent / 100));
-      const fillTopY = center + coreRadius - coreRadius * 2 * visualRatio;
+  return (
+    <Svg
+      width={canvasSize}
+      height={canvasSize}
+      viewBox={`0 0 ${canvasSize} ${canvasSize}`}>
+      {isBoosted ? (
+        <Circle cx={center} cy={center} r={outerRadius} fill="#FFFFFF" />
+      ) : null}
 
-      return (
-        <>
-          <Defs>
-            <ClipPath id={clipId}>
-              <Circle cx={center} cy={center} r={coreRadius} />
-            </ClipPath>
-          </Defs>
-          <Circle cx={center} cy={center} r={coreRadius} fill={recessBg} />
-          <G clipPath={`url(#${clipId})`}>
-            <Rect
-              x={center - coreRadius}
-              y={fillTopY}
-              width={coreRadius * 2}
-              height={coreRadius * 2}
-              fill={slot.color}
-            />
-            <Line
-              x1={center - coreRadius}
-              y1={fillTopY}
-              x2={center + coreRadius}
-              y2={fillTopY}
-              stroke="rgba(15, 23, 42, 0.55)"
-              strokeWidth={0.9}
-            />
-          </G>
-          <Circle
-            cx={center}
-            cy={center}
-            r={Math.max(1, innerRadius - ringWidth / 2)}
-            fill="none"
-            stroke={slot.color}
-            strokeWidth={ringWidth}
-          />
-          {lightToughEdge && !isBoosted ? (
-            <Circle
-              cx={center}
-              cy={center}
-              r={Math.max(1, innerRadius - 0.375)}
-              fill="none"
-              stroke={lightToughEdge}
-              strokeWidth={0.75}
-            />
-          ) : null}
-        </>
-      );
-    }
+      {!skipInnerCoreForIntactBoostedTough ? (
+        <Circle cx={center} cy={center} r={innerRadius} fill={slot.color} />
+      ) : null}
 
-    // Destroyed (0 HP): bold original-color ring + dark hollow core + colored diagonal slash
-    const ringWidth = Math.max(2.2, baseDotSize * 0.19);
-    const coreRadius = Math.max(1.5, innerRadius - ringWidth);
-    const slashHalf = coreRadius * 0.58;
+      {overlay.visible ? (
+        overlay.deadRatio >= 1 ? (
+          <Circle cx={center} cy={center} r={deadOverlayRadius} fill="#000000" />
+        ) : (
+          <>
+            <Defs>
+              <ClipPath id={clipId}>
+                <Circle cx={center} cy={center} r={deadOverlayRadius} />
+              </ClipPath>
+            </Defs>
+            <G clipPath={`url(#${clipId})`}>
+              <Rect
+                x={center - deadOverlayRadius}
+                y={center - deadOverlayRadius}
+                width={deadOverlayRadius * 2}
+                height={overlay.coverHeight}
+                fill="#000000"
+              />
+            </G>
+          </>
+        )
+      ) : null}
 
-    return (
-      <>
-        <Circle cx={center} cy={center} r={coreRadius} fill={recessBg} />
-        <Line
-          x1={center - slashHalf}
-          y1={center + slashHalf}
-          x2={center + slashHalf}
-          y2={center - slashHalf}
-          stroke={slot.color}
-          strokeWidth={Math.max(1.25, baseDotSize * 0.085)}
-          strokeLinecap="round"
-          strokeOpacity={0.9}
-        />
+      {!isDark && !isBoosted && isWhiteTough ? (
         <Circle
           cx={center}
           cy={center}
-          r={Math.max(1, innerRadius - ringWidth / 2)}
+          r={Math.max(1, innerRadius - 0.45)}
           fill="none"
-          stroke={slot.color}
-          strokeWidth={ringWidth}
+          stroke="rgba(15, 23, 42, 0.30)"
+          strokeWidth={0.9}
         />
-        {lightToughEdge && !isBoosted ? (
-          <Circle
-            cx={center}
-            cy={center}
-            r={Math.max(1, innerRadius - 0.375)}
-            fill="none"
-            stroke={lightToughEdge}
-            strokeWidth={0.75}
-          />
-        ) : null}
-      </>
-    );
-  };
+      ) : null}
 
-  return (
-    <Svg width={outerSize} height={outerSize}>
-      {renderInnerCore()}
-      {isBoosted ? (
-        <>
-          <Circle
-            cx={center}
-            cy={center}
-            r={Math.max(1, innerRadius + 0.35)}
-            fill="none"
-            stroke="rgba(15, 23, 42, 0.42)"
-            strokeWidth={0.7}
-          />
-          <Circle
-            cx={center}
-            cy={center}
-            r={Math.max(1, outerSize / 2 - boostBorderWidth / 2)}
-            fill="none"
-            stroke="#FFFFFF"
-            strokeWidth={boostBorderWidth}
-          />
-          {!isDark ? (
-            <Circle
-              cx={center}
-              cy={center}
-              r={Math.max(1, outerSize / 2 - 0.375)}
-              fill="none"
-              stroke="rgba(15, 23, 42, 0.25)"
-              strokeWidth={0.75}
-            />
-          ) : null}
-        </>
+      {!isDark && isBoosted ? (
+        <Circle
+          cx={center}
+          cy={center}
+          r={Math.max(1, outerRadius - 0.375)}
+          fill="none"
+          stroke="rgba(15, 23, 42, 0.25)"
+          strokeWidth={0.75}
+        />
       ) : null}
     </Svg>
   );
@@ -322,8 +289,8 @@ export function CreepBodyPanel({
   );
   const {
     baseDotSize,
-    boostBorderWidth,
     boostDotSize,
+    deadOverlayRadius,
     cellSize,
     cellGap,
     rowGap,
@@ -353,10 +320,69 @@ export function CreepBodyPanel({
     };
   }, [palette.danger, palette.dangerSoft, palette.success, palette.successSoft, palette.warning, palette.warningSoft, selectedSlot, t]);
 
+  const boostTierSummary = useMemo(
+    () => summarizeCreepBodyBoostTiers(body.orderedParts),
+    [body.orderedParts],
+  );
+  const headerBoostVisual = useMemo(
+    () =>
+      getBoostTierVisual(
+        boostTierSummary.maxTier,
+        isDark,
+        palette.warning,
+        palette.warningSoft,
+      ),
+    [boostTierSummary.maxTier, isDark, palette.warning, palette.warningSoft],
+  );
+  const headerBoostLabel = useMemo(() => {
+    if (boostTierSummary.boostedCount <= 0 && body.boostedParts <= 0) return null;
+    const count =
+      boostTierSummary.boostedCount > 0 ? boostTierSummary.boostedCount : body.boostedParts;
+    if (boostTierSummary.minTier !== null && boostTierSummary.maxTier !== null) {
+      if (boostTierSummary.minTier === boostTierSummary.maxTier) {
+        return t('components.inspectorSheet.bodyBoostTierSingle', {
+          tier: boostTierSummary.maxTier,
+          count,
+        });
+      }
+      return t('components.inspectorSheet.bodyBoostTierRange', {
+        min: boostTierSummary.minTier,
+        max: boostTierSummary.maxTier,
+        count,
+      });
+    }
+    return t('components.inspectorSheet.bodyBoosted', {
+      count,
+    });
+  }, [
+    body.boostedParts,
+    boostTierSummary.boostedCount,
+    boostTierSummary.maxTier,
+    boostTierSummary.minTier,
+    t,
+  ]);
+
   const selectedBoostHint = useMemo(
     () => (selectedSlot?.boost ? getCreepBodyBoostHint(selectedSlot.boost, locale) : null),
     [locale, selectedSlot?.boost],
   );
+  const selectedBoostTier = useMemo(
+    () => (selectedSlot?.boost ? getCreepBodyBoostTier(selectedSlot.boost) : null),
+    [selectedSlot?.boost],
+  );
+  const selectedBoostVisual = useMemo(
+    () =>
+      getBoostTierVisual(
+        selectedBoostTier,
+        isDark,
+        palette.warning,
+        palette.warningSoft,
+      ),
+    [isDark, palette.warning, palette.warningSoft, selectedBoostTier],
+  );
+  const inactiveCombatColor = isDark
+    ? 'rgba(248, 113, 113, 0.85)'
+    : 'rgba(220, 38, 38, 0.82)';
 
   const content = (
     <>
@@ -387,13 +413,19 @@ export function CreepBodyPanel({
                 </Text>
               </View>
             ) : null}
-            {body.boostedParts > 0 ? (
-              <View style={styles.boostHeaderBadge}>
-                <Sparkles size={11} color={palette.warning} />
-                <Text style={[styles.boostHeaderText, {color: palette.warning}]}>
-                  {t('components.inspectorSheet.bodyBoosted', {
-                    count: body.boostedParts,
-                  })}
+            {headerBoostLabel ? (
+              <View
+                style={[
+                  styles.boostHeaderBadge,
+                  {
+                    backgroundColor: headerBoostVisual.bgColor,
+                    borderWidth: headerBoostVisual.borderColor ? 0.75 : 0,
+                    borderColor: headerBoostVisual.borderColor ?? 'transparent',
+                  },
+                ]}>
+                <Sparkles size={10.5} color={headerBoostVisual.textColor} />
+                <Text style={[styles.boostHeaderText, {color: headerBoostVisual.textColor}]}>
+                  {headerBoostLabel}
                 </Text>
               </View>
             ) : null}
@@ -466,8 +498,8 @@ export function CreepBodyPanel({
                     <BodyPartDot
                       slot={slot}
                       baseDotSize={baseDotSize}
-                      boostBorderWidth={boostBorderWidth}
                       boostDotSize={boostDotSize}
+                      deadOverlayRadius={deadOverlayRadius}
                       isDark={isDark}
                       clipId={`creep_dot_${panelId}_${slot.index}`}
                     />
@@ -552,10 +584,22 @@ export function CreepBodyPanel({
 
           {selectedSlot.boost ? (
             <View style={styles.slotDetailBoostRow}>
-              <Sparkles size={11} color={palette.warning} />
-              <View style={[styles.slotBoostCodePill, {backgroundColor: palette.warningSoft}]}>
-                <Text style={[styles.slotBoostCodeText, {color: palette.warning}]}>
-                  {selectedSlot.boost}
+              <Sparkles size={11} color={selectedBoostVisual.textColor} />
+              <View
+                style={[
+                  styles.slotBoostCodePill,
+                  {
+                    backgroundColor: selectedBoostVisual.bgColor,
+                    borderWidth: selectedBoostVisual.borderColor ? 0.75 : 0,
+                    borderColor: selectedBoostVisual.borderColor ?? 'transparent',
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.slotBoostCodeText,
+                    {color: selectedBoostVisual.textColor},
+                  ]}>
+                  {formatBoostBadgeCode(selectedSlot.boost, selectedBoostTier)}
                 </Text>
               </View>
               {selectedBoostHint ? (
@@ -583,28 +627,26 @@ export function CreepBodyPanel({
           const isHighlighted = selectedSlot?.type === cat.type;
 
           const statusText = isAllDestroyed
-            ? t('components.inspectorSheet.bodyCategoryDestroyed', {
+            ? t('components.inspectorSheet.bodyCategoryStatusDestroyed', {
                 total: formatNumber(cat.totalCount, 'full', locale),
               })
             : isDamaged
-              ? t('components.inspectorSheet.bodyCategoryActiveHits', {
+              ? t('components.inspectorSheet.bodyCategoryStatusDamaged', {
                   active: formatNumber(cat.activeCount, 'full', locale),
                   total: formatNumber(cat.totalCount, 'full', locale),
                   hits: formatNumber(cat.hits, 'full', locale),
-                  hitsMax: formatNumber(cat.hitsMax, 'full', locale),
                 })
-              : t(
-                  cat.totalCount === 1
-                    ? 'components.inspectorSheet.bodyCategoryFullOne'
-                    : 'components.inspectorSheet.bodyCategoryFull',
-                  {total: formatNumber(cat.totalCount, 'full', locale)},
-                );
+              : t('components.inspectorSheet.bodyCategoryStatusFull', {
+                  total: formatNumber(cat.totalCount, 'full', locale),
+                });
 
           const statusColor = isAllDestroyed
             ? palette.danger
             : isDamaged
               ? palette.warning
               : palette.textSecondary;
+
+          const combatSummary = formatCreepBodyCombatSummary(cat.combat, locale);
 
           return (
             <Pressable
@@ -621,38 +663,74 @@ export function CreepBodyPanel({
                 isHighlighted && {backgroundColor: palette.accentSoft},
                 pressed && {opacity: 0.72},
               ]}>
-              <View style={styles.categoryLeft}>
-                <View
-                  style={[
-                    styles.partDot,
-                    {
-                      backgroundColor: cat.color,
-                      borderWidth:
-                        cat.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
-                      borderColor: 'rgba(15, 23, 42, 0.30)',
-                    },
-                  ]}
-                />
-                <Text style={[styles.categoryLabel, {color: palette.textPrimary}]}>
-                  {cat.label}
-                </Text>
-                {cat.boosts.map(boostItem => (
+              <View style={styles.categoryMainRow}>
+                <View style={styles.categoryLeft}>
                   <View
-                    key={`${cat.type}_${boostItem.boost}`}
                     style={[
-                      styles.categoryBoostPill,
-                      {backgroundColor: palette.warningSoft},
-                    ]}>
-                    <Text style={[styles.categoryBoostText, {color: palette.warning}]}>
-                      {boostItem.boost} ×{boostItem.count}
-                    </Text>
-                  </View>
-                ))}
+                      styles.partDot,
+                      {
+                        backgroundColor: cat.color,
+                        borderWidth:
+                          cat.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
+                        borderColor: 'rgba(15, 23, 42, 0.30)',
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.categoryLabel, {color: palette.textPrimary}]}>
+                    {cat.label}
+                  </Text>
+                  {cat.boosts.map(boostItem => {
+                    const boostVisual = getBoostTierVisual(
+                      boostItem.tier,
+                      isDark,
+                      palette.warning,
+                      palette.warningSoft,
+                    );
+                    const isUniformAllBoosted =
+                      cat.boosts.length === 1 && boostItem.count === cat.totalCount;
+                    const codeText = formatBoostBadgeCode(boostItem.boost, boostItem.tier);
+                    const badgeLabel = isUniformAllBoosted
+                      ? codeText
+                      : `${codeText} ×${boostItem.count}`;
+
+                    return (
+                      <View
+                        key={`${cat.type}_${boostItem.boost}`}
+                        style={[
+                          styles.categoryBoostPill,
+                          {
+                            backgroundColor: boostVisual.bgColor,
+                            borderWidth: boostVisual.borderColor ? 0.75 : 0,
+                            borderColor: boostVisual.borderColor ?? 'transparent',
+                          },
+                        ]}>
+                        <Text
+                          style={[
+                            styles.categoryBoostText,
+                            {color: boostVisual.textColor},
+                          ]}>
+                          {badgeLabel}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.categoryStatusText, {color: statusColor}]}>
+                  {statusText}
+                </Text>
               </View>
 
-              <Text style={[styles.categoryStatusText, {color: statusColor}]}>
-                {statusText}
-              </Text>
+              {combatSummary ? (
+                <Text
+                  style={[
+                    styles.categoryCombatText,
+                    isEmbedded && styles.categoryCombatTextCompact,
+                    {color: isAllDestroyed ? inactiveCombatColor : palette.textSecondary},
+                  ]}>
+                  {combatSummary}
+                </Text>
+              ) : null}
             </Pressable>
           );
         })}
@@ -712,16 +790,21 @@ const styles = StyleSheet.create({
   boostHeaderBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3.5,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
   },
   boostHeaderText: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
   },
   bodyMatrixContainer: {
     width: '100%',
     alignItems: 'center',
-    paddingVertical: 2,
+    paddingVertical: 3,
   },
   bodyMatrixContainerEmbedded: {
     alignItems: 'flex-start',
@@ -759,10 +842,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   slotDetailLeft: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    flexShrink: 1,
+    columnGap: 6,
+    rowGap: 4,
     flexWrap: 'wrap',
   },
   slotDetailDot: {
@@ -789,6 +874,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
+    flexShrink: 0,
   },
   slotDetailHp: {
     fontSize: 11.5,
@@ -831,25 +917,30 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   categoryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    columnGap: 8,
-    rowGap: 3,
+    flexDirection: 'column',
+    gap: 2.5,
     paddingHorizontal: 9,
     paddingVertical: 6.5,
   },
   categoryRowCompact: {
+    gap: 1.5,
     paddingHorizontal: 8,
     paddingVertical: 5,
   },
-  categoryLeft: {
+  categoryMainRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'space-between',
+    columnGap: 8,
+  },
+  categoryLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    columnGap: 6,
+    rowGap: 4,
     flexWrap: 'wrap',
-    flexShrink: 1,
   },
   partDot: {
     width: 8.5,
@@ -875,8 +966,20 @@ const styles = StyleSheet.create({
   categoryStatusText: {
     fontSize: 11,
     fontWeight: '600',
+    fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
-    marginLeft: 'auto',
+    flexShrink: 0,
     textAlign: 'right',
+  },
+  categoryCombatText: {
+    paddingLeft: 14.5,
+    fontSize: 10.5,
+    lineHeight: 14,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  categoryCombatTextCompact: {
+    fontSize: 10,
+    lineHeight: 13,
   },
 });
