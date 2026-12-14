@@ -31,6 +31,7 @@ import {
   type OrderBookSortMode,
   getMarketResourceInfo,
   getResourceVisualBadge,
+  isAccountMarketResource,
   resolveDefaultOrderBookSide,
   type MarketOrderBookSummary,
   type MarketOrderEntry,
@@ -574,7 +575,10 @@ export function MarketOrderBookModal({
                         }]}>{row.isMine ? t('components.orderBook.mine') : 'NPC'}</Text>
                       )}
                       <Text style={[styles.orderLocation, {color: palette.textSecondary}]}>
-                        {order.roomName ?? t('components.orderBook.globalAccountItem')}
+                        {order.roomName ??
+                          (isAccountMarketResource(order.resourceType)
+                            ? t('components.orderBook.globalAccountItem')
+                            : t('components.orderBook.unknownRoom'))}
                       </Text>
                     </View>
                     {distance !== null && energyCostRatio !== null && (

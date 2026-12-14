@@ -13,8 +13,10 @@ import {
   CONTROLLER_LEVEL_PROGRESS_TOTAL,
   CREEP_BODY_PART_COLORS,
   formatSpawnDirectionArrows,
+  getCreepBodyBoostHint,
   getObjectDisplayTitle,
   getObjectTypeLabel,
+  groupCreepBodyPartsInOrder,
   normalizeSpawnDirections,
   SCREEPS_DIRECTION_ARROWS,
   summarizeCreepBody,
@@ -1705,4 +1707,68 @@ test('snapshot and partial resource deltas preserve modern store semantics', () 
   const cleared = applyRoomDelta(filled, {objects: {a: {store: {energy: null}}}});
   assert.deepEqual(cleared.objects.a.store, {Z: 4});
   assert.deepEqual(filled.objects.a.store, {energy: 50, Z: 4});
+});
+
+test('groupCreepBodyPartsInOrder preserves first-appearance order and aggregates counts, HP, and boosts', () => {
+  const summary = summarizeCreepBody([
+    {type: 'move', hits: 0, boost: 'XZHO2'},
+    {type: 'move', hits: 40, boost: 'XZHO2'},
+    {type: 'attack', hits: 100, boost: 'XUH2O'},
+    {type: 'move', hits: 100, boost: 'ZO'},
+    {type: 'heal', hits: 100, boost: 'XLHO2'},
+    {type: 'heal', hits: 100, boost: 'XLHO2'},
+    {type: 'heal', hits: 0},
+    {type: 'tough', hits: 100},
+  ]);
+
+  assert.ok(summary);
+  assert.deepEqual(
+    summary.categories.map(c => c.type),
+    ['move', 'attack', 'heal', 'tough'],
+  );
+
+  const [moveCat, attackCat, healCat, toughCat] = summary.categories;
+  assert.equal(moveCat.totalCount, 3);
+  assert.equal(moveCat.activeCount, 2);
+  assert.equal(moveCat.woundedCount, 1);
+  assert.equal(moveCat.destroyedCount, 1);
+  assert.equal(moveCat.hits, 140);
+  assert.equal(moveCat.hitsMax, 300);
+  assert.deepEqual(moveCat.boosts, [
+    {boost: 'XZHO2', count: 2},
+    {boost: 'ZO', count: 1},
+  ]);
+
+  assert.equal(attackCat.totalCount, 1);
+  assert.equal(attackCat.activeCount, 1);
+  assert.equal(attackCat.woundedCount, 0);
+  assert.equal(attackCat.destroyedCount, 0);
+  assert.equal(attackCat.hits, 100);
+  assert.equal(attackCat.hitsMax, 100);
+  assert.deepEqual(attackCat.boosts, [{boost: 'XUH2O', count: 1}]);
+
+  assert.equal(healCat.totalCount, 3);
+  assert.equal(healCat.activeCount, 2);
+  assert.equal(healCat.woundedCount, 0);
+  assert.equal(healCat.destroyedCount, 1);
+  assert.equal(healCat.hits, 200);
+  assert.equal(healCat.hitsMax, 300);
+  assert.deepEqual(healCat.boosts, [{boost: 'XLHO2', count: 2}]);
+
+  assert.equal(toughCat.totalCount, 1);
+  assert.equal(toughCat.activeCount, 1);
+  assert.equal(toughCat.woundedCount, 0);
+  assert.equal(toughCat.destroyedCount, 0);
+  assert.deepEqual(toughCat.boosts, []);
+
+  assert.deepEqual(groupCreepBodyPartsInOrder([]), []);
+});
+
+test('getCreepBodyBoostHint resolves official boost modifiers across locales and ignores unknown inputs', () => {
+  assert.match(getCreepBodyBoostHint('XZHO2', 'zh-Hans') ?? '', /\+300%/);
+  assert.match(getCreepBodyBoostHint('XZHO2', 'en') ?? '', /\+300%/);
+  assert.match(getCreepBodyBoostHint('XGHO2', 'zh-Hans') ?? '', /-70%/);
+  assert.match(getCreepBodyBoostHint('XGHO2', 'en') ?? '', /-70%/);
+  assert.equal(getCreepBodyBoostHint(null, 'en'), null);
+  assert.equal(getCreepBodyBoostHint('UNKNOWN_MINERAL', 'en'), null);
 });

@@ -106,24 +106,42 @@ export function WorldMapLayerSheet({
         </View>
 
         {!compact && (
-          <>
-            <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
-              {item.description}
-            </Text>
+          <Text style={[styles.modeDesc, {color: palette.textSecondary}]}>
+            {item.description}
+          </Text>
+        )}
 
-            <View style={styles.legendRow}>
-              {item.legend.map(entry => (
+        {item.legend.length > 0 && (
+          <View style={[styles.legendRow, compact && styles.compactLegendRow]}>
+            {item.legend.map(entry => (
+              <View
+                key={`${item.id}_${entry.label}`}
+                style={[
+                  styles.legendChip,
+                  compact && styles.compactLegendChip,
+                  {backgroundColor: palette.bgMuted},
+                ]}>
                 <View
-                  key={`${item.id}_${entry.label}`}
-                  style={[styles.legendChip, {backgroundColor: palette.bgMuted}]}>
-                  <View style={[styles.legendDot, {backgroundColor: entry.color}]} />
-                  <Text style={[styles.legendText, {color: palette.textPrimary}]}>
-                    {entry.label}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </>
+                  style={[
+                    styles.legendDot,
+                    {backgroundColor: entry.color},
+                    entry.color === 'transparent' && {
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: palette.textMuted,
+                    },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.legendText,
+                    compact && styles.compactLegendText,
+                    {color: palette.textPrimary},
+                  ]}>
+                  {entry.label}
+                </Text>
+              </View>
+            ))}
+          </View>
         )}
       </Pressable>
     );
@@ -463,6 +481,10 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 2,
   },
+  compactLegendRow: {
+    gap: 5,
+    paddingTop: 0,
+  },
   legendChip: {
     maxWidth: '100%',
     flexDirection: 'row',
@@ -471,6 +493,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: RADIUS.pill,
+  },
+  compactLegendChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
   },
   legendDot: {
     width: 8,
@@ -481,6 +507,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontSize: 11,
     fontWeight: '600',
+  },
+  compactLegendText: {
+    fontSize: 10.5,
   },
   liveLayerSection: {
     gap: 8,

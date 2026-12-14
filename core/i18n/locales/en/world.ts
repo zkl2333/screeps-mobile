@@ -170,6 +170,9 @@ export const world = {
   powerEnabled: 'Power Enabled',
   opening: 'Opening soon',
   randomRoom: 'Random Room',
+  legend: 'Legend',
+  showLegendA11y: 'Show legend for {{mode}}',
+  hideLegendA11y: 'Hide legend for {{mode}}',
   searchFailed: 'Player lookup failed. Try again.',
   heat: {
     description: 'Deeper color indicates higher activity on a logarithmic scale.',

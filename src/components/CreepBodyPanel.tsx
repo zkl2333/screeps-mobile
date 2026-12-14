@@ -1,13 +1,32 @@
-import {Sparkles} from 'lucide-react-native';
-import React, {useCallback, useMemo, useState} from 'react';
-import {type LayoutChangeEvent, Platform, StyleSheet, Text, View} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import {Sparkles, X} from 'lucide-react-native';
+import React, {useCallback, useId, useMemo, useState} from 'react';
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import Svg, {Circle, ClipPath, Defs, G, Line, Rect} from 'react-native-svg';
 
 import {
   BODY_MATRIX_COLS,
   computeCreepBodyMatrixMetrics,
+  getCreepBodyLayoutSignature,
+  reconcileSelectedBodySlotIndex,
+  selectBodySlotForCategory,
+  toggleSelectedBodySlotIndex,
 } from '@core/creep-body-layout';
 import {formatNumber} from '@core/format';
-import type {CreepBodyPartSlot, CreepBodySummary} from '@core/live-room-inspector';
+import {
+  type CreepBodyCategorySummary,
+  type CreepBodyPartSlot,
+  type CreepBodySummary,
+  getCreepBodyBoostHint,
+  groupCreepBodyPartsInOrder,
+} from '@core/live-room-inspector';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -23,8 +42,183 @@ function chunkBodySlots(slots: CreepBodyPartSlot[], cols: number): CreepBodyPart
   return rows;
 }
 
+interface BodyPartDotProps {
+  slot: CreepBodyPartSlot;
+  baseDotSize: number;
+  boostBorderWidth: number;
+  boostDotSize: number;
+  isDark: boolean;
+  clipId: string;
+}
+
+function BodyPartDot({
+  slot,
+  baseDotSize,
+  boostBorderWidth,
+  boostDotSize,
+  isDark,
+  clipId,
+}: BodyPartDotProps) {
+  const isBoosted = Boolean(slot.boost);
+  const isWhiteTough = slot.type === 'tough';
+  const outerSize = isBoosted ? boostDotSize : baseDotSize;
+  const center = outerSize / 2;
+  const innerRadius = baseDotSize / 2;
+  const recessBg = isDark ? '#090D16' : '#1E293B';
+  const lightToughEdge = !isDark && isWhiteTough ? 'rgba(15, 23, 42, 0.30)' : null;
+
+  const renderInnerCore = () => {
+    if (slot.status === 'intact') {
+      return (
+        <>
+          <Circle cx={center} cy={center} r={innerRadius} fill={slot.color} />
+          {lightToughEdge && !isBoosted ? (
+            <Circle
+              cx={center}
+              cy={center}
+              r={Math.max(1, innerRadius - 0.45)}
+              fill="none"
+              stroke={lightToughEdge}
+              strokeWidth={0.9}
+            />
+          ) : null}
+        </>
+      );
+    }
+
+    if (slot.status === 'damaged') {
+      const ringWidth = Math.max(1.8, baseDotSize * 0.15);
+      const coreRadius = Math.max(1.5, innerRadius - ringWidth);
+      const visualRatio = Math.max(0.16, Math.min(0.84, slot.healthPercent / 100));
+      const fillTopY = center + coreRadius - coreRadius * 2 * visualRatio;
+
+      return (
+        <>
+          <Defs>
+            <ClipPath id={clipId}>
+              <Circle cx={center} cy={center} r={coreRadius} />
+            </ClipPath>
+          </Defs>
+          <Circle cx={center} cy={center} r={coreRadius} fill={recessBg} />
+          <G clipPath={`url(#${clipId})`}>
+            <Rect
+              x={center - coreRadius}
+              y={fillTopY}
+              width={coreRadius * 2}
+              height={coreRadius * 2}
+              fill={slot.color}
+            />
+            <Line
+              x1={center - coreRadius}
+              y1={fillTopY}
+              x2={center + coreRadius}
+              y2={fillTopY}
+              stroke="rgba(15, 23, 42, 0.55)"
+              strokeWidth={0.9}
+            />
+          </G>
+          <Circle
+            cx={center}
+            cy={center}
+            r={Math.max(1, innerRadius - ringWidth / 2)}
+            fill="none"
+            stroke={slot.color}
+            strokeWidth={ringWidth}
+          />
+          {lightToughEdge && !isBoosted ? (
+            <Circle
+              cx={center}
+              cy={center}
+              r={Math.max(1, innerRadius - 0.375)}
+              fill="none"
+              stroke={lightToughEdge}
+              strokeWidth={0.75}
+            />
+          ) : null}
+        </>
+      );
+    }
+
+    // Destroyed (0 HP): bold original-color ring + dark hollow core + colored diagonal slash
+    const ringWidth = Math.max(2.2, baseDotSize * 0.19);
+    const coreRadius = Math.max(1.5, innerRadius - ringWidth);
+    const slashHalf = coreRadius * 0.58;
+
+    return (
+      <>
+        <Circle cx={center} cy={center} r={coreRadius} fill={recessBg} />
+        <Line
+          x1={center - slashHalf}
+          y1={center + slashHalf}
+          x2={center + slashHalf}
+          y2={center - slashHalf}
+          stroke={slot.color}
+          strokeWidth={Math.max(1.25, baseDotSize * 0.085)}
+          strokeLinecap="round"
+          strokeOpacity={0.9}
+        />
+        <Circle
+          cx={center}
+          cy={center}
+          r={Math.max(1, innerRadius - ringWidth / 2)}
+          fill="none"
+          stroke={slot.color}
+          strokeWidth={ringWidth}
+        />
+        {lightToughEdge && !isBoosted ? (
+          <Circle
+            cx={center}
+            cy={center}
+            r={Math.max(1, innerRadius - 0.375)}
+            fill="none"
+            stroke={lightToughEdge}
+            strokeWidth={0.75}
+          />
+        ) : null}
+      </>
+    );
+  };
+
+  return (
+    <Svg width={outerSize} height={outerSize}>
+      {renderInnerCore()}
+      {isBoosted ? (
+        <>
+          <Circle
+            cx={center}
+            cy={center}
+            r={Math.max(1, innerRadius + 0.35)}
+            fill="none"
+            stroke="rgba(15, 23, 42, 0.42)"
+            strokeWidth={0.7}
+          />
+          <Circle
+            cx={center}
+            cy={center}
+            r={Math.max(1, outerSize / 2 - boostBorderWidth / 2)}
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth={boostBorderWidth}
+          />
+          {!isDark ? (
+            <Circle
+              cx={center}
+              cy={center}
+              r={Math.max(1, outerSize / 2 - 0.375)}
+              fill="none"
+              stroke="rgba(15, 23, 42, 0.25)"
+              strokeWidth={0.75}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </Svg>
+  );
+}
+
 interface CreepBodyPanelProps {
   body: CreepBodySummary;
+  unitKey?: string;
   variant?: 'card' | 'embedded';
   cardSurfaceBg?: string;
   cardBorderCol?: string;
@@ -32,19 +226,85 @@ interface CreepBodyPanelProps {
 
 export function CreepBodyPanel({
   body,
+  unitKey,
   variant = 'card',
   cardSurfaceBg,
   cardBorderCol,
 }: CreepBodyPanelProps) {
   const {t, locale} = useAppTranslation();
   const {palette, isDark} = useTheme();
+  const rawPanelId = useId();
+  const panelId = useMemo(() => rawPanelId.replace(/[^a-zA-Z0-9_-]/g, ''), [rawPanelId]);
 
   const isEmbedded = variant === 'embedded';
   const surfaceBg =
     cardSurfaceBg ?? (isDark ? 'rgba(10, 14, 22, 0.68)' : 'rgba(255, 255, 255, 0.84)');
   const borderCol =
     cardBorderCol ?? (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.07)');
-  const rows = chunkBodySlots(body.orderedParts, BODY_MATRIX_COLS);
+  const tableSurfaceBg = isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.03)';
+  const rowDividerCol = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.07)';
+
+  const rows = useMemo(() => chunkBodySlots(body.orderedParts, BODY_MATRIX_COLS), [body.orderedParts]);
+  const categories = useMemo<CreepBodyCategorySummary[]>(
+    () => body.categories ?? groupCreepBodyPartsInOrder(body.orderedParts),
+    [body.categories, body.orderedParts],
+  );
+  const bodySignature = useMemo(
+    () => getCreepBodyLayoutSignature(body.orderedParts),
+    [body.orderedParts],
+  );
+
+  const [selection, setSelection] = useState<{
+    unitKey: string | undefined;
+    signature: string;
+    index: number | null;
+  }>({
+    unitKey,
+    signature: bodySignature,
+    index: null,
+  });
+
+  const activeSelectedIndex =
+    selection.unitKey === unitKey && selection.signature === bodySignature
+      ? reconcileSelectedBodySlotIndex(selection.index, body.orderedParts)
+      : null;
+
+  const selectedSlot =
+    activeSelectedIndex !== null ? body.orderedParts[activeSelectedIndex] ?? null : null;
+
+  const handleToggleSlot = useCallback(
+    (slotIndex: number) => {
+      void Haptics.selectionAsync();
+      setSelection({
+        unitKey,
+        signature: bodySignature,
+        index: toggleSelectedBodySlotIndex(
+          activeSelectedIndex,
+          slotIndex,
+          body.orderedParts.length,
+        ),
+      });
+    },
+    [activeSelectedIndex, body.orderedParts.length, bodySignature, unitKey],
+  );
+
+  const handleClearSelection = useCallback(() => {
+    void Haptics.selectionAsync();
+    setSelection({unitKey, signature: bodySignature, index: null});
+  }, [bodySignature, unitKey]);
+
+  const handlePressCategory = useCallback(
+    (categoryType: string) => {
+      void Haptics.selectionAsync();
+      setSelection({
+        unitKey,
+        signature: bodySignature,
+        index: selectBodySlotForCategory(body.orderedParts, categoryType, activeSelectedIndex),
+      });
+    },
+    [activeSelectedIndex, body.orderedParts, bodySignature, unitKey],
+  );
+
   const [matrixWidth, setMatrixWidth] = useState<number | undefined>(undefined);
   const handleMatrixLayout = useCallback((event: LayoutChangeEvent) => {
     const measured = Math.floor(event.nativeEvent.layout.width);
@@ -68,9 +328,35 @@ export function CreepBodyPanel({
     cellGap,
     rowGap,
     totalWidth,
-    deadOverlayInset,
-    deadOverlayRadius,
   } = metrics;
+
+  const selectedStatusMeta = useMemo(() => {
+    if (!selectedSlot) return null;
+    if (selectedSlot.status === 'destroyed') {
+      return {
+        label: t('components.inspectorSheet.bodySlotStatusDestroyed'),
+        textColor: palette.danger,
+        bgColor: palette.dangerSoft,
+      };
+    }
+    if (selectedSlot.status === 'damaged') {
+      return {
+        label: t('components.inspectorSheet.bodySlotStatusDamaged'),
+        textColor: palette.warning,
+        bgColor: palette.warningSoft,
+      };
+    }
+    return {
+      label: t('components.inspectorSheet.bodySlotStatusIntact'),
+      textColor: palette.success,
+      bgColor: palette.successSoft,
+    };
+  }, [palette.danger, palette.dangerSoft, palette.success, palette.successSoft, palette.warning, palette.warningSoft, selectedSlot, t]);
+
+  const selectedBoostHint = useMemo(
+    () => (selectedSlot?.boost ? getCreepBodyBoostHint(selectedSlot.boost, locale) : null),
+    [locale, selectedSlot?.boost],
+  );
 
   const content = (
     <>
@@ -132,13 +418,7 @@ export function CreepBodyPanel({
               key={`body_row_${rowIdx}`}
               style={[styles.bodyMatrixRow, {gap: cellGap}]}>
               {row.map(slot => {
-                const isBoosted = Boolean(slot.boost);
-                const isWhiteTough = slot.type === 'tough';
-                const deadPercent =
-                  slot.hits < slot.maxHits
-                    ? Math.max(0, Math.min(100, Math.round(100 - slot.healthPercent)))
-                    : 0;
-
+                const isSelected = activeSelectedIndex === slot.index;
                 const a11yLabel = t('components.inspectorSheet.bodySlotA11y', {
                   index: slot.index + 1,
                   label: slot.label,
@@ -150,64 +430,48 @@ export function CreepBodyPanel({
                       })
                     : '',
                 });
-
-                const outerSize = isBoosted ? boostDotSize : baseDotSize;
-                const outerRadius = outerSize / 2;
-                const needsLightOutline = !isDark && (isBoosted || isWhiteTough);
+                const selectionRingSize = cellSize + 4;
 
                 return (
-                  <View
+                  <Pressable
                     key={`part_${slot.index}`}
-                    style={[
+                    accessibilityRole="button"
+                    accessibilityLabel={a11yLabel}
+                    accessibilityState={{selected: isSelected}}
+                    hitSlop={4}
+                    onPress={() => handleToggleSlot(slot.index)}
+                    style={({pressed}) => [
                       styles.bodyDotCell,
-                      {width: cellSize, height: cellSize},
+                      {
+                        width: cellSize,
+                        height: cellSize,
+                        opacity: pressed ? 0.72 : 1,
+                      },
                     ]}>
-                    <View
-                      accessibilityLabel={a11yLabel}
-                      style={[
-                        styles.bodyDotBase,
-                        isDark
-                          ? styles.bodyDotShadowDark
-                          : needsLightOutline && styles.bodyDotShadowLight,
-                        {
-                          width: outerSize,
-                          height: outerSize,
-                          borderRadius: outerRadius,
-                          backgroundColor: slot.color,
-                          borderWidth: isBoosted
-                            ? boostBorderWidth
-                            : isWhiteTough && !isDark
-                              ? 1
-                              : 0,
-                          borderColor: isBoosted
-                            ? '#FFFFFF'
-                            : isWhiteTough && !isDark
-                              ? 'rgba(15, 23, 42, 0.26)'
-                              : 'transparent',
-                        },
-                      ]}>
-                      {deadPercent > 0 ? (
-                        <View
-                          style={[
-                            styles.deadOverlay,
-                            {
-                              top: deadOverlayInset,
-                              left: deadOverlayInset,
-                              right: deadOverlayInset,
-                              bottom: deadOverlayInset,
-                              borderRadius: deadOverlayRadius,
-                            },
-                          ]}>
-                          <View
-                            style={[
-                              styles.deadOverlayFill,
-                              {height: `${deadPercent}%`},
-                            ]}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  </View>
+                    {isSelected ? (
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          styles.selectedDotRing,
+                          {
+                            width: selectionRingSize,
+                            height: selectionRingSize,
+                            borderRadius: selectionRingSize / 2,
+                            borderColor: palette.accent,
+                            backgroundColor: palette.accentSoft,
+                          },
+                        ]}
+                      />
+                    ) : null}
+                    <BodyPartDot
+                      slot={slot}
+                      baseDotSize={baseDotSize}
+                      boostBorderWidth={boostBorderWidth}
+                      boostDotSize={boostDotSize}
+                      isDark={isDark}
+                      clipId={`creep_dot_${panelId}_${slot.index}`}
+                    />
+                  </Pressable>
                 );
               })}
             </View>
@@ -215,124 +479,181 @@ export function CreepBodyPanel({
         </View>
       </View>
 
-      {/* Damaged / destroyed part callout strip (only shown when non-intact parts exist) */}
-      {body.woundedParts > 0 || body.destroyedParts > 0 ? (
+      {/* Interactive single-slot detail strip directly beneath the dot matrix */}
+      {selectedSlot && selectedStatusMeta ? (
         <View
           style={[
-            styles.damagedStrip,
+            styles.slotDetailCard,
             {
               backgroundColor: isDark
-                ? 'rgba(245, 158, 11, 0.10)'
-                : 'rgba(245, 158, 11, 0.08)',
+                ? 'rgba(10, 132, 255, 0.11)'
+                : 'rgba(0, 122, 255, 0.06)',
               borderColor: isDark
-                ? 'rgba(245, 158, 11, 0.25)'
-                : 'rgba(245, 158, 11, 0.22)',
+                ? 'rgba(10, 132, 255, 0.36)'
+                : 'rgba(0, 122, 255, 0.24)',
             },
           ]}>
-          {(() => {
-            const nonIntact = body.orderedParts.filter(s => s.status !== 'intact');
-            const wounded = nonIntact.filter(s => s.status === 'damaged');
-            const destroyed = nonIntact.filter(s => s.status === 'destroyed');
-            const highlights = [...wounded, ...destroyed].slice(0, 4);
-            const hiddenCount = nonIntact.length - highlights.length;
-            return (
-              <View style={styles.damagedListRow}>
-                {highlights.map(slot => (
-                  <View
-                    key={`dmg_${slot.index}`}
-                    style={[
-                      styles.damagedTag,
-                      {
-                        backgroundColor:
-                          slot.status === 'destroyed'
-                            ? palette.dangerSoft
-                            : palette.warningSoft,
-                      },
-                    ]}>
-                    <View
-                      style={[
-                        styles.damagedTagDot,
-                        {
-                          backgroundColor: slot.color,
-                          borderWidth: slot.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
-                          borderColor: 'rgba(15, 23, 42, 0.28)',
-                        },
-                      ]}
-                    />
-                    <Text
-                      style={[
-                        styles.damagedTagText,
-                        {
-                          color:
-                            slot.status === 'destroyed'
-                              ? palette.danger
-                              : palette.warning,
-                        },
-                      ]}>
-                      #{slot.index + 1} {slot.label} {slot.hits}/{slot.maxHits}
-                    </Text>
-                  </View>
-                ))}
-                {hiddenCount > 0 ? (
-                  <Text style={[styles.damagedMoreText, {color: palette.textSecondary}]}>
-                    {t('components.inspectorSheet.bodyDamagedMore', {count: hiddenCount})}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })()}
-        </View>
-      ) : null}
-
-      {/* Compact category summary chips */}
-      <View style={[styles.chipWrap, isEmbedded && styles.chipWrapCompact]}>
-        {body.parts.map(part => {
-          const isCategoryDamaged = part.hits < part.maxHits;
-          return (
-            <View
-              key={part.type}
-              style={[
-                styles.bodyChip,
-                isEmbedded && styles.bodyChipCompact,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(255,255,255,0.06)'
-                    : 'rgba(15,23,42,0.045)',
-                  borderColor: isCategoryDamaged
-                    ? palette.warning
-                    : part.boostType
-                      ? 'rgba(245, 158, 11, 0.55)'
-                      : borderCol,
-                },
-              ]}>
+          <View style={styles.slotDetailTopRow}>
+            <View style={styles.slotDetailLeft}>
               <View
                 style={[
-                  styles.partDot,
+                  styles.slotDetailDot,
                   {
-                    backgroundColor: part.color,
-                    borderWidth: part.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
+                    backgroundColor: selectedSlot.color,
+                    borderWidth:
+                      selectedSlot.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
                     borderColor: 'rgba(15, 23, 42, 0.30)',
                   },
                 ]}
               />
-              <Text style={[styles.bodyChipLabel, {color: palette.textPrimary}]}>
-                {part.label}
+              <Text style={[styles.slotDetailTitle, {color: palette.textPrimary}]}>
+                #{selectedSlot.index + 1} · {selectedSlot.label}
               </Text>
-              <Text
+              <View
                 style={[
-                  styles.bodyChipCount,
-                  {color: isCategoryDamaged ? palette.warning : palette.textSecondary},
+                  styles.slotDetailStatusPill,
+                  {backgroundColor: selectedStatusMeta.bgColor},
                 ]}>
-                {isCategoryDamaged
-                  ? `${part.active}/${part.total} · ${formatNumber(part.hits, 'full', locale)}/${formatNumber(part.maxHits, 'full', locale)}`
-                  : `×${part.total}`}
+                <Text
+                  style={[
+                    styles.slotDetailStatusText,
+                    {color: selectedStatusMeta.textColor},
+                  ]}>
+                  {selectedStatusMeta.label}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.slotDetailRight}>
+              <Text style={[styles.slotDetailHp, {color: palette.textPrimary}]}>
+                {t('components.inspectorSheet.bodySlotHits', {
+                  hits: formatNumber(selectedSlot.hits, 'full', locale),
+                  maxHits: formatNumber(selectedSlot.maxHits, 'full', locale),
+                })}
               </Text>
-              {part.boostType ? (
-                <Text style={[styles.bodyBoostTag, {color: palette.warning}]}>
-                  {part.boostType}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('components.inspectorSheet.bodySlotCloseA11y')}
+                hitSlop={6}
+                onPress={handleClearSelection}
+                style={({pressed}) => [
+                  styles.slotDetailCloseBtn,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(255, 255, 255, 0.10)'
+                      : 'rgba(15, 23, 42, 0.08)',
+                    opacity: pressed ? 0.65 : 1,
+                  },
+                ]}>
+                <X size={11} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+          </View>
+
+          {selectedSlot.boost ? (
+            <View style={styles.slotDetailBoostRow}>
+              <Sparkles size={11} color={palette.warning} />
+              <View style={[styles.slotBoostCodePill, {backgroundColor: palette.warningSoft}]}>
+                <Text style={[styles.slotBoostCodeText, {color: palette.warning}]}>
+                  {selectedSlot.boost}
+                </Text>
+              </View>
+              {selectedBoostHint ? (
+                <Text style={[styles.slotBoostHintText, {color: palette.textSecondary}]}>
+                  {selectedBoostHint}
                 </Text>
               ) : null}
             </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Ordered category breakdown table (strictly matching front-to-back appearance order) */}
+      <View
+        style={[
+          styles.categoryTable,
+          {
+            backgroundColor: tableSurfaceBg,
+            borderColor: borderCol,
+          },
+        ]}>
+        {categories.map((cat, idx) => {
+          const isAllDestroyed = cat.activeCount === 0;
+          const isDamaged = cat.activeCount < cat.totalCount || cat.hits < cat.hitsMax;
+          const isHighlighted = selectedSlot?.type === cat.type;
+
+          const statusText = isAllDestroyed
+            ? t('components.inspectorSheet.bodyCategoryDestroyed', {
+                total: formatNumber(cat.totalCount, 'full', locale),
+              })
+            : isDamaged
+              ? t('components.inspectorSheet.bodyCategoryActiveHits', {
+                  active: formatNumber(cat.activeCount, 'full', locale),
+                  total: formatNumber(cat.totalCount, 'full', locale),
+                  hits: formatNumber(cat.hits, 'full', locale),
+                  hitsMax: formatNumber(cat.hitsMax, 'full', locale),
+                })
+              : t(
+                  cat.totalCount === 1
+                    ? 'components.inspectorSheet.bodyCategoryFullOne'
+                    : 'components.inspectorSheet.bodyCategoryFull',
+                  {total: formatNumber(cat.totalCount, 'full', locale)},
+                );
+
+          const statusColor = isAllDestroyed
+            ? palette.danger
+            : isDamaged
+              ? palette.warning
+              : palette.textSecondary;
+
+          return (
+            <Pressable
+              key={cat.type}
+              accessibilityRole="button"
+              onPress={() => handlePressCategory(cat.type)}
+              style={({pressed}) => [
+                styles.categoryRow,
+                isEmbedded && styles.categoryRowCompact,
+                idx > 0 && {
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: rowDividerCol,
+                },
+                isHighlighted && {backgroundColor: palette.accentSoft},
+                pressed && {opacity: 0.72},
+              ]}>
+              <View style={styles.categoryLeft}>
+                <View
+                  style={[
+                    styles.partDot,
+                    {
+                      backgroundColor: cat.color,
+                      borderWidth:
+                        cat.type === 'tough' && !isDark ? StyleSheet.hairlineWidth : 0,
+                      borderColor: 'rgba(15, 23, 42, 0.30)',
+                    },
+                  ]}
+                />
+                <Text style={[styles.categoryLabel, {color: palette.textPrimary}]}>
+                  {cat.label}
+                </Text>
+                {cat.boosts.map(boostItem => (
+                  <View
+                    key={`${cat.type}_${boostItem.boost}`}
+                    style={[
+                      styles.categoryBoostPill,
+                      {backgroundColor: palette.warningSoft},
+                    ]}>
+                    <Text style={[styles.categoryBoostText, {color: palette.warning}]}>
+                      {boostItem.boost} ×{boostItem.count}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+
+              <Text style={[styles.categoryStatusText, {color: statusColor}]}>
+                {statusText}
+              </Text>
+            </Pressable>
           );
         })}
       </View>
@@ -400,7 +721,7 @@ const styles = StyleSheet.create({
   bodyMatrixContainer: {
     width: '100%',
     alignItems: 'center',
-    paddingVertical: 1,
+    paddingVertical: 2,
   },
   bodyMatrixContainerEmbedded: {
     alignItems: 'flex-start',
@@ -414,109 +735,148 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
   },
   bodyDotCell: {
+    position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
-  bodyDotBase: {
-    position: 'relative',
-  },
-  bodyDotShadowDark: {
-    shadowColor: '#000000',
-    shadowOffset: {width: 0, height: 1},
-    shadowOpacity: 0.6,
-    shadowRadius: 1,
-  },
-  bodyDotShadowLight: {
-    shadowColor: '#0F172A',
-    shadowOffset: {width: 0, height: 0.5},
-    shadowOpacity: 0.3,
-    shadowRadius: 1.5,
-    elevation: 2,
-  },
-  deadOverlay: {
+  selectedDotRing: {
     position: 'absolute',
-    overflow: 'hidden',
+    borderWidth: 1.75,
   },
-  deadOverlayFill: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: '#000000',
-  },
-  damagedStrip: {
+  slotDetailCard: {
     borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 7,
-    paddingVertical: 5,
-  },
-  damagedListRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
     gap: 5,
   },
-  damagedTag: {
+  slotDetailTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: RADIUS.sm,
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  damagedTagDot: {
-    width: 6,
-    height: 6,
+  slotDetailLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    flexWrap: 'wrap',
+  },
+  slotDetailDot: {
+    width: 9,
+    height: 9,
     borderRadius: 999,
   },
-  damagedTagText: {
-    fontSize: 10.5,
+  slotDetailTitle: {
+    fontSize: 12,
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },
-  damagedMoreText: {
+  slotDetailStatusPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
+  },
+  slotDetailStatusText: {
     fontSize: 10.5,
-    fontWeight: '600',
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  chipWrapCompact: {
-    gap: 5,
-  },
-  bodyChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  bodyChipCompact: {
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-  },
-  partDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 999,
-  },
-  bodyChipLabel: {
-    fontSize: 11,
     fontWeight: '700',
   },
-  bodyChipCount: {
-    fontSize: 11,
-    fontWeight: '600',
-    fontFamily: MONO_FONT,
+  slotDetailRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
   },
-  bodyBoostTag: {
+  slotDetailHp: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  slotDetailCloseBtn: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  slotDetailBoostRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  slotBoostCodePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.sm,
+  },
+  slotBoostCodeText: {
     fontSize: 10.5,
     fontWeight: '800',
     fontFamily: MONO_FONT,
+  },
+  slotBoostHintText: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  categoryTable: {
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    columnGap: 8,
+    rowGap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 6.5,
+  },
+  categoryRowCompact: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  categoryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    flexShrink: 1,
+  },
+  partDot: {
+    width: 8.5,
+    height: 8.5,
+    borderRadius: 999,
+  },
+  categoryLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  categoryBoostPill: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 1,
+    borderRadius: RADIUS.sm,
+  },
+  categoryBoostText: {
+    fontSize: 10,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  categoryStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    marginLeft: 'auto',
+    textAlign: 'right',
   },
 });

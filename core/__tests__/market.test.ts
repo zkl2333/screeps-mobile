@@ -37,6 +37,7 @@ import {
   normalizeMoneyHistory,
   normalizeMyMarketOrders,
   resolveDefaultOrderBookSide,
+  sanitizeMarketRoomName,
 } from '../market.ts';
 import {createDemoMarketOrderBook, createDemoMarketOrdersIndex} from '../mock-data.ts';
 
@@ -858,4 +859,147 @@ test('my orders reject any malformed collection even alongside valid groups or s
   assert.equal(isValidMyMarketOrdersPayload({ok: 1, list: undefined, shards: undefined}), true);
   assert.equal(isValidMyMarketOrdersPayload({list: undefined, shards: undefined}), false);
   assert.equal(isValidMyMarketOrdersPayload({shards: {shard0: []}, list: [], intershard: []}), true);
+});
+
+test('sanitizeMarketRoomName normalizes valid rooms, rejects dirty values, and clears account items', () => {
+  assert.equal(sanitizeMarketRoomName('W14S41', 'energy'), 'W14S41');
+  assert.equal(sanitizeMarketRoomName(' w14s41 ', 'energy'), 'W14S41');
+  assert.equal(sanitizeMarketRoomName('e0n0', null), 'E0N0');
+  assert.equal(sanitizeMarketRoomName('E100S20'), 'E100S20');
+
+  for (const dirty of [
+    'undefined',
+    'UNDEFINED',
+    'null',
+    ' NaN ',
+    'No_ROOM',
+    'W14',
+    '',
+    '   ',
+    null,
+    undefined,
+    123,
+    {},
+  ]) {
+    assert.equal(sanitizeMarketRoomName(dirty, 'energy'), null, `expected ${String(dirty)} to sanitize to null`);
+  }
+
+  for (const accountResource of ['pixel', 'cpuUnlock', 'accessKey', 'token', ' pixel ']) {
+    for (const rawRoom of ['W14S41', 'W0N0', 'undefined', 'null', 'No_ROOM']) {
+      assert.equal(
+        sanitizeMarketRoomName(rawRoom, accountResource),
+        null,
+        `expected ${accountResource} with ${rawRoom} to sanitize to null`,
+      );
+    }
+  }
+});
+
+test('buildMarketOrderBook strips dirty room names for account items and regular resources', () => {
+  const pixelBook = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: 'p1', type: 'sell', resourceType: 'pixel', price: 20000, amount: 10, remainingAmount: 10, roomName: 'undefined'},
+        {_id: 'p2', type: 'sell', resourceType: 'pixel', price: 20100, amount: 10, remainingAmount: 10, roomName: 'null'},
+        {_id: 'p3', type: 'buy', resourceType: 'pixel', price: 19900, amount: 10, remainingAmount: 10, roomName: 'No_ROOM'},
+        {_id: 'p4', type: 'buy', resourceType: 'pixel', price: 19800, amount: 10, remainingAmount: 10, roomName: 'W14S41'},
+        {_id: 'p5', type: 'buy', resourceType: 'pixel', price: 19700, amount: 10, remainingAmount: 10, roomName: 'W0N0'},
+      ],
+    },
+    'pixel',
+    'shard0',
+  );
+
+  for (const order of [...pixelBook.sellOrders, ...pixelBook.buyOrders]) {
+    assert.equal(order.roomName, null);
+    assert.equal(order.isNpc, false);
+  }
+
+  const energyBook = buildMarketOrderBook(
+    {
+      ok: 1,
+      list: [
+        {_id: 'e1', type: 'sell', resourceType: 'energy', price: 1.1, amount: 1000, remainingAmount: 1000, roomName: 'undefined'},
+        {_id: 'e2', type: 'sell', resourceType: 'energy', price: 1.2, amount: 1000, remainingAmount: 1000, roomName: 'No_ROOM'},
+        {_id: 'e3', type: 'sell', resourceType: 'energy', price: 1.3, amount: 1000, remainingAmount: 1000, roomName: ' w14s41 '},
+        {_id: 'e4', type: 'buy', resourceType: 'energy', price: 1.0, amount: 1000, remainingAmount: 1000, roomName: 'e10n20'},
+      ],
+    },
+    'energy',
+    'shard0',
+  );
+
+  assert.deepEqual(
+    energyBook.sellOrders.map(order => [order.id, order.roomName, order.isNpc]),
+    [
+      ['e1', null, false],
+      ['e2', null, false],
+      ['e3', 'W14S41', false],
+    ],
+  );
+  assert.deepEqual(
+    energyBook.buyOrders.map(order => [order.id, order.roomName, order.isNpc]),
+    [['e4', 'E10N20', true]],
+  );
+});
+
+test('normalizeMoneyHistory omits dirty or account-item room names from detail', () => {
+  const entries = normalizeMoneyHistory(
+    {
+      ok: 1,
+      list: [
+        {
+          _id: 'dirty-both',
+          date: '2026-12-10T10:00:00.000Z',
+          tick: 300,
+          type: 'market.buy',
+          change: -500,
+          balance: 9500,
+          market: {
+            resourceType: 'energy',
+            amount: 100,
+            price: 5,
+            roomName: 'undefined',
+            targetRoomName: 'null',
+          },
+        },
+        {
+          _id: 'dirty-one',
+          date: '2026-12-09T10:00:00.000Z',
+          tick: 200,
+          type: 'market.buy',
+          change: -500,
+          balance: 10000,
+          market: {
+            resourceType: 'energy',
+            amount: 100,
+            price: 5,
+            roomName: 'undefined',
+            targetRoomName: ' w2n2 ',
+          },
+        },
+        {
+          _id: 'account-item',
+          date: '2026-12-08T10:00:00.000Z',
+          tick: 100,
+          type: 'market.sell',
+          change: 20000,
+          balance: 10500,
+          market: {
+            resourceType: 'pixel',
+            amount: 1,
+            price: 20000,
+            roomName: 'W1N1',
+            targetRoomName: 'W2N2',
+          },
+        },
+      ],
+    },
+    'en',
+  );
+
+  assert.equal(entries[0].detail, 'energy × 100 · @ 5');
+  assert.equal(entries[1].detail, 'energy × 100 · @ 5 · W2N2');
+  assert.equal(entries[2].detail, 'pixel × 1 · @ 20,000');
 });

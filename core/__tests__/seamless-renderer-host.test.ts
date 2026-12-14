@@ -562,25 +562,31 @@ test('mergePendingSeamlessFrame does not leak reset flags or terrain across diff
   assert.equal(updatedTerrain.payload.terrainEncoded, terrainB);
 });
 
-test('resolveWorldMapDpr and WorldMapRenderer.render cap 2D world canvas DPR at 2', t => {
-  installFakeDom(t);
+test('resolveWorldMapDpr and WorldMapRenderer.render scale 2D world canvas up to 3x per renderQuality and disable tile smoothing at >=150 physical px', t => {
+  const {createdImages} = installFakeDom(t);
 
-  assert.equal(WORLD_MAP_MAX_DPR, 2);
+  assert.equal(WORLD_MAP_MAX_DPR, 3);
   assert.equal(resolveWorldMapDpr(0), 1);
   assert.equal(resolveWorldMapDpr(-2), 1);
   assert.equal(resolveWorldMapDpr(Number.NaN), 1);
   assert.equal(resolveWorldMapDpr(1), 1);
   assert.equal(resolveWorldMapDpr(1.5), 1.5);
   assert.equal(resolveWorldMapDpr(2), 2);
-  assert.equal(resolveWorldMapDpr(3), 2);
-  assert.equal(resolveWorldMapDpr(4), 2);
+  assert.equal(resolveWorldMapDpr(3), 3);
+  assert.equal(resolveWorldMapDpr(4), 3);
+  assert.equal(resolveWorldMapDpr(3, 'balanced'), 2);
+  assert.equal(resolveWorldMapDpr(3, 'low'), 1);
 
   let lastTransform: number[] | null = null;
+  const tileSmoothingStates: boolean[] = [];
   const mainCanvas = createFakeCanvas();
   const mainCtx = mainCanvas.getContext('2d')!;
   mainCtx.setTransform = ((...args: number[]) => {
     lastTransform = args;
   }) as unknown as CanvasRenderingContext2D['setTransform'];
+  mainCtx.drawImage = (() => {
+    tileSmoothingStates.push(mainCtx.imageSmoothingEnabled);
+  }) as unknown as CanvasRenderingContext2D['drawImage'];
 
   const renderer = new WorldMapRenderer({
     canvas: mainCanvas,
@@ -591,22 +597,69 @@ test('resolveWorldMapDpr and WorldMapRenderer.render cap 2D world canvas DPR at 
     bounds: getWorldBoundsFromSize(20),
     currentUserId: null,
     displayMode: 'owner0',
+    tileBaseUrl: 'https://tiles.example.test/map/{shard}/{room}.png',
   });
 
-  // Requesting dpr=3 (e.g. iPhone 3x ProMotion) must clamp backing store to 2x
+  // 1) High quality on 3x screen renders backing canvas at 3x
   renderer.render({
     viewport: {width: 390, height: 844},
     dpr: 3,
     camera: {offsetX: 0, offsetY: 0, cellPx: 88},
     focusedRoom: null,
     liveStageVisible: false,
+    renderQuality: 'high',
   });
 
-  assert.equal(mainCanvas.width, 390 * 2);
-  assert.equal(mainCanvas.height, 844 * 2);
+  assert.equal(mainCanvas.width, 390 * 3);
+  assert.equal(mainCanvas.height, 844 * 3);
   assert.equal(mainCanvas.style.width, '390px');
   assert.equal(mainCanvas.style.height, '844px');
+  assert.deepEqual(lastTransform, [3, 0, 0, 3, 0, 0]);
+
+  // Mark tiles loaded and re-render at cellPx=88:
+  // - At 3x (88*3 = 264 >= 150 physical px), tile smoothing is OFF for sharp pixel edges
+  // - At 1x ('low', 88*1 = 88 < 150 physical px), tile smoothing is ON for downscale anti-aliasing
+  for (const img of createdImages) {
+    img.onload?.();
+  }
+  tileSmoothingStates.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 3,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 88},
+    focusedRoom: null,
+    liveStageVisible: false,
+    renderQuality: 'high',
+  });
+  assert.ok(tileSmoothingStates.length > 0);
+  assert.ok(tileSmoothingStates.every(s => s === false));
+
+  // Balanced caps at 2x
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 3,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 88},
+    focusedRoom: null,
+    liveStageVisible: false,
+    renderQuality: 'balanced',
+  });
+  assert.equal(mainCanvas.width, 200 * 2);
   assert.deepEqual(lastTransform, [2, 0, 0, 2, 0, 0]);
+
+  // Low caps at 1x -> 88*1 < 150 -> smoothing enabled
+  tileSmoothingStates.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 3,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 88},
+    focusedRoom: null,
+    liveStageVisible: false,
+    renderQuality: 'low',
+  });
+  assert.equal(mainCanvas.width, 200);
+  assert.deepEqual(lastTransform, [1, 0, 0, 1, 0, 0]);
+  assert.ok(tileSmoothingStates.length > 0);
+  assert.ok(tileSmoothingStates.every(s => s === true));
 });
 
 test('WorldMapRenderer caches 50x50 roomMap2 offscreen canvases, invalidates on data/user change, and applies dynamic LRU', t => {

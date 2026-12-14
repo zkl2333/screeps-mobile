@@ -1,4 +1,5 @@
 import {parseRoomName as parseRoomCoords} from './world-coords.ts';
+import {isValidRoomName} from './screeps-routing.ts';
 import type {RoomTerminalSummary} from './overview.ts';
 import {
   formatCompactMagnitude,
@@ -311,6 +312,25 @@ const POPULAR_PRIORITY = [
 const COMMODITY_RESOURCES = new Set(OFFICIAL_COMMODITY_CATALOG);
 
 const NPC_MARKET_ROOM_RE = /^[WE](?:0|[1-9]\d*0)[NS](?:0|[1-9]\d*0)$/;
+const DIRTY_ROOM_NAME_PLACEHOLDER_RE = /^(?:undefined|null|nan)$/i;
+
+export function sanitizeMarketRoomName(
+  rawRoomName: unknown,
+  resourceType?: string | null,
+): string | null {
+  if (typeof resourceType === 'string' && isAccountMarketResource(resourceType)) {
+    return null;
+  }
+  if (typeof rawRoomName !== 'string') {
+    return null;
+  }
+  const trimmed = rawRoomName.trim();
+  if (!trimmed || DIRTY_ROOM_NAME_PLACEHOLDER_RE.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.toUpperCase();
+  return isValidRoomName(normalized) ? normalized : null;
+}
 
 export function isSeasonShard(shard: string | null | undefined): boolean {
   return /season/i.test(String(shard ?? ''));
@@ -758,7 +778,7 @@ function normalizeMarketOrder(
   const amount = Math.max(0, Number(raw?.amount ?? remaining) || 0);
   const totalAmount = Math.max(remaining, Number(raw?.totalAmount ?? remaining) || 0);
   const type = raw?.type === 'buy' ? 'buy' : 'sell';
-  const roomName = raw?.roomName ? String(raw.roomName) : null;
+  const roomName = sanitizeMarketRoomName(raw?.roomName, resourceType);
 
   return {
     id,
@@ -1045,7 +1065,13 @@ function formatMoneyItemDetail(
   if (Number.isFinite(Number(m.price))) {
     parts.push(`@ ${formatCreditPrice(Number(m.price), locale, compactStyle)}`);
   }
-  const route = [m.roomName, m.targetRoomName].filter(Boolean).join(' → ');
+  const resourceType = m.resourceType ? String(m.resourceType) : undefined;
+  const route = [
+    sanitizeMarketRoomName(m.roomName, resourceType),
+    sanitizeMarketRoomName(m.targetRoomName, resourceType),
+  ]
+    .filter((room): room is string => Boolean(room))
+    .join(' → ');
   if (route) parts.push(route);
   if (m.dealer) {
     parts.push(

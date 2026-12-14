@@ -1,4 +1,9 @@
-import {clampRoomDpr, roomRenderFPS, roomRenderMode} from '../core/room-render-policy.ts';
+import {
+  clampRoomDpr,
+  isRoomRenderQuality,
+  roomRenderFPS,
+  roomRenderMode,
+} from '../core/room-render-policy.ts';
 import {DecorationStage} from './decoration-stage.ts';
 import {planFrame, sameRoom} from '../core/room-transition.ts';
 import {observeDraw} from './room-draw-proof.ts';
@@ -1243,11 +1248,15 @@ class OfficialRoomHost {
   private applyLayerBudget(next: OfficialRendererLayerOptions): void {
     const previous = this.layers;
     this.layers = next;
-    if (previous.renderQuality !== next.renderQuality && this.webglReady) {
+    const qualityChanged = previous.renderQuality !== next.renderQuality;
+    if (qualityChanged && this.webglReady) {
       this.syncRendererSurface();
       this.syncRenderLoop();
     }
-    if (previous.showMetrics !== next.showMetrics || previous.renderQuality !== next.renderQuality) {
+    if (qualityChanged && this.mode === 'seamlessWorld' && this.worldInitialized) {
+      this.scheduleSeamlessRender();
+    }
+    if (previous.showMetrics !== next.showMetrics || qualityChanged) {
       this.syncMetrics();
     }
   }
@@ -2032,6 +2041,10 @@ class OfficialRoomHost {
     this.focusedRoom = null;
     this.lastVisibleWindowSig = '';
 
+    if (isRoomRenderQuality(payload.renderQuality)) {
+      this.layers = {...this.layers, renderQuality: payload.renderQuality};
+    }
+
     this.worldRenderer.initWorld(payload);
     this.currentUserId = payload.currentUserId ?? null;
     if (this.renderer?.world?.options?.gameData) {
@@ -2100,6 +2113,12 @@ class OfficialRoomHost {
     }
 
     this.worldRenderer.applyWorldData(payload);
+    if (
+      isRoomRenderQuality(payload.renderQuality) &&
+      payload.renderQuality !== this.layers.renderQuality
+    ) {
+      this.applyLayerBudget({...this.layers, renderQuality: payload.renderQuality});
+    }
     if (payload.currentUserId !== undefined) {
       this.currentUserId = payload.currentUserId;
       if (this.renderer?.world?.options?.gameData) {
@@ -2378,10 +2397,11 @@ class OfficialRoomHost {
       this.worldRenderCount += 1;
       visibleWindow = this.worldRenderer.render({
         viewport,
-        dpr: resolveWorldMapDpr(),
+        dpr: resolveWorldMapDpr(undefined, this.layers.renderQuality),
         camera: this.seamlessCamera,
         focusedRoom: this.focusedRoom,
         liveStageVisible: this.liveStageVisible,
+        renderQuality: this.layers.renderQuality,
       });
     }
 

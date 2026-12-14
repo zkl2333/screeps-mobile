@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronUp,
   Home,
   Layers,
   Maximize2,
@@ -18,6 +19,7 @@ import {
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Keyboard,
   Modal,
   Platform,
@@ -329,6 +331,7 @@ export default function WorldScreen() {
   const [searchInput, setSearchInput] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
   const [layerSheetOpen, setLayerSheetOpen] = useState(false);
+  const [legendExpanded, setLegendExpanded] = useState(false);
   const [liveLayerModalOpen, setLiveLayerModalOpen] = useState(false);
   const [myRoomsOpen, setMyRoomsOpen] = useState(false);
   const [shardPickerOpen, setShardPickerOpen] = useState(false);
@@ -1368,6 +1371,30 @@ export default function WorldScreen() {
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isLiveFocusMode = Boolean(focusedLiveRoom);
+  const shouldHideRightRail = isLiveFocusMode
+    ? Boolean(effectiveSelectedTile) || tools.mode !== 'view' || Boolean(tools.notice)
+    : Boolean(selectedRoomName);
+  const [rightRailVisible, setRightRailVisible] = useState(!shouldHideRightRail);
+  const rightRailAnim = useRef(new Animated.Value(shouldHideRightRail ? 0 : 1)).current;
+
+  useEffect(() => {
+    if (shouldHideRightRail) {
+      Animated.timing(rightRailAnim, {
+        toValue: 0,
+        duration: 150,
+        useNativeDriver: true,
+      }).start(({finished}) => {
+        if (finished) setRightRailVisible(false);
+      });
+    } else {
+      setRightRailVisible(true);
+      Animated.timing(rightRailAnim, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [rightRailAnim, shouldHideRightRail]);
 
   return (
     <View style={styles.root}>
@@ -1647,6 +1674,51 @@ export default function WorldScreen() {
               </Pressable>
             </FloatingSurface>
 
+            {activeModeMeta.legend.length > 0 ? (
+              <FloatingSurface
+                style={[
+                  styles.modePillSurface,
+                  legendExpanded && {backgroundColor: palette.accentSoft},
+                ]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{expanded: legendExpanded}}
+                  accessibilityLabel={t(
+                    legendExpanded ? 'world.hideLegendA11y' : 'world.showLegendA11y',
+                    {mode: activeModeMeta.label},
+                  )}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setLegendExpanded(prev => !prev);
+                  }}
+                  style={({pressed}) => [
+                    styles.legendToggleBtn,
+                    {opacity: pressed ? 0.75 : 1},
+                  ]}>
+                  <Text
+                    style={[
+                      styles.modePillText,
+                      {color: legendExpanded ? palette.accent : palette.textPrimary},
+                    ]}>
+                    {t('world.legend')}
+                  </Text>
+                  <AppIcon
+                    sf={legendExpanded ? 'chevron.up' : 'chevron.down'}
+                    size={11}
+                    weight="semibold"
+                    color={legendExpanded ? palette.accent : palette.textSecondary}
+                    fallback={
+                      legendExpanded ? (
+                        <ChevronUp size={13} color={palette.accent} />
+                      ) : (
+                        <ChevronDown size={13} color={palette.textSecondary} />
+                      )
+                    }
+                  />
+                </Pressable>
+              </FloatingSurface>
+            ) : null}
+
             <FloatingSurface style={styles.modePillSurface}>
               <Pressable accessibilityRole="button" onPress={handleRandomRoom} style={styles.modePillBtn} hitSlop={5}>
                 <Text style={[styles.modePillText, {color: palette.accent}]}>{t('world.randomRoom')}</Text>
@@ -1672,19 +1744,108 @@ export default function WorldScreen() {
 
             <RateLimitPill floating />
           </View>
+
+          {legendExpanded && activeModeMeta.legend.length > 0 ? (
+            <FloatingSurface style={styles.legendStripSurface}>
+              <View style={styles.legendStripRow}>
+                {activeModeMeta.legend.map(entry => (
+                  <View key={`${activeModeMeta.id}_${entry.label}`} style={styles.legendStripItem}>
+                    <View
+                      style={[
+                        styles.legendStripDot,
+                        {backgroundColor: entry.color},
+                        entry.color === 'transparent' && {
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: palette.textMuted,
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.legendStripText, {color: palette.textPrimary}]}>
+                      {entry.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </FloatingSurface>
+          ) : null}
         </View>
       )}
 
-      {/* Adaptive Right Floating Vertical Controls */}
-      {isLiveFocusMode && focusedLiveRoom ? (
-        <View style={[styles.rightRail, {top: topOffset + 76}]} pointerEvents="box-none">
+      {/* Unified Bottom-Right Floating Controls (zero vertical jump across world <-> live room) */}
+      {rightRailVisible ? (
+        <Animated.View
+          pointerEvents={shouldHideRightRail ? 'none' : 'box-none'}
+          accessibilityElementsHidden={shouldHideRightRail}
+          importantForAccessibility={shouldHideRightRail ? 'no-hide-descendants' : 'auto'}
+          style={[
+            styles.rightRail,
+            {
+              bottom: floatingTabBottomOffset + 12,
+              opacity: rightRailAnim,
+              transform: [
+                {
+                  translateY: rightRailAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [12, 0],
+                  }),
+                },
+              ],
+            },
+          ]}>
+          {!isLiveFocusMode ? (
+            <FloatingSurface style={styles.controlGroup}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.world.mapLayersA11y')}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setLayerSheetOpen(true);
+                }}
+                style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+                <AppIcon
+                  sf="square.3.layers.3d"
+                  size={18}
+                  color={palette.accent}
+                  fallback={<Layers size={18} color={palette.accent} />}
+                />
+              </Pressable>
+
+              <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.world.jumpMyRoomsA11y')}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  if (myRooms.length === 1) {
+                    handleJumpToOwnedRoom(myRooms[0].name, myRooms[0].shard);
+                  } else {
+                    setMyRoomsOpen(true);
+                  }
+                }}
+                style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+                <AppIcon
+                  sf="location.fill"
+                  size={17}
+                  color={palette.textPrimary}
+                  fallback={<Home size={18} color={palette.textPrimary} />}
+                />
+              </Pressable>
+            </FloatingSurface>
+          ) : null}
+
           <FloatingSurface style={styles.controlGroup}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('screens.world.zoomInRoomA11y')}
+              accessibilityLabel={
+                isLiveFocusMode
+                  ? t('screens.world.zoomInRoomA11y')
+                  : t('screens.world.zoomInMapA11y')
+              }
               onPress={() => {
                 void Haptics.selectionAsync();
-                seamlessRef.current?.zoomBy(1.4, true);
+                if (!isLiveFocusMode) markUserInteracted();
+                seamlessRef.current?.zoomBy(isLiveFocusMode ? 1.4 : 1.38, true);
               }}
               style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
               <AppIcon
@@ -1700,10 +1861,15 @@ export default function WorldScreen() {
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('screens.world.zoomOutRoomA11y')}
+              accessibilityLabel={
+                isLiveFocusMode
+                  ? t('screens.world.zoomOutRoomA11y')
+                  : t('screens.world.zoomOutMapA11y')
+              }
               onPress={() => {
                 void Haptics.selectionAsync();
-                seamlessRef.current?.zoomBy(0.7, true);
+                if (!isLiveFocusMode) markUserInteracted();
+                seamlessRef.current?.zoomBy(isLiveFocusMode ? 0.7 : 0.72, true);
               }}
               style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
               <AppIcon
@@ -1717,123 +1883,41 @@ export default function WorldScreen() {
 
             <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
 
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.fitRoomA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                seamlessRef.current?.fitLiveRoom(focusedLiveRoom, true);
-              }}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="viewfinder"
-                size={16}
-                weight="semibold"
-                color={palette.accent}
-                fallback={<Maximize2 size={16} color={palette.accent} />}
-              />
-            </Pressable>
+            {isLiveFocusMode && focusedLiveRoom ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.world.fitRoomA11y')}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  seamlessRef.current?.fitLiveRoom(focusedLiveRoom, true);
+                }}
+                style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+                <AppIcon
+                  sf="viewfinder"
+                  size={16}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<Maximize2 size={16} color={palette.accent} />}
+                />
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.world.refreshViewportA11y')}
+                onPress={handleForceRefresh}
+                style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
+                <AppIcon
+                  sf="arrow.clockwise"
+                  size={16}
+                  weight="semibold"
+                  color={palette.textPrimary}
+                  fallback={<RefreshCw size={16} color={palette.textPrimary} />}
+                />
+              </Pressable>
+            )}
           </FloatingSurface>
-        </View>
-      ) : (
-        <View style={[styles.rightRail, {top: topOffset + 96}]} pointerEvents="box-none">
-          <FloatingSurface style={styles.controlGroup}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.mapLayersA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setLayerSheetOpen(true);
-              }}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="square.3.layers.3d"
-                size={18}
-                color={palette.accent}
-                fallback={<Layers size={18} color={palette.accent} />}
-              />
-            </Pressable>
-
-            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.jumpMyRoomsA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                if (myRooms.length === 1) {
-                  handleJumpToOwnedRoom(myRooms[0].name, myRooms[0].shard);
-                } else {
-                  setMyRoomsOpen(true);
-                }
-              }}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="location.fill"
-                size={17}
-                color={palette.textPrimary}
-                fallback={<Home size={18} color={palette.textPrimary} />}
-              />
-            </Pressable>
-          </FloatingSurface>
-
-          <FloatingSurface style={styles.controlGroup}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.zoomInMapA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                markUserInteracted();
-                seamlessRef.current?.zoomBy(1.38, true);
-              }}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="plus"
-                size={17}
-                weight="semibold"
-                color={palette.textPrimary}
-                fallback={<Plus size={18} color={palette.textPrimary} />}
-              />
-            </Pressable>
-
-            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.zoomOutMapA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                markUserInteracted();
-                seamlessRef.current?.zoomBy(0.72, true);
-              }}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="minus"
-                size={17}
-                weight="semibold"
-                color={palette.textPrimary}
-                fallback={<Minus size={18} color={palette.textPrimary} />}
-              />
-            </Pressable>
-
-            <View style={[styles.railDivider, {backgroundColor: palette.separator}]} />
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.world.refreshViewportA11y')}
-              onPress={handleForceRefresh}
-              style={({pressed}) => [styles.railBtn, {opacity: pressed ? 0.65 : 1}]}>
-              <AppIcon
-                sf="arrow.clockwise"
-                size={16}
-                weight="semibold"
-                color={palette.textPrimary}
-                fallback={<RefreshCw size={16} color={palette.textPrimary} />}
-              />
-            </Pressable>
-          </FloatingSurface>
-        </View>
-      )}
+        </Animated.View>
+      ) : null}
 
       {isLiveFocusMode && (
         <RoomToolDock tools={tools} bottom={liveInspectorBottomInset} top={topOffset}
@@ -1894,7 +1978,11 @@ export default function WorldScreen() {
           ) : (
             <View style={styles.hintWrap} pointerEvents="none">
               <FloatingSurface style={styles.hintPill}>
-                <Text style={[styles.hintText, {color: palette.textSecondary}]}>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                  style={[styles.hintText, {color: palette.textSecondary}]}>
                   {t('screens.world.gestureHint')}
                 </Text>
               </FloatingSurface>
@@ -2187,6 +2275,42 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+  legendToggleBtn: {
+    height: 30,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legendStripSurface: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+  },
+  legendStripRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 10,
+    rowGap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  legendStripItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendStripDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendStripText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
   modeDot: {
     width: 8,
     height: 8,
@@ -2212,6 +2336,7 @@ const styles = StyleSheet.create({
   rightRail: {
     position: 'absolute',
     right: 12,
+    alignItems: 'flex-end',
     gap: 10,
     zIndex: 25,
   },
@@ -2238,10 +2363,12 @@ const styles = StyleSheet.create({
   },
   hintWrap: {
     alignItems: 'center',
+    paddingRight: 56,
   },
   hintPill: {
+    maxWidth: '100%',
     borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 7,
   },
   hintText: {

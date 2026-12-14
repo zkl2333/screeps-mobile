@@ -167,6 +167,24 @@ export interface CreepBodyPartSlot {
   status: CreepBodyPartSlotStatus;
 }
 
+export interface CreepBodyCategoryBoost {
+  boost: string;
+  count: number;
+}
+
+export interface CreepBodyCategorySummary {
+  type: string;
+  label: string;
+  color: string;
+  totalCount: number;
+  activeCount: number;
+  woundedCount: number;
+  destroyedCount: number;
+  hits: number;
+  hitsMax: number;
+  boosts: CreepBodyCategoryBoost[];
+}
+
 export interface CreepBodySummary {
   totalParts: number;
   activeParts: number;
@@ -177,6 +195,7 @@ export interface CreepBodySummary {
   totalHits: number;
   maxHits: number;
   parts: CreepBodyPartSummary[];
+  categories: CreepBodyCategorySummary[];
   orderedParts: CreepBodyPartSlot[];
 }
 
@@ -519,6 +538,146 @@ export function summarizeObjectStore(obj: LiveRoomObject): ObjectStoreSummary {
   return {used, capacity, resources};
 }
 
+const CREEP_BODY_BOOST_SPECS: Readonly<
+  Record<string, {effectKey: string; value: string}>
+> = {
+  UH: {effectKey: 'attack', value: '+100%'},
+  UH2O: {effectKey: 'attack', value: '+200%'},
+  XUH2O: {effectKey: 'attack', value: '+300%'},
+  UO: {effectKey: 'harvest', value: '+200%'},
+  UHO2: {effectKey: 'harvest', value: '+400%'},
+  XUHO2: {effectKey: 'harvest', value: '+600%'},
+  KH: {effectKey: 'carry', value: '+100%'},
+  KH2O: {effectKey: 'carry', value: '+200%'},
+  XKH2O: {effectKey: 'carry', value: '+300%'},
+  KO: {effectKey: 'ranged', value: '+100%'},
+  KHO2: {effectKey: 'ranged', value: '+200%'},
+  XKHO2: {effectKey: 'ranged', value: '+300%'},
+  LH: {effectKey: 'buildRepair', value: '+50%'},
+  LH2O: {effectKey: 'buildRepair', value: '+80%'},
+  XLH2O: {effectKey: 'buildRepair', value: '+100%'},
+  LO: {effectKey: 'heal', value: '+100%'},
+  LHO2: {effectKey: 'heal', value: '+200%'},
+  XLHO2: {effectKey: 'heal', value: '+300%'},
+  ZH: {effectKey: 'dismantle', value: '+100%'},
+  ZH2O: {effectKey: 'dismantle', value: '+200%'},
+  XZH2O: {effectKey: 'dismantle', value: '+300%'},
+  ZO: {effectKey: 'move', value: '+100%'},
+  ZHO2: {effectKey: 'move', value: '+200%'},
+  XZHO2: {effectKey: 'move', value: '+300%'},
+  GH: {effectKey: 'upgrade', value: '+50%'},
+  GH2O: {effectKey: 'upgrade', value: '+80%'},
+  XGH2O: {effectKey: 'upgrade', value: '+100%'},
+  GO: {effectKey: 'tough', value: '-30%'},
+  GHO2: {effectKey: 'tough', value: '-50%'},
+  XGHO2: {effectKey: 'tough', value: '-70%'},
+};
+
+/**
+ * Return a concise localized effect hint for an official Screeps boost compound
+ * (e.g. "+300% fatigue reduction" for XZHO2), or null for unknown boosts.
+ */
+export function getCreepBodyBoostHint(
+  boost: string | null | undefined,
+  locale?: SupportedLocale,
+): string | null {
+  if (!boost) return null;
+  const spec = CREEP_BODY_BOOST_SPECS[boost.trim()];
+  if (!spec) return null;
+  const opts = locale ? {lng: locale} : undefined;
+  return tDynamic(`components.inspectorSheet.bodyBoostEffects.${spec.effectKey}`, {
+    value: spec.value,
+    ...opts,
+  });
+}
+
+/**
+ * Group ordered creep body slots by part type strictly in the order each type
+ * first appears from front to back (matching the left-to-right damage matrix).
+ */
+export function groupCreepBodyPartsInOrder(
+  orderedParts: readonly CreepBodyPartSlot[],
+): CreepBodyCategorySummary[] {
+  if (!Array.isArray(orderedParts) || orderedParts.length === 0) return [];
+
+  const grouped = new Map<
+    string,
+    {
+      type: string;
+      label: string;
+      color: string;
+      totalCount: number;
+      activeCount: number;
+      woundedCount: number;
+      destroyedCount: number;
+      hits: number;
+      hitsMax: number;
+      boostCounts: Map<string, number>;
+    }
+  >();
+
+  for (const slot of orderedParts) {
+    if (!slot || typeof slot.type !== 'string' || !slot.type) continue;
+    let entry = grouped.get(slot.type);
+    if (!entry) {
+      entry = {
+        type: slot.type,
+        label: slot.label || CREEP_BODY_PART_LABELS[slot.type] || slot.type.toUpperCase(),
+        color: slot.color || CREEP_BODY_PART_COLORS[slot.type] || '#94A3B8',
+        totalCount: 0,
+        activeCount: 0,
+        woundedCount: 0,
+        destroyedCount: 0,
+        hits: 0,
+        hitsMax: 0,
+        boostCounts: new Map<string, number>(),
+      };
+      grouped.set(slot.type, entry);
+    }
+
+    const maxHits =
+      typeof slot.maxHits === 'number' && Number.isFinite(slot.maxHits) && slot.maxHits > 0
+        ? slot.maxHits
+        : 100;
+    const hits =
+      typeof slot.hits === 'number' && Number.isFinite(slot.hits)
+        ? Math.max(0, Math.min(maxHits, Math.round(slot.hits)))
+        : maxHits;
+
+    entry.totalCount += 1;
+    entry.hits += hits;
+    entry.hitsMax += maxHits;
+    if (hits > 0) {
+      entry.activeCount += 1;
+      if (hits < maxHits) {
+        entry.woundedCount += 1;
+      }
+    } else {
+      entry.destroyedCount += 1;
+    }
+
+    const boostCode = typeof slot.boost === 'string' && slot.boost.trim() ? slot.boost.trim() : null;
+    if (boostCode) {
+      entry.boostCounts.set(boostCode, (entry.boostCounts.get(boostCode) ?? 0) + 1);
+    }
+  }
+
+  return [...grouped.values()].map(entry => ({
+    type: entry.type,
+    label: entry.label,
+    color: entry.color,
+    totalCount: entry.totalCount,
+    activeCount: entry.activeCount,
+    woundedCount: entry.woundedCount,
+    destroyedCount: entry.destroyedCount,
+    hits: entry.hits,
+    hitsMax: entry.hitsMax,
+    boosts: [...entry.boostCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([boost, count]) => ({boost, count})),
+  }));
+}
+
 export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
   if (!Array.isArray(body) || body.length === 0) return null;
 
@@ -624,6 +783,8 @@ export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
       return a.type.localeCompare(b.type);
     });
 
+  const categories = groupCreepBodyPartsInOrder(orderedParts);
+
   return {
     totalParts,
     activeParts,
@@ -634,6 +795,7 @@ export function summarizeCreepBody(body: unknown): CreepBodySummary | null {
     totalHits,
     maxHits,
     parts,
+    categories,
     orderedParts,
   };
 }

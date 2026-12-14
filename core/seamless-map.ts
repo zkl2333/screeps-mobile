@@ -1,4 +1,5 @@
 import type {RoomMap2Data} from './room-map2.ts';
+import type {RoomRenderQuality} from './room-render-policy.ts';
 import {
   classifyRoomSector,
   formatRoomName,
@@ -167,6 +168,7 @@ export interface SeamlessInitWorldPayload {
   showMapVisuals?: boolean;
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
+  renderQuality?: RoomRenderQuality;
 }
 
 export interface SeamlessWorldRoomData extends Partial<Omit<MapRoomStat, 'metrics' | 'loadedModes'>> {
@@ -208,6 +210,7 @@ export interface SeamlessUpdateWorldDataPayload {
   showMapVisuals?: boolean;
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
+  renderQuality?: RoomRenderQuality;
 }
 
 export type SeamlessWorldCameraCommand =

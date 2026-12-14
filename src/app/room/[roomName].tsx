@@ -19,6 +19,7 @@ import {
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Modal,
   Platform,
   Pressable,
@@ -450,6 +451,31 @@ export default function RoomHistoryScreen() {
   );
   const setRenderQuality = useLiveRoomStore(s => s.setRenderQuality);
   const topOffset = Math.max(insets.top, 10) + 6;
+  const scrubberBottomOffset = Math.max(insets.bottom, 10) + 6;
+  const [scrubberHeight, setScrubberHeight] = useState(132);
+  const shouldHideRightZoomRail = Boolean(effectiveSelectedTile);
+  const [rightZoomRailVisible, setRightZoomRailVisible] = useState(!shouldHideRightZoomRail);
+  const rightZoomRailAnim = useRef(new Animated.Value(shouldHideRightZoomRail ? 0 : 1)).current;
+
+  useEffect(() => {
+    if (shouldHideRightZoomRail) {
+      Animated.timing(rightZoomRailAnim, {
+        toValue: 0,
+        duration: 150,
+        useNativeDriver: true,
+      }).start(({finished}) => {
+        if (finished) setRightZoomRailVisible(false);
+      });
+    } else {
+      setRightZoomRailVisible(true);
+      Animated.timing(rightZoomRailAnim, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [rightZoomRailAnim, shouldHideRightZoomRail]);
+
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
 
@@ -777,65 +803,85 @@ export default function RoomHistoryScreen() {
         </View>
       ) : null}
 
-      {/* Right-Side Compact Floating Zoom Controls */}
-      <View style={[styles.rightZoomRail, {top: topOffset + 64}]} pointerEvents="box-none">
-        <FloatingGlass style={styles.zoomGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.liveRoom.zoomInA11y')}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              canvasRef.current?.zoomBy(1.42);
-            }}
-            style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="plus"
-              size={16}
-              weight="semibold"
-              color={palette.textPrimary}
-              fallback={<Plus size={17} color={palette.textPrimary} />}
-            />
-          </Pressable>
+      {/* Bottom-Right Compact Floating Zoom Controls (anchored above RoomHistoryScrubber) */}
+      {rightZoomRailVisible ? (
+        <Animated.View
+          pointerEvents={shouldHideRightZoomRail ? 'none' : 'box-none'}
+          accessibilityElementsHidden={shouldHideRightZoomRail}
+          importantForAccessibility={shouldHideRightZoomRail ? 'no-hide-descendants' : 'auto'}
+          style={[
+            styles.rightZoomRail,
+            {
+              bottom: scrubberBottomOffset + scrubberHeight + 12,
+              opacity: rightZoomRailAnim,
+              transform: [
+                {
+                  translateY: rightZoomRailAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [12, 0],
+                  }),
+                },
+              ],
+            },
+          ]}>
+          <FloatingGlass style={styles.zoomGroup}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.liveRoom.zoomInA11y')}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                canvasRef.current?.zoomBy(1.42);
+              }}
+              style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="plus"
+                size={16}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Plus size={17} color={palette.textPrimary} />}
+              />
+            </Pressable>
 
-          <View style={[styles.hDivider, {backgroundColor: palette.separator}]} />
+            <View style={[styles.hDivider, {backgroundColor: palette.separator}]} />
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.liveRoom.zoomOutA11y')}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              canvasRef.current?.zoomBy(0.7);
-            }}
-            style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="minus"
-              size={16}
-              weight="semibold"
-              color={palette.textPrimary}
-              fallback={<Minus size={17} color={palette.textPrimary} />}
-            />
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.liveRoom.zoomOutA11y')}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                canvasRef.current?.zoomBy(0.7);
+              }}
+              style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="minus"
+                size={16}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Minus size={17} color={palette.textPrimary} />}
+              />
+            </Pressable>
 
-          <View style={[styles.hDivider, {backgroundColor: palette.separator}]} />
+            <View style={[styles.hDivider, {backgroundColor: palette.separator}]} />
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.liveRoom.resetFitA11y')}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              canvasRef.current?.resetFit(true);
-            }}
-            style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
-            <AppIcon
-              sf="arrow.up.left.and.arrow.down.right"
-              size={14}
-              weight="semibold"
-              color={palette.accent}
-              fallback={<Maximize2 size={15} color={palette.accent} />}
-            />
-          </Pressable>
-        </FloatingGlass>
-      </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.liveRoom.resetFitA11y')}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                canvasRef.current?.resetFit(true);
+              }}
+              style={({pressed}) => [styles.zoomBtn, {opacity: pressed ? 0.65 : 1}]}>
+              <AppIcon
+                sf="arrow.up.left.and.arrow.down.right"
+                size={14}
+                weight="semibold"
+                color={palette.accent}
+                fallback={<Maximize2 size={15} color={palette.accent} />}
+              />
+            </Pressable>
+          </FloatingGlass>
+        </Animated.View>
+      ) : null}
 
       {/* Bottom Native Inspector Sheet (shown when a tile/object is selected) */}
       {effectiveSelectedTile ? (
@@ -879,6 +925,7 @@ export default function RoomHistoryScreen() {
         isDemo={historyIsDemo}
         compact={Boolean(effectiveSelectedTile)}
         bottomInset={insets.bottom}
+        onHeightChange={setScrubberHeight}
         onSeekTick={tick => {
           void seekHistoryTick(tick);
         }}

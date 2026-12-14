@@ -3,6 +3,7 @@ import {RotateCcw, X} from 'lucide-react-native';
 import React from 'react';
 import {
   Modal,
+  PixelRatio,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,10 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
+import {
+  formatEffectiveDpr,
+  resolveEffectiveRoomRenderBudget,
+} from '@core/room-render-policy';
 import {AppIcon} from '@/components/AppIcon';
 import {SegmentedControl} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -80,9 +85,50 @@ export function RoomDisplayOptionsSheet({
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const isAtDefault = isDefaultLayers(layers);
 
-  const qualityOptions = (['low', 'balanced', 'high'] as const).map(value => ({
-    value, label: t(`components.roomDisplayOptions.quality.${value}` as const),
+  const qualityTiers = (['low', 'balanced', 'high'] as const).map(value => ({
+    value,
+    label: t(`components.roomDisplayOptions.quality.${value}` as const),
+    budget: resolveEffectiveRoomRenderBudget(PixelRatio.get(), value),
   }));
+  const qualityOptions = qualityTiers.map(({value, label}) => ({value, label}));
+  const activeQualityBudget =
+    qualityTiers.find(item => item.value === layers.renderQuality)?.budget ??
+    resolveEffectiveRoomRenderBudget(PixelRatio.get(), layers.renderQuality);
+  const activeQualityDpr = formatEffectiveDpr(activeQualityBudget.effectiveDpr);
+  const activeQualityMeta =
+    activeQualityBudget.liveFps === activeQualityBudget.interactiveFps
+      ? t('components.roomDisplayOptions.qualityFpsSame', {
+          dpr: activeQualityDpr,
+          fps: activeQualityBudget.liveFps,
+        })
+      : t('components.roomDisplayOptions.qualityFpsSplit', {
+          dpr: activeQualityDpr,
+          liveFps: activeQualityBudget.liveFps,
+          interactiveFps: activeQualityBudget.interactiveFps,
+        });
+  const activeQualityDesc =
+    activeQualityBudget.quality === 'high'
+      ? activeQualityBudget.sharesDprWithBalanced
+        ? t('components.roomDisplayOptions.qualityDescHighSameDpr', {
+            deviceDpr: formatEffectiveDpr(activeQualityBudget.deviceDpr),
+            dpr: activeQualityDpr,
+            liveFps: activeQualityBudget.liveFps,
+          })
+        : t('components.roomDisplayOptions.qualityDescHigh', {
+            dpr: activeQualityDpr,
+            liveFps: activeQualityBudget.liveFps,
+          })
+      : activeQualityBudget.quality === 'low'
+        ? t('components.roomDisplayOptions.qualityDescLow', {
+            dpr: activeQualityDpr,
+            liveFps: activeQualityBudget.liveFps,
+            interactiveFps: activeQualityBudget.interactiveFps,
+          })
+        : t('components.roomDisplayOptions.qualityDescBalanced', {
+            dpr: activeQualityDpr,
+            liveFps: activeQualityBudget.liveFps,
+            interactiveFps: activeQualityBudget.interactiveFps,
+          });
   const lightingOptions: ReadonlyArray<{value: RoomLightingMode; label: string}> = [
     {value: 'normal', label: t('components.roomDisplayOptions.lightingNormal')},
     {value: 'low', label: t('components.roomDisplayOptions.lightingLow')},
@@ -283,15 +329,45 @@ export function RoomDisplayOptionsSheet({
                 {backgroundColor: cardBg, borderColor: palette.separator},
               ]}>
               <View style={styles.segmentRow}>
-                <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
-                  {t('components.roomDisplayOptions.renderQuality')}
-                </Text>
+                <View style={styles.segmentHeader}>
+                  <Text style={[styles.rowLabel, {color: palette.textPrimary}]}>
+                    {t('components.roomDisplayOptions.renderQuality')}
+                  </Text>
+                  <Text style={[styles.segmentMeta, styles.segmentMetaMono, {color: palette.textSecondary}]}>
+                    {activeQualityMeta}
+                  </Text>
+                </View>
                 <SegmentedControl
                   size="compact"
                   options={qualityOptions}
                   value={layers.renderQuality}
                   onChange={onSetRenderQuality}
                 />
+                <View style={styles.qualityTierSpecsRow}>
+                  {qualityTiers.map(({value, budget}) => {
+                    const selected = value === layers.renderQuality;
+                    return (
+                      <Text
+                        key={value}
+                        numberOfLines={1}
+                        style={[
+                          styles.qualityTierSpec,
+                          {
+                            color: selected ? palette.accent : palette.textMuted,
+                            fontWeight: selected ? '600' : '500',
+                          },
+                        ]}>
+                        {t('components.roomDisplayOptions.qualityTierSpec', {
+                          dpr: formatEffectiveDpr(budget.effectiveDpr),
+                          liveFps: budget.liveFps,
+                        })}
+                      </Text>
+                    );
+                  })}
+                </View>
+                <Text style={[styles.rowDesc, {color: palette.textSecondary}]}>
+                  {activeQualityDesc}
+                </Text>
               </View>
               <View style={[styles.segmentRow, {
                 borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.separator,
@@ -448,6 +524,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     flexShrink: 1,
     textAlign: 'right',
+  },
+  segmentMetaMono: {
+    fontVariant: ['tabular-nums'],
+  },
+  qualityTierSpecsRow: {
+    flexDirection: 'row',
+    gap: 2,
+    paddingHorizontal: 3,
+  },
+  qualityTierSpec: {
+    flex: 1,
+    fontSize: 11,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   toggleRow: {
     flexDirection: 'row',

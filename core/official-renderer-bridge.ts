@@ -1,4 +1,9 @@
-import {isRoomRenderQuality, type RoomMetrics, type RoomRenderQuality} from './room-render-policy.ts';
+import {
+  DEFAULT_ROOM_RENDER_QUALITY,
+  isRoomRenderQuality,
+  type RoomMetrics,
+  type RoomRenderQuality,
+} from './room-render-policy.ts';
 import type {FrameRevision} from './room-transition.ts';
 import {
   buildFallbackBadgeSvg,
@@ -70,7 +75,7 @@ export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
   visuals: true,
   effects: true,
   grid: false,
-  renderQuality: 'balanced',
+  renderQuality: DEFAULT_ROOM_RENDER_QUALITY,
   showMetrics: false,
   lighting: 'normal',
   swampTexture: 'animated',

@@ -627,6 +627,7 @@ export function LiveRoomInspectorSheet({
                 </View>
                 <CreepBodyPanel
                   body={report.spawning.body}
+                  unitKey={`${activeObject._id}:spawning:${report.spawning.name}`}
                   variant="embedded"
                   cardBorderCol={embeddedDividerCol}
                 />
@@ -635,10 +636,11 @@ export function LiveRoomInspectorSheet({
           </View>
         ) : null}
 
-        {/* Creep Body Parts: Official 10-column circular dot matrix + compact summary chips */}
+        {/* Creep Body Parts: Official 10-column circular dot matrix + ordered category breakdown */}
         {report.body ? (
           <CreepBodyPanel
             body={report.body}
+            unitKey={activeObject._id}
             variant="card"
             cardSurfaceBg={cardSurfaceBg}
             cardBorderCol={cardBorderCol}

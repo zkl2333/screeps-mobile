@@ -8,11 +8,16 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Market
+- Redesigned the Market header, My Orders filterable compact cards, and trade sheets with frameless resource icons, restrained rounded corners, a dedicated resource picker view, a single-screen 3-step create-order flow, and a sticky semantic submit bar.
+- Sanitized invalid room names (such as literal `"undefined"`, `"null"`, or placeholder strings) on account items (`pixel`, `cpuUnlock`, `accessKey`, `token`), regular orders, and Credits ledger routes, distinguishing global account items from unknown rooms.
 - Browse the full virtualized order book beyond the previous 60-order limit. Prices use thousands separators and cumulative bars show depth. Sort by price in either direction, freight-adjusted price, quantity or distance, and filter by room or order ID.
 - Overview snapshots show global holdings and individual Terminal inventories for energy freight estimates. The market caches 14-day average price statistics for 30 minutes without background polling.
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Changed default live-room render quality to High (up to native 3× DPR) and dynamically labeled each preset in Display Options with the device's effective DPR and FPS budget.
+- Redesigned the Creep body-parts panel with 3-state colored dots (intact, partially filled wounded, and hollow slashed destroyed parts), tappable per-slot inspection with boost hints, and a first-appearance-ordered category breakdown.
+- Anchored zoom controls to the bottom-right thumb zone across World Map, Live Room, and Room History replay without layout jump on map-to-room switches, automatically yielding when bottom sheets or tool docks open.
 - Creep resource circles now update instantly without bouncing or lagging during repeated transfers. The white background circle appears only when a creep carries resources other than energy or power.
 - Toggle Spawn and Creep names separately for your side and enemies. Existing settings carry over, and new configurations show Spawn names while hiding Creep names.
 - Repeated RoomVisual commands now layer correctly. Filled polygons keep their default white outline, and text supports legacy `size` values and small fonts.
@@ -20,6 +25,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Enabled up to native 3× DPR on the World Map Canvas synced with the active render quality preset, and switched room thumbnail smoothing to physical-pixel thresholds for sharper zoom clarity.
+- Restored color legends for the 3 primary World Map layers (Terrain, Controller Level, Mineral) in the layer menu and added a lightweight collapsible legend bar on the map screen.
 - Fixed Season server scoreboard parsing, ranking offsets, inline badges, and default score handling; the Season server now opens directly on the Season scoreboard with personal rank lookup and server-side search pagination.
 - World map reserved-room player badges now render at clean 50% opacity without stacked dark backdrops.
 - Reorganized the World Map layer menu to pin the 3 most common views (None, Controller Level, Mineral) at the top while collapsing advanced statistics overlays by default.
@@ -51,11 +58,16 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 市场
+- 翻新市场页顶栏、我的挂单交互式筛选与紧凑 2 行卡片，以及新建/吃单/管理弹窗：去除资源图标外框套娃与过圆胶囊，改为二级选资源视图、一屏 3 段式下单流与吸底语义提交栏。
+- 清洗跨 Shard 账号物品（`pixel`、`cpuUnlock`、`accessKey`、`token`）、普通挂单与资金流水中的无效房间名（如字面 `undefined`、`null`、`No_ROOM` 与无效房名），并在界面区分全局账号物品与未知房间文案。
 - 全量虚拟化盘口移除 60 条上限，显示精确千分位单价与累计深度条。支持单价升降序、含路费单价、数量和距离排序，可按房间名或订单 ID 筛选。
 - 复用总览快照展示跨服资产与单房 Terminal 库存，预估能量路费。14 天均价统计缓存 30 分钟，无后台轮询。
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 实时房间默认画质调整为高清（最高原生 3× DPR），并在显示设置弹窗中动态标注当前设备各档位的实际生效 DPR 与帧率上限。
+- 重构 Creep 身体部件面板：用三态原色圆点区分完好、受损与损毁部件，支持点选单格查看精确血量与化合物强化提示，并改为按实际承伤顺序排列的带单位分类表。
+- 将大地图、实时房间与历史回放页的右侧缩放条统一落至右下角顺手区域，实现大小地图切换零跳变并在底部卡片或工具条弹出时自动让路。
 - creep 资源圆随库存即时更新，移除缩放补间，避免连续交接时回弹或滞后；仅在携带能量和 power 以外的资源时显示白色底圈。
 - 可分别开关己方和敌方的 Spawn、Creep 名称；已有设置自动迁移，新配置默认显示 Spawn 名称、隐藏 Creep 名称。
 - RoomVisual 支持重复绘制叠加，填色多边形保留默认白色描边，文字兼容旧版 `size` 字段和极小字号。
@@ -63,6 +75,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 大地图 Canvas 接入画质策略支持最高 3× 原生 DPR，并按实际物理像素阈值关闭房间缩略图模糊插值，提升缩放锐度。
+- 在地图显示模式弹窗中恢复纯地形、势力归属与矿物分布 3 项常用图层图例，并在大地图主屏新增轻量可展开的当前图层图例条。
 - 修复赛季服积分榜数据解析、1 基排名偏移、内嵌头像与缺省 0 分展示；连接赛季服时默认进入赛季榜，补齐「我的赛季排名」与服务端搜索分页。
 - 大地图预订房间玩家头像调整为通透的 50% 半透明效果，移除半透明模式下的多层实黑底叠画。
 - 整理大地图图层菜单：将「无 / 控制等级 / 矿物」3 项常用视图置顶，其余高级统计图层默认折叠并在选中高级图层时自动展开。

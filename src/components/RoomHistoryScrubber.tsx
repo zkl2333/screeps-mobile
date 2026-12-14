@@ -48,6 +48,7 @@ export interface RoomHistoryScrubberProps {
   isDemo: boolean;
   compact: boolean;
   bottomInset: number;
+  onHeightChange?: (height: number) => void;
   onSeekTick: (tick: number) => void;
   onStepTick: (delta: number) => void;
   onTogglePlay: () => void;
@@ -76,6 +77,7 @@ export function RoomHistoryScrubber({
   isDemo,
   compact,
   bottomInset,
+  onHeightChange,
   onSeekTick,
   onStepTick,
   onTogglePlay,
@@ -484,7 +486,14 @@ export function RoomHistoryScrubber({
 
   return (
     <>
-      <View style={[styles.dockWrap, {bottom: bottomOffset}]} pointerEvents="box-none">
+      <View
+        style={[styles.dockWrap, {bottom: bottomOffset}]}
+        pointerEvents="box-none"
+        onLayout={evt => {
+          if (!compact && onHeightChange) {
+            onHeightChange(Math.ceil(evt.nativeEvent.layout.height));
+          }
+        }}>
         {renderContainer(barContent, compact ? styles.compactShell : styles.fullShell)}
       </View>
 

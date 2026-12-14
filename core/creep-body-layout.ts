@@ -142,3 +142,102 @@ export function computeCreepBodyMatrixMetrics(
     deadOverlayRadius,
   };
 }
+
+export interface CreepBodySlotLike {
+  index: number;
+  type: string;
+  status: 'intact' | 'damaged' | 'destroyed';
+}
+
+/**
+ * Toggle selection of a body-part dot index with strict bounds checking.
+ * Tapping the currently selected dot clears selection; out-of-range indices return null.
+ */
+export function toggleSelectedBodySlotIndex(
+  currentIndex: number | null,
+  tappedIndex: number,
+  totalParts: number,
+): number | null {
+  if (
+    !Number.isInteger(tappedIndex) ||
+    !Number.isInteger(totalParts) ||
+    totalParts <= 0 ||
+    tappedIndex < 0 ||
+    tappedIndex >= totalParts
+  ) {
+    return null;
+  }
+  return currentIndex === tappedIndex ? null : tappedIndex;
+}
+
+/**
+ * Build a structural signature for a creep body's part sequence (ignoring hits)
+ * so switching to a different body layout automatically resets slot selection,
+ * while live HP ticks on the same creep preserve the inspected slot.
+ */
+export function getCreepBodyLayoutSignature(
+  orderedParts: readonly Pick<CreepBodySlotLike, 'type'>[],
+): string {
+  if (!Array.isArray(orderedParts) || orderedParts.length === 0) return '';
+  return orderedParts.map(part => part.type).join(',');
+}
+
+/**
+ * Clamp or clear an existing selected dot index when `orderedParts` changes.
+ */
+export function reconcileSelectedBodySlotIndex(
+  currentIndex: number | null,
+  orderedParts: readonly Pick<CreepBodySlotLike, 'type'>[],
+  previousSignature?: string,
+): number | null {
+  if (
+    currentIndex === null ||
+    !Number.isInteger(currentIndex) ||
+    !Array.isArray(orderedParts) ||
+    currentIndex < 0 ||
+    currentIndex >= orderedParts.length
+  ) {
+    return null;
+  }
+  if (
+    previousSignature !== undefined &&
+    previousSignature !== getCreepBodyLayoutSignature(orderedParts)
+  ) {
+    return null;
+  }
+  return currentIndex;
+}
+
+/**
+ * Pick a representative slot index when tapping a category row (preferring damaged,
+ * then destroyed, then first slot of that type; tapping again while already inside
+ * that category advances through its slots or deselects when only one exists).
+ */
+export function selectBodySlotForCategory(
+  orderedParts: readonly CreepBodySlotLike[],
+  categoryType: string,
+  currentIndex: number | null,
+): number | null {
+  const matching = orderedParts.filter(slot => slot.type === categoryType);
+  if (matching.length === 0) return null;
+
+  const currentSlot =
+    currentIndex !== null && currentIndex >= 0 && currentIndex < orderedParts.length
+      ? orderedParts[currentIndex]
+      : null;
+
+  if (currentSlot && currentSlot.type === categoryType) {
+    if (matching.length === 1) return null;
+    const pos = matching.findIndex(slot => slot.index === currentSlot.index);
+    const nextPos = pos >= 0 ? (pos + 1) % matching.length : 0;
+    return matching[nextPos].index;
+  }
+
+  const firstDamaged = matching.find(slot => slot.status === 'damaged');
+  if (firstDamaged) return firstDamaged.index;
+
+  const firstDestroyed = matching.find(slot => slot.status === 'destroyed');
+  if (firstDestroyed) return firstDestroyed.index;
+
+  return matching[0].index;
+}

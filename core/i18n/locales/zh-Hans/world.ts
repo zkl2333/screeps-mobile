@@ -173,6 +173,9 @@ export const world: DeepStringRecord<typeof enWorld> = {
   powerEnabled: '超能已启用',
   opening: '即将开放',
   randomRoom: '随机房间',
+  legend: '图例',
+  showLegendA11y: '展开{{mode}}图例',
+  hideLegendA11y: '收起{{mode}}图例',
   searchFailed: '玩家查询失败，请重试。',
   heat: {
     description: '颜色越深，统计值越高，按对数刻度显示。',

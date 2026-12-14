@@ -350,6 +350,7 @@ export const SeamlessWorldWebView = forwardRef<
     showMapVisuals,
     highlightClaimableRooms,
     mapVisual: effectiveMapVisual,
+    renderQuality: liveLayers.renderQuality,
   });
   latestInitPayloadRef.current = {
     shard,
@@ -367,6 +368,7 @@ export const SeamlessWorldWebView = forwardRef<
     showMapVisuals,
     highlightClaimableRooms,
     mapVisual: effectiveMapVisual,
+    renderQuality: liveLayers.renderQuality,
   };
 
   const preparedHtml = useMemo(() => {
@@ -687,6 +689,7 @@ export const SeamlessWorldWebView = forwardRef<
       showMapVisuals,
       highlightClaimableRooms,
       mapVisual: effectiveMapVisual,
+      renderQuality: liveLayers.renderQuality,
       roomsByKey,
       usersById,
       terrainsByKey,
@@ -710,6 +713,7 @@ export const SeamlessWorldWebView = forwardRef<
     highlightClaimableRooms,
     injectMessage,
     isDark,
+    liveLayers.renderQuality,
     liveLayers.showDecorations,
     roomMap2ByKey,
     roomsByKey,

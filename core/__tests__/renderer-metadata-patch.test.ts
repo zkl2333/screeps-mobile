@@ -475,17 +475,19 @@ test('compiled powerBank completes the same pulse cycles at 60 and 120 Hz across
   assert.ok(Math.abs(cycles[0] - 30 / DEFAULT_TICK_DURATION_SECONDS) <= 1);
 });
 
-test('legacy layers migrate and partial patches preserve valid display preferences', () => {
+test('legacy layers migrate to high quality default and partial patches preserve explicit preferences', () => {
   const legacy = normalizeOfficialRendererLayerOptions({labels: true});
-  assert.equal(legacy.renderQuality, 'balanced');
+  assert.equal(legacy.renderQuality, 'high');
   assert.equal(legacy.showMetrics, false);
-  const updated = normalizeOfficialRendererLayerOptions({renderQuality: 'high', showMetrics: true}, legacy);
-  assert.equal(updated.renderQuality, 'high');
+  const updated = normalizeOfficialRendererLayerOptions({renderQuality: 'balanced', showMetrics: true}, legacy);
+  assert.equal(updated.renderQuality, 'balanced');
   assert.equal(updated.showMetrics, true);
   assert.deepEqual(normalizeOfficialRendererLayerOptions({renderQuality: 'auto', showMetrics: 0}, updated), updated);
   const reset = normalizeOfficialRendererLayerOptions({renderQuality: 'low', showMetrics: false}, updated);
   assert.equal(reset.renderQuality, 'low');
   assert.equal(reset.showMetrics, false);
+  const explicitHigh = normalizeOfficialRendererLayerOptions({renderQuality: 'high'}, reset);
+  assert.equal(explicitHigh.renderQuality, 'high');
 });
 
 test('metric bridge accepts screen samples only for the active host and known quality', () => {

@@ -1,35 +1,67 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import {Check, ChevronLeft, ChevronRight, Copy, Search, X} from 'lucide-react-native';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
-  ActivityIndicator, Animated, Keyboard, KeyboardAvoidingView, Platform, Pressable,
-  ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator,
+  Animated,
+  FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {marketCacheKey} from '@core/cache-keys';
 import {formatNumber} from '@core/format';
 import {
-  MARKET_MAX_ORDERS_PER_SHARD, calcMarketRoomsDistance, evaluateChangeOrderPrice,
-  evaluateCreateMarketOrder, evaluateExtendOrder, evaluateMarketDeal, formatExactCreditPrice,
-  getMarketCategoryOptions, getMarketResourceInfo, getOfficialMarketCatalog,
-  isAccountMarketResource, isSeasonShard, tradable,
-  type MarketOrderEntry, type MarketResourceCategory,
+  MARKET_MAX_ORDERS_PER_SHARD,
+  calcMarketRoomsDistance,
+  evaluateChangeOrderPrice,
+  evaluateCreateMarketOrder,
+  evaluateExtendOrder,
+  evaluateMarketDeal,
+  formatExactCreditPrice,
+  getMarketCategoryOptions,
+  getMarketResourceInfo,
+  getOfficialMarketCatalog,
+  isAccountMarketResource,
+  isSeasonShard,
+  tradable,
+  type MarketOrderEntry,
+  type MarketResourceCategory,
 } from '@core/market';
 import {isSeasonServerConfig} from '@core/screeps-routing';
+import {AppIcon} from '@/components/AppIcon';
+import {ProgressBar} from '@/components/ProgressBar';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useMarketStore, type MarketClientParams} from '@/stores/useMarketStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
-import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
+import {SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 import {ResourceIcon} from './ResourceIcon';
 import {SegmentedControl, type SegmentOption} from './SegmentedControl';
+
+const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
 type Sheet =
   | {kind: 'create'; resourceType?: string}
   | {kind: 'deal'; order: MarketOrderEntry}
   | {kind: 'manage'; order: MarketOrderEntry; readOnly?: boolean};
+
+type SubmitTone = 'buy' | 'sell' | 'danger' | 'accent';
+
+function formatPriceInput(price: number): string {
+  if (!Number.isFinite(price) || price <= 0) return '';
+  return String(Math.round(price * 1000) / 1000);
+}
 
 export function useTradePanel() {
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -41,7 +73,9 @@ export function useTradePanel() {
     setSheet(null);
   }
   return {
-    sheet, notice, close,
+    sheet,
+    notice,
+    close,
     open(next: Sheet) {
       Keyboard.dismiss();
       void Haptics.selectionAsync();
@@ -61,7 +95,8 @@ export function useTradePanel() {
 function useLabels() {
   const {locale, t} = useAppTranslation();
   return {
-    t, locale,
+    t,
+    locale,
     cr: (value: number) => formatExactCreditPrice(value, locale) + ' Cr',
     qty: (value: number) => formatNumber(value, 'full', locale),
   };
@@ -69,25 +104,53 @@ function useLabels() {
 
 export function NewOrderButton({onPress}: {onPress: () => void}) {
   const {t} = useAppTranslation();
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   return (
-    <Pressable accessibilityRole="button" onPress={onPress}
-      style={[styles.chip, {backgroundColor: palette.accentSoft}]}>
-      <Text style={[styles.bold, {color: palette.accent}]}>{t('components.marketTrade.new')}</Text>
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({pressed}) => [
+        styles.newOrderBtn,
+        {
+          backgroundColor: palette.accentSoft,
+          borderColor: isDark ? 'rgba(10, 132, 255, 0.28)' : 'rgba(0, 122, 255, 0.22)',
+          opacity: pressed ? 0.72 : 1,
+        },
+      ]}>
+      <Text style={[styles.newOrderBtnText, {color: palette.accent}]}>
+        {t('components.marketTrade.new')}
+      </Text>
     </Pressable>
   );
 }
 
-export function TradeNotice({mode, onClose}: {mode: MarketClientParams['mode']; onClose: () => void}) {
+export function TradeNotice({
+  mode,
+  onClose,
+}: {
+  mode: MarketClientParams['mode'];
+  onClose: () => void;
+}) {
   const {palette} = useTheme();
   const {t} = useAppTranslation();
   return (
-    <Pressable accessibilityRole="button" onPress={onClose}
-      style={[styles.row, styles.card, {backgroundColor: palette.successSoft}]}>
+    <Pressable
+      accessibilityRole="button"
+      onPress={onClose}
+      style={({pressed}) => [
+        styles.noticeBar,
+        {backgroundColor: palette.successSoft, opacity: pressed ? 0.8 : 1},
+      ]}>
       <Text accessibilityLiveRegion="polite" style={[styles.small, {flex: 1, color: palette.success}]}>
         {t(mode === 'demo' ? 'components.marketTrade.demo' : 'components.marketTrade.sent')}
       </Text>
-      <Text style={{color: palette.success}}>✕</Text>
+      <AppIcon
+        sf="xmark"
+        size={12}
+        weight="semibold"
+        color={palette.success}
+        fallback={<X size={14} color={palette.success} />}
+      />
     </Pressable>
   );
 }
@@ -101,8 +164,13 @@ export function CopyOrderId({id}: {id: string}) {
     const timer = setTimeout(() => setStatus('copy'), 1600);
     return () => clearTimeout(timer);
   }, [status]);
+  const tint = status === 'copied' ? palette.success : palette.accent;
+  const bg = status === 'copied' ? palette.successSoft : palette.accentSoft;
   return (
-    <Pressable accessibilityRole="button" hitSlop={4} style={styles.chip}
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={6}
+      style={({pressed}) => [styles.copyBtn, {backgroundColor: bg, opacity: pressed ? 0.72 : 1}]}
       onPress={async event => {
         event.stopPropagation();
         try {
@@ -113,25 +181,63 @@ export function CopyOrderId({id}: {id: string}) {
           setStatus('copyFailed');
         }
       }}>
-      <Text style={[styles.bold, {color: palette.accent}]}>{t(`components.marketTrade.${status}`)}</Text>
+      <AppIcon
+        sf={status === 'copied' ? 'checkmark' : 'doc.on.doc'}
+        size={11}
+        weight="semibold"
+        color={tint}
+        fallback={status === 'copied' ? <Check size={12} color={tint} /> : <Copy size={12} color={tint} />}
+      />
+      <Text style={[styles.copyBtnText, {color: tint}]}>{t(`components.marketTrade.${status}`)}</Text>
     </Pressable>
   );
 }
 
-export function Chips<T extends string>({options, value, onChange}: {
-  options: SegmentOption<T>[]; value: T; onChange: (value: T) => void;
+export function Chips<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: SegmentOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
 }) {
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-      contentContainerStyle={styles.row} style={{flexGrow: 0}}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.chipsRow}
+      style={{flexGrow: 0}}>
       {options.map(option => {
         const active = option.value === value;
         return (
-          <Pressable key={option.value} accessibilityRole="button" accessibilityState={{selected: active}}
-            onPress={() => {void Haptics.selectionAsync(); onChange(option.value);}}
-            style={[styles.chip, {backgroundColor: active ? palette.accentSoft : palette.bgMuted}]}>
-            <Text style={[styles.bold, {color: active ? palette.accent : palette.textSecondary}]}>
+          <Pressable
+            key={option.value}
+            accessibilityRole="button"
+            accessibilityState={{selected: active}}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onChange(option.value);
+            }}
+            style={({pressed}) => [
+              styles.chip,
+              {
+                backgroundColor: active
+                  ? palette.accentSoft
+                  : isDark
+                    ? 'rgba(118, 118, 128, 0.2)'
+                    : 'rgba(118, 118, 128, 0.1)',
+                borderColor: active
+                  ? isDark
+                    ? 'rgba(10, 132, 255, 0.36)'
+                    : 'rgba(0, 122, 255, 0.28)'
+                  : 'transparent',
+                opacity: pressed ? 0.75 : 1,
+              },
+            ]}>
+            <Text style={[styles.chipText, {color: active ? palette.accent : palette.textSecondary}]}>
               {option.label}
             </Text>
           </Pressable>
@@ -145,13 +251,19 @@ export function useTerminal(shard: string) {
   const overview = useOverviewStore(s => s.overview);
   const preferred = useMarketStore(s => s.preferredTerminalRoomByShard[shard]);
   const setRoom = useMarketStore(s => s.setPreferredTerminalRoom);
-  const rooms = useMemo(() => (overview?.rooms ?? []).filter(r => r.shard === shard),
-    [overview?.rooms, shard]);
+  const rooms = useMemo(
+    () => (overview?.rooms ?? []).filter(r => r.shard === shard),
+    [overview?.rooms, shard],
+  );
   const roomNames = useMemo(() => new Set(rooms.map(r => r.name)), [rooms]);
   const terminals = rooms.filter(r => r.terminal);
   const selected = terminals.find(r => r.name === preferred) ?? terminals[0];
   return {
-    roomNames, terminals, selected, overview, shard,
+    roomNames,
+    terminals,
+    selected,
+    overview,
+    shard,
     select(name: string) {
       useMarketStore.getState().clearTradeError();
       setRoom(shard, name);
@@ -159,422 +271,1881 @@ export function useTerminal(shard: string) {
   };
 }
 
-export function TerminalPicker({terminal, resource}: {
-  terminal: ReturnType<typeof useTerminal>; resource: string;
+export function TerminalPicker({
+  terminal,
+  resource,
+  embedded = false,
+}: {
+  terminal: ReturnType<typeof useTerminal>;
+  resource: string;
+  embedded?: boolean;
 }) {
   const {overview, selected, terminals, select, shard} = terminal;
   const {t, locale, cr, qty} = useLabels();
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   const data = selected?.terminal;
   const label = getMarketResourceInfo(resource, locale).shortName;
-  const text = [styles.small, {color: palette.textSecondary}];
+  const containerStyle = embedded
+    ? styles.terminalEmbedded
+    : [
+        styles.groupCard,
+        styles.terminalStandalone,
+        {
+          backgroundColor: isDark ? palette.bgTertiary : palette.bgCard,
+          borderColor: palette.separator,
+        },
+      ];
+
   return (
-    <View style={[styles.card, {backgroundColor: palette.bgMuted}]}>
+    <View style={containerStyle}>
       {isAccountMarketResource(resource) ? (
-        <Text style={text}>
-          {t('components.marketTrade.global', {label, amount: qty(overview?.account.resources?.[resource] ?? 0)})}
-          {' · '}{cr(overview?.account.money ?? 0)}
-        </Text>
-      ) : data ? (
-        <>
-          <Text style={text}>Terminal · {shard}</Text>
-          <Chips options={terminals.map(r => ({value: r.name, label: r.name}))}
-            value={selected.name} onChange={select} />
-          <Text style={text}>
-            {resource === 'energy' ? t('components.marketTrade.energyStock', {
-              energy: qty(data.store.energy ?? 0), free: qty(data.freeCapacity),
-            }) : t('components.marketTrade.stock', {
-              energy: qty(data.store.energy ?? 0), label, amount: qty(data.store[resource] ?? 0),
-              free: qty(data.freeCapacity),
+        <View style={styles.terminalGlobalWrap}>
+          <Text style={[styles.terminalHeading, {color: palette.textPrimary}]}>
+            {t('components.marketTrade.globalTitle')}
+          </Text>
+          <Text style={[styles.terminalStockText, {color: palette.textSecondary}]} numberOfLines={1}>
+            {t('components.marketTrade.globalHoldings', {
+              label,
+              amount: qty(overview?.account.resources?.[resource] ?? 0),
+              balance: cr(overview?.account.money ?? 0),
             })}
           </Text>
-          {data.cooldownTicks > 0 && (
-            <Text style={[styles.bold, {color: palette.warning}]}>
-              {t('components.marketTrade.cooldown', {ticks: data.cooldownTicks})}
+        </View>
+      ) : data ? (
+        <>
+          <View style={styles.terminalHeaderRow}>
+            <Text style={[styles.terminalHeading, {color: palette.textSecondary}]}>
+              Terminal · {shard}
             </Text>
-          )}
+            {data.cooldownTicks > 0 ? (
+              <View style={[styles.miniBadge, {backgroundColor: palette.warningSoft}]}>
+                <Text style={[styles.miniBadgeText, {color: palette.warning}]}>
+                  {t('components.marketTrade.cooldown', {ticks: data.cooldownTicks})}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.chipsRow}
+            style={{flexGrow: 0}}>
+            {terminals.map(room => {
+              const active = room.name === selected.name;
+              return (
+                <Pressable
+                  key={room.name}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: active}}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    select(room.name);
+                  }}
+                  style={({pressed}) => [
+                    styles.roomChip,
+                    {
+                      backgroundColor: active
+                        ? palette.accentSoft
+                        : isDark
+                          ? 'rgba(118, 118, 128, 0.22)'
+                          : 'rgba(118, 118, 128, 0.1)',
+                      borderColor: active
+                        ? isDark
+                          ? 'rgba(10, 132, 255, 0.36)'
+                          : 'rgba(0, 122, 255, 0.28)'
+                        : 'transparent',
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.roomChipText,
+                      {color: active ? palette.accent : palette.textSecondary},
+                    ]}>
+                    {room.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Text style={[styles.terminalStockText, {color: palette.textSecondary}]} numberOfLines={1}>
+            {resource === 'energy'
+              ? t('components.marketTrade.energyStock', {
+                  energy: qty(data.store.energy ?? 0),
+                  free: qty(data.freeCapacity),
+                })
+              : t('components.marketTrade.stock', {
+                  energy: qty(data.store.energy ?? 0),
+                  label,
+                  amount: qty(data.store[resource] ?? 0),
+                  free: qty(data.freeCapacity),
+                })}
+          </Text>
         </>
-      ) : <Text style={text}>{t('components.marketTrade.noTerminal')}</Text>}
+      ) : (
+        <Text style={[styles.small, {color: palette.textSecondary}]}>
+          {t('components.marketTrade.noTerminal')}
+        </Text>
+      )}
     </View>
   );
 }
 
-function Field({label, value, onChange, price = false}: {
-  label: string; value: string; onChange: (v: string) => void; price?: boolean;
-}) {
-  const {palette} = useTheme();
+function SheetCloseButton({onPress, disabled}: {onPress: () => void; disabled?: boolean}) {
+  const {palette, isDark} = useTheme();
+  const {t} = useAppTranslation();
   return (
-    <View style={styles.row}>
-      <Text style={[styles.bold, {color: palette.textSecondary}]}>{label}</Text>
-      <TextInput accessibilityLabel={label} keyboardType={price ? 'decimal-pad' : 'number-pad'}
-        style={[styles.input, {flex: 1, textAlign: 'right', color: palette.textPrimary, backgroundColor: palette.bgInput}]}
-        placeholder={price ? '0.000' : '0'} placeholderTextColor={palette.textMuted}
-        value={value} onChangeText={raw => {
-          if (useMarketStore.getState().tradeError) useMarketStore.getState().clearTradeError();
-          const next = raw.replace(',', '.');
-          if ((price ? /^\d*(?:\.\d{0,3})?$/ : /^\d*$/).test(next)) onChange(next);
-        }} />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('components.orderBook.closeA11y')}
+      disabled={disabled}
+      hitSlop={6}
+      onPress={onPress}
+      style={({pressed}) => [
+        styles.closeIconBtn,
+        {
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.08)',
+          opacity: disabled ? 0.4 : pressed ? 0.65 : 1,
+        },
+      ]}>
+      <AppIcon
+        sf="xmark"
+        size={13}
+        weight="semibold"
+        color={palette.textSecondary}
+        fallback={<X size={15} color={palette.textSecondary} />}
+      />
+    </Pressable>
+  );
+}
+
+function GroupedFieldRow({
+  label,
+  value,
+  onChange,
+  suffix,
+  price = false,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  suffix?: string;
+  price?: boolean;
+  placeholder?: string;
+}) {
+  const {palette} = useTheme();
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  return (
+    <Pressable
+      accessibilityRole="none"
+      onPress={() => inputRef.current?.focus()}
+      style={styles.fieldRow}>
+      <Text style={[styles.fieldLabel, {color: palette.textSecondary}]}>{label}</Text>
+      <View style={styles.fieldInputWrap}>
+        <TextInput
+          ref={inputRef}
+          accessibilityLabel={label}
+          keyboardType={price ? 'decimal-pad' : 'number-pad'}
+          style={[styles.fieldInput, {color: palette.textPrimary}]}
+          placeholder={placeholder ?? (price ? '0.000' : '0')}
+          placeholderTextColor={palette.textMuted}
+          value={value}
+          onChangeText={raw => {
+            if (useMarketStore.getState().tradeError) useMarketStore.getState().clearTradeError();
+            const next = raw.replace(',', '.');
+            if ((price ? /^\d*(?:\.\d{0,3})?$/ : /^\d*$/).test(next)) onChange(next);
+          }}
+        />
+        {suffix ? (
+          <Text style={[styles.fieldSuffix, {color: palette.textMuted}]} numberOfLines={1}>
+            {suffix}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+interface DetailRowItem {
+  label: string;
+  value: string;
+  subValue?: string;
+  emphasis?: boolean;
+  dividerBefore?: boolean;
+  tone?: 'primary' | 'secondary' | 'success' | 'warning' | 'danger';
+}
+
+function DetailRows({items}: {items: DetailRowItem[]}) {
+  const {palette, isDark} = useTheme();
+  const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
+  return (
+    <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+      {items.map((item, idx) => {
+        const valueColor =
+          item.tone === 'success'
+            ? palette.success
+            : item.tone === 'warning'
+              ? isDark
+                ? palette.warning
+                : '#C2610C'
+              : item.tone === 'danger'
+                ? palette.danger
+                : item.tone === 'secondary'
+                  ? palette.textSecondary
+                  : palette.textPrimary;
+        return (
+          <View key={idx}>
+            {item.dividerBefore && idx > 0 ? (
+              <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+            ) : null}
+            <View style={styles.detailRow}>
+              <Text style={[styles.detailLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+                {item.label}
+              </Text>
+              <View style={styles.detailValueCol}>
+                <Text
+                  style={[
+                    item.emphasis ? styles.detailValueEmphasis : styles.detailValue,
+                    {color: valueColor},
+                  ]}
+                  numberOfLines={1}>
+                  {item.value}
+                </Text>
+                {item.subValue ? (
+                  <Text style={[styles.detailSubValue, {color: palette.textMuted}]} numberOfLines={1}>
+                    {item.subValue}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+          </View>
+        );
+      })}
     </View>
   );
 }
 
-type FormProps = {params: MarketClientParams; shard: string; onSuccess: () => void};
-
-function Submit({label, reason, disabled, send, onSuccess, danger}: {
-  label: string; reason?: string | null; disabled?: boolean; send: () => Promise<boolean>;
-  onSuccess: () => void; danger?: boolean;
+function SubmitBar({
+  label,
+  reason,
+  disabled,
+  send,
+  onSuccess,
+  tone,
+  bottomInset,
+}: {
+  label: string;
+  reason?: string | null;
+  disabled?: boolean;
+  send: () => Promise<boolean>;
+  onSuccess: () => void;
+  tone: SubmitTone;
+  bottomInset: number;
 }) {
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   const busy = useMarketStore(s => s.tradeSubmitting);
   const error = useMarketStore(s => s.tradeError);
   const blocked = !!reason || disabled || busy;
+  const bgColor =
+    tone === 'buy'
+      ? palette.success
+      : tone === 'sell'
+        ? isDark
+          ? '#D97706'
+          : '#C2610C'
+        : tone === 'danger'
+          ? palette.danger
+          : palette.accent;
+
   return (
-    <>
-      {(error || reason) && (
-        <Text accessibilityLiveRegion="polite" style={[styles.card, styles.small, {
-          color: palette.danger, backgroundColor: palette.dangerSoft,
-        }]}>{error || reason}</Text>
-      )}
-      <Pressable accessibilityRole="button" disabled={blocked}
-        style={[styles.submit, {opacity: blocked ? 0.45 : 1, backgroundColor: danger ? palette.danger : palette.accent}]}
+    <View
+      style={[
+        styles.stickyFooter,
+        {
+          borderTopColor: palette.separator,
+          backgroundColor: palette.bgElevated,
+          paddingBottom: Math.max(bottomInset, SPACING.md),
+        },
+      ]}>
+      {error || reason ? (
+        <View style={[styles.errorBanner, {backgroundColor: palette.dangerSoft}]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.errorBannerText, {color: palette.danger}]}>
+            {error || reason}
+          </Text>
+        </View>
+      ) : null}
+      <Pressable
+        accessibilityRole="button"
+        disabled={blocked}
+        style={({pressed}) => [
+          styles.submitBtn,
+          {
+            backgroundColor: bgColor,
+            opacity: blocked ? 0.42 : pressed ? 0.85 : 1,
+          },
+        ]}
         onPress={async () => {
           if (useMarketStore.getState().tradeSubmitting) return;
           Keyboard.dismiss();
           if (await send()) onSuccess();
         }}>
-        {busy ? <ActivityIndicator color={palette.accentText} /> :
-          <Text style={[styles.bold, {color: palette.accentText}]}>{label}</Text>}
+        {busy ? (
+          <ActivityIndicator color="#FFFFFF" />
+        ) : (
+          <Text style={styles.submitBtnText}>{label}</Text>
+        )}
       </Pressable>
-    </>
-  );
-}
-
-function Summary({lines}: {lines: string[]}) {
-  const {palette} = useTheme();
-  return (
-    <View style={[styles.card, {backgroundColor: palette.bgMuted}]}>
-      {lines.map((line, i) => (
-        <Text key={i} style={[styles.small, {color: palette.textPrimary}]}>{line}</Text>
-      ))}
     </View>
   );
 }
 
 function OrderSummary({order, manage}: {order: MarketOrderEntry; manage?: boolean}) {
   const {t, cr, qty} = useLabels();
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
+  const isBuy = order.type === 'buy';
+  const sideColor = isBuy ? palette.success : isDark ? palette.warning : '#C2610C';
+  const sideSoft = isBuy ? palette.successSoft : palette.warningSoft;
+  const total = Math.max(1, order.totalAmount || order.remainingAmount || 1);
+  const remain = Math.max(0, order.remainingAmount);
+  const remainPct = Math.min(100, (remain / total) * 100);
+  const locationText = order.roomName
+    ? `${order.shard} · ${order.roomName}`
+    : isAccountMarketResource(order.resourceType)
+      ? t('components.orderBook.globalMarket')
+      : order.shard
+        ? `${order.shard} · ${t('components.orderBook.unknownRoom')}`
+        : t('components.orderBook.unknownRoom');
+  const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
+
   return (
-    <View style={[styles.card, {backgroundColor: palette.bgMuted}]}>
-      <Text style={[styles.bold, {color: palette.textPrimary}]}>
-        {t(order.type === 'buy' ? 'screens.market.buySide' : 'screens.market.sellSide')}
-        {' · '}{cr(order.price)}{' · '}{order.roomName ? order.shard + ' · ' + order.roomName : t('components.orderBook.globalMarket')}
-      </Text>
-      <Text style={[styles.small, {color: palette.textSecondary}]}>
-        {manage && t('components.marketTrade.remaining', {
-          left: qty(order.remainingAmount), total: qty(order.totalAmount),
-        }) + ' · '}
-        {t('components.marketTrade.available', {amount: qty(manage ? order.amount : tradable(order))})}
-      </Text>
-      <View style={styles.row}>
-        <Text selectable style={[styles.small, {flex: 1, color: palette.textSecondary}]}>{order.id}</Text>
+    <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+      <View style={styles.orderSummaryBody}>
+        <View style={styles.orderSummaryTopRow}>
+          <View style={styles.orderSummaryPriceWrap}>
+            <View style={[styles.sideBadge, {backgroundColor: sideSoft}]}>
+              <Text style={[styles.sideBadgeText, {color: sideColor}]}>
+                {t(isBuy ? 'screens.market.buySide' : 'screens.market.sellSide')}
+              </Text>
+            </View>
+            <Text style={[styles.orderSummaryPrice, {color: palette.textPrimary}]} numberOfLines={1}>
+              {cr(order.price)}
+            </Text>
+          </View>
+          <Text style={[styles.orderSummaryLocation, {color: palette.textSecondary}]} numberOfLines={1}>
+            {locationText}
+          </Text>
+        </View>
+
+        <ProgressBar percent={remainPct} color={sideColor} height={2.5} />
+
+        <Text style={[styles.small, {color: palette.textSecondary}]} numberOfLines={1}>
+          {manage
+            ? `${t('components.marketTrade.remaining', {
+                left: qty(order.remainingAmount),
+                total: qty(order.totalAmount),
+              })} · ${t('components.marketTrade.available', {amount: qty(order.amount)})}`
+            : t('components.marketTrade.available', {amount: qty(tradable(order))})}
+        </Text>
+      </View>
+
+      <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+
+      <View style={styles.orderIdRow}>
+        <Text
+          selectable
+          style={[styles.orderIdText, {color: palette.textMuted}]}
+          numberOfLines={1}
+          ellipsizeMode="middle">
+          {order.id}
+        </Text>
         <CopyOrderId id={order.id} />
       </View>
     </View>
   );
 }
 
-function Deal({order, params, shard, onSuccess}: FormProps & {order: MarketOrderEntry}) {
+type FormProps = {params: MarketClientParams; shard: string; onSuccess: () => void};
+
+type SheetChildProps = FormProps & {
+  onClose: () => void;
+  bottomInset: number;
+  busy: boolean;
+};
+
+function Deal({order, params, shard, onSuccess, onClose, bottomInset, busy}: SheetChildProps & {
+  order: MarketOrderEntry;
+}) {
   const {t, cr, qty, locale} = useLabels();
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   const [amount, setAmount] = useState('');
   const selection = useTerminal(shard);
   const {selected, overview} = selection;
   const worldSize = useWorldMapStore(s => s.worldSizeByShard[shard]);
   const availableCredits = overview?.account.money ?? 0;
   const terminal = selected?.terminal ? {...selected.terminal, roomName: selected.name} : null;
-  const input = {order, availableCredits, accountResources: overview?.account.resources ?? {}, terminal, worldSize};
+  const input = {
+    order,
+    availableCredits,
+    accountResources: overview?.account.resources ?? {},
+    terminal,
+    worldSize,
+  };
   const result = evaluateMarketDeal({...input, amount: Number(amount)});
   const {maxFeasibleAmount: max, isAccountItem} = result;
   const buying = order.type === 'sell';
-  const reason = amount ? result.blockingReason : max ? null :
-    evaluateMarketDeal({...input, amount: 1}).blockingReason;
+  const reason = amount
+    ? result.blockingReason
+    : max
+      ? null
+      : evaluateMarketDeal({...input, amount: 1}).blockingReason;
   const distance = calcMarketRoomsDistance(selected?.name, order.roomName, worldSize);
+  const info = getMarketResourceInfo(order.resourceType, locale);
+  const title = t(buying ? 'components.marketTrade.buy' : 'components.marketTrade.sell', {
+    label: info.shortName,
+  });
+  const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
+
   return (
     <>
-      <OrderSummary order={order} />
-      <TerminalPicker terminal={selection} resource={order.resourceType} />
-      <Field label={t('components.marketTrade.amount')} value={amount} onChange={setAmount} />
-      <View style={styles.row}>
-        {[25, 50, 100].map(percent => (
-          <Pressable key={percent} accessibilityRole="button" disabled={!max}
-            onPress={() => setAmount(String(Math.max(1, Math.floor(max * percent / 100))))}
-            style={[styles.chip, {flex: percent === 100 ? 2 : 1, opacity: max ? 1 : 0.45, backgroundColor: palette.accentSoft}]}>
-            <Text style={[styles.bold, {color: palette.accent}]}>
-              {percent === 100 ? 'MAX · ' + qty(max) : percent + '%'}
-            </Text>
-          </Pressable>
-        ))}
+      <View style={styles.sheetHeader}>
+        <ResourceIcon resourceType={order.resourceType} size={30} />
+        <Text style={[styles.sheetTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+          {title}
+        </Text>
+        <SheetCloseButton onPress={onClose} disabled={busy} />
       </View>
-      <Summary lines={[
-        t(buying ? 'components.marketTrade.cost' : 'components.marketTrade.proceeds') + ' · ' + cr(result.creditsTotal),
-        t('components.marketTrade.balance') + ' · ' + cr(availableCredits),
-        isAccountItem ? t('components.marketTrade.free') : t('components.marketTrade.freight', {
-          cost: qty(result.energyCost), distance: distance ?? '—', energy: qty(terminal?.store.energy ?? 0),
-        }),
-      ]} />
-      <Submit disabled={!result.canSubmit} onSuccess={onSuccess}
-        label={t(buying ? 'components.marketTrade.buy' : 'components.marketTrade.sell', {
-          label: getMarketResourceInfo(order.resourceType, locale).shortName,
-        })}
-        reason={reason === 'insufficient_energy' && !buying && order.resourceType === 'energy'
-          ? t('components.marketTrade.sendingEnergy') : reason && t(`components.marketTrade.${reason}`)}
-        send={() => useMarketStore.getState().dealOrder(params, {
-          orderId: order.id, orderShard: order.shard, amount: result.normalizedAmount,
-          targetRoomName: isAccountItem ? undefined : selected?.name, resourceType: order.resourceType,
-        })} />
+
+      <ScrollView
+        style={styles.scrollArea}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        pointerEvents={busy ? 'none' : 'auto'}
+        contentContainerStyle={styles.scrollBody}>
+        <OrderSummary order={order} />
+
+        <TerminalPicker terminal={selection} resource={order.resourceType} />
+
+        <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+          <GroupedFieldRow
+            label={t('components.marketTrade.amount')}
+            value={amount}
+            onChange={setAmount}
+            suffix={info.shortName}
+          />
+          <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+          <View style={styles.quickAmountRow}>
+            {[25, 50, 100].map(percent => (
+              <Pressable
+                key={percent}
+                accessibilityRole="button"
+                disabled={!max}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  useMarketStore.getState().clearTradeError();
+                  setAmount(String(Math.max(1, Math.floor((max * percent) / 100))));
+                }}
+                style={({pressed}) => [
+                  styles.quickBtn,
+                  {
+                    flex: percent === 100 ? 1.8 : 1,
+                    opacity: !max ? 0.42 : pressed ? 0.72 : 1,
+                    backgroundColor: palette.accentSoft,
+                  },
+                ]}>
+                <Text style={[styles.quickBtnText, {color: palette.accent}]} numberOfLines={1}>
+                  {percent === 100 ? `MAX · ${qty(max)}` : `${percent}%`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        <DetailRows
+          items={[
+            {
+              label: t(buying ? 'components.marketTrade.cost' : 'components.marketTrade.proceeds'),
+              value: cr(result.creditsTotal),
+              emphasis: true,
+            },
+            {
+              label: t('components.marketTrade.freightLabel'),
+              value: isAccountItem
+                ? t('components.marketTrade.freightFreeValue')
+                : t('components.marketTrade.freightValue', {cost: qty(result.energyCost)}),
+              subValue: isAccountItem
+                ? undefined
+                : t('components.marketTrade.freightMeta', {
+                    distance: distance ?? '—',
+                    energy: qty(terminal?.store.energy ?? 0),
+                  }),
+              tone: 'secondary',
+            },
+            {
+              label: t('components.marketTrade.balance'),
+              value: cr(availableCredits),
+              dividerBefore: true,
+              tone: 'secondary',
+            },
+          ]}
+        />
+      </ScrollView>
+
+      <SubmitBar
+        tone={buying ? 'buy' : 'sell'}
+        disabled={!result.canSubmit}
+        onSuccess={onSuccess}
+        bottomInset={bottomInset}
+        label={title}
+        reason={
+          reason === 'insufficient_energy' && !buying && order.resourceType === 'energy'
+            ? t('components.marketTrade.sendingEnergy')
+            : reason && t(`components.marketTrade.${reason}`)
+        }
+        send={() =>
+          useMarketStore.getState().dealOrder(params, {
+            orderId: order.id,
+            orderShard: order.shard,
+            amount: result.normalizedAmount,
+            targetRoomName: isAccountItem ? undefined : selected?.name,
+            resourceType: order.resourceType,
+          })
+        }
+      />
     </>
   );
 }
 
-function ResourcePicker({resource, onSelect, shard, season, initialOpen}: {
-  resource: string; onSelect: (v: string) => void; shard: string; season: boolean; initialOpen: boolean;
+function ResourcePickerView({
+  selectedCode,
+  shard,
+  season,
+  onSelect,
+  onBack,
+  onClose,
+  bottomInset,
+}: {
+  selectedCode: string;
+  shard: string;
+  season: boolean;
+  onSelect: (code: string) => void;
+  onBack: () => void;
+  onClose: () => void;
+  bottomInset: number;
 }) {
   const {palette} = useTheme();
   const {t, locale} = useAppTranslation();
-  const [expanded, setExpanded] = useState(initialOpen);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<MarketResourceCategory>('all');
-  const items = useMemo(() => getOfficialMarketCatalog(shard)
-    .filter(code => !season || !isAccountMarketResource(code))
-    .map(code => getMarketResourceInfo(code, locale)), [locale, season, shard]);
-  const matches = items.filter(item => (category === 'all' || item.category === category) &&
-    [item.code, item.name, item.shortName].some(v => v.toLowerCase().includes(query.trim().toLowerCase())));
+
+  const categories = useMemo(
+    () => getMarketCategoryOptions(locale).filter(c => !season || c.value !== 'account'),
+    [locale, season],
+  );
+
+  const items = useMemo(
+    () =>
+      getOfficialMarketCatalog(shard)
+        .filter(code => !season || !isAccountMarketResource(code))
+        .map(code => getMarketResourceInfo(code, locale)),
+    [locale, season, shard],
+  );
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return items.filter(
+      item =>
+        (category === 'all' || item.category === category) &&
+        (!q ||
+          item.code.toLowerCase().includes(q) ||
+          item.name.toLowerCase().includes(q) ||
+          item.shortName.toLowerCase().includes(q)),
+    );
+  }, [category, items, query]);
+
   return (
-    <>
-      <Pressable accessibilityRole="button" accessibilityState={{expanded}}
-        style={styles.row} onPress={() => setExpanded(!expanded)}>
-        <ResourceIcon resourceType={resource} size={28} />
-        <Text style={[styles.bold, {flex: 1, color: palette.accent}]}>
-          {getMarketResourceInfo(resource, locale).name} · {resource}
+    <View style={styles.pickerRoot}>
+      <View style={styles.sheetHeader}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            Keyboard.dismiss();
+            void Haptics.selectionAsync();
+            onBack();
+          }}
+          hitSlop={6}
+          style={({pressed}) => [styles.backBtn, {opacity: pressed ? 0.65 : 1}]}>
+          <AppIcon
+            sf="chevron.left"
+            size={14}
+            weight="semibold"
+            color={palette.accent}
+            fallback={<ChevronLeft size={18} color={palette.accent} />}
+          />
+          <Text style={[styles.backBtnText, {color: palette.accent}]}>
+            {t('components.marketTrade.back')}
+          </Text>
+        </Pressable>
+
+        <Text style={[styles.pickerTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+          {t('components.marketTrade.selectResource')}
         </Text>
-        <Text style={{color: palette.accent}}>{expanded ? '−' : '＋'}</Text>
-      </Pressable>
-      {expanded && (
-        <>
-          <TextInput value={query} onChangeText={setQuery} autoCorrect={false}
-            placeholder={t('screens.market.searchPlaceholder')} placeholderTextColor={palette.textMuted}
-            style={[styles.input, {color: palette.textPrimary, backgroundColor: palette.bgInput}]} />
-          <Chips options={getMarketCategoryOptions(locale).filter(c => !season || c.value !== 'account')}
-            value={category} onChange={setCategory} />
-          <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.row}>
-            {matches.map(item => (
-              <Pressable key={item.code} accessibilityRole="button"
-                style={[styles.chip, {backgroundColor: palette.bgMuted}]}
+
+        <SheetCloseButton onPress={onClose} />
+      </View>
+
+      <View style={styles.pickerControls}>
+        <View style={[styles.pickerSearchBox, {backgroundColor: palette.bgInput}]}>
+          <AppIcon
+            sf="magnifyingglass"
+            size={14}
+            color={palette.textMuted}
+            fallback={<Search size={14} color={palette.textMuted} />}
+          />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            placeholder={t('screens.market.searchPlaceholder')}
+            placeholderTextColor={palette.textMuted}
+            style={[styles.pickerSearchInput, {color: palette.textPrimary}]}
+          />
+          {query.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.market.clearSearchA11y')}
+              onPress={() => setQuery('')}
+              hitSlop={8}>
+              <AppIcon
+                sf="xmark.circle.fill"
+                size={15}
+                color={palette.textMuted}
+                fallback={<X size={15} color={palette.textMuted} />}
+              />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View style={[styles.pickerCatBar, {borderBottomColor: palette.separator}]}>
+          {categories.map(cat => {
+            const active = category === cat.value;
+            return (
+              <Pressable
+                key={cat.value}
+                accessibilityRole="tab"
+                accessibilityState={{selected: active}}
                 onPress={() => {
-                  Keyboard.dismiss();
-                  onSelect(item.code);
-                  setExpanded(false);
-                }}>
-                <ResourceIcon resourceType={item.code} size={22} />
-                <Text style={[styles.small, {color: palette.textPrimary}]}>{item.shortName}</Text>
+                  if (category !== cat.value) {
+                    void Haptics.selectionAsync();
+                    setCategory(cat.value);
+                  }
+                }}
+                style={({pressed}) => [styles.pickerCatTab, pressed && {opacity: 0.7}]}>
+                <Text
+                  style={[
+                    styles.pickerCatText,
+                    {
+                      color: active ? palette.accent : palette.textSecondary,
+                      fontWeight: active ? '600' : '500',
+                    },
+                  ]}
+                  numberOfLines={1}>
+                  {cat.label}
+                </Text>
+                <View
+                  style={[
+                    styles.pickerCatIndicator,
+                    {backgroundColor: active ? palette.accent : 'transparent'},
+                  ]}
+                />
               </Pressable>
-            ))}
-            {!matches.length && <Text style={{color: palette.textMuted}}>{t('components.orderBook.noMatch')}</Text>}
-          </ScrollView>
-        </>
-      )}
-    </>
+            );
+          })}
+        </View>
+      </View>
+
+      <FlatList
+        data={matches}
+        keyExtractor={item => item.code}
+        style={styles.pickerList}
+        contentContainerStyle={{paddingBottom: Math.max(bottomInset, SPACING.lg)}}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        ItemSeparatorComponent={() => (
+          <View style={[styles.pickerSeparator, {backgroundColor: palette.separator}]} />
+        )}
+        ListEmptyComponent={
+          <View style={styles.pickerEmpty}>
+            <Text style={[styles.small, {color: palette.textMuted}]}>
+              {t('components.orderBook.noMatch')}
+            </Text>
+          </View>
+        }
+        renderItem={({item}) => {
+          const isSelected = item.code === selectedCode;
+          const showCode = item.shortName.toLowerCase() !== item.code.toLowerCase();
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{selected: isSelected}}
+              onPress={() => {
+                Keyboard.dismiss();
+                void Haptics.selectionAsync();
+                onSelect(item.code);
+              }}
+              style={({pressed}) => [
+                styles.pickerRow,
+                pressed && {backgroundColor: palette.bgPressed},
+              ]}>
+              <ResourceIcon resourceType={item.code} size={30} />
+              <View style={styles.pickerRowTextCol}>
+                <View style={styles.pickerRowTitleLine}>
+                  <Text style={[styles.pickerRowName, {color: palette.textPrimary}]} numberOfLines={1}>
+                    {item.shortName}
+                  </Text>
+                  {showCode ? (
+                    <Text style={[styles.pickerRowCode, {color: palette.textMuted}]} numberOfLines={1}>
+                      {item.code}
+                    </Text>
+                  ) : null}
+                </View>
+                {item.name !== item.shortName ? (
+                  <Text style={[styles.pickerRowSub, {color: palette.textSecondary}]} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                ) : null}
+              </View>
+              {isSelected ? (
+                <AppIcon
+                  sf="checkmark"
+                  size={14}
+                  weight="bold"
+                  color={palette.accent}
+                  fallback={<Check size={16} color={palette.accent} />}
+                />
+              ) : null}
+            </Pressable>
+          );
+        }}
+      />
+    </View>
   );
 }
 
-function Create({params, shard, onSuccess, initial}: FormProps & {initial?: string}) {
+function Create({
+  params,
+  shard,
+  onSuccess,
+  initial,
+  onClose,
+  bottomInset,
+  busy,
+  onPickingChange,
+}: SheetChildProps & {
+  initial?: string;
+  onPickingChange: (picking: boolean) => void;
+}) {
   const {t, cr, locale} = useLabels();
+  const {palette, isDark} = useTheme();
   const [resourceType, setResource] = useState(initial ?? 'energy');
   const [type, setType] = useState<'buy' | 'sell'>('buy');
   const [price, setPrice] = useState('');
   const [amount, setAmount] = useState('');
+  const [pickingResource, setPickingResource] = useState(false);
+
+  useEffect(() => {
+    onPickingChange(pickingResource);
+  }, [onPickingChange, pickingResource]);
+
   const selection = useTerminal(shard);
   const availableCredits = selection.overview?.account.money ?? 0;
   const roomName = isAccountMarketResource(resourceType) ? undefined : selection.selected?.name;
-  const count = useMarketStore(s => s.myOrdersLoaded
-    ? s.myOrderGroups.find(group => group.shard === shard)?.orders.filter(o => o.active).length ?? 0 : 0);
+  const count = useMarketStore(s =>
+    s.myOrdersLoaded
+      ? (s.myOrderGroups.find(group => group.shard === shard)?.orders.filter(o => o.active).length ?? 0)
+      : 0,
+  );
   const book = useMarketStore(s => s.orderBookByKey[marketCacheKey(params, shard, resourceType)]);
   const result = evaluateCreateMarketOrder({
-    type, resourceType, price: Number(price), totalAmount: Number(amount), roomName, availableCredits,
-    ownedTerminalRooms: selection.terminals.map(r => r.name), activeOrderCountForShard: count,
+    type,
+    resourceType,
+    price: Number(price),
+    totalAmount: Number(amount),
+    roomName,
+    availableCredits,
+    ownedTerminalRooms: selection.terminals.map(r => r.name),
+    activeOrderCountForShard: count,
   });
   const season = isSeasonShard(shard) || isSeasonServerConfig({serverUrl: params.serverUrl});
   const reason = !result.blockingReason
     ? null
-    : (result.blockingReason === 'invalid_price' && !price) || (result.blockingReason === 'invalid_amount' && !amount)
+    : (result.blockingReason === 'invalid_price' && !price) ||
+        (result.blockingReason === 'invalid_amount' && !amount)
       ? null
       : result.blockingReason;
-  return (
-    <>
-      <SegmentedControl<'buy' | 'sell'> value={type} size="compact" onChange={next => {
-        useMarketStore.getState().clearTradeError();
-        setType(next);
-      }} options={[
-        {value: 'buy', label: t('components.marketTrade.placeBuy')},
-        {value: 'sell', label: t('components.marketTrade.placeSell')},
-      ]} />
-      <ResourcePicker resource={resourceType} shard={shard} season={season}
-        initialOpen={!initial} onSelect={code => {
+
+  if (pickingResource) {
+    return (
+      <ResourcePickerView
+        selectedCode={resourceType}
+        shard={shard}
+        season={season}
+        bottomInset={bottomInset}
+        onBack={() => setPickingResource(false)}
+        onClose={onClose}
+        onSelect={code => {
           setResource(code);
           setPrice('');
           setAmount('');
           useMarketStore.getState().clearTradeError();
-        }} />
-      <TerminalPicker terminal={selection} resource={resourceType} />
-      {book && (book.bestSell !== null || book.bestBuy !== null) && (
-        <Summary lines={[t('components.marketTrade.quotes', {
-          sell: formatExactCreditPrice(book.bestSell, locale), buy: formatExactCreditPrice(book.bestBuy, locale),
-        })]} />
-      )}
-      <Field price label={t('components.orderBook.colPrice')} value={price} onChange={setPrice} />
-      <Field label={t('components.marketTrade.totalAmount')} value={amount} onChange={setAmount} />
-      <Summary lines={[
-        t('components.marketTrade.total') + ' · ' + cr(result.orderTotal),
-        t('components.marketTrade.fee') + ' · ' + cr(result.fee),
-        t('components.marketTrade.balance') + ' · ' + cr(availableCredits),
-        shard + ' · ' + t('screens.market.activeOrdersLabel') + ' ' + count + ' / ' + MARKET_MAX_ORDERS_PER_SHARD,
-      ]} />
-      <Submit disabled={!result.canSubmit} onSuccess={onSuccess}
+          setPickingResource(false);
+        }}
+      />
+    );
+  }
+
+  const info = getMarketResourceInfo(resourceType, locale);
+  const showCodeInline = info.shortName.toLowerCase() !== resourceType.toLowerCase();
+  const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
+  const sellTextTint = isDark ? palette.warning : '#C2610C';
+  const hasQuotes = Boolean(book && (book.bestSell !== null || book.bestBuy !== null));
+
+  return (
+    <>
+      <View style={styles.sheetHeader}>
+        <ResourceIcon resourceType={resourceType} size={28} />
+        <Text style={[styles.sheetTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+          {t('components.marketTrade.create')}
+        </Text>
+        <SheetCloseButton onPress={onClose} disabled={busy} />
+      </View>
+
+      <ScrollView
+        style={styles.scrollArea}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        pointerEvents={busy ? 'none' : 'auto'}
+        contentContainerStyle={styles.scrollBody}>
+        {/* Segment 1: Direction & Target */}
+        <View style={[styles.sideSwitchTrack, {backgroundColor: palette.segmentedBg}]}>
+          {(['buy', 'sell'] as const).map(sideOption => {
+            const active = type === sideOption;
+            const isBuyOption = sideOption === 'buy';
+            const activeBg = isBuyOption
+              ? isDark
+                ? 'rgba(48, 209, 88, 0.22)'
+                : 'rgba(52, 199, 89, 0.16)'
+              : isDark
+                ? 'rgba(255, 159, 10, 0.22)'
+                : 'rgba(194, 97, 12, 0.14)';
+            const activeBorder = isBuyOption
+              ? isDark
+                ? 'rgba(48, 209, 88, 0.45)'
+                : 'rgba(52, 199, 89, 0.42)'
+              : isDark
+                ? 'rgba(255, 159, 10, 0.45)'
+                : 'rgba(194, 97, 12, 0.38)';
+            const activeColor = isBuyOption ? palette.success : sellTextTint;
+            return (
+              <Pressable
+                key={sideOption}
+                accessibilityRole="button"
+                accessibilityState={{selected: active}}
+                onPress={() => {
+                  if (type !== sideOption) {
+                    void Haptics.selectionAsync();
+                    useMarketStore.getState().clearTradeError();
+                    setType(sideOption);
+                  }
+                }}
+                style={[
+                  styles.sideSwitchItem,
+                  active && {
+                    backgroundColor: activeBg,
+                    borderColor: activeBorder,
+                    borderWidth: StyleSheet.hairlineWidth,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.sideSwitchText,
+                    {
+                      color: active ? activeColor : palette.textSecondary,
+                      fontWeight: active ? '700' : '500',
+                    },
+                  ]}>
+                  {t(isBuyOption ? 'components.marketTrade.placeBuy' : 'components.marketTrade.placeSell')}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              Keyboard.dismiss();
+              void Haptics.selectionAsync();
+              setPickingResource(true);
+            }}
+            style={({pressed}) => [
+              styles.resourceSelectRow,
+              pressed && {backgroundColor: palette.bgPressed},
+            ]}>
+            <ResourceIcon resourceType={resourceType} size={32} />
+            <View style={styles.resourceSelectInfo}>
+              <Text style={[styles.resourceSelectName, {color: palette.textPrimary}]} numberOfLines={1}>
+                {info.shortName}
+              </Text>
+              {showCodeInline ? (
+                <Text style={[styles.resourceSelectCode, {color: palette.textMuted}]} numberOfLines={1}>
+                  {resourceType}
+                </Text>
+              ) : null}
+            </View>
+            <View style={styles.resourceSelectAction}>
+              <Text style={[styles.changeLinkText, {color: palette.accent}]}>
+                {t('components.marketTrade.changeResource')}
+              </Text>
+              <AppIcon
+                sf="chevron.right"
+                size={12}
+                weight="semibold"
+                color={palette.textMuted}
+                fallback={<ChevronRight size={15} color={palette.textMuted} />}
+              />
+            </View>
+          </Pressable>
+
+          <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+
+          <TerminalPicker terminal={selection} resource={resourceType} embedded />
+        </View>
+
+        {/* Segment 2: Pricing & Quantity */}
+        <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+          <GroupedFieldRow
+            price
+            label={t('components.marketTrade.unitPrice')}
+            value={price}
+            onChange={setPrice}
+            suffix="Cr"
+          />
+          {hasQuotes ? (
+            <View style={styles.quoteFillRow}>
+              {book?.bestSell !== null && book?.bestSell !== undefined ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    useMarketStore.getState().clearTradeError();
+                    setPrice(formatPriceInput(book.bestSell!));
+                  }}
+                  style={({pressed}) => [
+                    styles.quoteTag,
+                    {
+                      backgroundColor: palette.warningSoft,
+                      opacity: pressed ? 0.7 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.quoteTagText, {color: sellTextTint}]}>
+                    {t('components.marketTrade.bestAskTag', {
+                      price: formatExactCreditPrice(book.bestSell, locale),
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {book?.bestBuy !== null && book?.bestBuy !== undefined ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    useMarketStore.getState().clearTradeError();
+                    setPrice(formatPriceInput(book.bestBuy!));
+                  }}
+                  style={({pressed}) => [
+                    styles.quoteTag,
+                    {
+                      backgroundColor: palette.successSoft,
+                      opacity: pressed ? 0.7 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.quoteTagText, {color: palette.success}]}>
+                    {t('components.marketTrade.bestBidTag', {
+                      price: formatExactCreditPrice(book.bestBuy, locale),
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+
+          <GroupedFieldRow
+            label={t('components.marketTrade.totalAmount')}
+            value={amount}
+            onChange={setAmount}
+            suffix={info.shortName}
+          />
+        </View>
+
+        {/* Segment 3: Fee & Quota Statement */}
+        <DetailRows
+          items={[
+            {
+              label: t('components.marketTrade.total'),
+              value: cr(result.orderTotal),
+            },
+            {
+              label: t('components.marketTrade.fee'),
+              value: cr(result.fee),
+              emphasis: true,
+            },
+            {
+              label: t('components.marketTrade.balance'),
+              value: cr(availableCredits),
+              dividerBefore: true,
+              tone: 'secondary',
+            },
+            {
+              label: `${shard} · ${t('screens.market.activeOrdersLabel')}`,
+              value: `${count} / ${MARKET_MAX_ORDERS_PER_SHARD}`,
+              tone: count >= MARKET_MAX_ORDERS_PER_SHARD ? 'danger' : 'secondary',
+            },
+          ]}
+        />
+      </ScrollView>
+
+      <SubmitBar
+        tone={type === 'buy' ? 'buy' : 'sell'}
+        disabled={!result.canSubmit}
+        onSuccess={onSuccess}
+        bottomInset={bottomInset}
         label={t(type === 'buy' ? 'components.marketTrade.placeBuy' : 'components.marketTrade.placeSell')}
         reason={reason && t(`components.marketTrade.${reason}`)}
-        send={() => useMarketStore.getState().createOrder(params, {
-          type, resourceType, roomName, shard, price: result.normalizedPrice, totalAmount: result.normalizedAmount,
-        })} />
+        send={() =>
+          useMarketStore.getState().createOrder(params, {
+            type,
+            resourceType,
+            roomName,
+            shard,
+            price: result.normalizedPrice,
+            totalAmount: result.normalizedAmount,
+          })
+        }
+      />
     </>
   );
 }
 
 type Action = 'changePrice' | 'extend' | 'cancel';
 
-function Manage({params, order, readOnly, onSuccess, onViewBook}: FormProps & {
-  order: MarketOrderEntry; readOnly?: boolean; onViewBook: () => void;
+function Manage({
+  params,
+  order,
+  readOnly,
+  onSuccess,
+  onViewBook,
+  onClose,
+  bottomInset,
+  busy,
+}: SheetChildProps & {
+  order: MarketOrderEntry;
+  readOnly?: boolean;
+  onViewBook: () => void;
 }) {
-  const {t, cr} = useLabels();
-  const {palette} = useTheme();
+  const {t, cr, locale} = useLabels();
+  const {palette, isDark} = useTheme();
   const [action, setAction] = useState<Action>('changePrice');
   const [value, setValue] = useState('');
   const availableCredits = useOverviewStore(s => s.overview?.account.money ?? 0);
   const changing = action === 'changePrice';
   const priceResult = changing
-    ? evaluateChangeOrderPrice({oldPrice: order.price, newPrice: Number(value),
-        remainingAmount: order.remainingAmount, availableCredits})
+    ? evaluateChangeOrderPrice({
+        oldPrice: order.price,
+        newPrice: Number(value),
+        remainingAmount: order.remainingAmount,
+        availableCredits,
+      })
     : null;
   const extendResult = !changing
     ? evaluateExtendOrder({price: order.price, addAmount: Number(value), availableCredits})
     : null;
   const result = priceResult ?? extendResult!;
-  const reason = !result.blockingReason || (!value && (result.blockingReason === 'invalid_price' || result.blockingReason === 'invalid_amount'))
-    ? null
-    : result.blockingReason;
+  const reason =
+    !result.blockingReason ||
+    (!value && (result.blockingReason === 'invalid_price' || result.blockingReason === 'invalid_amount'))
+      ? null
+      : result.blockingReason;
   const input = {orderId: order.id, orderShard: order.shard};
+  const info = getMarketResourceInfo(order.resourceType, locale);
+  const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
+
   return (
     <>
-      <OrderSummary order={order} manage />
-      <Pressable accessibilityRole="button" style={styles.chip} onPress={onViewBook}>
-        <Text style={[styles.bold, {color: palette.accent}]}>{t('components.marketTrade.view')}</Text>
-      </Pressable>
-      {!readOnly && (
-        <>
-          <SegmentedControl<Action> size="compact" value={action} onChange={next => {
-            setAction(next);
-            setValue('');
-            useMarketStore.getState().clearTradeError();
-          }} options={[
-            {value: 'changePrice', label: t('components.marketTrade.changePrice')},
-            {value: 'extend', label: t('components.marketTrade.extend')},
-            {value: 'cancel', label: t('components.marketTrade.cancel')},
-          ]} />
-          {action === 'cancel' ? (
-            <>
-              <Text style={[styles.small, {color: palette.danger}]}>{t('components.marketTrade.warning')}</Text>
-              <Submit danger label={t('components.marketTrade.confirm')} onSuccess={onSuccess}
-                send={() => useMarketStore.getState().cancelOrder(params, input)} />
-            </>
-          ) : (
-            <>
-              <Field price={changing} value={value} onChange={setValue}
-                label={t(changing ? 'components.marketTrade.newPrice' : 'components.marketTrade.extra')} />
-              <Summary lines={[
-                t(changing ? 'components.marketTrade.difference' : 'components.marketTrade.extraFee') + ' · ' + cr(result.fee),
-                t('components.marketTrade.balance') + ' · ' + cr(availableCredits),
-              ]} />
-              <Submit label={t(`components.marketTrade.${action}`)} onSuccess={onSuccess}
-                reason={reason && t(`components.marketTrade.${reason}`)}
-                disabled={!result.canSubmit}
-                send={() => priceResult
-                  ? useMarketStore.getState().changeOrderPrice(params, {...input, newPrice: priceResult.normalizedPrice})
-                  : useMarketStore.getState().extendOrder(params, {...input, addAmount: Math.trunc(Number(value))})} />
-            </>
-          )}
-        </>
-      )}
+      <View style={styles.sheetHeader}>
+        <ResourceIcon resourceType={order.resourceType} size={30} />
+        <Text style={[styles.sheetTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+          {info.shortName}
+        </Text>
+        <SheetCloseButton onPress={onClose} disabled={busy} />
+      </View>
+
+      <ScrollView
+        style={styles.scrollArea}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        pointerEvents={busy ? 'none' : 'auto'}
+        contentContainerStyle={[
+          styles.scrollBody,
+          readOnly && {paddingBottom: Math.max(bottomInset, SPACING.lg)},
+        ]}>
+        <OrderSummary order={order} manage />
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onViewBook();
+          }}
+          style={({pressed}) => [
+            styles.groupCard,
+            styles.listActionRow,
+            {
+              backgroundColor: pressed ? palette.bgPressed : groupBg,
+              borderColor: palette.separator,
+            },
+          ]}>
+          <Text style={[styles.listActionText, {color: palette.accent}]}>
+            {t('components.marketTrade.view')}
+          </Text>
+          <AppIcon
+            sf="chevron.right"
+            size={12}
+            weight="semibold"
+            color={palette.textMuted}
+            fallback={<ChevronRight size={15} color={palette.textMuted} />}
+          />
+        </Pressable>
+
+        {!readOnly ? (
+          <>
+            <SegmentedControl<Action>
+              size="compact"
+              value={action}
+              onChange={next => {
+                setAction(next);
+                setValue('');
+                useMarketStore.getState().clearTradeError();
+              }}
+              options={[
+                {value: 'changePrice', label: t('components.marketTrade.changePrice')},
+                {value: 'extend', label: t('components.marketTrade.extend')},
+                {value: 'cancel', label: t('components.marketTrade.cancel')},
+              ]}
+            />
+
+            {action === 'cancel' ? (
+              <View
+                style={[
+                  styles.warningCard,
+                  {
+                    backgroundColor: palette.dangerSoft,
+                    borderColor: isDark ? 'rgba(255, 69, 58, 0.35)' : 'rgba(255, 59, 48, 0.25)',
+                  },
+                ]}>
+                <Text style={[styles.warningCardText, {color: palette.danger}]}>
+                  {t('components.marketTrade.warning')}
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
+                  <GroupedFieldRow
+                    price={changing}
+                    value={value}
+                    onChange={setValue}
+                    label={t(changing ? 'components.marketTrade.newPrice' : 'components.marketTrade.extra')}
+                    suffix={changing ? 'Cr' : info.shortName}
+                    placeholder={changing ? formatPriceInput(order.price) : '0'}
+                  />
+                </View>
+
+                <DetailRows
+                  items={[
+                    {
+                      label: t(
+                        changing
+                          ? 'components.marketTrade.difference'
+                          : 'components.marketTrade.extraFee',
+                      ),
+                      value: cr(result.fee),
+                      emphasis: true,
+                    },
+                    {
+                      label: t('components.marketTrade.balance'),
+                      value: cr(availableCredits),
+                      dividerBefore: true,
+                      tone: 'secondary',
+                    },
+                  ]}
+                />
+              </>
+            )}
+          </>
+        ) : null}
+      </ScrollView>
+
+      {!readOnly ? (
+        action === 'cancel' ? (
+          <SubmitBar
+            tone="danger"
+            label={t('components.marketTrade.confirm')}
+            onSuccess={onSuccess}
+            bottomInset={bottomInset}
+            send={() => useMarketStore.getState().cancelOrder(params, input)}
+          />
+        ) : (
+          <SubmitBar
+            tone="accent"
+            label={t(`components.marketTrade.${action}`)}
+            onSuccess={onSuccess}
+            bottomInset={bottomInset}
+            reason={reason && t(`components.marketTrade.${reason}`)}
+            disabled={!result.canSubmit}
+            send={() =>
+              priceResult
+                ? useMarketStore
+                    .getState()
+                    .changeOrderPrice(params, {...input, newPrice: priceResult.normalizedPrice})
+                : useMarketStore
+                    .getState()
+                    .extendOrder(params, {...input, addAmount: Math.trunc(Number(value))})
+            }
+          />
+        )
+      ) : null}
     </>
   );
 }
 
-export function MarketTradeSheet({sheet, onClose, onViewBook, ...props}: FormProps & {
-  sheet: Sheet; onClose: () => void; onViewBook: () => void;
+export function MarketTradeSheet({
+  sheet,
+  onClose,
+  onViewBook,
+  ...props
+}: FormProps & {
+  sheet: Sheet;
+  onClose: () => void;
+  onViewBook: () => void;
 }) {
   const {palette} = useTheme();
-  const {t, locale} = useAppTranslation();
   const {bottom} = useSafeAreaInsets();
   const offset = useRef(new Animated.Value(160)).current;
   const busy = useMarketStore(s => s.tradeSubmitting);
+  const [pickingResource, setPickingResource] = useState(false);
+
   useEffect(() => {
     Animated.timing(offset, {toValue: 0, duration: 220, useNativeDriver: true}).start();
   }, [offset]);
-  const resource = sheet.kind === 'create' ? undefined : sheet.order.resourceType;
-  const label = resource && getMarketResourceInfo(resource, locale).shortName;
-  const title = sheet.kind === 'create' ? t('components.marketTrade.create') :
-    sheet.kind === 'manage' ? label :
-      t(sheet.order.type === 'sell' ? 'components.marketTrade.buy' : 'components.marketTrade.sell', {label});
+
+  useEffect(() => {
+    if (sheet.kind !== 'create') setPickingResource(false);
+  }, [sheet.kind]);
+
   return (
-    <KeyboardAvoidingView style={styles.overlay} accessibilityViewIsModal
+    <KeyboardAvoidingView
+      style={styles.overlay}
+      accessibilityViewIsModal
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <Pressable disabled={busy} style={StyleSheet.absoluteFill} onPress={onClose} />
-      <Animated.View style={[styles.sheet, {
-        backgroundColor: palette.bgElevated, paddingBottom: Math.max(bottom, SPACING.lg),
-        transform: [{translateY: offset}],
-      }]}>
-        <View style={styles.row}>
-          {resource && <ResourceIcon resourceType={resource} size={32} />}
-          <Text style={[styles.title, {color: palette.textPrimary}]}>{title}</Text>
-          <Pressable accessibilityRole="button" disabled={busy} onPress={onClose} style={styles.chip}>
-            <Text style={{color: palette.accent}}>{t('components.orderBook.closeA11y')}</Text>
-          </Pressable>
+      <Animated.View
+        style={[
+          styles.sheet,
+          pickingResource && styles.sheetExpanded,
+          {
+            backgroundColor: palette.bgElevated,
+            transform: [{translateY: offset}],
+          },
+        ]}>
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
         </View>
-        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-          pointerEvents={busy ? 'none' : 'auto'} contentContainerStyle={styles.body}>
-          {sheet.kind === 'create' ? <Create {...props} initial={sheet.resourceType} /> :
-            sheet.kind === 'deal' ? <Deal {...props} order={sheet.order} /> :
-              <Manage {...props} order={sheet.order} readOnly={sheet.readOnly} onViewBook={onViewBook} />}
-        </ScrollView>
+
+        {sheet.kind === 'create' ? (
+          <Create
+            {...props}
+            initial={sheet.resourceType}
+            onClose={onClose}
+            bottomInset={bottom}
+            busy={busy}
+            onPickingChange={setPickingResource}
+          />
+        ) : sheet.kind === 'deal' ? (
+          <Deal
+            {...props}
+            order={sheet.order}
+            onClose={onClose}
+            bottomInset={bottom}
+            busy={busy}
+          />
+        ) : (
+          <Manage
+            {...props}
+            order={sheet.order}
+            readOnly={sheet.readOnly}
+            onViewBook={onViewBook}
+            onClose={onClose}
+            bottomInset={bottom}
+            busy={busy}
+          />
+        )}
       </Animated.View>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {...StyleSheet.absoluteFill, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)'},
+  overlay: {
+    ...StyleSheet.absoluteFill,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.44)',
+  },
   sheet: {
-    maxHeight: '93%', borderTopLeftRadius: RADIUS.lg, borderTopRightRadius: RADIUS.lg,
-    padding: SPACING.lg, gap: SPACING.md,
+    maxHeight: '92%',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
   },
-  title: {flex: 1, fontSize: 20, fontWeight: '700'},
-  row: {flexDirection: 'row', alignItems: 'center', gap: SPACING.sm},
-  body: {gap: SPACING.md, paddingBottom: SPACING.sm},
-  card: {padding: SPACING.md, gap: SPACING.sm, borderRadius: RADIUS.md},
-  small: {...TYPOGRAPHY.footnote, fontVariant: ['tabular-nums']},
-  bold: {fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums']},
+  sheetExpanded: {
+    height: '86%',
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  grabber: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.lg,
+    paddingTop: 4,
+    paddingBottom: SPACING.md,
+    gap: 10,
+  },
+  sheetTitle: {
+    flex: 1,
+    fontSize: 19,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
+  closeIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scrollArea: {
+    flexShrink: 1,
+  },
+  scrollBody: {
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: SPACING.md,
+    gap: SPACING.md,
+  },
+  groupCard: {
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  hairline: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 14,
+  },
+  newOrderBtn: {
+    minHeight: 34,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  newOrderBtnText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  noticeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderCurve: 'continuous',
+  },
+  copyBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  chipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   chip: {
-    minHeight: 36, borderRadius: RADIUS.pill, paddingHorizontal: 10, paddingVertical: 6,
-    alignItems: 'center', justifyContent: 'center',
+    minHeight: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  submit: {minHeight: 48, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center'},
-  input: {borderRadius: RADIUS.md, padding: SPACING.md, fontSize: 16, fontVariant: ['tabular-nums']},
+  chipText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  terminalStandalone: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  terminalEmbedded: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 8,
+  },
+  terminalGlobalWrap: {
+    gap: 3,
+  },
+  terminalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  terminalHeading: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  miniBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+    borderCurve: 'continuous',
+  },
+  miniBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  roomChip: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roomChipText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
+  terminalStockText: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  small: {
+    ...TYPOGRAPHY.footnote,
+    fontVariant: ['tabular-nums'],
+  },
+  sideSwitchTrack: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    gap: 3,
+  },
+  sideSwitchItem: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  sideSwitchText: {
+    fontSize: 13.5,
+  },
+  resourceSelectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 11,
+  },
+  resourceSelectInfo: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  resourceSelectName: {
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  resourceSelectCode: {
+    fontSize: 12,
+    fontFamily: MONO_FONT,
+    flexShrink: 0,
+  },
+  resourceSelectAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  changeLinkText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  fieldRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 50,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 12,
+  },
+  fieldLabel: {
+    fontSize: 14,
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  fieldInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  fieldInput: {
+    flex: 1,
+    textAlign: 'right',
+    fontSize: 18,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    paddingVertical: 4,
+  },
+  fieldSuffix: {
+    fontSize: 13,
+    fontWeight: '600',
+    maxWidth: 88,
+  },
+  quoteFillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingBottom: 11,
+  },
+  quoteTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderCurve: 'continuous',
+  },
+  quoteTagText: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  quickAmountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  quickBtn: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 38,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 12,
+  },
+  detailLabel: {
+    fontSize: 13,
+    flexShrink: 1,
+  },
+  detailValueCol: {
+    alignItems: 'flex-end',
+    flexShrink: 0,
+    maxWidth: '64%',
+    gap: 2,
+  },
+  detailValue: {
+    fontSize: 13.5,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  detailValueEmphasis: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  detailSubValue: {
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
+  },
+  orderSummaryBody: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  orderSummaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  orderSummaryPriceWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flexShrink: 1,
+  },
+  sideBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+    borderCurve: 'continuous',
+  },
+  sideBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  orderSummaryPrice: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  orderSummaryLocation: {
+    fontSize: 12.5,
+    fontFamily: MONO_FONT,
+    flexShrink: 0,
+  },
+  orderIdRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 10,
+  },
+  orderIdText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontFamily: MONO_FONT,
+  },
+  listActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 46,
+    paddingHorizontal: 14,
+  },
+  listActionText: {
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  warningCard: {
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  warningCardText: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontWeight: '500',
+  },
+  stickyFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
+    gap: SPACING.sm,
+  },
+  errorBanner: {
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  errorBannerText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    lineHeight: 17,
+  },
+  submitBtn: {
+    minHeight: 48,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
+  },
+  submitBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  pickerRoot: {
+    flex: 1,
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: 30,
+    paddingRight: 4,
+  },
+  backBtnText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  pickerTitle: {
+    flex: 1,
+    fontSize: 17,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  pickerControls: {
+    paddingHorizontal: SPACING.lg,
+    gap: 6,
+  },
+  pickerSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    paddingHorizontal: 10,
+    minHeight: 38,
+  },
+  pickerSearchInput: {
+    flex: 1,
+    fontSize: 14.5,
+    paddingVertical: 6,
+  },
+  pickerCatBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  pickerCatTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 6,
+    gap: 5,
+  },
+  pickerCatText: {
+    fontSize: 13,
+  },
+  pickerCatIndicator: {
+    width: 24,
+    height: 2.5,
+    borderRadius: 1.5,
+  },
+  pickerList: {
+    flex: 1,
+  },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 9,
+    gap: 12,
+  },
+  pickerRowTextCol: {
+    flex: 1,
+    gap: 1,
+  },
+  pickerRowTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  pickerRowName: {
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  pickerRowCode: {
+    fontSize: 11.5,
+    fontFamily: MONO_FONT,
+    flexShrink: 0,
+  },
+  pickerRowSub: {
+    fontSize: 12,
+  },
+  pickerSeparator: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 58,
+  },
+  pickerEmpty: {
+    paddingVertical: 32,
+    alignItems: 'center',
+  },
 });

@@ -1,26 +1,88 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {clampRoomDpr, formatRoomMetrics, roomRenderFPS, roomRenderMode} from '../room-render-policy.ts';
+import {
+  clampRoomDpr,
+  formatEffectiveDpr,
+  formatRoomMetrics,
+  resolveEffectiveRoomRenderBudget,
+  roomRenderFPS,
+  roomRenderMode,
+  shouldSmoothWorldRoomTile,
+} from '../room-render-policy.ts';
 import {beginTransition, stepTransition} from '../room-transition.ts';
 
 const idle = {foreground: true, paused: true, interacting: false, phase: 'live', dirty: false} as const;
 
-test('room resolution preserves fractional scales and handles invalid device readings', () => {
+test('room resolution preserves fractional scales, defaults to high (3x), and handles invalid device readings', () => {
   for (const value of [-Infinity, -1, 0, 0.75, 1, NaN, Infinity]) assert.equal(clampRoomDpr(value), 1);
   assert.equal(clampRoomDpr(1.5), 1.5);
   assert.equal(clampRoomDpr(2), 2);
-  assert.equal(clampRoomDpr(3.5), 2);
+  assert.equal(clampRoomDpr(3), 3);
+  assert.equal(clampRoomDpr(3.5), 3);
+  assert.equal(clampRoomDpr(3.5, 'balanced'), 2);
+  assert.equal(clampRoomDpr(3.5, 'low'), 1);
 });
 
 test('playback, motion, pause and invalidation determine the continuous frame budget', () => {
   for (const paused of [false, true]) {
     const modes = [false, true, true, false].map(interacting =>
       roomRenderMode({...idle, interacting, paused}));
-    assert.deepEqual(modes.map(roomRenderFPS), paused ? [0, 60, 60, 0] : [30, 60, 60, 30]);
+    assert.deepEqual(modes.map(roomRenderFPS), paused ? [0, 60, 60, 0] : [60, 60, 60, 60]);
+    assert.deepEqual(modes.map(m => roomRenderFPS(m, 'balanced')), paused ? [0, 60, 60, 0] : [30, 60, 60, 30]);
   }
   assert.equal(roomRenderMode({...idle, dirty: true}), 'oneShot');
   assert.equal(roomRenderMode(idle), 'stopped');
   assert.equal(roomRenderMode({...idle, dirty: true, paused: false}), 'live');
+});
+
+test('resolveEffectiveRoomRenderBudget computes device-effective DPR, FPS, and same-DPR indicator', () => {
+  // 3x phone: each quality tier scales DPR 1x -> 2x -> 3x
+  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'low'), {
+    quality: 'low', deviceDpr: 3, effectiveDpr: 1, maxDpr: 1, liveFps: 20, interactiveFps: 45, sharesDprWithBalanced: false,
+  });
+  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'balanced'), {
+    quality: 'balanced', deviceDpr: 3, effectiveDpr: 2, maxDpr: 2, liveFps: 30, interactiveFps: 60, sharesDprWithBalanced: false,
+  });
+  assert.deepEqual(resolveEffectiveRoomRenderBudget(3, 'high'), {
+    quality: 'high', deviceDpr: 3, effectiveDpr: 3, maxDpr: 3, liveFps: 60, interactiveFps: 60, sharesDprWithBalanced: false,
+  });
+
+  // 2x iPad/iPhone: High shares 2x DPR with Standard and boosts live FPS to 60
+  const ipadHigh = resolveEffectiveRoomRenderBudget(2, 'high');
+  assert.equal(ipadHigh.effectiveDpr, 2);
+  assert.equal(ipadHigh.liveFps, 60);
+  assert.equal(ipadHigh.sharesDprWithBalanced, true);
+  assert.equal(resolveEffectiveRoomRenderBudget(2, 'balanced').sharesDprWithBalanced, false);
+
+  // Fractional Android DPR & invalid fallback
+  assert.equal(resolveEffectiveRoomRenderBudget(2.625, 'high').effectiveDpr, 2.625);
+  assert.equal(resolveEffectiveRoomRenderBudget(2.625, 'balanced').effectiveDpr, 2);
+  assert.equal(resolveEffectiveRoomRenderBudget(Number.NaN, 'high').effectiveDpr, 1);
+
+  assert.equal(formatEffectiveDpr(2), '2x');
+  assert.equal(formatEffectiveDpr(2.625), '2.63x');
+  assert.equal(formatEffectiveDpr(0), '1x');
+});
+
+test('shouldSmoothWorldRoomTile disables smoothing once physical tile size reaches native 150px', () => {
+  // 3x display: cellPx=50 already maps to 150 physical pixels
+  assert.equal(shouldSmoothWorldRoomTile(49, 3), true);
+  assert.equal(shouldSmoothWorldRoomTile(50, 3), false);
+  assert.equal(shouldSmoothWorldRoomTile(88, 3), false);
+
+  // 2x display: threshold at cellPx=75
+  assert.equal(shouldSmoothWorldRoomTile(74, 2), true);
+  assert.equal(shouldSmoothWorldRoomTile(75, 2), false);
+
+  // 1x display: threshold at cellPx=150
+  assert.equal(shouldSmoothWorldRoomTile(100, 1), true);
+  assert.equal(shouldSmoothWorldRoomTile(149, 1), true);
+  assert.equal(shouldSmoothWorldRoomTile(150, 1), false);
+
+  // Invalid sizes disable smoothing safely
+  assert.equal(shouldSmoothWorldRoomTile(0, 3), false);
+  assert.equal(shouldSmoothWorldRoomTile(-10, 2), false);
+  assert.equal(shouldSmoothWorldRoomTile(Number.NaN, 2), false);
 });
 
 test('paused rooms finish screen proof, reveal and reverse fade even without input', () => {

@@ -1,6 +1,6 @@
 import {isSeasonServerConfig} from '@core/screeps-routing';
 import {
-  CopyOrderId, MarketTradeSheet, NewOrderButton, TradeNotice, useTradePanel,
+  MarketTradeSheet, NewOrderButton, TradeNotice, useTradePanel,
 } from '@/components/MarketTradeSheets';
 import {marketCacheKey} from '@core/cache-keys';
 import {FlashList} from '@shopify/flash-list';
@@ -12,7 +12,6 @@ import {
   ChevronRight,
   Minus,
   Plus,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react-native';
@@ -88,6 +87,7 @@ function AccountMarket() {
   const pathname = usePathname();
   const isMarketFocused = pathname === '/market';
   const [shardPickerVisible, setShardPickerVisible] = useState(false);
+  const [myOrderFilter, setMyOrderFilter] = useState<'all' | 'buy' | 'sell'>('all');
 
   const marketTabs = useMemo<ReadonlyArray<SegmentOption<MarketTabKey>>>(
     () => [
@@ -298,18 +298,24 @@ function AccountMarket() {
     return {total, active, buy, sell};
   }, [myOrderGroups]);
 
+  const filteredMyOrderGroups = useMemo(() => {
+    if (myOrderFilter === 'all') return myOrderGroups;
+    return myOrderGroups
+      .map(group => ({
+        ...group,
+        orders: group.orders.filter(order => order.type === myOrderFilter),
+      }))
+      .filter(group => group.orders.length > 0);
+  }, [myOrderFilter, myOrderGroups]);
+
   const activeDetailKey = selectedResource
     ? marketCacheKey(clientParams, selectedResource.shard, selectedResource.resourceType)
     : '';
   const activeOrderBook = activeDetailKey ? orderBookByKey[activeDetailKey] ?? null : null;
   const activeHistory = activeDetailKey ? statsByKey[activeDetailKey] ?? null : null;
 
-  const isCurrentTabLoading =
-    (activeTab === 'all' && indexLoading) ||
-    (activeTab === 'my' && myOrdersLoading) ||
-    (activeTab === 'history' && moneyHistoryLoading);
-
   const neutralPricePillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.06)';
+  const sellTint = isDark ? palette.warning : '#C2610C';
   const creditsAmount = overview?.account.money ?? 0;
 
   const renderIndexItem = ({item, index}: {item: MarketResourceIndexItem; index: number}) => {
@@ -490,8 +496,25 @@ function AccountMarket() {
     const remainPct = Math.min(100, (remain / total) * 100);
     const action = pending[order.id];
     const isBuy = order.type === 'buy';
-    const sideColor = isBuy ? palette.success : palette.warning;
+    const sideColor = isBuy ? palette.success : sellTint;
     const sideSoftBg = isBuy ? palette.successSoft : palette.warningSoft;
+    const locationLabel =
+      order.roomName ??
+      (isAccountMarketResource(order.resourceType)
+        ? t('screens.market.globalShort')
+        : t('components.orderBook.unknownRoom'));
+    const remainLabel = t('components.marketTrade.remaining', {
+      left: formatNumber(remain, 'full', locale),
+      total: formatNumber(order.totalAmount, 'full', locale),
+    });
+    const availSuffix =
+      order.active && order.amount < remain
+        ? ` · ${t('components.marketTrade.available', {
+            amount: formatNumber(order.amount, 'full', locale),
+          })}`
+        : '';
+    const pausedSuffix = !order.active ? t('screens.market.pausedSuffix') : '';
+    const metaLine = `${locationLabel} · ${remainLabel}${pausedSuffix}${availSuffix}`;
 
     return (
       <Pressable
@@ -502,14 +525,7 @@ function AccountMarket() {
           styles.myOrderRow,
           pressed && {backgroundColor: palette.bgPressed},
         ]}>
-        <View style={styles.myOrderContent}>
-          <View
-            style={[
-              styles.myOrderSideBar,
-              {backgroundColor: sideColor, opacity: order.active ? 1 : 0.38},
-            ]}
-          />
-
+        <View style={[styles.myOrderContent, !order.active && styles.myOrderPaused]}>
           <ResourceIcon resourceType={order.resourceType} size={34} />
 
           <View style={styles.myOrderMain}>
@@ -517,7 +533,7 @@ function AccountMarket() {
               <View style={styles.myOrderTitleWrap}>
                 <View style={[styles.sideTag, {backgroundColor: sideSoftBg}]}>
                   <Text style={[styles.sideTagText, {color: sideColor}]}>
-                    {isBuy ? t('screens.market.buySide') : t('screens.market.sellSide')}
+                    {isBuy ? t('screens.market.buyBadge') : t('screens.market.sellBadge')}
                   </Text>
                 </View>
                 <Text style={[styles.myOrderName, {color: palette.textPrimary}]} numberOfLines={1}>
@@ -536,37 +552,29 @@ function AccountMarket() {
               </Text>
             </View>
 
-            <ProgressBar percent={remainPct} color={sideColor} height={3.5} />
-
-            <View style={styles.myOrderBottom}>
+            <View style={styles.myOrderSecondRow}>
               <Text style={[styles.myOrderMeta, {color: palette.textSecondary}]} numberOfLines={1}>
-                {order.roomName
-                  ? t('screens.market.roomLabel', {roomName: order.roomName})
-                  : t('screens.market.globalAccountItem')}
-                {!order.active ? t('screens.market.pausedSuffix') : ''}
+                {metaLine}
               </Text>
-              {action && (
+              {action ? (
                 <View style={[styles.sideTag, {backgroundColor: palette.warningSoft}]}>
-                  <Text style={[styles.sideTagText, {color: palette.warning}]}>
+                  <Text style={[styles.sideTagText, {color: sellTint}]} numberOfLines={1}>
                     {t('components.marketTrade.pending')} · {t(`components.marketTrade.${action}`)}
                   </Text>
                 </View>
-              )}
+              ) : null}
             </View>
-            <Text style={[styles.myOrderQty, {color: palette.textSecondary}]}>
-              {t('components.marketTrade.remaining', {
-                left: formatNumber(remain, 'full', locale), total: formatNumber(order.totalAmount, 'full', locale),
-              })}
-            </Text>
-            <View style={styles.myOrderBottom}>
-              <Text style={[styles.myOrderMeta, {color: palette.textSecondary}]}>
-                {order.active && order.amount < remain && t('components.marketTrade.available', {
-                  amount: formatNumber(order.amount, 'full', locale),
-                })}
-              </Text>
-              <CopyOrderId id={order.id} />
-            </View>
+
+            <ProgressBar percent={remainPct} color={sideColor} height={2.5} />
           </View>
+
+          <AppIcon
+            sf="chevron.right"
+            size={12}
+            weight="semibold"
+            color={palette.textMuted}
+            fallback={<ChevronRight size={15} color={palette.textMuted} />}
+          />
         </View>
 
         {!isLast ? (
@@ -670,87 +678,71 @@ function AccountMarket() {
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <View style={styles.fixedChrome}>
-        <View style={styles.topHeaderBar}>
-          <Text
-            style={[styles.largeTitle, {color: palette.textPrimary, flexShrink: 1}]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}>
-            {t('screens.market.title')}
-          </Text>
-
-          <View style={styles.headerActions}>
-            <View
-              accessible
-              accessibilityLabel={t('screens.market.creditsA11y', {
-                amount: formatNumber(creditsAmount, 'full', locale),
-              })}
-              style={[styles.creditsChip, {backgroundColor: palette.bgCard}]}>
-              <Text style={[styles.creditsChipValue, {color: palette.textPrimary}]} numberOfLines={1}>
-                {formatCompactCredits(creditsAmount, locale)}
+        <View style={styles.headerBlock}>
+          <View style={styles.topHeaderBar}>
+            <View style={styles.headerTitleGroup}>
+              <Text
+                style={[styles.largeTitle, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}>
+                {t('screens.market.title')}
               </Text>
-              <Text style={[styles.creditsChipUnit, {color: palette.textMuted}]}>Cr</Text>
+
+              {hasMultipleShards ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('screens.market.switchShardA11y', {shard: activeShard})}
+                  accessibilityState={{expanded: shardPickerVisible}}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setShardPickerVisible(true);
+                  }}
+                  hitSlop={4}
+                  style={({pressed}) => [
+                    styles.shardTrigger,
+                    {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+                  ]}>
+                  <Text style={[styles.shardTriggerText, {color: palette.accent}]}>
+                    {activeShard}
+                  </Text>
+                  <AppIcon
+                    sf="chevron.down"
+                    size={10}
+                    weight="bold"
+                    color={palette.accent}
+                    fallback={<ChevronDown size={12} color={palette.accent} />}
+                  />
+                </Pressable>
+              ) : (
+                <View
+                  accessible
+                  accessibilityRole="text"
+                  accessibilityLabel={t('screens.market.currentShardA11y', {shard: activeShard})}
+                  style={[styles.shardBadgeStatic, {backgroundColor: palette.bgMuted}]}>
+                  <Text style={[styles.shardTriggerText, {color: palette.textSecondary}]}>
+                    {activeShard}
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {hasMultipleShards ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('screens.market.switchShardA11y', {shard: activeShard})}
-                accessibilityState={{expanded: shardPickerVisible}}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setShardPickerVisible(true);
-                }}
-                hitSlop={4}
-                style={({pressed}) => [
-                  styles.shardCapsule,
-                  {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
-                ]}>
-                <Text style={[styles.shardCapsuleText, {color: palette.accent}]}>
-                  {activeShard}
-                </Text>
-                <AppIcon
-                  sf="chevron.down"
-                  size={10}
-                  weight="bold"
-                  color={palette.accent}
-                  fallback={<ChevronDown size={12} color={palette.accent} />}
-                />
-              </Pressable>
-            ) : (
-              <View
-                accessible
-                accessibilityRole="text"
-                accessibilityLabel={t('screens.market.currentShardA11y', {shard: activeShard})}
-                style={[styles.shardCapsule, {backgroundColor: palette.bgMuted}]}>
-                <Text style={[styles.shardCapsuleText, {color: palette.textSecondary}]}>
-                  {activeShard}
-                </Text>
-              </View>
-            )}
-
             {newButton}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.market.refreshA11y')}
-              onPress={handleRefreshCurrent}
-              hitSlop={6}
-              style={({pressed}) => [
-                styles.refreshBtn,
-                {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
-              ]}>
-              {isCurrentTabLoading ? (
-                <ActivityIndicator size="small" color={palette.accent} />
-              ) : (
-                <AppIcon
-                  sf="arrow.clockwise"
-                  size={15}
-                  weight="semibold"
-                  color={palette.accent}
-                  fallback={<RefreshCw size={15} color={palette.accent} />}
-                />
-              )}
-            </Pressable>
+          </View>
+
+          <View
+            accessible
+            accessibilityLabel={t('screens.market.creditsA11y', {
+              amount: formatNumber(creditsAmount, 'full', locale),
+            })}
+            style={styles.balanceSubRow}>
+            <Text style={[styles.balanceSubLabel, {color: palette.textSecondary}]}>
+              {t('screens.market.availableBalanceLabel')}
+            </Text>
+            <Text style={[styles.balanceSubValue, {color: palette.textPrimary}]} numberOfLines={1}>
+              {formatCompactCredits(creditsAmount, locale)}
+              <Text style={[styles.balanceSubUnit, {color: palette.textMuted}]}> Cr</Text>
+            </Text>
           </View>
         </View>
 
@@ -766,18 +758,29 @@ function AccountMarket() {
 
         {activeTab === 'all' ? (
           <View style={styles.filterBlock}>
-            {!season && selectedCategory === 'account' && overview?.account.resources && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                {OFFICIAL_ACCOUNT_CATALOG.map(code => (
-                  <View key={code} style={styles.creditsChip}>
-                    <ResourceIcon resourceType={code} size={16} />
-                    <Text style={[styles.myOrderMeta, {color: palette.textSecondary}]}>
-                      {getMarketResourceInfo(code, locale).shortName} · {formatNumber(overview.account.resources[code] ?? 0, 'full', locale)}
-                    </Text>
+            {!season && selectedCategory === 'account' && overview?.account.resources ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.accountStripContent}>
+                {OFFICIAL_ACCOUNT_CATALOG.map((code, idx) => (
+                  <View key={code} style={styles.accountStripItemWrap}>
+                    {idx > 0 ? (
+                      <View style={[styles.accountStripDivider, {backgroundColor: palette.separator}]} />
+                    ) : null}
+                    <View style={styles.accountStripItem}>
+                      <ResourceIcon resourceType={code} size={18} />
+                      <Text style={[styles.accountStripName, {color: palette.textSecondary}]}>
+                        {getMarketResourceInfo(code, locale).shortName}
+                      </Text>
+                      <Text style={[styles.accountStripQty, {color: palette.textPrimary}]}>
+                        {formatNumber(overview.account.resources[code] ?? 0, 'full', locale)}
+                      </Text>
+                    </View>
                   </View>
                 ))}
               </ScrollView>
-            )}
+            ) : null}
             <View style={[styles.searchBox, {backgroundColor: palette.bgInput}]}>
               <AppIcon
                 sf="magnifyingglass"
@@ -901,37 +904,89 @@ function AccountMarket() {
           ) : null}
 
           <View style={[styles.summaryStrip, {backgroundColor: palette.bgCard}]}>
-            <View style={styles.summaryCell}>
-              <Text style={[styles.summaryLabel, {color: palette.textMuted}]}>
-                {t('screens.market.activeOrdersLabel')}
-              </Text>
-              <Text style={[styles.summaryValue, {color: palette.textPrimary}]}>
-                {myOrdersSummary.active}
-                {myOrdersSummary.total > myOrdersSummary.active ? (
-                  <Text style={[styles.summaryTotalMuted, {color: palette.textMuted}]}>
-                    /{myOrdersSummary.total}
+            {(
+              [
+                {
+                  key: 'all' as const,
+                  label: t('screens.market.filterAllOrders'),
+                  value: myOrdersSummary.active,
+                  totalSuffix:
+                    myOrdersSummary.total > myOrdersSummary.active ? `/${myOrdersSummary.total}` : null,
+                  accent: palette.accent,
+                  softBg: palette.accentSoft,
+                  border: isDark ? 'rgba(10, 132, 255, 0.36)' : 'rgba(0, 122, 255, 0.28)',
+                  valueColor: palette.textPrimary,
+                },
+                {
+                  key: 'buy' as const,
+                  label: t('screens.market.buyOrdersLabel'),
+                  value: myOrdersSummary.buy,
+                  totalSuffix: null,
+                  accent: palette.success,
+                  softBg: palette.successSoft,
+                  border: isDark ? 'rgba(48, 209, 88, 0.38)' : 'rgba(52, 199, 89, 0.34)',
+                  valueColor: palette.success,
+                },
+                {
+                  key: 'sell' as const,
+                  label: t('screens.market.sellOrdersLabel'),
+                  value: myOrdersSummary.sell,
+                  totalSuffix: null,
+                  accent: sellTint,
+                  softBg: palette.warningSoft,
+                  border: isDark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(194, 97, 12, 0.32)',
+                  valueColor: sellTint,
+                },
+              ]
+            ).map(item => {
+              const selected = myOrderFilter === item.key;
+              return (
+                <Pressable
+                  key={item.key}
+                  accessibilityRole="tab"
+                  accessibilityState={{selected}}
+                  onPress={() => {
+                    if (myOrderFilter !== item.key) {
+                      void Haptics.selectionAsync();
+                      setMyOrderFilter(item.key);
+                    }
+                  }}
+                  style={({pressed}) => [
+                    styles.summaryCell,
+                    selected && {
+                      backgroundColor: item.softBg,
+                      borderColor: item.border,
+                    },
+                    pressed && {opacity: 0.78},
+                  ]}>
+                  <Text
+                    style={[
+                      styles.summaryLabel,
+                      {color: selected ? item.accent : palette.textMuted},
+                    ]}>
+                    {item.label}
                   </Text>
-                ) : null}
-              </Text>
-            </View>
-            <View style={[styles.summaryDivider, {backgroundColor: palette.separator}]} />
-            <View style={styles.summaryCell}>
-              <Text style={[styles.summaryLabel, {color: palette.textMuted}]}>
-                {t('screens.market.buyOrdersLabel')}
-              </Text>
-              <Text style={[styles.summaryValue, {color: palette.success}]}>
-                {myOrdersSummary.buy}
-              </Text>
-            </View>
-            <View style={[styles.summaryDivider, {backgroundColor: palette.separator}]} />
-            <View style={styles.summaryCell}>
-              <Text style={[styles.summaryLabel, {color: palette.textMuted}]}>
-                {t('screens.market.sellOrdersLabel')}
-              </Text>
-              <Text style={[styles.summaryValue, {color: palette.warning}]}>
-                {myOrdersSummary.sell}
-              </Text>
-            </View>
+                  <Text
+                    style={[
+                      styles.summaryValue,
+                      {color: selected && item.key === 'all' ? item.accent : item.valueColor},
+                    ]}>
+                    {item.value}
+                    {item.totalSuffix ? (
+                      <Text style={[styles.summaryTotalMuted, {color: palette.textMuted}]}>
+                        {item.totalSuffix}
+                      </Text>
+                    ) : null}
+                  </Text>
+                  <View
+                    style={[
+                      styles.summaryIndicator,
+                      {backgroundColor: selected ? item.accent : 'transparent'},
+                    ]}
+                  />
+                </Pressable>
+              );
+            })}
           </View>
 
           {myOrdersLoading && myOrderGroups.length === 0 ? (
@@ -950,8 +1005,31 @@ function AccountMarket() {
                 {t('screens.market.emptyMyOrdersDesc')}
               </Text>
             </View>
+          ) : filteredMyOrderGroups.length === 0 ? (
+            <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
+              <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
+                {t('screens.market.emptyFilteredOrdersTitle')}
+              </Text>
+              <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
+                {t('screens.market.emptyFilteredOrdersDesc')}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setMyOrderFilter('all');
+                }}
+                style={({pressed}) => [
+                  styles.resetFilterBtn,
+                  {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+                ]}>
+                <Text style={[styles.resetFilterBtnText, {color: palette.accent}]}>
+                  {t('screens.market.showAllOrdersBtn')}
+                </Text>
+              </Pressable>
+            </View>
           ) : (
-            myOrderGroups.map(group => (
+            filteredMyOrderGroups.map(group => (
               <GroupedSection
                 key={group.shard}
                 title={isIntershardOrderGroup(group.shard) ? t('components.marketTrade.globalOrders') : group.shard}
@@ -1150,12 +1228,21 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     gap: 10,
   },
+  headerBlock: {
+    gap: 2,
+  },
   topHeaderBar: {
-    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: SPACING.sm,
+  },
+  headerTitleGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
   },
   rateLimitPill: {
     alignSelf: 'flex-start',
@@ -1165,50 +1252,78 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.5,
     lineHeight: 36,
+    flexShrink: 1,
   },
-  headerActions: {
-    flexWrap: 'wrap',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  creditsChip: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 3,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: RADIUS.pill,
-  },
-  creditsChipValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-    fontFamily: MONO_FONT,
-  },
-  creditsChipUnit: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  shardCapsule: {
+  shardTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: RADIUS.pill,
+    minHeight: 30,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderCurve: 'continuous',
   },
-  shardCapsuleText: {
+  shardBadgeStatic: {
+    minHeight: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    justifyContent: 'center',
+  },
+  shardTriggerText: {
     fontSize: 12.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
   },
-  refreshBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+  balanceSubRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  balanceSubLabel: {
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  balanceSubValue: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  balanceSubUnit: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  accountStripContent: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    paddingVertical: 4,
+  },
+  accountStripItemWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  accountStripDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 14,
+    marginHorizontal: 10,
+  },
+  accountStripItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  accountStripName: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  accountStripQty: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
   },
   filterBlock: {
     gap: 6,
@@ -1276,11 +1391,25 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   emptyCard: {
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.md,
     borderCurve: 'continuous',
     padding: SPACING.xl,
     alignItems: 'center',
     gap: SPACING.sm,
+  },
+  resetFilterBtn: {
+    marginTop: 4,
+    minHeight: 36,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resetFilterBtnText: {
+    fontSize: 13.5,
+    fontWeight: '600',
   },
   emptyTitle: {
     ...TYPOGRAPHY.headline,
@@ -1360,52 +1489,58 @@ const styles = StyleSheet.create({
   },
   summaryStrip: {
     flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: RADIUS.lg,
+    alignItems: 'stretch',
+    borderRadius: RADIUS.md,
     borderCurve: 'continuous',
-    paddingVertical: 12,
-    paddingHorizontal: 8,
+    padding: 4,
+    gap: 4,
   },
   summaryCell: {
     flex: 1,
     alignItems: 'center',
-    gap: 3,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+    gap: 2,
   },
   summaryLabel: {
     fontSize: 11.5,
     fontWeight: '600',
   },
   summaryValue: {
-    fontSize: 19,
+    fontSize: 18,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   summaryTotalMuted: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '500',
   },
-  summaryDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 28,
+  summaryIndicator: {
+    width: 18,
+    height: 2,
+    borderRadius: 1,
+    marginTop: 3,
   },
-  myOrderRow: {
-    paddingTop: 12,
-  },
+  myOrderRow: {},
   myOrderContent: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingBottom: 12,
-    gap: 10,
+    paddingVertical: 11,
+    gap: 11,
   },
-  myOrderSideBar: {
-    width: 3,
-    alignSelf: 'stretch',
-    borderRadius: 2,
+  myOrderPaused: {
+    opacity: 0.72,
   },
   myOrderMain: {
     flex: 1,
-    gap: 7,
+    gap: 5,
+    minWidth: 0,
   },
   myOrderTop: {
     flexDirection: 'row',
@@ -1418,11 +1553,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minWidth: 0,
   },
   sideTag: {
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 5,
+    borderCurve: 'continuous',
+    flexShrink: 0,
   },
   sideTagText: {
     fontSize: 11,
@@ -1436,17 +1574,20 @@ const styles = StyleSheet.create({
   myOrderCode: {
     fontSize: 11.5,
     fontFamily: MONO_FONT,
+    flexShrink: 0,
   },
   myOrderPrice: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
+    fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   myOrderPriceUnit: {
     fontSize: 11.5,
     fontWeight: '500',
   },
-  myOrderBottom: {
+  myOrderSecondRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1454,16 +1595,12 @@ const styles = StyleSheet.create({
   },
   myOrderMeta: {
     fontSize: 12,
-    flexShrink: 1,
-  },
-  myOrderQty: {
-    fontSize: 12,
-    fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    flex: 1,
   },
   myOrderSeparator: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 62,
+    marginLeft: 59,
   },
   historyRow: {
     overflow: 'hidden',
@@ -1546,13 +1683,13 @@ const styles = StyleSheet.create({
   },
   popoverSafeArea: {
     flex: 1,
-    alignItems: 'flex-end',
+    alignItems: 'flex-start',
     paddingTop: 50,
-    paddingRight: SPACING.lg,
+    paddingLeft: SPACING.lg,
   },
   shardPopover: {
     minWidth: 186,
-    borderRadius: 14,
+    borderRadius: 12,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',

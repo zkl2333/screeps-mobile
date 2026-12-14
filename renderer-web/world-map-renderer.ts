@@ -1,4 +1,10 @@
 import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
+import {
+  clampRoomDpr,
+  DEFAULT_ROOM_RENDER_QUALITY,
+  shouldSmoothWorldRoomTile,
+  type RoomRenderQuality,
+} from '../core/room-render-policy.ts';
 import {formatNumber} from '../core/format.ts';
 import {
   parseMapVisualData,
@@ -52,7 +58,7 @@ export const WORLD_BADGE_CACHE_BASE_MAX = 240;
 export const WORLD_CACHE_VISIBLE_HEADROOM = 96;
 export const WORLD_PNG_TILE_MAX_VISIBLE_ROOMS = WORLD_OVERVIEW_MAX_VISIBLE_ROOMS;
 export const WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS = WORLD_OVERVIEW_MAX_VISIBLE_ROOMS;
-export const WORLD_MAP_MAX_DPR = 2;
+export const WORLD_MAP_MAX_DPR = 3;
 
 export const WORLD_TILE_MAX_CONCURRENT_LOADS = 14;
 export const WORLD_TILE_MAX_RETRIES = 2;
@@ -151,15 +157,17 @@ export interface CachedRoomMap2CanvasEntry {
   canvas: HTMLCanvasElement;
 }
 
-export function resolveWorldMapDpr(rawDpr?: number): number {
+export function resolveWorldMapDpr(
+  rawDpr?: number,
+  quality: RoomRenderQuality = DEFAULT_ROOM_RENDER_QUALITY,
+): number {
   const candidate =
     rawDpr !== undefined
       ? rawDpr
       : typeof window !== 'undefined'
         ? Number(window.devicePixelRatio || 1)
         : 1;
-  if (!Number.isFinite(candidate) || candidate <= 1) return 1;
-  return Math.min(candidate, WORLD_MAP_MAX_DPR);
+  return Math.min(clampRoomDpr(candidate, quality), WORLD_MAP_MAX_DPR);
 }
 
 export function isRoomMap2CacheEntryValid(
@@ -796,6 +804,7 @@ export interface WorldMapRenderParams {
   camera: SeamlessCamera;
   focusedRoom: string | null;
   liveStageVisible: boolean;
+  renderQuality?: RoomRenderQuality;
 }
 
 export class WorldMapRenderer {
@@ -1512,9 +1521,9 @@ export class WorldMapRenderer {
   }
 
   public render(params: WorldMapRenderParams): SeamlessVisibleWindow {
-    const {viewport, camera, focusedRoom} = params;
+    const {viewport, camera, focusedRoom, renderQuality} = params;
     this.roomFocused = !!focusedRoom;
-    const effectiveDpr = resolveWorldMapDpr(params.dpr);
+    const effectiveDpr = resolveWorldMapDpr(params.dpr, renderQuality);
     const width = Math.max(1, Math.round(viewport.width));
     const height = Math.max(1, Math.round(viewport.height));
 
@@ -1632,6 +1641,7 @@ export class WorldMapRenderer {
           rx,
           ry,
           cellPx,
+          effectiveDpr,
           lodDecision,
           distanceSq,
           nowMs,
@@ -1890,6 +1900,7 @@ export class WorldMapRenderer {
     rx: number,
     ry: number,
     cellPx: number,
+    effectiveDpr: number,
     lod: WorldMapLodDecision,
     distanceSq: number,
     nowMs: number,
@@ -1950,7 +1961,7 @@ export class WorldMapRenderer {
       desiredCandidates,
     );
     if (tileImg) {
-      ctx.imageSmoothingEnabled = cellPx < 100;
+      ctx.imageSmoothingEnabled = shouldSmoothWorldRoomTile(cellPx, effectiveDpr);
       ctx.drawImage(tileImg, rx, ry, cellPx, cellPx);
       if (skinPalette) {
         // Subtle transitional theme tint while local skinned terrain finishes loading
@@ -2400,6 +2411,7 @@ export class WorldMapRenderer {
         ctx.fillStyle = '#09090B';
         ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
       }
+      ctx.imageSmoothingEnabled = true;
       ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
       ctx.restore();
     } else {

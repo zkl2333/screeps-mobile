@@ -107,6 +107,11 @@ test('world data delta emits when only compactStyle or shardClock changes', () =
   const withClock: SeamlessWorldSyncState = {...nextStyle, shardClock: clock};
   assert.deepEqual(computeWorldDataDelta(nextStyle, withClock), {shardClock: clock});
   assert.equal(computeWorldDataDelta(withClock, {...withClock, shardClock: {...clock}}), null);
+
+  const withQuality: SeamlessWorldSyncState = {...withClock, renderQuality: 'balanced'};
+  assert.deepEqual(computeWorldDataDelta(withClock, withQuality), {renderQuality: 'balanced'});
+  assert.deepEqual(computeWorldDataDelta(withQuality, {...withQuality, renderQuality: 'high'}), {renderQuality: 'high'});
+  assert.equal(computeWorldDataDelta(withQuality, {...withQuality}), null);
 });
 
 test('reserved badges draw a single translucent image while opaque and fallback badges retain their backing', () => {
