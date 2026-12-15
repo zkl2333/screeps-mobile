@@ -1,7 +1,7 @@
 import {usePathname, useRouter} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {ChevronRight, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
+import {ChevronRight, Cpu, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -44,19 +44,22 @@ import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {ShardOverviewCard, type ShardOverviewItem} from '@/components/ShardOverviewCard';
+import {SppPanelView} from '@/components/SppPanelView';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
+import {useMarketStore} from '@/stores/useMarketStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
+import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 export default function OverviewScreen() {
-  const {palette} = useTheme();
+  const {palette, isDark} = useTheme();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
   const shortcuts = useWebShortcutsStore(s => s.shortcuts);
@@ -102,6 +105,15 @@ export default function OverviewScreen() {
   const listRef = useRef<FlashListRef<RoomSummary> | null>(null);
   const roomsSectionYRef = useRef(0);
   const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
+
+  const sppEnabled = useSppPanelStore(s => s.enabled);
+  const panelTab = useSppPanelStore(s => s.activeTab);
+  const setPanelTab = useSppPanelStore(s => s.setActiveTab);
+  const sharedShard = useMarketStore(s => s.selectedShard);
+  const [panelRefreshing, setPanelRefreshing] = useState(false);
+  const panelActive = sppEnabled && panelTab === 'panel';
+  const activePanelShard = sharedShard?.trim() || defaultShard || 'shard0';
+  const compactHeaderActions = sppEnabled || shortcuts.length > 0;
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
 
@@ -300,6 +312,26 @@ export default function OverviewScreen() {
     [activeProfileId, defaultShard, mode, recordShardTimes, refreshOverview, serverUrl, token, userId],
   );
 
+  const handlePanelRefresh = useCallback(async () => {
+    if (mode === 'unauthenticated') return;
+    setPanelRefreshing(true);
+    try {
+      await useSppPanelStore.getState().fetchSegment(
+        {
+          mode,
+          profileId: activeProfileId,
+          serverUrl,
+          token: token ?? null,
+          defaultShard,
+          demoLocale: locale,
+        },
+        {shard: activePanelShard, force: true},
+      );
+    } finally {
+      setPanelRefreshing(false);
+    }
+  }, [activePanelShard, activeProfileId, defaultShard, locale, mode, serverUrl, token]);
+
   useEffect(() => {
     if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
     lastHandledUnlockEpochRef.current = rateLimitUnlockEpoch;
@@ -314,6 +346,15 @@ export default function OverviewScreen() {
     void Haptics.selectionAsync();
     setRoomViewMode(nextMode);
   };
+
+  const handleSelectPanelTab = useCallback(
+    (nextTab: 'empire' | 'panel') => {
+      if (nextTab === panelTab) return;
+      void Haptics.selectionAsync();
+      setPanelTab(nextTab);
+    },
+    [panelTab, setPanelTab],
+  );
 
   const cpuRatio = cpuSummary.totalLimit > 0 ? cpuSummary.totalCpu / cpuSummary.totalLimit : 0;
   const cpuLoadPct = Math.round(Math.max(0, cpuRatio) * 100);
@@ -335,7 +376,11 @@ export default function OverviewScreen() {
             size={48}
           />
           <View style={styles.largeHeaderLeft}>
-            <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+            <Text
+              style={[styles.largeTitle, {color: palette.textPrimary}]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}>
               {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
             </Text>
             <View style={styles.topSubRow}>
@@ -348,31 +393,122 @@ export default function OverviewScreen() {
           </View>
         </View>
 
-        {shortcuts.length > 0 && <ShortcutPicker shortcuts={shortcuts} />}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('screens.overview.refreshA11y')}
-          hitSlop={shortcuts.length ? 4 : undefined}
-          onPress={() => void handleRefresh(false)}
-          style={({pressed}) => [
-            styles.refreshBtn,
-            shortcuts.length > 0 && {width: 36, height: 36},
-            {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
-          ]}>
-          {loading || refreshing ? (
-            <ActivityIndicator size="small" color={palette.accent} />
-          ) : (
-            <AppIcon
-              sf="arrow.clockwise"
-              size={18}
-              weight="semibold"
-              color={palette.accent}
-              fallback={<RefreshCw size={18} color={palette.accent} />}
-            />
-          )}
-        </Pressable>
+        {compactHeaderActions ? (
+          <View style={styles.headerActions}>
+            {sppEnabled ? (
+              <View style={[styles.sppSwitchTrack, {backgroundColor: palette.segmentedBg}]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{selected: panelTab === 'empire'}}
+                  accessibilityLabel={t('spp.tabs.empire')}
+                  hitSlop={4}
+                  onPress={() => handleSelectPanelTab('empire')}
+                  style={({pressed}) => [
+                    styles.sppSwitchBtn,
+                    panelTab === 'empire' && [
+                      {backgroundColor: palette.segmentedActive},
+                      !isDark && styles.sppSwitchBtnActiveLight,
+                    ],
+                    {opacity: pressed ? 0.6 : 1},
+                  ]}>
+                  <AppIcon
+                    sf={panelTab === 'empire' ? 'square.grid.2x2.fill' : 'square.grid.2x2'}
+                    size={15}
+                    weight="semibold"
+                    color={
+                      panelTab === 'empire' ? palette.textPrimary : palette.textSecondary
+                    }
+                    fallback={
+                      <LayoutGrid
+                        size={15}
+                        color={
+                          panelTab === 'empire' ? palette.textPrimary : palette.textSecondary
+                        }
+                      />
+                    }
+                  />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{selected: panelTab === 'panel'}}
+                  accessibilityLabel={t('spp.tabs.botPanel')}
+                  hitSlop={4}
+                  onPress={() => handleSelectPanelTab('panel')}
+                  style={({pressed}) => [
+                    styles.sppSwitchBtn,
+                    panelTab === 'panel' && [
+                      {backgroundColor: palette.segmentedActive},
+                      !isDark && styles.sppSwitchBtnActiveLight,
+                    ],
+                    {opacity: pressed ? 0.6 : 1},
+                  ]}>
+                  <AppIcon
+                    sf="cpu.fill"
+                    size={15}
+                    weight="semibold"
+                    color={panelTab === 'panel' ? palette.accent : palette.textSecondary}
+                    fallback={
+                      <Cpu
+                        size={15}
+                        color={panelTab === 'panel' ? palette.accent : palette.textSecondary}
+                      />
+                    }
+                  />
+                </Pressable>
+              </View>
+            ) : null}
+            {shortcuts.length > 0 && <ShortcutPicker shortcuts={shortcuts} />}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.overview.refreshA11y')}
+              hitSlop={4}
+              onPress={() => void (panelActive ? handlePanelRefresh() : handleRefresh(false))}
+              style={({pressed}) => [
+                styles.refreshBtn,
+                styles.refreshBtnCompact,
+                {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+              ]}>
+              {loading || refreshing || (panelActive && panelRefreshing) ? (
+                <ActivityIndicator size="small" color={palette.accent} />
+              ) : (
+                <AppIcon
+                  sf="arrow.clockwise"
+                  size={18}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<RefreshCw size={18} color={palette.accent} />}
+                />
+              )}
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.overview.refreshA11y')}
+            onPress={() => void handleRefresh(false)}
+            style={({pressed}) => [
+              styles.refreshBtn,
+              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+            ]}>
+            {loading || refreshing ? (
+              <ActivityIndicator size="small" color={palette.accent} />
+            ) : (
+              <AppIcon
+                sf="arrow.clockwise"
+                size={18}
+                weight="semibold"
+                color={palette.accent}
+                fallback={<RefreshCw size={18} color={palette.accent} />}
+              />
+            )}
+          </Pressable>
+        )}
       </View>
 
+      {panelActive ? (
+        <SppPanelView />
+      ) : (
+        <>
       {mode === 'demo' ? (
         <View style={[styles.demoStrip, {backgroundColor: palette.bgCard}]}>
           <View style={[styles.demoDot, {backgroundColor: palette.accent}]} />
@@ -778,6 +914,8 @@ export default function OverviewScreen() {
           </View>
         </View>
       </View>
+        </>
+      )}
     </View>
   );
 
@@ -951,29 +1089,31 @@ export default function OverviewScreen() {
       <FlashList
         ref={listRef}
         key={`${roomViewMode}-${gridColumns}`}
-        data={filteredRooms}
+        data={panelActive ? [] : filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
-          <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
-            <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
-              {loading ? t('screens.overview.emptyLoadingTitle') : t('screens.overview.emptyTitle')}
-            </Text>
-            <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
-              {loading ? t('screens.overview.emptyLoadingDesc') : t('screens.overview.emptyDesc')}
-            </Text>
-          </View>
+          panelActive ? null : (
+            <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
+              <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
+                {loading ? t('screens.overview.emptyLoadingTitle') : t('screens.overview.emptyTitle')}
+              </Text>
+              <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
+                {loading ? t('screens.overview.emptyLoadingDesc') : t('screens.overview.emptyDesc')}
+              </Text>
+            </View>
+          )
         }
         contentContainerStyle={styles.listContent}
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => void handleRefresh(true)}
+            refreshing={panelActive ? panelRefreshing : refreshing}
+            onRefresh={() => void (panelActive ? handlePanelRefresh() : handleRefresh(true))}
             tintColor={palette.accent}
           />
         }
@@ -1032,12 +1172,44 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flexShrink: 0,
+  },
+  sppSwitchTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 36,
+    padding: 3,
+    borderRadius: RADIUS.pill,
+  },
+  sppSwitchBtn: {
+    width: 34,
+    height: 30,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sppSwitchBtnActiveLight: {
+    shadowColor: '#000',
+    shadowOpacity: 0.1,
+    shadowRadius: 3,
+    shadowOffset: {width: 0, height: 1},
+    elevation: 2,
+  },
   refreshBtn: {
     width: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  refreshBtnCompact: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
   },
   demoStrip: {
     flexDirection: 'row',

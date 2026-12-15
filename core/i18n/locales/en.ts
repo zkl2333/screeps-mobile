@@ -8,6 +8,7 @@ import {market} from './en/market.ts';
 import {powerCreeps} from './en/powerCreeps.ts';
 import {room} from './en/room.ts';
 import {screens} from './en/screens.ts';
+import {spp} from './en/spp.ts';
 import {stores} from './en/stores.ts';
 import {tools} from './en/tools.ts';
 import {world} from './en/world.ts';
@@ -26,6 +27,7 @@ export const en = {
   inspector,
   stores,
   screens,
+  spp,
 } as const;
 
 export type TranslationResources = typeof en;

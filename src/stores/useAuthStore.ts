@@ -43,6 +43,7 @@ import {useOverviewStore} from './useOverviewStore';
 import {usePowerCreepsStore} from './usePowerCreepsStore';
 import {useRateLimitStore} from './useRateLimitStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
+import {useSppPanelStore} from './useSppPanelStore';
 import {useWorldMapStore} from './useWorldMapStore';
 
 const switches = createSwitchGuard();
@@ -60,6 +61,7 @@ function privateStores() {
   return [
     useMarketStore.getState(), useOverviewStore.getState(), useMessagesStore.getState(),
     usePowerCreepsStore.getState(), useCodeBranchesStore.getState(),
+    useSppPanelStore.getState(),
   ];
 }
 
@@ -616,6 +618,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
       if (savedProfileId === profileId) savedProfileId = null;
       const dropped = dropAccount(profileId);
+      const sppRemoved = useSppPanelStore.getState().removeAccountData(profileId);
       set({
         ...(wasActive ? createUnauthenticatedSessionPatch() : {}),
         profiles: get().profiles.filter(p => p.id !== profileId),
@@ -624,7 +627,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         await deleteProfileToken(profileId);
         await saveLatest();
       });
-      await dropped;
+      await Promise.all([dropped, sppRemoved]);
     },
 
     enterDemoMode: () => {

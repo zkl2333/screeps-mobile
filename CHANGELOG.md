@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Added optional **Custom Panel (SPP v1)** support (disabled by default with zero Overview layout changes and zero extra requests): configure a private RawMemory `Segment` (`0–99`, default `98`) and run on-demand diagnostics under Account → Tools; once enabled, a compact dual-state icon pill in the Overview header switches between **Empire** and **Bot Panel**, rendering telemetry (`CPU`/`Bucket`/`GCL`/`GPL`), grouped alerts with tappable room shortcuts, and all 5 native SPP v1 card primitives (`stat`, `bar`, `list`, `table`, `text`) with 30-second per-Shard caching, zero background polling, and bilingual offline Demo Mode snapshots.
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
@@ -70,6 +71,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 新增可选的**自定义面板（SPP v1）**支持（默认关闭，普通用户总览零像素变化、零额外请求）：可在「账户 → 工具」配置私有 RawMemory `Segment` 段号（`0–99`，默认 `98`）并按需测试诊断；开启后在总览页顶栏右侧呈现紧凑双态图标胶囊一键切换「帝国总览 / Bot 面板」，原生渲染单卡等分遥测（`CPU`/`Bucket`/`GCL`/`GPL`）、分组告警提醒（房间号可点击直达）及全部 5 种 SPP v1 原语（`stat`、`bar`、`list`、`table`、`text`），按 Shard 缓存 30 秒且零后台轮询，并提供中英双语离线演示数据。
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场

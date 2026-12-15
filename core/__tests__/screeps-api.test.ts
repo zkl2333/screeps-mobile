@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {
   extractServerMapTileBaseUrl,
+  getMemorySegment,
   registerApiRateLimitObserver,
   ScreepsApiClient,
   ScreepsApiError,
@@ -869,4 +870,111 @@ test('invalid trade arguments never reach transport and rejected writes are not 
   assert.equal(calls.length, 0);
   await assert.rejects(client.cancelMarketOrder({orderId: 'a'}), ScreepsApiError);
   assert.equal(calls.length, 1);
+});
+
+test('ScreepsApiClient.getMemorySegment builds URL, routes season shards and parses data', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    calls.push({url: String(input), init});
+    return new Response(JSON.stringify({ok: 1, data: '{"v":1,"t":1}'}), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  };
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'seg-token',
+    fetch: fakeFetch,
+  });
+
+  const data = await client.getMemorySegment({segment: 98, shard: 'shard0'});
+  assert.equal(data, '{"v":1,"t":1}');
+  assert.equal(
+    calls[0].url,
+    'https://screeps.com/api/user/memory-segment?segment=98&shard=shard0',
+  );
+  assert.equal((calls[0].init.headers as Record<string, string>)['X-Token'], 'seg-token');
+
+  await client.getMemorySegment({segment: 98, shard: 'shardSeason'});
+  assert.equal(
+    calls[1].url,
+    'https://screeps.com/season/api/user/memory-segment?segment=98&shard=shardSeason',
+  );
+
+  // Omitting shard keeps single-shard private servers compatible.
+  const standalone = await getMemorySegment(
+    {serverUrl: 'https://screeps.example.com', token: 't', fetch: fakeFetch},
+    {segment: 12},
+  );
+  assert.equal(standalone, '{"v":1,"t":1}');
+  assert.equal(
+    calls[2].url,
+    'https://screeps.example.com/api/user/memory-segment?segment=12',
+  );
+});
+
+test('ScreepsApiClient.getMemorySegment normalizes empty/null data to null', async () => {
+  const responses: Array<Record<string, unknown>> = [
+    {ok: 1, data: null},
+    {ok: 1},
+    {ok: 1, data: ''},
+    {ok: 1, data: 42},
+  ];
+  let index = 0;
+  const fakeFetch: typeof fetch = async () =>
+    new Response(JSON.stringify(responses[index++]), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  assert.equal(await client.getMemorySegment({segment: 98}), null);
+  assert.equal(await client.getMemorySegment({segment: 98}), null);
+  assert.equal(await client.getMemorySegment({segment: 98}), null);
+  assert.equal(await client.getMemorySegment({segment: 98}), null);
+});
+
+test('ScreepsApiClient.getMemorySegment rejects invalid segment ids before transport', async () => {
+  let calls = 0;
+  const fakeFetch: typeof fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ok: 1, data: null}), {status: 200});
+  };
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  for (const invalid of [-1, 100, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      () => client.getMemorySegment({segment: invalid}),
+      (error: unknown) => error instanceof ScreepsApiError && error.status === 400,
+    );
+  }
+  assert.equal(calls, 0);
+});
+
+test('ScreepsApiClient.getMemorySegment surfaces 429 rate limit errors', async () => {
+  const fakeFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({error: 'rate limit exceeded'}), {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-RateLimit-Limit': '360',
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': '60',
+      },
+    });
+  const client = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  await assert.rejects(
+    () => client.getMemorySegment({segment: 98, shard: 'shard0'}),
+    (error: unknown) => error instanceof ScreepsApiError && error.status === 429,
+  );
 });

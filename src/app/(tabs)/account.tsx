@@ -56,6 +56,7 @@ import {useOverviewStore} from '@/stores/useOverviewStore';
 import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
+import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 import {measureStorageOverview} from '@/utils/cache-manager';
@@ -65,6 +66,8 @@ export default function AccountScreen() {
   const {palette, isDark} = useTheme();
   const router = useRouter();
   const shortcutCount = useWebShortcutsStore(s => s.shortcuts.length);
+  const sppEnabled = useSppPanelStore(s => s.enabled);
+  const sppSegment = useSppPanelStore(s => s.segment);
 
   const themeOptions = useMemo<Array<{value: ThemePreference; label: string}>>(
     () => [
@@ -764,10 +767,23 @@ export default function AccountScreen() {
               ? t('account.screen.shortcutsCount', {count: shortcutCount})
               : t('account.screen.shortcutsNone')}
             showChevron
-            isLast
             onPress={() => {
               void Haptics.selectionAsync();
               router.push('/web-shortcuts');
+            }}
+          />
+          <GroupedRow
+            label={t('spp.accountRow.label')}
+            value={
+              sppEnabled
+                ? t('spp.accountRow.valueSegment', {segment: sppSegment})
+                : t('spp.accountRow.valueOff')
+            }
+            showChevron
+            isLast
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/bot-panel-settings');
             }}
           />
         </GroupedSection>

@@ -25,6 +25,7 @@ export const account = {
     timeout: 'Request timed out ({{seconds}}s)',
     networkFailed: 'Network request failed',
     invalidHistoryChunk: 'Invalid room history chunk: missing ticks data',
+    invalidSegment: 'Segment must be an integer between 0 and 99',
     authFailed: 'Authentication failed ({{status}}): invalid or expired token',
     rateLimited: 'Too many requests (429), please try again later',
     generic: 'Screeps API {{status}}: {{detail}}',

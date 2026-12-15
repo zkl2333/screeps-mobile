@@ -302,6 +302,7 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
         <Stack.Screen name="cpu-shards" />
         <Stack.Screen name="branches" />
         <Stack.Screen name="web-shortcuts" />
+        <Stack.Screen name="bot-panel-settings" />
         <Stack.Screen name="web-shortcut-viewer" />
         <Stack.Screen name="storage" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />

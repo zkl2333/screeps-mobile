@@ -28,6 +28,7 @@ export const account: DeepStringRecord<typeof enAccount> = {
     timeout: '请求超时 ({{seconds}}s)',
     networkFailed: '网络请求失败',
     invalidHistoryChunk: '房间历史块格式无效：缺少 ticks 数据',
+    invalidSegment: 'Segment 段号必须为 0–99 的整数',
     authFailed: '认证失败 ({{status}})：Token 无效或已过期',
     rateLimited: '请求过于频繁 (429)，请稍后再试',
     generic: 'Screeps API {{status}}: {{detail}}',

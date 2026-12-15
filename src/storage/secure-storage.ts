@@ -12,6 +12,10 @@ import type {OfficialBadgeParams} from '@core/badge';
 import {isCompactNumberStylePreference, type CompactNumberStylePreference} from '@core/format';
 import {isLanguagePreference, type LanguagePreference} from '@core/i18n';
 import {
+  normalizeSppSegmentNumber,
+  SPP_RECOMMENDED_SEGMENT,
+} from '@core/spp-panel';
+import {
   resolveServerDefaultShard,
   resolveServerPreset,
   type ServerPresetId,
@@ -254,6 +258,53 @@ export async function saveCompactNumberStylePreference(pref: CompactNumberStyleP
 export async function loadCompactNumberStylePreference(): Promise<CompactNumberStylePreference> {
   const val = await readItem(COMPACT_NUMBER_STYLE_KEY);
   return isCompactNumberStylePreference(val) ? val : 'auto';
+}
+
+export interface SppPanelConfig {
+  enabled: boolean;
+  segment: number;
+}
+
+const SPP_PANEL_CONFIG_PREFIX = 'screeps_spp_panel_v1_';
+
+function getSppPanelConfigKey(bucketKey: string): string {
+  return `${SPP_PANEL_CONFIG_PREFIX}${sanitizeKeySuffix(bucketKey)}`;
+}
+
+export async function loadSppPanelConfig(bucketKey: string): Promise<SppPanelConfig | null> {
+  const key = bucketKey.trim();
+  if (!key) return null;
+  const raw = await readItem(getSppPanelConfigKey(key));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SppPanelConfig>;
+    const segment = normalizeSppSegmentNumber(parsed.segment);
+    return {
+      enabled: parsed.enabled === true,
+      segment: segment ?? SPP_RECOMMENDED_SEGMENT,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSppPanelConfig(
+  bucketKey: string,
+  config: SppPanelConfig,
+): Promise<void> {
+  const key = bucketKey.trim();
+  if (!key) return;
+  const segment = normalizeSppSegmentNumber(config.segment) ?? SPP_RECOMMENDED_SEGMENT;
+  await writeItem(
+    getSppPanelConfigKey(key),
+    JSON.stringify({enabled: config.enabled === true, segment}),
+  );
+}
+
+export async function deleteSppPanelConfig(bucketKey: string): Promise<void> {
+  const key = bucketKey.trim();
+  if (!key) return;
+  await deleteItem(getSppPanelConfigKey(key));
 }
 
 const WEB_SHORTCUTS_KEY = 'screeps_mobile_web_shortcuts_v1';

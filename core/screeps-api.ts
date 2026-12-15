@@ -16,6 +16,7 @@ import {
 } from './room-history.ts';
 import type {RawRoomDecorationItem} from './room-decorations.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
+import {normalizeSppSegmentNumber} from './spp-panel.ts';
 import type {MapStatName} from './world-map.ts';
 
 export type FetchLike = typeof globalThis.fetch;
@@ -200,6 +201,13 @@ export interface ScreepsRoomTerrainResponse {
     terrain?: string;
     type?: string;
   }>;
+  [key: string]: unknown;
+}
+
+export interface ScreepsMemorySegmentResponse {
+  ok?: number;
+  data?: string | null;
+  error?: string;
   [key: string]: unknown;
 }
 
@@ -975,6 +983,31 @@ export class ScreepsApiClient {
     }
   }
 
+  async getMemorySegment(
+    params: {segment: number; shard?: string},
+    options: RequestOptions | AbortSignal = {},
+  ): Promise<string | null> {
+    const endpoint = '/api/user/memory-segment';
+    const resolvedOptions: RequestOptions =
+      options && typeof (options as AbortSignal).aborted === 'boolean'
+        ? {signal: options as AbortSignal}
+        : ((options as RequestOptions) ?? {});
+    const segment = normalizeSppSegmentNumber(params?.segment);
+    if (segment === null) {
+      throw new ScreepsApiError(400, endpoint, t('account.apiErrors.invalidSegment'));
+    }
+    const cleanShard = typeof params?.shard === 'string' ? params.shard.trim() : '';
+    const query: Record<string, string | number> = {segment};
+    if (cleanShard) query.shard = cleanShard;
+    const payload = await this.get<ScreepsMemorySegmentResponse>(endpoint, query, {
+      ...resolvedOptions,
+      shard: resolvedOptions.shard ?? (cleanShard || undefined),
+    });
+    const data = payload && typeof payload === 'object' ? payload.data : undefined;
+    if (typeof data !== 'string' || data.length === 0) return null;
+    return data;
+  }
+
   async getRoomTerrainEncoded(room: string, shard?: string, options: RequestOptions = {}): Promise<string | null> {
     try {
       const payload = await this.get<ScreepsRoomTerrainResponse>(
@@ -1372,4 +1405,16 @@ function formatApiErrorMessage(status: number, detail: unknown): string {
     status,
     detail: detailText || t('account.apiErrors.unknownDetail'),
   });
+}
+
+/**
+ * Convenience wrapper around `ScreepsApiClient.getMemorySegment`.
+ * Reads a private RawMemory segment (`GET /api/user/memory-segment`).
+ */
+export function getMemorySegment(
+  config: ScreepsApiClientOptions,
+  params: {segment: number; shard?: string},
+  signal?: AbortSignal,
+): Promise<string | null> {
+  return new ScreepsApiClient(config).getMemorySegment(params, signal ? {signal} : {});
 }

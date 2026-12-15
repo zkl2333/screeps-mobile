@@ -10,6 +10,7 @@ import {market} from './zh-Hans/market.ts';
 import {powerCreeps} from './zh-Hans/powerCreeps.ts';
 import {room} from './zh-Hans/room.ts';
 import {screens} from './zh-Hans/screens.ts';
+import {spp} from './zh-Hans/spp.ts';
 import {stores} from './zh-Hans/stores.ts';
 import {tools} from './zh-Hans/tools.ts';
 import {world} from './zh-Hans/world.ts';
@@ -28,4 +29,5 @@ export const zhHans: DeepStringRecord<TranslationResources> = {
   inspector,
   stores,
   screens,
+  spp,
 };
