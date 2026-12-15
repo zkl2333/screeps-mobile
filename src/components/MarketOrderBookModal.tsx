@@ -25,6 +25,7 @@ import Svg, {Defs, Line, LinearGradient, Path, Stop} from 'react-native-svg';
 import {formatNumber} from '@core/format';
 import {
   buildMarketPricePaths,
+  formatCompactOrExactCreditPrice,
   formatExactCreditPrice,
   buildOrderBookRows,
   type MarketOrderBookRow,
@@ -33,6 +34,7 @@ import {
   getResourceVisualBadge,
   isAccountMarketResource,
   resolveDefaultOrderBookSide,
+  resolveHeroPriceFontSize,
   type MarketOrderBookSummary,
   type MarketOrderEntry,
   type NormalizedMarketHistory,
@@ -190,6 +192,8 @@ export function MarketOrderBookModal({
   const deltaTextColor = isUp ? palette.success : isDown ? palette.danger : palette.textSecondary;
 
   const heroPrice = history?.latestPrice ?? orderBook?.bestSell ?? orderBook?.bestBuy ?? null;
+  const heroPriceText = formatExactCreditPrice(heroPrice, locale);
+  const heroPriceFontSize = resolveHeroPriceFontSize(heroPriceText);
   const heroPriceLabel =
     history?.latestPrice !== null && history?.latestPrice !== undefined
       ? t('components.orderBook.latestAvgPrice')
@@ -214,20 +218,27 @@ export function MarketOrderBookModal({
         </View>
       ) : null}
 
-      <View style={styles.heroPriceRow}>
-        <View style={styles.heroPriceLeft}>
+      <View style={styles.heroPriceBlock}>
+        <View style={styles.heroPriceTop}>
           <Text style={[styles.heroPriceCaption, {color: palette.textMuted}]}>
             {heroPriceLabel}
           </Text>
           <View style={styles.heroPriceValueLine}>
-            <Text style={[styles.heroPriceValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatExactCreditPrice(heroPrice, locale)}
+            <Text
+              style={[
+                styles.heroPriceValue,
+                {color: palette.textPrimary, fontSize: heroPriceFontSize},
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.62}>
+              {heroPriceText}
             </Text>
             <Text style={[styles.heroPriceUnit, {color: palette.textMuted}]}>Cr</Text>
           </View>
         </View>
 
-        <View style={styles.heroPriceRight}>
+        <View style={styles.heroMetaRow}>
           {periodDelta !== null ? (
             <View style={[styles.deltaPill, {backgroundColor: deltaPillBg}]}>
               <Text style={[styles.deltaPillText, {color: deltaTextColor}]}>
@@ -252,10 +263,18 @@ export function MarketOrderBookModal({
           <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
             {t('components.orderBook.bestSell')}
           </Text>
-          <Text style={[styles.kpiValue, {color: palette.danger}]} numberOfLines={1}>
-            {formatExactCreditPrice(orderBook?.bestSell, locale)}
+          <Text
+            style={[styles.kpiValue, {color: palette.danger}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
+            {formatCompactOrExactCreditPrice(orderBook?.bestSell, locale, compactNumberStylePreference)}
           </Text>
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+          <Text
+            style={[styles.kpiSub, {color: palette.textMuted}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
             {t('components.orderBook.volumePrefix', {
               volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
             })}
@@ -266,10 +285,18 @@ export function MarketOrderBookModal({
           <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
             {t('components.orderBook.bestBuy')}
           </Text>
-          <Text style={[styles.kpiValue, {color: palette.success}]} numberOfLines={1}>
-            {formatExactCreditPrice(orderBook?.bestBuy, locale)}
+          <Text
+            style={[styles.kpiValue, {color: palette.success}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
+            {formatCompactOrExactCreditPrice(orderBook?.bestBuy, locale, compactNumberStylePreference)}
           </Text>
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+          <Text
+            style={[styles.kpiSub, {color: palette.textMuted}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
             {t('components.orderBook.volumePrefix', {
               volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
             })}
@@ -280,14 +307,22 @@ export function MarketOrderBookModal({
           <Text style={[styles.kpiLabel, {color: palette.textMuted}]}>
             {t('components.orderBook.spread')}
           </Text>
-          <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
+          <Text
+            style={[styles.kpiValue, {color: palette.textPrimary}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
             {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
               ? `${orderBook.spreadPercent.toFixed(1)}%`
               : '—'}
           </Text>
-          <Text style={[styles.kpiSub, {color: palette.textMuted}]} numberOfLines={1}>
+          <Text
+            style={[styles.kpiSub, {color: palette.textMuted}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}>
             {orderBook?.spread !== null && orderBook?.spread !== undefined
-              ? `${formatExactCreditPrice(orderBook.spread, locale)} Cr`
+              ? `${formatCompactOrExactCreditPrice(orderBook.spread, locale, compactNumberStylePreference)} Cr`
               : t('components.orderBook.noSpread')}
           </Text>
         </View>
@@ -300,8 +335,8 @@ export function MarketOrderBookModal({
           </Text>
           <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
             {t('components.orderBook.lowHigh', {
-              low: formatExactCreditPrice(history?.lowPrice, locale),
-              high: formatExactCreditPrice(history?.highPrice, locale),
+              low: formatCompactOrExactCreditPrice(history?.lowPrice, locale, compactNumberStylePreference),
+              high: formatCompactOrExactCreditPrice(history?.highPrice, locale, compactNumberStylePreference),
             })}
           </Text>
         </View>
@@ -690,14 +725,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  heroPriceRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: SPACING.md,
+  heroPriceBlock: {
+    gap: 8,
     paddingHorizontal: 2,
   },
-  heroPriceLeft: {
+  heroPriceTop: {
     gap: 2,
   },
   heroPriceCaption: {
@@ -705,23 +737,30 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   heroPriceValueLine: {
+    width: '100%',
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 5,
   },
   heroPriceValue: {
+    flexShrink: 1,
     fontSize: 30,
     fontWeight: '700',
     letterSpacing: -0.6,
     fontVariant: ['tabular-nums'],
   },
   heroPriceUnit: {
+    flexShrink: 0,
     fontSize: 14,
     fontWeight: '600',
   },
-  heroPriceRight: {
-    alignItems: 'flex-end',
-    gap: 5,
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    columnGap: 10,
+    rowGap: 6,
   },
   deltaPill: {
     flexDirection: 'row',
@@ -755,6 +794,7 @@ const styles = StyleSheet.create({
   },
   kpiCell: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     gap: 2,
     paddingHorizontal: 4,
@@ -786,6 +826,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    columnGap: SPACING.sm,
+    rowGap: 4,
     paddingHorizontal: 4,
   },
   chartTitle: {
@@ -793,6 +836,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   chartRangeMeta: {
+    flexShrink: 1,
     fontSize: 11.5,
     fontVariant: ['tabular-nums'],
   },
@@ -867,6 +911,7 @@ const styles = StyleSheet.create({
   },
   orderPriceCol: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   orderPrice: {
@@ -880,6 +925,7 @@ const styles = StyleSheet.create({
   },
   orderMetaCol: {
     flex: 1.2,
+    minWidth: 0,
     alignItems: 'flex-end',
     gap: 2,
   },

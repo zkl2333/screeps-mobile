@@ -1151,6 +1151,28 @@ export function formatExactCreditPrice(price: number | null | undefined, locale?
   return price == null || !Number.isFinite(price) ? '—' : getMarketNumberFormatter(locale).format(price);
 }
 
+export function formatCompactOrExactCreditPrice(
+  price: number | null | undefined,
+  locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
+): string {
+  if (price == null || !Number.isFinite(price)) return '—';
+  const abs = Math.abs(price);
+  if (abs >= 1_000_000) {
+    const sign = price < 0 ? '-' : '';
+    return sign + formatCompactMagnitude(abs, resolveCompactNumberStyle(compactStyle, locale), 'balance');
+  }
+  return formatExactCreditPrice(price, locale);
+}
+
+export function resolveHeroPriceFontSize(formattedPrice: string): number {
+  const length = formattedPrice.length;
+  if (length <= 10) return 30;
+  if (length <= 13) return 27;
+  if (length <= 16) return 24;
+  return 21;
+}
+
 type WorldSize = {width: number; height: number} | number | null;
 type RoomName = string | null | undefined;
 

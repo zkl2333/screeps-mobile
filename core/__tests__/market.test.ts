@@ -27,6 +27,7 @@ import {
   buildMarketPricePaths,
   classifyMarketResource,
   formatCompactCredits,
+  formatCompactOrExactCreditPrice,
   formatCreditPrice,
   formatCreditsDelta,
   getResourceVisualBadge,
@@ -37,6 +38,7 @@ import {
   normalizeMoneyHistory,
   normalizeMyMarketOrders,
   resolveDefaultOrderBookSide,
+  resolveHeroPriceFontSize,
   sanitizeMarketRoomName,
 } from '../market.ts';
 import {createDemoMarketOrderBook, createDemoMarketOrdersIndex} from '../mock-data.ts';
@@ -1017,4 +1019,53 @@ test('normalizeMoneyHistory omits dirty or account-item room names from detail',
   assert.equal(entries[0].detail, 'energy × 100 · @ 5');
   assert.equal(entries[1].detail, 'energy × 100 · @ 5 · W2N2');
   assert.equal(entries[2].detail, 'pixel × 1 · @ 20,000');
+});
+
+test('formatCompactOrExactCreditPrice preserves exact sub-million prices and switches to high-precision compact units at 1M+', () => {
+  for (const invalid of [null, undefined, NaN, Infinity, -Infinity]) {
+    assert.equal(formatCompactOrExactCreditPrice(invalid, 'en', 'en'), '—');
+    assert.equal(formatCompactOrExactCreditPrice(invalid, 'zh-Hans', 'zh'), '—');
+  }
+
+  // Below 1,000,000: retain full exact precision (up to 3 decimals)
+  assert.equal(formatCompactOrExactCreditPrice(0, 'en', 'en'), '0');
+  assert.equal(formatCompactOrExactCreditPrice(0.125, 'en', 'en'), '0.125');
+  assert.equal(formatCompactOrExactCreditPrice(15.234, 'en', 'en'), '15.234');
+  assert.equal(formatCompactOrExactCreditPrice(999_999.999, 'en', 'en'), '999,999.999');
+  assert.equal(formatCompactOrExactCreditPrice(999_999.999, 'zh-Hans', 'zh'), '999,999.999');
+
+  // >= 1,000,000: high-precision compact format under K/M/B ('en') and 万/亿 ('zh') preferences
+  assert.equal(formatCompactOrExactCreditPrice(1_000_000, 'zh-Hans', 'en'), '1M');
+  assert.equal(formatCompactOrExactCreditPrice(1_000_000, 'en', 'zh'), '100万');
+  assert.equal(formatCompactOrExactCreditPrice(11_265_322.994, 'zh-Hans', 'en'), '11.265M');
+  assert.equal(formatCompactOrExactCreditPrice(11_265_322.994, 'en', 'zh'), '1126.532万');
+  assert.equal(formatCompactOrExactCreditPrice(199_391_051, 'zh-Hans', 'en'), '199.391M');
+  assert.equal(formatCompactOrExactCreditPrice(199_391_051, 'en', 'zh'), '1.9939亿');
+  assert.equal(formatCompactOrExactCreditPrice(1_234_567_890, 'zh-Hans', 'en'), '1.2346B');
+  assert.equal(formatCompactOrExactCreditPrice(1_234_567_890, 'en', 'zh'), '12.3457亿');
+
+  // Auto preference follows locale
+  assert.equal(formatCompactOrExactCreditPrice(199_391_051, 'en', 'auto'), '199.391M');
+  assert.equal(formatCompactOrExactCreditPrice(199_391_051, 'zh-Hans', 'auto'), '1.9939亿');
+
+  // Negative prices preserve sign across both exact and compact ranges
+  assert.equal(formatCompactOrExactCreditPrice(-0.125, 'en', 'en'), '-0.125');
+  assert.equal(formatCompactOrExactCreditPrice(-999_999.999, 'zh-Hans', 'zh'), '-999,999.999');
+  assert.equal(formatCompactOrExactCreditPrice(-11_265_322.994, 'zh-Hans', 'en'), '-11.265M');
+  assert.equal(formatCompactOrExactCreditPrice(-11_265_322.994, 'en', 'zh'), '-1126.532万');
+  assert.equal(formatCompactOrExactCreditPrice(-199_391_051, 'en', 'zh'), '-1.9939亿');
+  assert.equal(formatCompactOrExactCreditPrice(-1_234_567_890, 'en', 'en'), '-1.2346B');
+});
+
+test('resolveHeroPriceFontSize steps down cleanly across formatted price length thresholds', () => {
+  assert.equal(resolveHeroPriceFontSize(''), 30);
+  assert.equal(resolveHeroPriceFontSize('0'), 30);
+  assert.equal(resolveHeroPriceFontSize('123,456.78'), 30); // length 10
+  assert.equal(resolveHeroPriceFontSize('1,234,567.8'), 27); // length 11
+  assert.equal(resolveHeroPriceFontSize('12,345,678.90'), 27); // length 13
+  assert.equal(resolveHeroPriceFontSize('123,456,789.01'), 24); // length 14
+  assert.equal(resolveHeroPriceFontSize('187,923,728.006'), 24); // length 15
+  assert.equal(resolveHeroPriceFontSize('1,234,567,890.12'), 24); // length 16
+  assert.equal(resolveHeroPriceFontSize('1,234,567,890.123'), 21); // length 17
+  assert.equal(resolveHeroPriceFontSize('12,345,678,901.234'), 21); // length 18
 });

@@ -11,6 +11,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Fixed high-unit-price layout overflow and truncation in the Market order-book sheet (such as `cpuUnlock` and `token`): stacked the hero latest average price on its own auto-scaling row above the 14-day delta pill and volume, switched `>= 1,000,000 Cr` Best Ask / Best Bid / Spread KPI cards and 14-day low/high chart range readouts to high-precision compact units following the **Number Units** setting, enabled header wrapping, and added flex-shrink guards on order rows.
 - Upgraded large-number inputs across Create, Deal, and Manage trade sheets with live thousands separators, BigInt lossless unit-mode selection (`个 / 万 / 亿` or `1 / K / M / B` following the **Number Units** preference), live conversion readouts, unit-aware paste parsing (`k`/`m`/`b`/`千`/`万`/`亿`), one-tap clear buttons, quick additive amount pills (`+1K`–`+100K` / `+1千`–`+50万`, capped by `max` on Deal), and `All Stock` / cached `Current` / `Best Ask` / `Best Bid` shortcuts; also renamed the order-book header metrics to **Best Ask / Best Bid** for clarity.
 - Fixed Credits balance displays across Overview, Account, Market header, and trade sheets to follow the **Number Units** setting consistently, and increased balance compact precision (up to 4 decimals for `亿/万亿/B/T` and 3 decimals for `万/K/M` with trailing zeros trimmed).
 - Redesigned the Market header, My Orders filterable compact cards, and trade sheets with frameless resource icons, restrained rounded corners, a dedicated resource picker view, a single-screen 3-step create-order flow, and a sticky semantic submit bar.
@@ -72,6 +73,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 修复市场详情抽屉在百万/亿级高单价商品（如 `cpuUnlock`、`token`）下的排版溢出与截断问题：将顶部「最新均价」拆分为上下两层（完整精确均价独占一行并按长度阶梯自动缩字，下方一行排布 14 日涨跌胶囊与成交量），三列 KPI 卡（卖一价 / 买一价 / 价差）与 14 天走势高低值在 `≥ 100 万 Cr` 时切换为跟随「大数单位」的高精度紧凑格式，走势头支持折行并为盘口列表列补齐防挤压收缩约束。
 - 升级新建挂单、吃单与订单管理弹窗的大数输入体验：支持实时千分位分隔、基于 BigInt 无损换算的输入单位直选（跟随「大数单位」切换 `个 / 万 / 亿` 或 `1 / K / M / B`）、右侧实时换算读数、带单位粘贴清洗（`k`/`m`/`b`/`千`/`万`/`亿`）、一键清空按钮、挂单/吃单/扩量快捷累加条（吃单按最大可成交量夹紧）以及卖单「全库」与改价「现价 / 卖一 / 买一」快捷填入；同时将盘口顶栏文案统一为「卖一价 / 买一价」（`Best Ask / Best Bid`）以消除买卖视角歧义。
 - 修复总览页、账号页、市场顶栏及交易弹窗的可用余额单位未完全跟随「大数单位」设置的问题，并提升余额缩写精度（`亿/万亿/B/T` 档最多保留 4 位小数、`万/K/M` 档最多保留 3 位小数，自动去除末尾无效 0）。
 - 翻新市场页顶栏、我的挂单交互式筛选与紧凑 2 行卡片，以及新建/吃单/管理弹窗：去除资源图标外框套娃与过圆胶囊，改为二级选资源视图、一屏 3 段式下单流与吸底语义提交栏。
