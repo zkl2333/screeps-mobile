@@ -1301,7 +1301,9 @@ export const SeamlessWorldWebView = forwardRef<
           <View style={styles.errorCard}>
             <View style={styles.errorHeaderRow}>
               <View style={styles.errorBadge}>
-                <Text style={styles.errorBadgeText}>ENGINE ERROR</Text>
+                <Text style={styles.errorBadgeText}>
+                  {t('components.webviews.engineErrorBadge')}
+                </Text>
               </View>
               <Text style={styles.errorSourceText}>{engineError.source}</Text>
             </View>

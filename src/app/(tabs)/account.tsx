@@ -585,7 +585,9 @@ export default function AccountScreen() {
               </Text>
             </View>
             <View style={styles.heroMetricItem}>
-              <Text style={[styles.heroMetricLabel, {color: palette.textMuted}]}>Credits</Text>
+              <Text style={[styles.heroMetricLabel, {color: palette.textMuted}]}>
+                {t('account.screen.creditsLabel')}
+              </Text>
               <Text
                 style={[styles.heroMetricValue, {color: palette.textPrimary}]}
                 numberOfLines={1}
@@ -715,7 +717,7 @@ export default function AccountScreen() {
           />
           <GroupedRow
             label={t('account.screen.leaderboardLabel')}
-            value="GCL · Power"
+            value={t('account.screen.leaderboardValue')}
             showChevron
             onPress={() => {
               void Haptics.selectionAsync();
@@ -964,7 +966,7 @@ export default function AccountScreen() {
               }}
             />
           ) : null}
-          <GroupedRow label="API Root" value={apiRoot} monoValue />
+          <GroupedRow label={t('account.screen.apiRootLabel')} value={apiRoot} monoValue />
           <GroupedRow
             label={t('account.screen.lastMessageLabel')}
             value={formatUpdated(wsStatus.lastMessageAt, locale)}

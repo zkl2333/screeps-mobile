@@ -30,6 +30,22 @@ export const POWER_CATEGORY_META: ReadonlyArray<PowerCategoryMeta> = POWER_CATEG
   },
 }));
 
+const KNOWN_POWER_CREEP_CLASSES = new Set(['operator']);
+
+/** Format a Power Creep class name for display in the requested locale. */
+export function getPowerCreepClassLabel(
+  className?: string | null,
+  locale?: SupportedLocale,
+): string {
+  const raw = typeof className === 'string' && className.trim() ? className.trim() : 'operator';
+  const normalized = raw.toLowerCase();
+  if (KNOWN_POWER_CREEP_CLASSES.has(normalized)) {
+    const opts = locale ? {lng: locale} : undefined;
+    return tDynamic(`powerCreeps.classes.${normalized}`, opts);
+  }
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 export interface OperatorPowerMeta {
   id: number;
   code: string;

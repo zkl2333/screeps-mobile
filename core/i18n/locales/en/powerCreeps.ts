@@ -5,6 +5,9 @@ export const powerCreeps = {
     offense: 'Offense',
     logistics: 'Vision & Logistics',
   },
+  classes: {
+    operator: 'Operator',
+  },
   powers: {
     p1: {
       name: 'Generate Ops',

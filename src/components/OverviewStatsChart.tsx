@@ -30,12 +30,6 @@ import {useTheme} from '@/theme/useTheme';
 type IntervalKey = '8' | '180' | '1440';
 export type OverviewChartStyle = 'bar' | 'line';
 
-const INTERVAL_OPTIONS: ReadonlyArray<SegmentOption<IntervalKey>> = [
-  {value: '8', label: '1h'},
-  {value: '180', label: '24h'},
-  {value: '1440', label: '7d'},
-];
-
 const CHART_HEIGHT = 166;
 const PAD_RIGHT = 8;
 const PAD_TOP = 14;
@@ -78,6 +72,14 @@ export function OverviewStatsChart({
   }, [interval, selectedShard, series, statName]);
 
   const isSingleShard = selectedShard !== 'all';
+  const intervalOptions = useMemo<ReadonlyArray<SegmentOption<IntervalKey>>>(
+    () => [
+      {value: '8', label: t('components.overviewChart.interval1h')},
+      {value: '180', label: t('components.overviewChart.interval24h')},
+      {value: '1440', label: t('components.overviewChart.interval7d')},
+    ],
+    [t],
+  );
   const points = useMemo(() => series?.points ?? [], [series?.points]);
 
   // Determine consistent shard display/stack order aligned with the shard overview card
@@ -259,7 +261,7 @@ export function OverviewStatsChart({
         <View style={styles.intervalWrap}>
           <SegmentedControl
             size="compact"
-            options={INTERVAL_OPTIONS}
+            options={intervalOptions}
             value={String(interval) as IntervalKey}
             onChange={val => onChangeInterval(Number(val) as OverviewInterval)}
           />

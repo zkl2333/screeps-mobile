@@ -34,6 +34,7 @@ import {
   getOfficialMarketCatalog,
   isAccountMarketResource,
   isSeasonShard,
+  matchesMarketResourceSearch,
   tradable,
   type MarketOrderEntry,
   type MarketResourceCategory,
@@ -337,7 +338,7 @@ export function TerminalPicker({
         <>
           <View style={styles.terminalHeaderRow}>
             <Text style={[styles.terminalHeading, {color: palette.textSecondary}]}>
-              Terminal · {shard}
+              {t('components.marketTrade.terminalHeader', {shard})}
             </Text>
             {data.cooldownTicks > 0 ? (
               <View style={[styles.miniBadge, {backgroundColor: palette.warningSoft}]}>
@@ -1165,16 +1166,12 @@ function ResourcePickerView({
   );
 
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return items.filter(
       item =>
         (category === 'all' || item.category === category) &&
-        (!q ||
-          item.code.toLowerCase().includes(q) ||
-          item.name.toLowerCase().includes(q) ||
-          item.shortName.toLowerCase().includes(q)),
+        matchesMarketResourceSearch(item.code, query, locale),
     );
-  }, [category, items, query]);
+  }, [category, items, locale, query]);
 
   return (
     <View style={styles.pickerRoot}>

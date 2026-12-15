@@ -446,8 +446,8 @@ export default function RoomHistoryScreen() {
     : 0;
 
   const safeMode = useMemo(
-    () => roomSafeMode(roomState.objects, displayedTick),
-    [roomState.objects, displayedTick],
+    () => roomSafeMode(roomState.objects, displayedTick, undefined, locale),
+    [roomState.objects, displayedTick, locale],
   );
   const setMaxDpr = useLiveRoomStore(s => s.setMaxDpr);
   const setMaxFps = useLiveRoomStore(s => s.setMaxFps);

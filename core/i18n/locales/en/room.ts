@@ -15,4 +15,9 @@ export const room = {
   renderer: {
     webglError: 'WebGL renderer error',
   },
+  safeModeDuration: {
+    hoursMinutes: '{{hours}}h {{minutes}}m',
+    minutesSeconds: '{{minutes}}m {{seconds}}s',
+    seconds: '{{seconds}}s',
+  },
 } as const;

@@ -315,7 +315,9 @@ export function LiveRoomInspectorSheet({
                     ticks: formatTicks(report.ttl, locale),
                     text: report.say,
                   })
-                : `TTL ${formatTicks(report.ttl, locale)}`}
+                : t('components.inspectorSheet.ttlFormat', {
+                    ticks: formatTicks(report.ttl, locale),
+                  })}
             </Text>
           ) : report.say ? (
             <Text style={[styles.coordSubtitle, {color: palette.accent}]}>

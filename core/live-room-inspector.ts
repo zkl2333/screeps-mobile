@@ -12,7 +12,8 @@ import {
   type LiveRoomObject,
   type LiveRoomUser,
 } from './live-room-state.ts';
-import {getOperatorPowerById} from './power-creeps.ts';
+import {getMarketResourceInfo} from './market.ts';
+import {getOperatorPowerById, getPowerCreepClassLabel} from './power-creeps.ts';
 
 export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> = {
   1: 200,
@@ -451,19 +452,19 @@ export function getObjectDisplayTitle(obj: LiveRoomObject, locale?: SupportedLoc
   }
   if (obj.type === 'lab') {
     const mineral = findPrimaryLabMineral(obj);
-    return mineral ? `${typeLabel} · ${mineral}` : typeLabel;
+    return mineral ? `${typeLabel} · ${getMarketResourceInfo(mineral, locale).shortName}` : typeLabel;
   }
   if (obj.type === 'mineral' && typeof obj.mineralType === 'string' && obj.mineralType) {
-    return `${typeLabel} · ${obj.mineralType}`;
+    return `${typeLabel} · ${getMarketResourceInfo(obj.mineralType, locale).name}`;
   }
   if (obj.type === 'deposit' && typeof obj.depositType === 'string' && obj.depositType) {
-    return `${typeLabel} · ${obj.depositType}`;
+    return `${typeLabel} · ${getMarketResourceInfo(obj.depositType, locale).shortName}`;
   }
   if (obj.type === 'constructionSite' && typeof obj.structureType === 'string' && obj.structureType) {
     return `${typeLabel} · ${getObjectTypeLabel(obj.structureType, locale)}`;
   }
-  if ((obj.type === 'energy' || obj.type === 'resource') && typeof obj.resourceType === 'string') {
-    return `${typeLabel} · ${obj.resourceType}`;
+  if ((obj.type === 'energy' || obj.type === 'resource') && typeof obj.resourceType === 'string' && obj.resourceType) {
+    return `${typeLabel} · ${getMarketResourceInfo(obj.resourceType, locale).shortName}`;
   }
   if (obj.type === 'tombstone') {
     const tombCreepName =
@@ -1370,7 +1371,10 @@ export function buildObjectInspectSections(
       obj.type === 'spawn' ? findSpawningCreepForSpawn(obj, context?.tileObjects) : null;
     const spawningBody = spawningCreep ? summarizeCreepBody(spawningCreep.body) : null;
     spawning = {
-      name: typeof obj.spawning.name === 'string' && obj.spawning.name ? obj.spawning.name : 'creep',
+      name:
+        typeof obj.spawning.name === 'string' && obj.spawning.name
+          ? obj.spawning.name
+          : getObjectTypeLabel('creep', activeLocale),
       remainingTicks,
       needTime,
       progressPercent,
@@ -1629,15 +1633,22 @@ export function buildObjectInspectSections(
       ? store.resources.find(r => r.type === mineral)?.amount ?? finiteNumber(obj.mineralAmount) ?? 0
       : 0;
     const energyAmt = store.resources.find(r => r.type === 'energy')?.amount ?? 0;
+    let compoundValue = t('inspector.fields.emptySlot', opts);
+    if (mineral) {
+      const mineralInfo = getMarketResourceInfo(mineral, activeLocale);
+      const compoundLabel =
+        mineralInfo.shortName.toLowerCase() !== mineral.toLowerCase()
+          ? `${mineralInfo.shortName} (${mineral})`
+          : mineralInfo.shortName;
+      compoundValue = `${compoundLabel} · ${formatNumber(mineralAmt, 'full', activeLocale)}`;
+    }
     sections.push({
       id: 'lab',
       title: t('inspector.sections.lab', opts),
       rows: [
         {
           label: t('inspector.fields.currentCompound', opts),
-          value: mineral
-            ? `${mineral} · ${formatNumber(mineralAmt, 'full', activeLocale)}`
-            : t('inspector.fields.emptySlot', opts),
+          value: compoundValue,
         },
         {
           label: t('inspector.fields.boostEnergy', opts),
@@ -1682,7 +1693,7 @@ export function buildObjectInspectSections(
           value: `${formatNumber(energy, 'full', activeLocale)} / 300,000`,
         },
         {
-          label: 'Ghodium (G)',
+          label: t('inspector.fields.ghodiumStore', opts),
           value: `${formatNumber(ghodium, 'full', activeLocale)} / 5,000`,
         },
       ],
@@ -1754,8 +1765,8 @@ export function buildObjectInspectSections(
       {
         label: t('inspector.fields.mineralType', opts),
         value:
-          typeof obj.mineralType === 'string'
-            ? obj.mineralType
+          typeof obj.mineralType === 'string' && obj.mineralType
+            ? getMarketResourceInfo(obj.mineralType, activeLocale).name
             : t('inspector.fields.unknown', opts),
       },
       {
@@ -1781,7 +1792,7 @@ export function buildObjectInspectSections(
         label: t('inspector.fields.depositType', opts),
         value:
           typeof obj.depositType === 'string' && obj.depositType
-            ? obj.depositType
+            ? getMarketResourceInfo(obj.depositType, activeLocale).shortName
             : t('inspector.fields.unknown', opts),
         tone: 'accent',
       },
@@ -1866,7 +1877,7 @@ export function buildObjectInspectSections(
       rows: [
         {
           label: t('inspector.fields.powerReserve', opts),
-          value: `${formatNumber(powerAmt, 'full', activeLocale)} Power`,
+          value: `${formatNumber(powerAmt, 'full', activeLocale)} ${getMarketResourceInfo('power', activeLocale).shortName}`,
           tone: 'accent',
         },
       ],
@@ -1974,8 +1985,10 @@ export function buildObjectInspectSections(
       });
     }
   } else if (obj.type === 'powerCreep') {
-    const rawClass = typeof obj.className === 'string' && obj.className.trim() ? obj.className.trim() : 'operator';
-    const classLabel = rawClass.charAt(0).toUpperCase() + rawClass.slice(1);
+    const classLabel = getPowerCreepClassLabel(
+      typeof obj.className === 'string' ? obj.className : undefined,
+      activeLocale,
+    );
     const pcLevel = finiteNumber(obj.level) ?? 0;
     const pcRows: InspectMetricRow[] = [
       {
@@ -2064,7 +2077,10 @@ export function buildObjectInspectSections(
       });
     }
     if (typeof obj.resourceType === 'string' && obj.resourceType) {
-      extraRows.push({label: t('inspector.fields.resourceType', opts), value: obj.resourceType});
+      extraRows.push({
+        label: t('inspector.fields.resourceType', opts),
+        value: getMarketResourceInfo(obj.resourceType, activeLocale).name,
+      });
     }
     const extraProgress = finiteNumber(obj.progress);
     const extraTotal = finiteNumber(obj.progressTotal);

@@ -18,4 +18,5 @@ export const common: DeepStringRecord<typeof enCommon> = {
   actions: {
     cancel: '取消',
   },
+  defaultCommander: '指挥官',
 };

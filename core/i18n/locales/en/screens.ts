@@ -258,6 +258,8 @@ export const screens = {
     playersCount: '{{count}} players',
   },
   world: {
+    statusDemo: 'DEMO',
+    statusLive: 'LIVE',
     statusPaused: 'Paused',
     statusReconnecting: 'Reconnecting',
     statusError: 'Error',
@@ -429,6 +431,7 @@ export const screens = {
     searchButton: 'Search',
     mySeasonRankTitle: 'My Season Rank',
     seasonUnranked: 'Unranked',
+    kindPower: 'Power',
     myRankTitle: 'My {{kind}} Rank · {{season}}',
     currentMonth: 'This Month',
     unranked: 'Unranked',
@@ -471,6 +474,9 @@ export const screens = {
     title: 'Power Creeps',
     back: 'Back',
     refreshA11y: 'Refresh Power Creeps',
+    gplEyebrow: 'Global Power Level (GPL)',
+    powerUnit: 'power',
+    ttlFormat: 'TTL {{ticks}}',
     demoBanner:
       'Demo Mode: Creating, renaming, upgrading powers, and deleting run locally in memory without network requests.',
     usedLevels: 'Used Levels',

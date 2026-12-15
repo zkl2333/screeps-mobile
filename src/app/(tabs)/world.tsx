@@ -1013,10 +1013,10 @@ export default function WorldScreen() {
       return {label: t('screens.world.statusPaused'), color: palette.warning};
     }
     if (liveStatus === 'demo') {
-      return {label: 'DEMO', color: palette.success};
+      return {label: t('screens.world.statusDemo'), color: palette.success};
     }
     if (liveStatus === 'live') {
-      return {label: 'LIVE', color: palette.success};
+      return {label: t('screens.world.statusLive'), color: palette.success};
     }
     if (liveStatus === 'reconnecting') {
       return {label: t('screens.world.statusReconnecting'), color: palette.warning};
@@ -1356,8 +1356,8 @@ export default function WorldScreen() {
   };
 
   const safeMode = useMemo(
-    () => roomSafeMode(matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs),
-    [matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs],
+    () => roomSafeMode(matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs, locale),
+    [matchedLiveRoomState.objects, matchedLiveRoomState.gameTime, shardClock?.tickMs, locale],
   );
   const setMaxDpr = useLiveRoomStore(s => s.setMaxDpr);
   const setMaxFps = useLiveRoomStore(s => s.setMaxFps);

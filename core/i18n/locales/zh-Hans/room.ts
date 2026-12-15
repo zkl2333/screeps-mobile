@@ -18,4 +18,9 @@ export const room: DeepStringRecord<typeof enRoom> = {
   renderer: {
     webglError: 'WebGL 渲染器异常',
   },
+  safeModeDuration: {
+    hoursMinutes: '{{hours}}时 {{minutes}}分',
+    minutesSeconds: '{{minutes}}分 {{seconds}}秒',
+    seconds: '{{seconds}}秒',
+  },
 };

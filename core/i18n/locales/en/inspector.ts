@@ -129,6 +129,7 @@ export const inspector = {
     ready: 'Ready',
     chargingOrCooldown: 'Charging / Cooldown',
     energyLoaded: 'Energy Loaded',
+    ghodiumStore: 'Ghodium (G)',
     powerStore: 'Power',
     energyStore: 'Energy',
     launchRoom: 'Launch Room',

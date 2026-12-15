@@ -425,7 +425,7 @@ test('createDemoSppPayload localizes demo copy for zh-Hans and en', () => {
   assert.equal(zhPayload.cards?.[0].title, '帝国概览');
   assert.deepEqual(zhPayload.cards?.[1].blocks[0], {
     type: 'table',
-    cols: ['房间', 'RCL', 'Storage', '孵化', '安全'],
+    cols: ['房间', 'RCL', '仓库', '孵化', '安全'],
     rows: [
       ['W1N1', 8, 640_000, '2/3', false],
       ['W2N1', 7, 118_000, '1/3', true],

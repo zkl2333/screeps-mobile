@@ -43,6 +43,7 @@ import {
   getOperatorPowerById,
   getOperatorPowers,
   getPowerCategoryMeta,
+  getPowerCreepClassLabel,
   validatePowerCreepName,
   type OperatorPowerMeta,
   type PowerCreepItem,
@@ -555,14 +556,14 @@ export default function PowerCreepsScreen() {
           <View style={styles.gplTopRow}>
             <View style={styles.gplTitleCol}>
               <Text style={[styles.gplEyebrow, {color: palette.textSecondary}]}>
-                Global Power Level (GPL)
+                {t('screens.powerCreeps.gplEyebrow')}
               </Text>
               <View style={styles.gplLevelLine}>
                 <Text style={[styles.gplLevelValue, {color: palette.textPrimary}]}>
                   Lv.{gpl.level}
                 </Text>
                 <Text style={[styles.gplPointsText, {color: palette.textMuted}]}>
-                  {formatNumber(gpl.points, 'compact', locale, compactNumberStylePreference)} power · {formatPercent(gpl.progressPercent)}
+                  {formatNumber(gpl.points, 'compact', locale, compactNumberStylePreference)} {t('screens.powerCreeps.powerUnit')} · {formatPercent(gpl.progressPercent)}
                 </Text>
               </View>
             </View>
@@ -719,7 +720,7 @@ export default function PowerCreepsScreen() {
                       </Text>
                       <View style={[styles.classPill, {backgroundColor: palette.bgMuted}]}>
                         <Text style={[styles.classPillText, {color: palette.textSecondary}]}>
-                          Operator
+                          {getPowerCreepClassLabel(creep.className, locale)}
                         </Text>
                       </View>
                     </View>
@@ -742,7 +743,9 @@ export default function PowerCreepsScreen() {
                       <View style={styles.ttlRow}>
                         <Clock size={12} color={palette.textMuted} />
                         <Text style={[styles.ttlText, {color: palette.textMuted}]}>
-                          TTL {formatNumber(creep.ticksToLive, 'full', locale)}
+                          {t('screens.powerCreeps.ttlFormat', {
+                            ticks: formatNumber(creep.ticksToLive, 'full', locale),
+                          })}
                         </Text>
                       </View>
                     ) : null}

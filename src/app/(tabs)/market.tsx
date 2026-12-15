@@ -43,6 +43,7 @@ import {
   getMarketResourceInfo,
   getMoneyHistoryTypeLabel,
   isSeasonShard,
+  matchesMarketResourceSearch,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
   type MoneyHistoryEntry,
@@ -268,18 +269,10 @@ function AccountMarket() {
   }, [season, selectedCategory, setSelectedCategory]);
 
   const filteredIndexItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return rawIndexItems.filter(item => {
       if (season && isAccountMarketResource(item.code)) return false;
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
-      if (!q) return true;
-      const localized = getMarketResourceInfo(item.code, locale);
-      return (
-        item.code.toLowerCase().includes(q) ||
-        localized.name.toLowerCase().includes(q) ||
-        localized.shortName.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q)
-      );
+      return matchesMarketResourceSearch(item.code, searchQuery, locale, item.name);
     });
   }, [locale, rawIndexItems, searchQuery, selectedCategory, season]);
 

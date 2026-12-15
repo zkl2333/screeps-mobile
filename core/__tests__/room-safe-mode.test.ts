@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {roomSafeMode} from '../room-safe-mode.ts';
 
 const objects = {
@@ -25,4 +26,18 @@ test('short countdowns preserve exact ticks and omit estimates without a usable 
   assert.equal(roomSafeMode(objects, 18200, NaN)?.duration, '');
   assert.equal(roomSafeMode(objects, 18200)?.label, '1k');
   assert.equal(roomSafeMode({a: {type: 'controller', safeModeAvailable: 3}}, 0)?.active, false);
+});
+
+test('safe mode duration formats zh-Hans when locale is provided and keeps English default when omitted', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.equal(roomSafeMode(objects, 1000, 3000)?.duration, '15h 10m');
+    assert.equal(roomSafeMode(objects, 1000, 3000, 'zh-Hans')?.duration, '15时 10分');
+    assert.equal(roomSafeMode(objects, 19139, 1000, 'zh-Hans')?.duration, '1分 1秒');
+    assert.equal(roomSafeMode(objects, 19199, 2500, 'zh-Hans')?.duration, '3秒');
+    assert.equal(roomSafeMode(objects, 1000, 3000, 'en')?.duration, '15h 10m');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

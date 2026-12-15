@@ -8,7 +8,7 @@ import {
   createUnauthenticatedSessionPatch,
   type AuthMode,
 } from '@core/auth-session';
-import {t} from '@core/i18n';
+import {getActiveLocale, t} from '@core/i18n';
 import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
@@ -411,7 +411,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           throw new Error(t('stores.auth.missingUserId'));
         }
 
-        const username = me.username || 'Commander';
+        const username = me.username || t('common.defaultCommander', {lng: getActiveLocale()});
         if (profileId && !get().profiles.some(p => p.id === profileId)) {
           set({connecting: false, error: t('stores.auth.profileNotFound')});
           return false;

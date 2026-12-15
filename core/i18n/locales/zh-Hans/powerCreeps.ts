@@ -8,6 +8,9 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
     offense: '进攻干扰',
     logistics: '视野与物流',
   },
+  classes: {
+    operator: '操作员',
+  },
   powers: {
     p1: {
       name: '生成 ops',

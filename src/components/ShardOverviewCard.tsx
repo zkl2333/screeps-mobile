@@ -191,7 +191,9 @@ export function ShardOverviewCard({
                 : '—';
 
           const speedText =
-            item.tickDurationMs !== null ? `${(item.tickDurationMs / 1000).toFixed(2)}s/t` : '—';
+            item.tickDurationMs !== null
+              ? `${(item.tickDurationMs / 1000).toFixed(2)}${t('components.shardOverview.speedUnit')}`
+              : '—';
 
           return (
             <Pressable

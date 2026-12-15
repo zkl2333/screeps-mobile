@@ -1210,6 +1210,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   const minSec = minRep.sections.find(s => s.id === 'mineral');
+  assert.ok(minSec?.rows.some(r => r.label === '元素类型' && r.value === '催化剂 (Catalyst)'));
   assert.ok(minSec?.rows.some(r => r.label === '矿脉密度' && r.value === '极高密度 (100,000)'));
 
   const depRep = buildObjectInspectSections(
@@ -1220,7 +1221,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   const depSec = depRep.sections.find(s => s.id === 'deposit');
-  assert.ok(depSec?.rows.some(r => r.label === '商品原矿' && r.value === 'silicon'));
+  assert.ok(depSec?.rows.some(r => r.label === '商品原矿' && r.value === '硅'));
   assert.ok(depSec?.rows.some(r => r.label === '累计已开采' && r.value === '12,400'));
   assert.ok(depSec?.rows.some(r => r.label === '上次开采冷却' && r.tone === 'warning'));
 
@@ -1262,7 +1263,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   assert.equal(pbRep.store.resources.length, 0);
-  assert.ok(pbRep.sections.find(s => s.id === 'powerBank')?.rows.some(r => r.label === '超能储量' && r.value === '6,200 Power'));
+  assert.ok(pbRep.sections.find(s => s.id === 'powerBank')?.rows.some(r => r.label === '超能储量' && r.value === '6,200 超能'));
 
   const portalRep = buildObjectInspectSections(
     {
@@ -1305,7 +1306,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   const pcSec = pcRep.sections.find(s => s.id === 'powerCreep');
-  assert.ok(pcSec?.rows.some(r => r.label === '职业与等级' && r.value === 'Operator · Lv.14'));
+  assert.ok(pcSec?.rows.some(r => r.label === '职业与等级' && r.value === '操作员 · Lv.14'));
   assert.ok(pcSec?.rows.some(r => r.label === '生成 ops' && r.value.includes('Lv.4') && r.value.includes('18')));
   assert.ok(pcSec?.rows.some(r => r.label === '强化母巢' && r.value === 'Lv.3 · 就绪'));
 
@@ -2066,5 +2067,119 @@ test('WORK combat metrics distinguish unboosted, single-direction, harvest 3/5/7
   assert.equal(
     formatCreepBodyCombatSummary(lhWork.categories[0].combat, 'en'),
     'Build 7.5/t · Repair 150/t',
+  );
+});
+
+test('live room inspector localizes resource titles, lab compounds, nuker, unknown power class, spawning fallback, and extra resourceType', () => {
+  const users = {u1: {username: 'Tester'}};
+  const nowTick = 10_000;
+
+  assert.equal(
+    getObjectDisplayTitle({_id: 'l1', type: 'lab', x: 1, y: 1, store: {XUH2O: 500}}, 'zh-Hans'),
+    '实验室 · T3 攻击',
+  );
+  assert.equal(
+    getObjectDisplayTitle({_id: 'l1', type: 'lab', x: 1, y: 1, store: {XUH2O: 500}}, 'en'),
+    'Lab · T3 Attack',
+  );
+  assert.equal(
+    getObjectDisplayTitle({_id: 'm1', type: 'mineral', x: 2, y: 2, mineralType: 'U'}, 'zh-Hans'),
+    '矿物 · Utrium (U)',
+  );
+  assert.equal(
+    getObjectDisplayTitle({_id: 'd1', type: 'deposit', x: 3, y: 3, depositType: 'metal'}, 'zh-Hans'),
+    '沉积物 · 金属',
+  );
+  assert.equal(
+    getObjectDisplayTitle({_id: 'r1', type: 'energy', x: 4, y: 4, resourceType: 'energy'}, 'zh-Hans'),
+    '掉落能量 · 能量',
+  );
+  assert.equal(
+    getObjectDisplayTitle({_id: 'r2', type: 'resource', x: 4, y: 5, resourceType: 'power'}, 'zh-Hans'),
+    '掉落资源 · 超能',
+  );
+
+  // Lab compound formats shortName (code) when distinct, and omits duplicate code when equal
+  const labBoosted = buildObjectInspectSections(
+    {_id: 'lab_b', type: 'lab', x: 5, y: 5, store: {XUH2O: 1500, energy: 2000}},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'zh-Hans',
+  );
+  assert.ok(
+    labBoosted.sections
+      .find(s => s.id === 'lab')
+      ?.rows.some(r => r.label === '当前化合物' && r.value === 'T3 攻击 (XUH2O) · 1,500'),
+  );
+
+  const labOh = buildObjectInspectSections(
+    {_id: 'lab_oh', type: 'lab', x: 5, y: 6, store: {OH: 600, energy: 0}},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'zh-Hans',
+  );
+  assert.ok(
+    labOh.sections
+      .find(s => s.id === 'lab')
+      ?.rows.some(r => r.label === '当前化合物' && r.value === 'OH · 600'),
+  );
+
+  // Nuker ghodiumStore field
+  const nukerRep = buildObjectInspectSections(
+    {_id: 'nk1', type: 'nuker', x: 6, y: 6, store: {energy: 100_000, G: 2_500}},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'zh-Hans',
+  );
+  assert.ok(
+    nukerRep.sections
+      .find(s => s.id === 'nuker')
+      ?.rows.some(r => r.label === 'Ghodium (G)' && r.value === '2,500 / 5,000'),
+  );
+
+  // Spawning without explicit name uses localized creep label
+  const spawnRep = buildObjectInspectSections(
+    {_id: 'sp1', type: 'spawn', x: 7, y: 7, spawning: {needTime: 30, spawnTime: nowTick + 10}},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'en',
+  );
+  assert.equal(spawnRep.spawning?.name, 'Creep');
+
+  // Unknown power creep class capitalizes fallback; extra resourceType localizes via market info
+  const customPc = buildObjectInspectSections(
+    {_id: 'pc_c', type: 'powerCreep', x: 8, y: 8, className: 'executor', level: 2},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'zh-Hans',
+  );
+  assert.ok(
+    customPc.sections
+      .find(s => s.id === 'powerCreep')
+      ?.rows.some(r => r.label === '职业与等级' && r.value === 'Executor · Lv.2'),
+  );
+
+  const extraObj = buildObjectInspectSections(
+    {_id: 'ex1', type: 'seasonSymbol', x: 9, y: 9, resourceType: 'power'},
+    users,
+    nowTick,
+    'u1',
+    0,
+    'zh-Hans',
+  );
+  assert.ok(
+    extraObj.sections
+      .find(s => s.id === 'extra')
+      ?.rows.some(r => r.label === '资源类型' && r.value === '超能 (Power)'),
   );
 });

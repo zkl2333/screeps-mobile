@@ -132,6 +132,7 @@ export const inspector: DeepStringRecord<typeof enInspector> = {
     ready: '已就绪',
     chargingOrCooldown: '充能/冷却中',
     energyLoaded: '能量装填',
+    ghodiumStore: 'Ghodium (G)',
     powerStore: 'Power 储量',
     energyStore: '能量储量',
     launchRoom: '来源房间',

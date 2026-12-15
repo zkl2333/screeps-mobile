@@ -38,6 +38,7 @@ import {
   POWER_CATEGORY_META,
   canUpgradePowerSkill,
   formatPowerCountdown,
+  getPowerCreepClassLabel,
 } from '../power-creeps.ts';
 import {SERVER_PRESETS, normalizeServerUrl} from '../screeps-routing.ts';
 import {buildStorageOverviewSummary} from '../storage-stats.ts';
@@ -240,6 +241,8 @@ test('runtime locale switching dynamically updates core modules without restart'
     // core/power-creeps
     assert.equal(POWER_CATEGORY_META[0].label, '经济生产');
     assert.equal(OPERATOR_POWERS[0].name, '生成 ops');
+    assert.equal(getPowerCreepClassLabel('operator'), '操作员');
+    assert.equal(getPowerCreepClassLabel('strategist'), 'Strategist');
     assert.equal(formatPowerCountdown(null), '即将就绪');
     const zhUpgradeCheck = canUpgradePowerSkill(
       {
@@ -308,6 +311,8 @@ test('runtime locale switching dynamically updates core modules without restart'
     // core/power-creeps
     assert.equal(POWER_CATEGORY_META[0].label, 'Economy');
     assert.equal(OPERATOR_POWERS[0].name, 'Generate Ops');
+    assert.equal(getPowerCreepClassLabel('operator'), 'Operator');
+    assert.equal(getPowerCreepClassLabel('strategist'), 'Strategist');
     assert.equal(formatPowerCountdown(null), 'Ready soon');
 
     // core/world-map

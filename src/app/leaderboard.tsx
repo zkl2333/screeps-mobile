@@ -249,7 +249,7 @@ export default function LeaderboardScreen() {
               {tabMode === 'scoreboard'
                 ? t('screens.leaderboard.mySeasonRankTitle')
                 : t('screens.leaderboard.myRankTitle', {
-                    kind: tabMode === 'power' ? 'Power' : 'GCL',
+                    kind: tabMode === 'power' ? t('screens.leaderboard.kindPower') : 'GCL',
                     season: selectedSeason ?? t('screens.leaderboard.currentMonth'),
                   })}
             </Text>

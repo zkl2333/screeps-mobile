@@ -14,6 +14,7 @@ import {
   resolvePlayerBadgePresentation,
   type OfficialBadgeEntryStatus,
 } from '@core/badge-cache';
+import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useTheme} from '@/theme/useTheme';
 import {
   ensureOfficialBadge,
@@ -55,6 +56,7 @@ export function PlayerBadge({
   size = 48,
   style,
 }: PlayerBadgeProps) {
+  const {t, locale} = useAppTranslation();
   const {isDark, palette} = useTheme();
   const cleanName = (username || '').trim();
   const canonicalName = resolveOfficialBadgeUsername(null, cleanName);
@@ -122,8 +124,8 @@ export function PlayerBadge({
 
   const fallbackXml = useMemo(() => {
     if (customXml || presentation.kind !== 'fallback') return null;
-    return buildFallbackBadgeSvg(badge, queryName || 'Commander');
-  }, [badge, customXml, presentation.kind, queryName]);
+    return buildFallbackBadgeSvg(badge, queryName || t('common.defaultCommander', {lng: locale}));
+  }, [badge, customXml, locale, presentation.kind, queryName, t]);
 
   const circleBaseStyle = {
     width: size,

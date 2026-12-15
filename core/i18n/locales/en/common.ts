@@ -15,4 +15,5 @@ export const common = {
   actions: {
     cancel: 'Cancel',
   },
+  defaultCommander: 'Commander',
 } as const;

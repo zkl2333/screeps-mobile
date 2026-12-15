@@ -389,6 +389,29 @@ export function getMarketResourceInfo(
   };
 }
 
+/** Match a market resource against user search across code, active locale labels, and English labels. */
+export function matchesMarketResourceSearch(
+  resourceType: string,
+  query: string,
+  locale?: SupportedLocale,
+  fallbackName?: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const code = String(resourceType || '').trim();
+  const localized = getMarketResourceInfo(code, locale);
+  if (
+    code.toLowerCase().includes(q) ||
+    localized.name.toLowerCase().includes(q) ||
+    localized.shortName.toLowerCase().includes(q) ||
+    (fallbackName ? fallbackName.toLowerCase().includes(q) : false)
+  ) {
+    return true;
+  }
+  const enInfo = getMarketResourceInfo(code, 'en');
+  return enInfo.name.toLowerCase().includes(q) || enInfo.shortName.toLowerCase().includes(q);
+}
+
 const COMPRESSED_COMMODITIES = new Set([
   'utrium_bar',
   'lemergium_bar',
