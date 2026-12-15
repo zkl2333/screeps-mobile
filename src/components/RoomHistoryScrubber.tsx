@@ -25,6 +25,10 @@ import {
 } from 'react-native';
 
 import {formatNumber} from '@core/format';
+import {
+  formatEditableNumberDisplay,
+  reconcileNumericInputChange,
+} from '@core/market-number-input';
 import {estimateHistoryFrameTimestamp, HISTORY_CHUNK_SIZE} from '@core/room-history';
 import {AppIcon} from '@/components/AppIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
@@ -539,27 +543,58 @@ export function RoomHistoryScrubber({
             </Text>
 
             <View style={styles.jumpInputRow}>
-              <TextInput
-                value={jumpInput}
-                onChangeText={txt => {
-                  setJumpInput(txt);
-                  if (jumpError) setJumpError(null);
-                }}
-                keyboardType="number-pad"
-                returnKeyType="go"
-                onSubmitEditing={handleConfirmJump}
-                placeholder={t('components.historyScrubber.jumpPlaceholder')}
-                placeholderTextColor={palette.textMuted}
-                autoFocus
+              <View
                 style={[
-                  styles.jumpInput,
+                  styles.jumpInputBox,
                   {
                     backgroundColor: inputBg,
-                    color: palette.textPrimary,
                     borderColor: jumpError ? palette.danger : palette.separator,
                   },
-                ]}
-              />
+                ]}>
+                <TextInput
+                  value={formatEditableNumberDisplay(jumpInput, false)}
+                  onChangeText={txt => {
+                    const next = reconcileNumericInputChange(jumpInput, txt, {
+                      allowDecimal: false,
+                    });
+                    if (next !== null) {
+                      setJumpInput(next);
+                      if (jumpError) setJumpError(null);
+                    }
+                  }}
+                  keyboardType="number-pad"
+                  textContentType="none"
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  autoCorrect={false}
+                  spellCheck={false}
+                  returnKeyType="go"
+                  onSubmitEditing={handleConfirmJump}
+                  placeholder={t('components.historyScrubber.jumpPlaceholder')}
+                  placeholderTextColor={palette.textMuted}
+                  autoFocus
+                  style={[styles.jumpInput, {color: palette.textPrimary}]}
+                />
+                {jumpInput.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('components.marketTrade.clearInputA11y')}
+                    hitSlop={6}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setJumpInput('');
+                      if (jumpError) setJumpError(null);
+                    }}
+                    style={({pressed}) => [styles.jumpClearBtn, {opacity: pressed ? 0.6 : 1}]}>
+                    <AppIcon
+                      sf="xmark.circle.fill"
+                      size={15}
+                      color={palette.textMuted}
+                      fallback={<X size={14} color={palette.textMuted} />}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
               <Pressable
                 accessibilityRole="button"
                 onPress={handleConfirmJump}
@@ -910,17 +945,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  jumpInput: {
+  jumpInputBox: {
     flex: 1,
     height: 42,
     borderRadius: RADIUS.md,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
+    paddingLeft: 12,
+    paddingRight: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  jumpInput: {
+    flex: 1,
+    height: '100%',
     fontSize: 15,
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+  },
+  jumpClearBtn: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   jumpGoBtn: {
     height: 42,

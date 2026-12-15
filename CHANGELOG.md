@@ -11,6 +11,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Upgraded large-number inputs across Create, Deal, and Manage trade sheets with live thousands separators, BigInt lossless unit-mode selection (`个 / 万 / 亿` or `1 / K / M / B` following the **Number Units** preference), live conversion readouts, unit-aware paste parsing (`k`/`m`/`b`/`千`/`万`/`亿`), one-tap clear buttons, quick additive amount pills (`+1K`–`+100K` / `+1千`–`+50万`, capped by `max` on Deal), and `All Stock` / cached `Current` / `Best Ask` / `Best Bid` shortcuts; also renamed the order-book header metrics to **Best Ask / Best Bid** for clarity.
+- Fixed Credits balance displays across Overview, Account, Market header, and trade sheets to follow the **Number Units** setting consistently, and increased balance compact precision (up to 4 decimals for `亿/万亿/B/T` and 3 decimals for `万/K/M` with trailing zeros trimmed).
 - Redesigned the Market header, My Orders filterable compact cards, and trade sheets with frameless resource icons, restrained rounded corners, a dedicated resource picker view, a single-screen 3-step create-order flow, and a sticky semantic submit bar.
 - Sanitized invalid room names (such as literal `"undefined"`, `"null"`, or placeholder strings) on account items (`pixel`, `cpuUnlock`, `accessKey`, `token`), regular orders, and Credits ledger routes, distinguishing global account items from unknown rooms.
 - Browse the full virtualized order book beyond the previous 60-order limit. Prices use thousands separators and cumulative bars show depth. Sort by price in either direction, freight-adjusted price, quantity or distance, and filter by room or order ID.
@@ -18,6 +20,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Unified the Room History jump-to-Tick input with live thousands separators, unit-aware paste cleanup, and a quick clear button.
 - Split live-room rendering controls in Display Options into independent **Resolution (DPR)** (`1× / 2× / 3×`, default `3×`) and **Frame Rate (FPS)** (`20 / 30 / 60 / Native`, default `60`) selectors with automatic migration from legacy quality presets, auto-boosting `20/30 FPS` to `60 FPS` during pan/zoom gestures, fixing integer frame-interval truncation in the PixiJS ticker so locked frame rates hold steady across 60–120 Hz displays, and streamlining the performance HUD readout.
 - Upgraded the Creep body-parts panel with 30 standard boost compound tiers (`T1 / T2 / T3` color-coded badges and header tier summary), compact per-category stats with effective combat/output breakdown for all 8 part types, cleaner proportional black damage/destroyed overlays, and integer SVG canvas padding to eliminate right/bottom dot edge clipping.
 - Guarded room controller safe-mode visual effects when `gameTime` is not yet initialized so safe-mode rings and glow do not flash prematurely.
@@ -69,6 +72,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 升级新建挂单、吃单与订单管理弹窗的大数输入体验：支持实时千分位分隔、基于 BigInt 无损换算的输入单位直选（跟随「大数单位」切换 `个 / 万 / 亿` 或 `1 / K / M / B`）、右侧实时换算读数、带单位粘贴清洗（`k`/`m`/`b`/`千`/`万`/`亿`）、一键清空按钮、挂单/吃单/扩量快捷累加条（吃单按最大可成交量夹紧）以及卖单「全库」与改价「现价 / 卖一 / 买一」快捷填入；同时将盘口顶栏文案统一为「卖一价 / 买一价」（`Best Ask / Best Bid`）以消除买卖视角歧义。
+- 修复总览页、账号页、市场顶栏及交易弹窗的可用余额单位未完全跟随「大数单位」设置的问题，并提升余额缩写精度（`亿/万亿/B/T` 档最多保留 4 位小数、`万/K/M` 档最多保留 3 位小数，自动去除末尾无效 0）。
 - 翻新市场页顶栏、我的挂单交互式筛选与紧凑 2 行卡片，以及新建/吃单/管理弹窗：去除资源图标外框套娃与过圆胶囊，改为二级选资源视图、一屏 3 段式下单流与吸底语义提交栏。
 - 清洗跨 Shard 账号物品（`pixel`、`cpuUnlock`、`accessKey`、`token`）、普通挂单与资金流水中的无效房间名（如字面 `undefined`、`null`、`No_ROOM` 与无效房名），并在界面区分全局账号物品与未知房间文案。
 - 全量虚拟化盘口移除 60 条上限，显示精确千分位单价与累计深度条。支持单价升降序、含路费单价、数量和距离排序，可按房间名或订单 ID 筛选。
@@ -76,6 +81,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 统一房间历史回放「跳转至 Tick」输入框，接入实时千分位分隔、粘贴单位清洗与一键清空按钮。
 - 将实时房间显示设置拆分为独立的**分辨率（DPR）**（`1× / 2× / 3×`，默认 `3×`）与**帧率上限（FPS）**（`20 / 30 / 60 / 原生`，默认 `60`）两项分段开关，自动迁移旧版画质档位配置；拖拽缩放时自动将 `20/30 FPS` 临时升至 `60 FPS` 保持跟手，修复 PixiJS 渲染时钟整数截断导致的锁帧掉帧问题（60–120 Hz 屏幕全档稳帧），并精简性能监控条展示。
 - 升级 Creep 身体部件面板：识别全部 30 种标准强化化合物的 `T1 / T2 / T3` 档位与三色分层，新增顶栏档位摘要、精炼分类统计行及全部 8 类部件的有效实战数值折算（攻伤/破甲/治疗/承伤/容量/疲劳与采建修效率），统一受损与损毁圆点为按真实掉血比例自顶向下覆盖的纯黑遮罩，并采用整数画布留边修复圆点右下边缘轻微裁剪。
 - 修复房间控制器安全模式特效在 `gameTime` 尚未就绪时误触发闪现的问题。

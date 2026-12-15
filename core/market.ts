@@ -1024,7 +1024,7 @@ export function formatCompactCredits(
   const abs = Math.abs(amount);
   if (Math.round(abs) >= 10_000) {
     const style = resolveCompactNumberStyle(compactStyle, locale);
-    return sign + formatCompactMagnitude(abs, style, 'credits');
+    return sign + formatCompactMagnitude(abs, style, 'balance');
   }
   return `${sign}${getMarketNumberFormatter(locale).format(Math.round(abs))}`;
 }

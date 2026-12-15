@@ -145,12 +145,25 @@ export function resolveCompactNumberStyle(
 export function formatCompactMagnitude(
   magnitude: number,
   style: CompactNumberStyle,
-  usage: 'number' | 'axis' | 'credits',
+  usage: 'number' | 'axis' | 'credits' | 'balance',
 ): string {
   const units = compactUnits[style];
   let index = 0;
   while (index + 1 < units.length && magnitude >= units[index + 1][0]) index++;
   const [scale, suffix] = units[index];
+
+  if (usage === 'balance') {
+    const digits = scale >= 100_000_000 ? 4 : 3;
+    const factor = 10 ** digits;
+    const rounded = Math.round(magnitude / (scale / factor)) / factor;
+    const next = units[index + 1];
+    if (next && rounded >= next[0] / scale) {
+      return '1' + next[1];
+    }
+    const unit = suffix === 'k' ? 'K' : suffix;
+    return trimTrailingZeros(rounded.toFixed(digits)) + unit;
+  }
+
   const fixed = usage === 'credits' && scale >= 1_000_000;
   let digits = 1;
   if (usage === 'credits' && suffix !== 'k') digits = 2;

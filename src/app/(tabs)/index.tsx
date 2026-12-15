@@ -23,6 +23,7 @@ import {
   formatPercent,
   formatUpdated,
 } from '@core/format';
+import {formatCompactCredits} from '@core/market';
 import type {RoomSummary} from '@core/overview';
 import {
   hasRoomIncomingNuke,
@@ -521,8 +522,12 @@ export default function OverviewScreen() {
                 {t('screens.overview.creditsTitle')}
               </Text>
             </View>
-            <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatNumber(overview?.account.money ?? 0, 'compact', locale, compactNumberStylePreference)}
+            <Text
+              style={[styles.kpiValue, {color: palette.textPrimary}]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}>
+              {formatCompactCredits(overview?.account.money ?? 0, locale, compactNumberStylePreference)}
             </Text>
             <View style={styles.creditsFootRow}>
               <Text style={[styles.creditsSubText, {color: palette.textMuted}]} numberOfLines={1}>

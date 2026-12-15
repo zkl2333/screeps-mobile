@@ -19,7 +19,7 @@ import {
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {marketCacheKey} from '@core/cache-keys';
-import {formatNumber} from '@core/format';
+import {formatNumber, resolveCompactNumberStyle} from '@core/format';
 import {
   MARKET_MAX_ORDERS_PER_SHARD,
   calcMarketRoomsDistance,
@@ -27,6 +27,7 @@ import {
   evaluateCreateMarketOrder,
   evaluateExtendOrder,
   evaluateMarketDeal,
+  formatCompactCredits,
   formatExactCreditPrice,
   getMarketCategoryOptions,
   getMarketResourceInfo,
@@ -37,6 +38,16 @@ import {
   type MarketOrderEntry,
   type MarketResourceCategory,
 } from '@core/market';
+import {
+  applyAdditiveAmount,
+  baseRawToScaledRaw,
+  formatEditableNumberDisplay,
+  formatScaledConversionHint,
+  getNumericInputUnits,
+  getNumericQuickPresets,
+  reconcileScaledNumericInputChange,
+  type NumericQuickStep,
+} from '@core/market-number-input';
 import {isSeasonServerConfig} from '@core/screeps-routing';
 import {AppIcon} from '@/components/AppIcon';
 import {ProgressBar} from '@/components/ProgressBar';
@@ -93,11 +104,18 @@ export function useTradePanel() {
 }
 
 function useLabels() {
-  const {locale, t} = useAppTranslation();
+  const {locale, t, compactNumberStylePreference} = useAppTranslation();
   return {
     t,
     locale,
+    compactNumberStylePreference,
     cr: (value: number) => formatExactCreditPrice(value, locale) + ' Cr',
+    compactCr: (value: number) =>
+      formatCompactCredits(value, locale, compactNumberStylePreference) + ' Cr',
+    balanceSubValue: (value: number) =>
+      Math.round(Math.abs(value)) >= 10_000
+        ? `≈ ${formatCompactCredits(value, locale, compactNumberStylePreference)} Cr`
+        : undefined,
     qty: (value: number) => formatNumber(value, 'full', locale),
   };
 }
@@ -281,7 +299,7 @@ export function TerminalPicker({
   embedded?: boolean;
 }) {
   const {overview, selected, terminals, select, shard} = terminal;
-  const {t, locale, cr, qty} = useLabels();
+  const {t, locale, compactCr, qty} = useLabels();
   const {palette, isDark} = useTheme();
   const data = selected?.terminal;
   const label = getMarketResourceInfo(resource, locale).shortName;
@@ -303,11 +321,15 @@ export function TerminalPicker({
           <Text style={[styles.terminalHeading, {color: palette.textPrimary}]}>
             {t('components.marketTrade.globalTitle')}
           </Text>
-          <Text style={[styles.terminalStockText, {color: palette.textSecondary}]} numberOfLines={1}>
+          <Text
+            style={[styles.terminalStockText, {color: palette.textSecondary}]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}>
             {t('components.marketTrade.globalHoldings', {
               label,
               amount: qty(overview?.account.resources?.[resource] ?? 0),
-              balance: cr(overview?.account.money ?? 0),
+              balance: compactCr(overview?.account.money ?? 0),
             })}
           </Text>
         </View>
@@ -436,35 +458,313 @@ function GroupedFieldRow({
   placeholder?: string;
 }) {
   const {palette} = useTheme();
+  const {t, locale, compactNumberStylePreference} = useLabels();
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const compactStyle = resolveCompactNumberStyle(compactNumberStylePreference, locale);
+  const unitOptions = getNumericInputUnits(compactStyle);
+  const [unitPower, setUnitPower] = useState(0);
+  const [draft, setDraft] = useState<{base: string; scaled: string} | null>(null);
+  const lastEmittedBaseRef = useRef(value);
+
+  useEffect(() => {
+    if (value !== lastEmittedBaseRef.current) {
+      lastEmittedBaseRef.current = value;
+      setUnitPower(0);
+      setDraft(null);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (!unitOptions.some(option => option.power === unitPower)) {
+      setUnitPower(0);
+      setDraft(null);
+    }
+  }, [unitOptions, unitPower]);
+
+  const activeUnit = unitOptions.find(option => option.power === unitPower) ?? unitOptions[0];
+  const effectiveUnitPower = activeUnit.power;
+  const scaledRaw =
+    draft !== null && draft.base === value && effectiveUnitPower === unitPower
+      ? draft.scaled
+      : baseRawToScaledRaw(value, effectiveUnitPower, {
+          allowDecimal: price,
+          maxFractionDigits: 3,
+        });
+  const displayValue = formatEditableNumberDisplay(scaledRaw, price || effectiveUnitPower > 0);
+  const displayedSuffix =
+    effectiveUnitPower > 0
+      ? suffix
+        ? `${activeUnit.suffixPrefix} ${suffix}`
+        : activeUnit.suffixPrefix
+      : suffix;
+  const resolvedPlaceholder = (() => {
+    if (effectiveUnitPower === 0) {
+      return placeholder ?? (price ? '0.000' : '0');
+    }
+    if (!placeholder) return '0';
+    const cleaned = placeholder.replace(/,/g, '').trim();
+    const scaledPlaceholder = baseRawToScaledRaw(cleaned, effectiveUnitPower, {
+      allowDecimal: price,
+      maxFractionDigits: 3,
+    });
+    return scaledPlaceholder ? formatEditableNumberDisplay(scaledPlaceholder, true) : '0';
+  })();
+  const conversionHint = formatScaledConversionHint(value, {
+    unitPower: effectiveUnitPower,
+    allowDecimal: price,
+    locale,
+    compactNumberStylePreference,
+    suffix,
+  });
+
   return (
     <Pressable
       accessibilityRole="none"
       onPress={() => inputRef.current?.focus()}
-      style={styles.fieldRow}>
-      <Text style={[styles.fieldLabel, {color: palette.textSecondary}]}>{label}</Text>
-      <View style={styles.fieldInputWrap}>
-        <TextInput
-          ref={inputRef}
-          accessibilityLabel={label}
-          keyboardType={price ? 'decimal-pad' : 'number-pad'}
-          style={[styles.fieldInput, {color: palette.textPrimary}]}
-          placeholder={placeholder ?? (price ? '0.000' : '0')}
-          placeholderTextColor={palette.textMuted}
-          value={value}
-          onChangeText={raw => {
-            if (useMarketStore.getState().tradeError) useMarketStore.getState().clearTradeError();
-            const next = raw.replace(',', '.');
-            if ((price ? /^\d*(?:\.\d{0,3})?$/ : /^\d*$/).test(next)) onChange(next);
-          }}
-        />
-        {suffix ? (
-          <Text style={[styles.fieldSuffix, {color: palette.textMuted}]} numberOfLines={1}>
-            {suffix}
-          </Text>
-        ) : null}
+      style={styles.fieldRowWrap}>
+      <View style={styles.fieldRow}>
+        <Text style={[styles.fieldLabel, {color: palette.textSecondary}]}>{label}</Text>
+        <View style={styles.fieldInputWrap}>
+          <TextInput
+            ref={inputRef}
+            accessibilityLabel={label}
+            keyboardType={price || effectiveUnitPower > 0 ? 'decimal-pad' : 'number-pad'}
+            textContentType="none"
+            autoComplete="off"
+            importantForAutofill="no"
+            autoCorrect={false}
+            spellCheck={false}
+            style={[styles.fieldInput, {color: palette.textPrimary}]}
+            placeholder={resolvedPlaceholder}
+            placeholderTextColor={palette.textMuted}
+            value={displayValue}
+            onChangeText={raw => {
+              if (useMarketStore.getState().tradeError) useMarketStore.getState().clearTradeError();
+              const next = reconcileScaledNumericInputChange(scaledRaw, raw, {
+                unitPower: effectiveUnitPower,
+                allowDecimal: price,
+                maxFractionDigits: 3,
+              });
+              if (next !== null) {
+                lastEmittedBaseRef.current = next.baseRaw;
+                if (next.resetUnitToBase) {
+                  setUnitPower(0);
+                }
+                setDraft({base: next.baseRaw, scaled: next.scaledRaw});
+                onChange(next.baseRaw);
+              }
+            }}
+          />
+          {displayedSuffix ? (
+            <Text
+              style={[
+                styles.fieldSuffix,
+                {
+                  color: effectiveUnitPower > 0 ? palette.accent : palette.textMuted,
+                  fontWeight: effectiveUnitPower > 0 ? '700' : '600',
+                },
+              ]}
+              numberOfLines={1}>
+              {displayedSuffix}
+            </Text>
+          ) : null}
+          {scaledRaw.length > 0 || value.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('components.marketTrade.clearInputA11y')}
+              hitSlop={6}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                useMarketStore.getState().clearTradeError();
+                lastEmittedBaseRef.current = '';
+                setDraft({base: '', scaled: ''});
+                onChange('');
+              }}
+              style={({pressed}) => [styles.fieldClearBtn, {opacity: pressed ? 0.6 : 1}]}>
+              <AppIcon
+                sf="xmark.circle.fill"
+                size={16}
+                color={palette.textMuted}
+                fallback={<X size={15} color={palette.textMuted} />}
+              />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+      <View style={styles.unitAssistRow}>
+        <View style={[styles.unitSegTrack, {backgroundColor: palette.segmentedBg}]}>
+          {unitOptions.map(option => {
+            const active = option.power === effectiveUnitPower;
+            return (
+              <Pressable
+                key={option.power}
+                accessibilityRole="button"
+                accessibilityLabel={t('components.marketTrade.inputUnitA11y', {
+                  unit: option.label,
+                })}
+                accessibilityState={{selected: active}}
+                hitSlop={4}
+                onPress={() => {
+                  if (option.power !== effectiveUnitPower) {
+                    void Haptics.selectionAsync();
+                    setUnitPower(option.power);
+                    setDraft(null);
+                  }
+                }}
+                style={({pressed}) => [
+                  styles.unitSegItem,
+                  active && [
+                    styles.unitSegItemActive,
+                    {backgroundColor: palette.segmentedActive},
+                  ],
+                  !active && pressed && {opacity: 0.7},
+                ]}>
+                <Text
+                  style={[
+                    styles.unitSegText,
+                    {
+                      color: active ? palette.accent : palette.textSecondary,
+                      fontWeight: active ? '700' : '500',
+                    },
+                  ]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={styles.unitHintCol}>
+          {conversionHint ? (
+            <Text
+              style={[styles.conversionHint, {color: palette.accent}]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}>
+              {conversionHint}
+            </Text>
+          ) : null}
+        </View>
       </View>
     </Pressable>
+  );
+}
+
+function PriceQuickBar({
+  currentPrice,
+  bestSell,
+  bestBuy,
+}: {
+  currentPrice?: {label: string; onPress: () => void};
+  bestSell?: {label: string; onPress: () => void};
+  bestBuy?: {label: string; onPress: () => void};
+}) {
+  const {palette, isDark} = useTheme();
+  if (!currentPrice && !bestSell && !bestBuy) return null;
+  const sellTextTint = isDark ? palette.warning : '#C2610C';
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.quickPillRow}
+      style={{flexGrow: 0}}>
+      {currentPrice ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={currentPrice.onPress}
+          style={({pressed}) => [
+            styles.quoteTag,
+            {
+              backgroundColor: palette.accentSoft,
+              opacity: pressed ? 0.7 : 1,
+            },
+          ]}>
+          <Text style={[styles.quoteTagText, {color: palette.accent}]}>{currentPrice.label}</Text>
+        </Pressable>
+      ) : null}
+      {bestSell ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={bestSell.onPress}
+          style={({pressed}) => [
+            styles.quoteTag,
+            {
+              backgroundColor: palette.warningSoft,
+              opacity: pressed ? 0.7 : 1,
+            },
+          ]}>
+          <Text style={[styles.quoteTagText, {color: sellTextTint}]}>{bestSell.label}</Text>
+        </Pressable>
+      ) : null}
+      {bestBuy ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={bestBuy.onPress}
+          style={({pressed}) => [
+            styles.quoteTag,
+            {
+              backgroundColor: palette.successSoft,
+              opacity: pressed ? 0.7 : 1,
+            },
+          ]}>
+          <Text style={[styles.quoteTagText, {color: palette.success}]}>{bestBuy.label}</Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function AmountQuickBar({
+  stockPill,
+  addSteps,
+  onAdd,
+  disabled = false,
+}: {
+  stockPill?: {label: string; onPress: () => void};
+  addSteps: readonly NumericQuickStep[];
+  onAdd: (delta: number) => void;
+  disabled?: boolean;
+}) {
+  const {palette, isDark} = useTheme();
+  const sellTextTint = isDark ? palette.warning : '#C2610C';
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.quickPillRow}
+      style={{flexGrow: 0}}>
+      {stockPill ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={stockPill.onPress}
+          style={({pressed}) => [
+            styles.quoteTag,
+            {
+              backgroundColor: palette.warningSoft,
+              opacity: pressed ? 0.7 : 1,
+            },
+          ]}>
+          <Text style={[styles.quoteTagText, {color: sellTextTint}]}>{stockPill.label}</Text>
+        </Pressable>
+      ) : null}
+      {addSteps.map(step => (
+        <Pressable
+          key={step.value}
+          accessibilityRole="button"
+          disabled={disabled}
+          onPress={() => onAdd(step.value)}
+          style={({pressed}) => [
+            styles.quoteTag,
+            {
+              backgroundColor: palette.accentSoft,
+              opacity: disabled ? 0.42 : pressed ? 0.7 : 1,
+            },
+          ]}>
+          <Text style={[styles.quoteTagText, {color: palette.accent}]}>{step.label}</Text>
+        </Pressable>
+      ))}
+    </ScrollView>
   );
 }
 
@@ -677,9 +977,11 @@ type SheetChildProps = FormProps & {
 function Deal({order, params, shard, onSuccess, onClose, bottomInset, busy}: SheetChildProps & {
   order: MarketOrderEntry;
 }) {
-  const {t, cr, qty, locale} = useLabels();
+  const {t, cr, balanceSubValue, qty, locale, compactNumberStylePreference} = useLabels();
   const {palette, isDark} = useTheme();
   const [amount, setAmount] = useState('');
+  const compactStyle = resolveCompactNumberStyle(compactNumberStylePreference, locale);
+  const presets = getNumericQuickPresets(compactStyle);
   const selection = useTerminal(shard);
   const {selected, overview} = selection;
   const worldSize = useWorldMapStore(s => s.worldSizeByShard[shard]);
@@ -734,6 +1036,15 @@ function Deal({order, params, shard, onSuccess, onClose, bottomInset, busy}: She
             onChange={setAmount}
             suffix={info.shortName}
           />
+          <AmountQuickBar
+            addSteps={presets.addSteps}
+            disabled={!max || Number(amount) >= max}
+            onAdd={delta => {
+              void Haptics.selectionAsync();
+              useMarketStore.getState().clearTradeError();
+              setAmount(prev => applyAdditiveAmount(prev, delta, {max}));
+            }}
+          />
           <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
           <View style={styles.quickAmountRow}>
             {[25, 50, 100].map(percent => (
@@ -785,6 +1096,7 @@ function Deal({order, params, shard, onSuccess, onClose, bottomInset, busy}: She
             {
               label: t('components.marketTrade.balance'),
               value: cr(availableCredits),
+              subValue: balanceSubValue(availableCredits),
               dividerBefore: true,
               tone: 'secondary',
             },
@@ -1048,7 +1360,7 @@ function Create({
   initial?: string;
   onPickingChange: (picking: boolean) => void;
 }) {
-  const {t, cr, locale} = useLabels();
+  const {t, cr, balanceSubValue, locale, compactNumberStylePreference} = useLabels();
   const {palette, isDark} = useTheme();
   const [resourceType, setResource] = useState(initial ?? 'energy');
   const [type, setType] = useState<'buy' | 'sell'>('buy');
@@ -1111,7 +1423,16 @@ function Create({
   const showCodeInline = info.shortName.toLowerCase() !== resourceType.toLowerCase();
   const groupBg = isDark ? palette.bgTertiary : palette.bgCard;
   const sellTextTint = isDark ? palette.warning : '#C2610C';
-  const hasQuotes = Boolean(book && (book.bestSell !== null || book.bestBuy !== null));
+  const compactStyle = resolveCompactNumberStyle(compactNumberStylePreference, locale);
+  const presets = getNumericQuickPresets(compactStyle);
+  const sellableStock =
+    type === 'sell'
+      ? Math.floor(
+          isAccountMarketResource(resourceType)
+            ? (selection.overview?.account.resources?.[resourceType] ?? 0)
+            : (selection.selected?.terminal?.store[resourceType] ?? 0),
+        )
+      : 0;
 
   return (
     <>
@@ -1235,54 +1556,36 @@ function Create({
             onChange={setPrice}
             suffix="Cr"
           />
-          {hasQuotes ? (
-            <View style={styles.quoteFillRow}>
-              {book?.bestSell !== null && book?.bestSell !== undefined ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    useMarketStore.getState().clearTradeError();
-                    setPrice(formatPriceInput(book.bestSell!));
-                  }}
-                  style={({pressed}) => [
-                    styles.quoteTag,
-                    {
-                      backgroundColor: palette.warningSoft,
-                      opacity: pressed ? 0.7 : 1,
-                    },
-                  ]}>
-                  <Text style={[styles.quoteTagText, {color: sellTextTint}]}>
-                    {t('components.marketTrade.bestAskTag', {
+          <PriceQuickBar
+            bestSell={
+              book?.bestSell !== null && book?.bestSell !== undefined
+                ? {
+                    label: t('components.marketTrade.bestAskTag', {
                       price: formatExactCreditPrice(book.bestSell, locale),
-                    })}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {book?.bestBuy !== null && book?.bestBuy !== undefined ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    useMarketStore.getState().clearTradeError();
-                    setPrice(formatPriceInput(book.bestBuy!));
-                  }}
-                  style={({pressed}) => [
-                    styles.quoteTag,
-                    {
-                      backgroundColor: palette.successSoft,
-                      opacity: pressed ? 0.7 : 1,
+                    }),
+                    onPress: () => {
+                      void Haptics.selectionAsync();
+                      useMarketStore.getState().clearTradeError();
+                      setPrice(formatPriceInput(book.bestSell!));
                     },
-                  ]}>
-                  <Text style={[styles.quoteTagText, {color: palette.success}]}>
-                    {t('components.marketTrade.bestBidTag', {
+                  }
+                : undefined
+            }
+            bestBuy={
+              book?.bestBuy !== null && book?.bestBuy !== undefined
+                ? {
+                    label: t('components.marketTrade.bestBidTag', {
                       price: formatExactCreditPrice(book.bestBuy, locale),
-                    })}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
+                    }),
+                    onPress: () => {
+                      void Haptics.selectionAsync();
+                      useMarketStore.getState().clearTradeError();
+                      setPrice(formatPriceInput(book.bestBuy!));
+                    },
+                  }
+                : undefined
+            }
+          />
 
           <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
 
@@ -1291,6 +1594,33 @@ function Create({
             value={amount}
             onChange={setAmount}
             suffix={info.shortName}
+          />
+          <AmountQuickBar
+            stockPill={
+              sellableStock > 0
+                ? {
+                    label: t('components.marketTrade.allStock', {
+                      amount: formatNumber(
+                        sellableStock,
+                        'compact',
+                        locale,
+                        compactNumberStylePreference,
+                      ),
+                    }),
+                    onPress: () => {
+                      void Haptics.selectionAsync();
+                      useMarketStore.getState().clearTradeError();
+                      setAmount(String(sellableStock));
+                    },
+                  }
+                : undefined
+            }
+            addSteps={presets.addSteps}
+            onAdd={delta => {
+              void Haptics.selectionAsync();
+              useMarketStore.getState().clearTradeError();
+              setAmount(prev => applyAdditiveAmount(prev, delta));
+            }}
           />
         </View>
 
@@ -1309,6 +1639,7 @@ function Create({
             {
               label: t('components.marketTrade.balance'),
               value: cr(availableCredits),
+              subValue: balanceSubValue(availableCredits),
               dividerBefore: true,
               tone: 'secondary',
             },
@@ -1347,6 +1678,7 @@ type Action = 'changePrice' | 'extend' | 'cancel';
 
 function Manage({
   params,
+  shard,
   order,
   readOnly,
   onSuccess,
@@ -1359,11 +1691,18 @@ function Manage({
   readOnly?: boolean;
   onViewBook: () => void;
 }) {
-  const {t, cr, locale} = useLabels();
+  const {t, cr, balanceSubValue, locale, compactNumberStylePreference} = useLabels();
   const {palette, isDark} = useTheme();
   const [action, setAction] = useState<Action>('changePrice');
   const [value, setValue] = useState('');
   const availableCredits = useOverviewStore(s => s.overview?.account.money ?? 0);
+  const book = useMarketStore(
+    s =>
+      s.orderBookByKey[marketCacheKey(params, order.shard, order.resourceType)] ??
+      s.orderBookByKey[marketCacheKey(params, shard, order.resourceType)],
+  );
+  const compactStyle = resolveCompactNumberStyle(compactNumberStylePreference, locale);
+  const presets = getNumericQuickPresets(compactStyle);
   const changing = action === 'changePrice';
   const priceResult = changing
     ? evaluateChangeOrderPrice({
@@ -1467,13 +1806,67 @@ function Manage({
               <>
                 <View style={[styles.groupCard, {backgroundColor: groupBg, borderColor: palette.separator}]}>
                   <GroupedFieldRow
+                    key={action}
                     price={changing}
                     value={value}
                     onChange={setValue}
                     label={t(changing ? 'components.marketTrade.newPrice' : 'components.marketTrade.extra')}
                     suffix={changing ? 'Cr' : info.shortName}
-                    placeholder={changing ? formatPriceInput(order.price) : '0'}
+                    placeholder={
+                      changing ? formatEditableNumberDisplay(formatPriceInput(order.price), true) : '0'
+                    }
                   />
+                  {changing ? (
+                    <PriceQuickBar
+                      currentPrice={{
+                        label: t('components.marketTrade.currentPriceTag', {
+                          price: formatExactCreditPrice(order.price, locale),
+                        }),
+                        onPress: () => {
+                          void Haptics.selectionAsync();
+                          useMarketStore.getState().clearTradeError();
+                          setValue(formatPriceInput(order.price));
+                        },
+                      }}
+                      bestSell={
+                        book?.bestSell !== null && book?.bestSell !== undefined
+                          ? {
+                              label: t('components.marketTrade.bestAskTag', {
+                                price: formatExactCreditPrice(book.bestSell, locale),
+                              }),
+                              onPress: () => {
+                                void Haptics.selectionAsync();
+                                useMarketStore.getState().clearTradeError();
+                                setValue(formatPriceInput(book.bestSell!));
+                              },
+                            }
+                          : undefined
+                      }
+                      bestBuy={
+                        book?.bestBuy !== null && book?.bestBuy !== undefined
+                          ? {
+                              label: t('components.marketTrade.bestBidTag', {
+                                price: formatExactCreditPrice(book.bestBuy, locale),
+                              }),
+                              onPress: () => {
+                                void Haptics.selectionAsync();
+                                useMarketStore.getState().clearTradeError();
+                                setValue(formatPriceInput(book.bestBuy!));
+                              },
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <AmountQuickBar
+                      addSteps={presets.addSteps}
+                      onAdd={delta => {
+                        void Haptics.selectionAsync();
+                        useMarketStore.getState().clearTradeError();
+                        setValue(prev => applyAdditiveAmount(prev, delta));
+                      }}
+                    />
+                  )}
                 </View>
 
                 <DetailRows
@@ -1490,6 +1883,7 @@ function Manage({
                     {
                       label: t('components.marketTrade.balance'),
                       value: cr(availableCredits),
+                      subValue: balanceSubValue(availableCredits),
                       dividerBefore: true,
                       tone: 'secondary',
                     },
@@ -1842,12 +2236,16 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
+  fieldRowWrap: {
+    flexDirection: 'column',
+  },
   fieldRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 50,
+    minHeight: 48,
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingTop: 8,
+    paddingBottom: 4,
     gap: 12,
   },
   fieldLabel: {
@@ -1858,7 +2256,7 @@ const styles = StyleSheet.create({
   fieldInputWrap: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 6,
   },
@@ -1873,19 +2271,74 @@ const styles = StyleSheet.create({
   fieldSuffix: {
     fontSize: 13,
     fontWeight: '600',
-    maxWidth: 88,
+    maxWidth: 108,
   },
-  quoteFillRow: {
+  fieldClearBtn: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  unitAssistRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    justifyContent: 'space-between',
     gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 9,
+  },
+  unitSegTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 2,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    gap: 2,
+    flexShrink: 0,
+  },
+  unitSegItem: {
+    minWidth: 30,
+    minHeight: 26,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unitSegItemActive: {
+    shadowColor: '#000000',
+    shadowOffset: {width: 0, height: 1},
+    shadowOpacity: 0.08,
+    shadowRadius: 2,
+  },
+  unitSegText: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  unitHintCol: {
+    flex: 1,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  conversionHint: {
+    textAlign: 'right',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  quickPillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     paddingHorizontal: 14,
     paddingBottom: 11,
   },
   quoteTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: 6,
     borderCurve: 'continuous',
   },

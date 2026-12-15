@@ -20,7 +20,6 @@ import {formatOtaRuntimeInfo, getPlatformUpdateUiPolicy} from '@core/ota-update'
 import {
   computeGclProgress,
   computeGplProgress,
-  formatNumber,
   formatUpdated,
   type CompactNumberStylePreference,
 } from '@core/format';
@@ -589,7 +588,7 @@ export default function AccountScreen() {
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.75}>
-                {formatNumber(overview?.account.money ?? 0, 'compact', locale, compactNumberStylePreference)}
+                {formatCompactCredits(overview?.account.money ?? 0, locale, compactNumberStylePreference)}
               </Text>
             </View>
           </View>

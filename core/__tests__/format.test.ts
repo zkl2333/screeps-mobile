@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatAxisNumber,
+  formatCompactMagnitude,
   formatHits,
   formatNumber,
   formatOfficialStatUnit,
@@ -79,6 +80,29 @@ test('omitted style follows active preference and explicit auto follows locale',
   } finally {
     setActiveCompactNumberStylePreference(previous);
   }
+});
+
+test('formatCompactMagnitude balance usage preserves 3/4 decimal precision, trims zeros, and carries cleanly', () => {
+  for (const [value, zh, en] of [
+    [125_400, '12.54万', '125.4K'],
+    [125_432, '12.543万', '125.432K'],
+    [999_999, '100万', '999.999K'],
+    [999_999.5, '100万', '1M'],
+    [4_852_100, '485.21万', '4.852M'],
+    [99_999_999, '1亿', '100M'],
+    [123_456_789, '1.2346亿', '123.457M'],
+    [1_234_567_890, '12.3457亿', '1.2346B'],
+    [2_600_000_000, '26亿', '2.6B'],
+    [999_999_999_999, '1万亿', '1T'],
+    [1.25e12, '1.25万亿', '1.25T'],
+  ] as const) {
+    assert.equal(formatCompactMagnitude(value, 'zh', 'balance'), zh);
+    assert.equal(formatCompactMagnitude(value, 'en', 'balance'), en);
+  }
+  // Credits usage (used by market compact prices) stays unchanged
+  assert.equal(formatCompactMagnitude(2_600_000_000, 'zh', 'credits'), '26.00亿');
+  assert.equal(formatCompactMagnitude(2_600_000_000, 'en', 'credits'), '2.60B');
+  assert.equal(formatCompactMagnitude(99_999_999, 'zh', 'credits'), '1.00亿');
 });
 
 test('overview units describe the measured quantity in each locale', () => {

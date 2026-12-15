@@ -343,7 +343,9 @@ function AccountMarket() {
         volume: volumeText,
         pricePart:
           displayPrice !== null
-            ? t('screens.market.mmoA11yPrice', {price: formatCreditPrice(displayPrice, locale)})
+            ? t('screens.market.mmoA11yPrice', {
+                price: formatCreditPrice(displayPrice, locale, compactNumberStylePreference),
+              })
             : '',
       });
     } else if (item.indexSource === 'pserver') {
@@ -384,7 +386,7 @@ function AccountMarket() {
     const isOrderCountSource = item.indexSource === 'pserver' || item.indexSource === 'count';
     const pillText =
       displayPrice !== null
-        ? formatCreditPrice(displayPrice, locale)
+        ? formatCreditPrice(displayPrice, locale, compactNumberStylePreference)
         : isOrderCountSource
           ? t('screens.market.ordersPill', {count: item.orderCount})
           : t('screens.market.viewBookPill');
@@ -740,7 +742,7 @@ function AccountMarket() {
               {t('screens.market.availableBalanceLabel')}
             </Text>
             <Text style={[styles.balanceSubValue, {color: palette.textPrimary}]} numberOfLines={1}>
-              {formatCompactCredits(creditsAmount, locale)}
+              {formatCompactCredits(creditsAmount, locale, compactNumberStylePreference)}
               <Text style={[styles.balanceSubUnit, {color: palette.textMuted}]}> Cr</Text>
             </Text>
           </View>

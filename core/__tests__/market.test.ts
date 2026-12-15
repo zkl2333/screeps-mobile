@@ -510,14 +510,29 @@ test('getResourceVisualBadge maps Screeps official element colors and compact 1-
   }
 });
 
-test('credits and prices carry to larger units while preserving small prices', () => {
-  assert.equal(formatCompactCredits(4_852_100, 'en'), '4.85M');
-  assert.equal(formatCompactCredits(125_400, 'en'), '125.4K');
+test('credits and prices carry to larger units while preserving small prices and high-precision balances', () => {
   assert.equal(formatCompactCredits(8_500, 'en'), '8,500');
-  assert.equal(formatCompactCredits(999_999, 'en'), '1.00M');
-  assert.equal(formatCompactCredits(99_999_999, 'en', 'zh'), '1.00亿');
-  assert.equal(formatCompactCredits(-999_999_999_999, 'en', 'zh'), '-1.00万亿');
+  assert.equal(formatCompactCredits(8_500, 'zh-Hans'), '8,500');
+  assert.equal(formatCompactCredits(125_400, 'en'), '125.4K');
+  assert.equal(formatCompactCredits(125_400, 'zh-Hans'), '12.54万');
+  assert.equal(formatCompactCredits(125_432, 'en'), '125.432K');
+  assert.equal(formatCompactCredits(125_432, 'zh-Hans'), '12.543万');
+  assert.equal(formatCompactCredits(4_852_100, 'en'), '4.852M');
+  assert.equal(formatCompactCredits(4_852_100, 'zh-Hans'), '485.21万');
+  assert.equal(formatCompactCredits(123_456_789, 'en'), '123.457M');
+  assert.equal(formatCompactCredits(123_456_789, 'zh-Hans'), '1.2346亿');
+  assert.equal(formatCompactCredits(1_234_567_890, 'en'), '1.2346B');
+  assert.equal(formatCompactCredits(1_234_567_890, 'zh-Hans'), '12.3457亿');
+  assert.equal(formatCompactCredits(2_600_000_000, 'en'), '2.6B');
+  assert.equal(formatCompactCredits(2_600_000_000, 'zh-Hans'), '26亿');
+  assert.equal(formatCompactCredits(999_999, 'en'), '999.999K');
+  assert.equal(formatCompactCredits(999_999.5, 'en'), '1M');
+  assert.equal(formatCompactCredits(99_999_999, 'en', 'zh'), '1亿');
+  assert.equal(formatCompactCredits(-999_999_999_999, 'en', 'zh'), '-1万亿');
   assert.equal(formatCompactCredits(1.25e12, 'zh-Hans', 'en'), '1.25T');
+  assert.equal(formatCompactCredits(1.25e12, 'en', 'zh'), '1.25万亿');
+
+  // Compact prices retain their existing formatting behavior
   assert.equal(formatCreditPrice(1_234_500, 'en', 'zh'), '123.45万');
   assert.equal(formatCreditPrice(999_999.75, 'en', 'zh'), '999,999.75');
   assert.equal(formatCreditPrice(0.0123, 'en', 'zh'), '0.0123');
@@ -534,9 +549,9 @@ test('cached history updates unit prices independently from exact deltas and bal
   try {
     const [cached] = normalizeMoneyHistory(raw, 'zh-Hans');
     for (const [pref, credits, price] of [
-      ['en', '2.60B', '5.64M'],
-      ['zh', '26.00亿', '564万'],
-      ['auto', '26.00亿', '564万'],
+      ['en', '2.6B', '5.64M'],
+      ['zh', '26亿', '564万'],
+      ['auto', '26亿', '564万'],
     ] as const) {
       setActiveCompactNumberStylePreference(pref === 'en' ? 'zh' : 'en');
       assert.equal(formatCompactCredits(raw[0].balance, 'zh-Hans', pref), credits);
