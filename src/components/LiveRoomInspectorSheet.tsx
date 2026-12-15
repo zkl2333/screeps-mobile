@@ -1,7 +1,8 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
+import {useRouter} from 'expo-router';
 import {ChevronRight, X} from 'lucide-react-native';
-import React, {useMemo} from 'react';
+import React, {useCallback, useMemo} from 'react';
 import {
   Platform,
   Pressable,
@@ -50,9 +51,11 @@ interface LiveRoomInspectorSheetProps {
   serverUrl: string;
   token: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
+  shard?: string;
   bottomInset: number;
   onSelectObjectId: (objectId: string) => void;
   onOpenPlayerProfile: (owner: ObjectInspectOwner) => void;
+  onPressResource?: (resourceType: string, amount: number) => void;
   onClose: () => void;
 }
 
@@ -75,11 +78,14 @@ export function LiveRoomInspectorSheet({
   serverUrl,
   token,
   mode,
+  shard,
   bottomInset,
   onSelectObjectId,
   onOpenPlayerProfile,
+  onPressResource,
   onClose,
 }: LiveRoomInspectorSheetProps) {
+  const router = useRouter();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
@@ -117,6 +123,24 @@ export function LiveRoomInspectorSheet({
       {tileObjects: contextTileObjects},
     );
   }, [activeObject, contextTileObjects, currentUserId, gameTime, locale, users]);
+
+  const handlePressResource = useCallback(
+    (resourceType: string, amount: number) => {
+      if (onPressResource) {
+        onPressResource(resourceType, amount);
+        return;
+      }
+      router.push({
+        pathname: '/resource/[type]',
+        params: {
+          type: resourceType,
+          amount: String(amount),
+          ...(shard ? {shard} : {}),
+        },
+      });
+    },
+    [onPressResource, router, shard],
+  );
 
   const bottomOffset = Math.max(0, bottomInset);
 
@@ -239,6 +263,7 @@ export function LiveRoomInspectorSheet({
           resources={report.store.resources}
           amountMode="full"
           variant="glass"
+          onPressResource={handlePressResource}
         />
       )}
     </View>

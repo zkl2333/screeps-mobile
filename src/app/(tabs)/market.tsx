@@ -5,8 +5,9 @@ import {
 import {marketCacheKey} from '@core/cache-keys';
 import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {usePathname} from 'expo-router';
+import {usePathname, useRouter} from 'expo-router';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -87,6 +88,7 @@ function AccountMarket() {
   const {palette, appearance, isDark} = useTheme();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const pathname = usePathname();
+  const router = useRouter();
   const isMarketFocused = pathname === '/market';
   const [shardPickerVisible, setShardPickerVisible] = useState(false);
   const [myOrderFilter, setMyOrderFilter] = useState<'all' | 'buy' | 'sell'>('all');
@@ -312,6 +314,21 @@ function AccountMarket() {
   const sellTint = isDark ? palette.warning : '#C2610C';
   const creditsAmount = overview?.account.money ?? 0;
 
+  const handleOpenResourceGuide = useCallback(
+    (code: string, amount?: number) => {
+      void Haptics.selectionAsync();
+      router.push({
+        pathname: '/resource/[type]',
+        params: {
+          type: code,
+          shard: activeShard,
+          ...(amount !== undefined ? {amount: String(amount)} : {}),
+        },
+      });
+    },
+    [activeShard, router],
+  );
+
   const renderIndexItem = ({item, index}: {item: MarketResourceIndexItem; index: number}) => {
     const isFirst = index === 0;
     const isLast = index === filteredIndexItems.length - 1;
@@ -469,6 +486,24 @@ function AccountMarket() {
               {priceHintText}
             </Text>
           </View>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.market.resourceDetailA11y', {name: info.name})}
+            onPress={() => handleOpenResourceGuide(item.code)}
+            hitSlop={6}
+            style={({pressed}) => [
+              styles.indexGuideBtn,
+              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <AppIcon
+              sf="book.closed"
+              size={13}
+              weight="semibold"
+              color={palette.textSecondary}
+              fallback={<BookOpen size={14} color={palette.textSecondary} />}
+            />
+          </Pressable>
 
           <AppIcon
             sf="chevron.right"
@@ -889,22 +924,30 @@ function AccountMarket() {
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.accountStripContent}>
-                {OFFICIAL_ACCOUNT_CATALOG.map((code, idx) => (
-                  <View key={code} style={styles.accountStripItemWrap}>
-                    {idx > 0 ? (
-                      <View style={[styles.accountStripDivider, {backgroundColor: palette.separator}]} />
-                    ) : null}
-                    <View style={styles.accountStripItem}>
-                      <ResourceIcon resourceType={code} size={18} />
-                      <Text style={[styles.accountStripName, {color: palette.textSecondary}]}>
-                        {getMarketResourceInfo(code, locale).shortName}
-                      </Text>
-                      <Text style={[styles.accountStripQty, {color: palette.textPrimary}]}>
-                        {formatNumber(overview.account.resources[code] ?? 0, 'full', locale)}
-                      </Text>
+                {OFFICIAL_ACCOUNT_CATALOG.map((code, idx) => {
+                  const qty = overview.account.resources[code] ?? 0;
+                  const info = getMarketResourceInfo(code, locale);
+                  return (
+                    <View key={code} style={styles.accountStripItemWrap}>
+                      {idx > 0 ? (
+                        <View style={[styles.accountStripDivider, {backgroundColor: palette.separator}]} />
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('screens.market.resourceDetailA11y', {name: info.name})}
+                        onPress={() => handleOpenResourceGuide(code, qty)}
+                        style={({pressed}) => [styles.accountStripItem, pressed && {opacity: 0.65}]}>
+                        <ResourceIcon resourceType={code} size={18} />
+                        <Text style={[styles.accountStripName, {color: palette.textSecondary}]}>
+                          {info.shortName}
+                        </Text>
+                        <Text style={[styles.accountStripQty, {color: palette.textPrimary}]}>
+                          {formatNumber(qty, 'full', locale)}
+                        </Text>
+                      </Pressable>
                     </View>
-                  </View>
-                ))}
+                  );
+                })}
               </ScrollView>
             ) : null}
             <View style={[styles.searchBox, {backgroundColor: palette.bgInput}]}>
@@ -1612,6 +1655,14 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+  },
+  indexGuideBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   indexRowSeparator: {
     height: StyleSheet.hairlineWidth,

@@ -12,6 +12,7 @@ import {
   resolveGlobalMarketWriteShard,
   isAccountMarketResource,
   isIntershardOrderGroup,
+  isSeasonShard,
   normalizeCreditPrice,
   reconcileMarketDeals,
   reconcileMyMarketOrders,
@@ -116,6 +117,7 @@ interface MarketState extends AccountState<MarketBucket> {
   fetchMarketIndex: (params: MarketClientParams, shard?: string, force?: boolean) => Promise<void>;
   openResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
   refreshResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
+  fetchResourceMarketSnapshot: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<{shard: string; error: string | null}>;
   closeResourceDetail: () => void;
 
   fetchMyOrders: (params: MarketClientParams, force?: boolean) => Promise<void>;
@@ -318,6 +320,89 @@ export const useMarketStore = create<MarketState>((write, read) => {
     }));
   }
 
+  async function loadResourceMarketCache(
+    params: MarketClientParams,
+    resourceType: string,
+    shard: string,
+    options: {forceStats?: boolean} | undefined,
+    isStale: () => boolean,
+  ): Promise<{shard: string; error: string | null}> {
+    const account = scope(params);
+    if (!account) return {shard, error: null};
+    const {get, set} = account;
+    const key = marketCacheKey(params, shard, resourceType);
+    const pending = get().pendingDealBooks;
+    const cached = read().statsByKey[key];
+    const fetchStats =
+      options?.forceStats ||
+      !cached ||
+      Date.now() - (read().statsFetchedAtByKey[key] ?? 0) >= MARKET_STATS_TTL_MS;
+    const latest = beginPublic(key);
+
+    function cacheDetail(
+      book: MarketOrderBookSummary,
+      history: NormalizedMarketHistory | null,
+    ): boolean {
+      const accepted = latest();
+      if (accepted) {
+        write(state => ({
+          orderBookByKey: {...state.orderBookByKey, [key]: book},
+          ...(history
+            ? {
+                statsByKey: {...state.statsByKey, [key]: history},
+                statsFetchedAtByKey: {...state.statsFetchedAtByKey, [key]: Date.now()},
+              }
+            : {}),
+        }));
+      }
+      return accepted;
+    }
+
+    if (params.mode === 'demo') {
+      const groups = get().myOrdersLoaded
+        ? get().myOrderGroups
+        : createDemoMyMarketOrders().groups;
+      const book =
+        read().orderBookByKey[key] ??
+        demoBook(createDemoMarketOrderBook(resourceType, shard), groups);
+      const history = fetchStats ? createDemoMarketStats(resourceType, shard) : null;
+      if (isStale()) return {shard, error: null};
+      cacheDetail(book, history);
+      return {shard, error: null};
+    }
+
+    try {
+      const api = new ScreepsApiClient({
+        serverUrl: params.serverUrl,
+        token: params.token ?? undefined,
+      });
+      const queryShard = isAccountMarketResource(resourceType) ? undefined : shard;
+      const [ordersPayload, statsPayload] = await Promise.all([
+        api.getMarketOrders(resourceType, queryShard),
+        fetchStats ? api.getMarketStats(resourceType, queryShard).catch(() => null) : null,
+      ]);
+      if (isStale()) return {shard, error: null};
+      if (!isValidMarketOrdersPayload(ordersPayload)) {
+        throw new Error(t('stores.market.fetchDepthFailed'));
+      }
+      const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
+      const history = isValidMarketStatsPayload(statsPayload)
+        ? normalizeMarketStats(statsPayload, resourceType, shard)
+        : null;
+      const accepted = cacheDetail(book, history);
+      if (accepted) {
+        set(state => reconcileMarketDeals(state, pending, key));
+      }
+      return {shard, error: null};
+    } catch (err: any) {
+      if (isStale()) return {shard, error: null};
+      return {
+        shard,
+        error: err?.message ? String(err.message) : t('stores.market.fetchDepthFailed'),
+      };
+    }
+  }
+
   return {
     ...initial,
     dropAccount(key) {
@@ -415,23 +500,6 @@ export const useMarketStore = create<MarketState>((write, read) => {
       const {get, set, current} = account;
       account.start('refreshResourceDetail');
       if (params.mode === 'unauthenticated') return;
-      const key = marketCacheKey(params, shard, resourceType);
-      const pending = get().pendingDealBooks;
-      const cached = read().statsByKey[key];
-      const fetchStats = options?.forceStats || !cached ||
-        Date.now() - (read().statsFetchedAtByKey[key] ?? 0) >= MARKET_STATS_TTL_MS;
-      const latest = beginPublic(key);
-      function cacheDetail(book: MarketOrderBookSummary, history: NormalizedMarketHistory | null): boolean {
-        const accepted = latest();
-        if (accepted) write(state => ({
-          orderBookByKey: {...state.orderBookByKey, [key]: book},
-          ...(history ? {
-            statsByKey: {...state.statsByKey, [key]: history},
-            statsFetchedAtByKey: {...state.statsFetchedAtByKey, [key]: Date.now()},
-          } : {}),
-        }));
-        return accepted;
-      }
       const isStale = () => {
         if (!current()) return true;
         const selected = get().selectedResource;
@@ -442,44 +510,31 @@ export const useMarketStore = create<MarketState>((write, read) => {
         );
       };
 
-      if (params.mode === 'demo') {
-        const groups = get().myOrdersLoaded ? get().myOrderGroups : createDemoMyMarketOrders().groups;
-        const book = read().orderBookByKey[key] ?? demoBook(createDemoMarketOrderBook(resourceType, shard), groups);
-        const history = fetchStats ? createDemoMarketStats(resourceType, shard) : null;
-        if (isStale()) return;
-        cacheDetail(book, history);
-        set({detailLoading: false, detailError: null});
-        return;
+      if (params.mode !== 'demo') {
+        set({detailLoading: true, detailError: null});
       }
+      const {error} = await loadResourceMarketCache(params, resourceType, shard, options, isStale);
+      if (isStale()) return;
+      set({
+        detailLoading: false,
+        detailError: error,
+      });
+    },
 
-      set({detailLoading: true, detailError: null});
-      try {
-        const api = new ScreepsApiClient({
-          serverUrl: params.serverUrl,
-          token: params.token ?? undefined,
-        });
-        const queryShard = isAccountMarketResource(resourceType) ? undefined : shard;
-        const [ordersPayload, statsPayload] = await Promise.all([
-          api.getMarketOrders(resourceType, queryShard),
-          fetchStats ? api.getMarketStats(resourceType, queryShard).catch(() => null) : null,
-        ]);
-        if (isStale()) return;
-        if (!isValidMarketOrdersPayload(ordersPayload)) throw new Error(t('stores.market.fetchDepthFailed'));
-        const book = buildMarketOrderBook(ordersPayload, resourceType, shard);
-        const history = isValidMarketStatsPayload(statsPayload)
-          ? normalizeMarketStats(statsPayload, resourceType, shard) : null;
-        const accepted = cacheDetail(book, history);
-        set(state => ({
-          detailLoading: false, detailError: null,
-          ...(accepted ? reconcileMarketDeals(state, pending, key) : {}),
-        }));
-      } catch (err: any) {
-        if (isStale()) return;
-        set({
-          detailLoading: false,
-          detailError: err?.message ? String(err.message) : t('stores.market.fetchDepthFailed'),
-        });
+    fetchResourceMarketSnapshot: async (params, resourceType, requestedShard, options) => {
+      const account = scope(params);
+      const fallbackShard = requestedShard?.trim() || params.defaultShard?.trim() || 'shard0';
+      if (!account) return {shard: fallbackShard, error: null};
+      const shard = resolveMarketDetailShard(requestedShard, account.get().selectedShard, params.defaultShard);
+      if (params.mode === 'unauthenticated') return {shard, error: null};
+      if (
+        isAccountMarketResource(resourceType) &&
+        (isSeasonShard(shard) || isSeasonServerConfig({serverUrl: params.serverUrl}))
+      ) {
+        return {shard, error: null};
       }
+      const {current} = account;
+      return loadResourceMarketCache(params, resourceType, shard, options, () => !current());
     },
 
     closeResourceDetail: () => {

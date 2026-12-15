@@ -899,6 +899,7 @@ export default function RoomHistoryScreen() {
           serverUrl={serverUrl}
           token={token}
           mode={mode}
+          shard={activeShard}
           bottomInset={computeFloatingBottomOffset({
             platform: Platform.OS,
             bottomInset: insets.bottom,

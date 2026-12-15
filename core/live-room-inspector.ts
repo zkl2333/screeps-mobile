@@ -576,7 +576,7 @@ export function summarizeObjectStore(obj: LiveRoomObject): ObjectStoreSummary {
   return {used, capacity, resources};
 }
 
-interface CreepBodyBoostSpec {
+export interface CreepBodyBoostSpec {
   effectKey: string;
   value: string;
   tier: CreepBodyBoostTier;
@@ -585,7 +585,7 @@ interface CreepBodyBoostSpec {
   workKind?: CreepBodyWorkBoostKind;
 }
 
-const CREEP_BODY_BOOST_SPECS: Readonly<Record<string, CreepBodyBoostSpec>> = {
+export const CREEP_BODY_BOOST_SPECS: Readonly<Record<string, CreepBodyBoostSpec>> = {
   UH: {effectKey: 'attack', value: '+100%', tier: 1, partType: 'attack', multiplier: 2},
   UH2O: {effectKey: 'attack', value: '+200%', tier: 2, partType: 'attack', multiplier: 3},
   XUH2O: {effectKey: 'attack', value: '+300%', tier: 3, partType: 'attack', multiplier: 4},

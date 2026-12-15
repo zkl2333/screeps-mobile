@@ -7,7 +7,8 @@ import {
   useTradePanel, useTerminal,
 } from './MarketTradeSheets';
 import * as Haptics from 'expo-haptics';
-import {RefreshCw, X} from 'lucide-react-native';
+import {useRouter} from 'expo-router';
+import {BookOpen, ChevronRight, RefreshCw, X} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -77,11 +78,13 @@ export function MarketOrderBookModal({
 }: MarketOrderBookModalProps) {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, appearance, isDark} = useTheme();
+  const router = useRouter();
   const [side, setSide] = useState<OrderSideTab>('sell');
   const panel = useTradePanel();
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState<OrderBookSortMode>();
   const userSelectedSideRef = useRef(false);
+  const pendingDetailRef = useRef<{resourceType: string; shard: string} | null>(null);
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
 
@@ -93,6 +96,7 @@ export function MarketOrderBookModal({
 
   useEffect(() => {
     if (!visible || !resourceType) return;
+    pendingDetailRef.current = null;
     userSelectedSideRef.current = false;
     setSide('sell');
     setFilter('');
@@ -173,6 +177,34 @@ export function MarketOrderBookModal({
     panel.dismiss();
     onClose();
   }
+
+  const handleModalDismiss = useCallback(() => {
+    const target = pendingDetailRef.current;
+    if (!target) return;
+    pendingDetailRef.current = null;
+    router.push({
+      pathname: '/resource/[type]',
+      params: {type: target.resourceType, shard: target.shard},
+    });
+  }, [router]);
+
+  const handleOpenResourceDetail = () => {
+    if (!resourceType || useMarketStore.getState().tradeSubmitting) return;
+    void Haptics.selectionAsync();
+    const target = {resourceType, shard};
+    if (Platform.OS === 'ios') {
+      pendingDetailRef.current = target;
+      close();
+      return;
+    }
+    close();
+    requestAnimationFrame(() => {
+      router.push({
+        pathname: '/resource/[type]',
+        params: {type: target.resourceType, shard: target.shard},
+      });
+    });
+  };
 
   if (!resourceType || !info || !badge) return null;
 
@@ -462,6 +494,7 @@ export function MarketOrderBookModal({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
+      onDismiss={handleModalDismiss}
       onRequestClose={panel.sheet ? panel.close : close}>
       <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
         <View style={styles.grabberRow}>
@@ -486,9 +519,38 @@ export function MarketOrderBookModal({
                   </Text>
                 </View>
               </View>
-              <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={1}>
-                {info.name} · {badge.tierLabel}
-              </Text>
+              <View style={styles.subtitleRow}>
+                <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {info.name} · {badge.tierLabel}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('components.orderBook.resourceDetailA11y')}
+                  onPress={handleOpenResourceDetail}
+                  hitSlop={6}
+                  style={({pressed}) => [
+                    styles.detailPillBtn,
+                    {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+                  ]}>
+                  <AppIcon
+                    sf="book.closed"
+                    size={11}
+                    weight="semibold"
+                    color={palette.accent}
+                    fallback={<BookOpen size={11} color={palette.accent} />}
+                  />
+                  <Text style={[styles.detailPillText, {color: palette.accent}]}>
+                    {t('components.orderBook.resourceDetailPill')}
+                  </Text>
+                  <AppIcon
+                    sf="chevron.right"
+                    size={9}
+                    weight="bold"
+                    color={palette.accent}
+                    fallback={<ChevronRight size={11} color={palette.accent} />}
+                  />
+                </Pressable>
+              </View>
             </View>
           </View>
 
@@ -697,8 +759,27 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '600',
   },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   subtitle: {
     ...TYPOGRAPHY.footnote,
+    flexShrink: 1,
+  },
+  detailPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: RADIUS.pill,
+    flexShrink: 0,
+  },
+  detailPillText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
   headerActions: {
     flexDirection: 'row',

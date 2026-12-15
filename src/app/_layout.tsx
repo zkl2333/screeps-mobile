@@ -305,6 +305,7 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
         <Stack.Screen name="bot-panel-settings" />
         <Stack.Screen name="web-shortcut-viewer" />
         <Stack.Screen name="storage" />
+        <Stack.Screen name="resource/[type]" />
         <Stack.Screen name="room/[roomName]" options={{animation: 'fade'}} />
       </Stack>
       {Platform.OS === 'web' && !splashReady && !splashRevealedRef.current ? (

@@ -1,5 +1,6 @@
+import * as Haptics from 'expo-haptics';
 import React from 'react';
-import {Platform, StyleSheet, Text, View} from 'react-native';
+import {Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {formatNumber} from '@core/format';
 import {getMarketResourceInfo} from '@core/market';
@@ -19,14 +20,16 @@ interface ResourceInventoryGridProps {
   resources: ResourceInventoryItem[];
   amountMode?: 'full' | 'compact';
   variant?: 'glass' | 'card';
+  onPressResource?: (resourceType: string, amount: number) => void;
 }
 
 export function ResourceInventoryGrid({
   resources,
   amountMode = 'full',
   variant = 'glass',
+  onPressResource,
 }: ResourceInventoryGridProps) {
-  const {locale, compactNumberStylePreference} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
 
   if (resources.length === 0) return null;
@@ -45,15 +48,13 @@ export function ResourceInventoryGrid({
 
   const renderCell = (res: ResourceInventoryItem, singleColumn: boolean) => {
     const info = getMarketResourceInfo(res.type, locale);
-
-    return (
-      <View
-        key={res.type}
-        style={[
-          styles.cell,
-          singleColumn ? styles.cellSingle : styles.cellDouble,
-          {backgroundColor: cellBg, borderColor: cellBorder},
-        ]}>
+    const baseCellStyle = [
+      styles.cell,
+      singleColumn ? styles.cellSingle : styles.cellDouble,
+      {backgroundColor: cellBg, borderColor: cellBorder},
+    ];
+    const cellContent = (
+      <>
         <ResourceIcon resourceType={res.type} size={singleColumn ? 22 : 20} />
 
         <Text style={[styles.nameText, {color: nameColor}]} numberOfLines={1} ellipsizeMode="tail">
@@ -65,6 +66,34 @@ export function ResourceInventoryGrid({
           numberOfLines={1}>
           {formatNumber(res.amount, amountMode, locale, compactNumberStylePreference)}
         </Text>
+      </>
+    );
+
+    if (onPressResource) {
+      return (
+        <Pressable
+          key={res.type}
+          accessibilityRole="button"
+          accessibilityLabel={t('components.inspectorSheet.resourceDetailA11y', {name: info.name})}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onPressResource(res.type, res.amount);
+          }}
+          style={({pressed}) => [
+            ...baseCellStyle,
+            pressed && {
+              backgroundColor: palette.bgPressed,
+              transform: [{scale: 0.985}],
+            },
+          ]}>
+          {cellContent}
+        </Pressable>
+      );
+    }
+
+    return (
+      <View key={res.type} style={baseCellStyle}>
+        {cellContent}
       </View>
     );
   };

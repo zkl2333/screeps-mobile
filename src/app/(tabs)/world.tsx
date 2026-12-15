@@ -1944,6 +1944,7 @@ export default function WorldScreen() {
           serverUrl={serverUrl}
           token={token}
           mode={mode}
+          shard={shard}
           bottomInset={liveInspectorBottomInset}
           onSelectObjectId={selectLiveObjectId}
           onOpenPlayerProfile={handleOpenLiveInspectorOwnerProfile}
