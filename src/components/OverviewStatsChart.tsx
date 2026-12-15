@@ -261,6 +261,7 @@ export function OverviewStatsChart({
         <View style={styles.intervalWrap}>
           <SegmentedControl
             size="compact"
+            fitContent
             options={intervalOptions}
             value={String(interval) as IntervalKey}
             onChange={val => onChangeInterval(Number(val) as OverviewInterval)}
@@ -725,7 +726,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
   metricSummary: {
     flex: 1,
@@ -735,6 +736,7 @@ const styles = StyleSheet.create({
   labelScopeRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
   },
   metricLabel: {
@@ -746,6 +748,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: RADIUS.pill,
+    flexShrink: 0,
   },
   scopeChipText: {
     fontSize: 10,
@@ -770,7 +773,6 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   intervalWrap: {
-    width: 138,
     flexShrink: 0,
   },
   pillsRow: {

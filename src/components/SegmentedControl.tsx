@@ -14,6 +14,8 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   size?: 'regular' | 'compact';
+  /** Size segments to their content instead of stretching equally across the container. */
+  fitContent?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -21,12 +23,13 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   size = 'regular',
+  fitContent = false,
 }: SegmentedControlProps<T>) {
   const {palette, isDark} = useTheme();
   const itemMinHeight = size === 'compact' ? 36 : 40;
 
   return (
-    <View style={[styles.track, {backgroundColor: palette.segmentedBg}]}>
+    <View style={[styles.track, fitContent && styles.fitTrack, {backgroundColor: palette.segmentedBg}]}>
       {options.map(option => {
         const selected = option.value === value;
         return (
@@ -42,6 +45,7 @@ export function SegmentedControl<T extends string>({
             }}
             style={[
               styles.item,
+              fitContent && (size === 'compact' ? styles.fitCompactItem : styles.fitItem),
               {minHeight: itemMinHeight},
               selected && [
                 styles.selectedItem,
@@ -52,6 +56,7 @@ export function SegmentedControl<T extends string>({
             <Text
               style={[
                 styles.label,
+                fitContent && size === 'compact' && styles.fitCompactLabel,
                 selected ? styles.selectedLabel : styles.unselectedLabel,
                 {color: selected ? palette.textPrimary : palette.textSecondary},
               ]}
@@ -73,6 +78,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     gap: 2,
   },
+  fitTrack: {
+    alignSelf: 'flex-start',
+  },
   item: {
     flex: 1,
     borderRadius: 8.5,
@@ -80,6 +88,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
+  },
+  fitItem: {
+    flexGrow: 0,
+    flexShrink: 0,
+    paddingHorizontal: 10,
+    minWidth: 40,
+  },
+  fitCompactItem: {
+    flexGrow: 0,
+    flexShrink: 0,
+    paddingHorizontal: 7,
+    minWidth: 34,
   },
   selectedItem: {},
   lightShadow: {
@@ -91,6 +111,9 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 13,
+  },
+  fitCompactLabel: {
+    fontSize: 12,
   },
   selectedLabel: {
     fontWeight: '600',
