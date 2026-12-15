@@ -365,33 +365,34 @@ export default function OverviewScreen() {
 
   const renderHeader = () => (
     <View style={styles.headerSections}>
-      <View style={styles.largeHeader}>
-        <View style={styles.commanderIdentityRow}>
-          <PlayerBadge
-            username={overview?.account.username ?? username}
-            badge={overview?.account.badge ?? badge}
-            serverUrl={serverUrl}
-            token={token}
-            mode={mode}
-            size={48}
-          />
-          <View style={styles.largeHeaderLeft}>
-            <Text
-              style={[styles.largeTitle, {color: palette.textPrimary}]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.78}>
-              {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
-            </Text>
-            <View style={styles.topSubRow}>
-              <View style={[styles.serverBadge, {backgroundColor: palette.bgMuted}]}>
-                <Text style={[styles.serverBadgeText, {color: palette.textSecondary}]}>{serverLabel}</Text>
+      <View style={styles.headerBlock}>
+        <View style={styles.largeHeader}>
+          <View style={styles.commanderIdentityRow}>
+            <PlayerBadge
+              username={overview?.account.username ?? username}
+              badge={overview?.account.badge ?? badge}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              size={48}
+            />
+            <View style={styles.largeHeaderLeft}>
+              <Text
+                style={[styles.largeTitle, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}>
+                {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
+              </Text>
+              <View style={styles.topSubRow}>
+                <StatusPill
+                  compact
+                  tone={connectionBadge.tone}
+                  label={`${serverLabel} · ${connectionBadge.label}`}
+                />
               </View>
-              <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
-              <RateLimitPill />
             </View>
           </View>
-        </View>
 
         {compactHeaderActions ? (
           <View style={styles.headerActions}>
@@ -503,6 +504,9 @@ export default function OverviewScreen() {
             )}
           </Pressable>
         )}
+        </View>
+
+        <RateLimitPill style={styles.rateLimitPill} />
       </View>
 
       {panelActive ? (
@@ -1135,6 +1139,9 @@ const styles = StyleSheet.create({
     gap: 18,
     marginBottom: SPACING.sm,
   },
+  headerBlock: {
+    gap: SPACING.sm,
+  },
   largeHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1150,7 +1157,7 @@ const styles = StyleSheet.create({
   },
   largeHeaderLeft: {
     flex: 1,
-    gap: 5,
+    gap: 4,
   },
   largeTitle: {
     ...TYPOGRAPHY.largeTitle,
@@ -1161,16 +1168,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm,
-    flexWrap: 'wrap',
   },
-  serverBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: RADIUS.pill,
-  },
-  serverBadgeText: {
-    fontSize: 12,
-    fontWeight: '600',
+  rateLimitPill: {
+    alignSelf: 'flex-start',
   },
   headerActions: {
     flexDirection: 'row',
