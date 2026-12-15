@@ -1,3 +1,5 @@
+import {getGlossaryPowerName} from '../../glossary.ts';
+
 export const powerCreeps = {
   categories: {
     economy: 'Economy',
@@ -6,11 +8,11 @@ export const powerCreeps = {
     logistics: 'Vision & Logistics',
   },
   classes: {
-    operator: 'Operator',
+    operator: getGlossaryPowerName('operator', 'en'),
   },
   powers: {
     p1: {
-      name: 'Generate Ops',
+      name: getGlossaryPowerName('PWR_GENERATE_OPS', 'en'),
       summary: 'Directly generates ops resource',
       e1: '+1 ops',
       e2: '+2 ops',
@@ -19,7 +21,7 @@ export const powerCreeps = {
       e5: '+8 ops',
     },
     p2: {
-      name: 'Operate Spawn',
+      name: getGlossaryPowerName('PWR_OPERATE_SPAWN', 'en'),
       summary: 'Reduces Spawn creep spawning time',
       e1: '0.9x spawn time',
       e2: '0.7x spawn time',
@@ -28,7 +30,7 @@ export const powerCreeps = {
       e5: '0.2x spawn time',
     },
     p3: {
-      name: 'Operate Tower',
+      name: getGlossaryPowerName('PWR_OPERATE_TOWER', 'en'),
       summary: 'Boosts Tower damage, healing, and repair effectiveness',
       e1: '1.1x damage/heal/repair',
       e2: '1.2x damage/heal/repair',
@@ -37,7 +39,7 @@ export const powerCreeps = {
       e5: '1.5x damage/heal/repair',
     },
     p4: {
-      name: 'Operate Storage',
+      name: getGlossaryPowerName('PWR_OPERATE_STORAGE', 'en'),
       summary: 'Temporarily increases Storage capacity',
       e1: '+500K capacity',
       e2: '+1M capacity',
@@ -46,7 +48,7 @@ export const powerCreeps = {
       e5: '+7M capacity',
     },
     p5: {
-      name: 'Operate Lab',
+      name: getGlossaryPowerName('PWR_OPERATE_LAB', 'en'),
       summary: 'Increases Lab compound reaction output per cycle',
       e1: '+2 reaction amount',
       e2: '+4 reaction amount',
@@ -55,7 +57,7 @@ export const powerCreeps = {
       e5: '+10 reaction amount',
     },
     p6: {
-      name: 'Operate Extension',
+      name: getGlossaryPowerName('PWR_OPERATE_EXTENSION', 'en'),
       summary: 'Instantly fills Extensions using Storage or Terminal energy',
       e1: 'Fill 20% Extensions',
       e2: 'Fill 40% Extensions',
@@ -64,7 +66,7 @@ export const powerCreeps = {
       e5: 'Fill 100% Extensions',
     },
     p7: {
-      name: 'Operate Observer',
+      name: getGlossaryPowerName('PWR_OPERATE_OBSERVER', 'en'),
       summary: 'Grants Observer unlimited room observation range temporarily',
       e1: 'Unlimited range 200 tick',
       e2: 'Unlimited range 400 tick',
@@ -73,7 +75,7 @@ export const powerCreeps = {
       e5: 'Unlimited range 1000 tick',
     },
     p8: {
-      name: 'Operate Terminal',
+      name: getGlossaryPowerName('PWR_OPERATE_TERMINAL', 'en'),
       summary: 'Reduces Terminal transfer energy cost multiplier',
       e1: '0.9x transfer cost',
       e2: '0.8x transfer cost',
@@ -82,7 +84,7 @@ export const powerCreeps = {
       e5: '0.5x transfer cost',
     },
     p9: {
-      name: 'Disrupt Spawn',
+      name: getGlossaryPowerName('PWR_DISRUPT_SPAWN', 'en'),
       summary: 'Pauses spawning in an enemy Spawn',
       e1: 'Pause spawn 1 tick',
       e2: 'Pause spawn 2 tick',
@@ -91,7 +93,7 @@ export const powerCreeps = {
       e5: 'Pause spawn 5 tick',
     },
     p10: {
-      name: 'Disrupt Tower',
+      name: getGlossaryPowerName('PWR_DISRUPT_TOWER', 'en'),
       summary: 'Reduces enemy Tower damage, healing, and repair output',
       e1: '0.9x Tower power',
       e2: '0.8x Tower power',
@@ -100,7 +102,7 @@ export const powerCreeps = {
       e5: '0.5x Tower power',
     },
     p11: {
-      name: 'Disrupt Source',
+      name: getGlossaryPowerName('PWR_DISRUPT_SOURCE', 'en'),
       summary: 'Freezes regeneration timer of a target Source',
       e1: 'Pause regen 100 tick',
       e2: 'Pause regen 200 tick',
@@ -109,7 +111,7 @@ export const powerCreeps = {
       e5: 'Pause regen 500 tick',
     },
     p12: {
-      name: 'Shield',
+      name: getGlossaryPowerName('PWR_SHIELD', 'en'),
       summary: 'Creates a temporary protective Rampart on the current tile',
       e1: '5K temp Rampart',
       e2: '10K temp Rampart',
@@ -118,7 +120,7 @@ export const powerCreeps = {
       e5: '25K temp Rampart',
     },
     p13: {
-      name: 'Regen Source',
+      name: getGlossaryPowerName('PWR_REGEN_SOURCE', 'en'),
       summary: 'Periodically regenerates extra energy in a Source',
       e1: '+50 energy / 15 tick',
       e2: '+100 energy / 15 tick',
@@ -127,7 +129,7 @@ export const powerCreeps = {
       e5: '+250 energy / 15 tick',
     },
     p14: {
-      name: 'Regen Mineral',
+      name: getGlossaryPowerName('PWR_REGEN_MINERAL', 'en'),
       summary: 'Periodically restores mineral amount in a Mineral vein',
       e1: '+2 mineral / 10 tick',
       e2: '+4 mineral / 10 tick',
@@ -136,7 +138,7 @@ export const powerCreeps = {
       e5: '+10 mineral / 10 tick',
     },
     p15: {
-      name: 'Disrupt Terminal',
+      name: getGlossaryPowerName('PWR_DISRUPT_TERMINAL', 'en'),
       summary: 'Blocks an enemy Terminal from sending or withdrawing resources',
       e1: 'Block withdraw 10 tick',
       e2: 'Block withdraw 10 tick',
@@ -145,7 +147,7 @@ export const powerCreeps = {
       e5: 'Block withdraw 10 tick',
     },
     p16: {
-      name: 'Operate Power',
+      name: getGlossaryPowerName('PWR_OPERATE_POWER', 'en'),
       summary: 'Increases power processed per tick by a Power Spawn',
       e1: '+1 power/tick',
       e2: '+2 power/tick',
@@ -154,7 +156,7 @@ export const powerCreeps = {
       e5: '+5 power/tick',
     },
     p17: {
-      name: 'Fortify',
+      name: getGlossaryPowerName('PWR_FORTIFY', 'en'),
       summary: 'Makes a Rampart or Constructed Wall immune to all damage and powers',
       e1: 'Invulnerable 1 tick',
       e2: 'Invulnerable 2 tick',
@@ -163,7 +165,7 @@ export const powerCreeps = {
       e5: 'Invulnerable 5 tick',
     },
     p18: {
-      name: 'Operate Controller',
+      name: getGlossaryPowerName('PWR_OPERATE_CONTROLLER', 'en'),
       summary: 'Increases RCL 8 Controller upgrade energy cap per tick',
       e1: '+10 upgrade cap',
       e2: '+20 upgrade cap',
@@ -172,7 +174,7 @@ export const powerCreeps = {
       e5: '+50 upgrade cap',
     },
     p19: {
-      name: 'Operate Factory',
+      name: getGlossaryPowerName('PWR_OPERATE_FACTORY', 'en'),
       summary: 'Sets Factory level to enable high-tier commodity production',
       e1: 'Factory Lv.1',
       e2: 'Factory Lv.2',

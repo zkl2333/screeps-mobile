@@ -1114,7 +1114,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
   const ctrlSection = ctrlRcl5.sections.find(s => s.id === 'controller');
   assert.ok(ctrlSection);
   assert.ok(ctrlSection?.rows.some(r => r.label === '升级进度' && r.value.includes('607,500 / 1,215,000') && r.value.includes('50.0%')));
-  assert.ok(ctrlSection?.rows.some(r => r.label === '超能状态' && r.value === '已启用'));
+  assert.ok(ctrlSection?.rows.some(r => r.label === 'Power 状态' && r.value === '已启用'));
   assert.ok(ctrlSection?.rows.some(r => r.label === '升级封锁' && r.value.includes('450')));
 
   // Controller RCL 7 downgrade edge (progress > progressTotal) keeps full text ratio & clamps bar to 100
@@ -1263,7 +1263,7 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   assert.equal(pbRep.store.resources.length, 0);
-  assert.ok(pbRep.sections.find(s => s.id === 'powerBank')?.rows.some(r => r.label === '超能储量' && r.value === '6,200 超能'));
+  assert.ok(pbRep.sections.find(s => s.id === 'powerBank')?.rows.some(r => r.label === 'Power 储量' && r.value === '6,200 Power'));
 
   const portalRep = buildObjectInspectSections(
     {
@@ -2096,7 +2096,7 @@ test('live room inspector localizes resource titles, lab compounds, nuker, unkno
   );
   assert.equal(
     getObjectDisplayTitle({_id: 'r2', type: 'resource', x: 4, y: 5, resourceType: 'power'}, 'zh-Hans'),
-    '掉落资源 · 超能',
+    '掉落资源 · Power',
   );
 
   // Lab compound formats shortName (code) when distinct, and omits duplicate code when equal
@@ -2180,6 +2180,6 @@ test('live room inspector localizes resource titles, lab compounds, nuker, unkno
   assert.ok(
     extraObj.sections
       .find(s => s.id === 'extra')
-      ?.rows.some(r => r.label === '资源类型' && r.value === '超能 (Power)'),
+      ?.rows.some(r => r.label === '资源类型' && r.value === 'Power'),
   );
 });

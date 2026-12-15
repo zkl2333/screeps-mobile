@@ -1,3 +1,4 @@
+import {getGlossaryPowerName} from '../../glossary.ts';
 import type {DeepStringRecord} from '../../types.ts';
 import type {powerCreeps as enPowerCreeps} from '../en/powerCreeps.ts';
 
@@ -9,11 +10,11 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
     logistics: '视野与物流',
   },
   classes: {
-    operator: '操作员',
+    operator: getGlossaryPowerName('operator', 'zh-Hans'),
   },
   powers: {
     p1: {
-      name: '生成 ops',
+      name: getGlossaryPowerName('PWR_GENERATE_OPS', 'zh-Hans'),
       summary: '直接生成指定数量的 ops 资源',
       e1: '+1 ops',
       e2: '+2 ops',
@@ -22,7 +23,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '+8 ops',
     },
     p2: {
-      name: '强化母巢',
+      name: getGlossaryPowerName('PWR_OPERATE_SPAWN', 'zh-Hans'),
       summary: '缩短母巢孵化 creep 所需时间',
       e1: '0.9x 孵化耗时',
       e2: '0.7x 孵化耗时',
@@ -31,7 +32,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '0.2x 孵化耗时',
     },
     p3: {
-      name: '强化塔',
+      name: getGlossaryPowerName('PWR_OPERATE_TOWER', 'zh-Hans'),
       summary: '提升塔的伤害、治疗与维修倍率',
       e1: '1.1x 伤害/治疗/维修',
       e2: '1.2x 伤害/治疗/维修',
@@ -40,7 +41,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '1.5x 伤害/治疗/维修',
     },
     p4: {
-      name: '扩容仓库',
+      name: getGlossaryPowerName('PWR_OPERATE_STORAGE', 'zh-Hans'),
       summary: '临时大幅提升仓库容量上限',
       e1: '+500K 容量',
       e2: '+1M 容量',
@@ -49,7 +50,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '+7M 容量',
     },
     p5: {
-      name: '加速实验室',
+      name: getGlossaryPowerName('PWR_OPERATE_LAB', 'zh-Hans'),
       summary: '提升实验室每次化合物反应的产出量',
       e1: '+2 反应量',
       e2: '+4 反应量',
@@ -58,7 +59,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '+10 反应量',
     },
     p6: {
-      name: '充能扩展',
+      name: getGlossaryPowerName('PWR_OPERATE_EXTENSION', 'zh-Hans'),
       summary: '使用仓库或终端能量瞬间为扩展充能',
       e1: '瞬间充满 20% 扩展',
       e2: '瞬间充满 40% 扩展',
@@ -67,7 +68,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '瞬间充满 100% 扩展',
     },
     p7: {
-      name: '强化观察者',
+      name: getGlossaryPowerName('PWR_OPERATE_OBSERVER', 'zh-Hans'),
       summary: '令观察者在持续时间内无视距离限制侦察任意房间',
       e1: '取消距离限制 200 tick',
       e2: '取消距离限制 400 tick',
@@ -76,7 +77,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '取消距离限制 1000 tick',
     },
     p8: {
-      name: '强化终端',
+      name: getGlossaryPowerName('PWR_OPERATE_TERMINAL', 'zh-Hans'),
       summary: '降低终端跨房传输资源的能量消耗倍率',
       e1: '0.9x 传输耗能',
       e2: '0.8x 传输耗能',
@@ -85,7 +86,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '0.5x 传输耗能',
     },
     p9: {
-      name: '干扰敌方母巢',
+      name: getGlossaryPowerName('PWR_DISRUPT_SPAWN', 'zh-Hans'),
       summary: '中断目标敌方母巢的孵化进度',
       e1: '暂停孵化 1 tick',
       e2: '暂停孵化 2 tick',
@@ -94,7 +95,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '暂停孵化 5 tick',
     },
     p10: {
-      name: '干扰敌方塔',
+      name: getGlossaryPowerName('PWR_DISRUPT_TOWER', 'zh-Hans'),
       summary: '降低敌方塔的伤害、治疗与维修效能',
       e1: '0.9x 敌方塔效能',
       e2: '0.8x 敌方塔效能',
@@ -103,7 +104,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '0.5x 敌方塔效能',
     },
     p11: {
-      name: '冻结能量源',
+      name: getGlossaryPowerName('PWR_DISRUPT_SOURCE', 'zh-Hans'),
       summary: '冻结目标能量源的再生倒计时',
       e1: '暂停再生 100 tick',
       e2: '暂停再生 200 tick',
@@ -112,7 +113,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '暂停再生 500 tick',
     },
     p12: {
-      name: '能量护盾',
+      name: getGlossaryPowerName('PWR_SHIELD', 'zh-Hans'),
       summary: '在脚下展开可阻挡攻击的临时城墙',
       e1: '5K 临时城墙',
       e2: '10K 临时城墙',
@@ -121,7 +122,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '25K 临时城墙',
     },
     p13: {
-      name: '能量源再生',
+      name: getGlossaryPowerName('PWR_REGEN_SOURCE', 'zh-Hans'),
       summary: '周期性为能量源补充额外能量储量',
       e1: '每 15 tick +50 能量',
       e2: '每 15 tick +100 能量',
@@ -130,7 +131,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '每 15 tick +250 能量',
     },
     p14: {
-      name: '矿物再生',
+      name: getGlossaryPowerName('PWR_REGEN_MINERAL', 'zh-Hans'),
       summary: '周期性恢复房间矿物的储量',
       e1: '每 10 tick +2 矿物',
       e2: '每 10 tick +4 矿物',
@@ -139,7 +140,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '每 10 tick +10 矿物',
     },
     p15: {
-      name: '封锁敌方终端',
+      name: getGlossaryPowerName('PWR_DISRUPT_TERMINAL', 'zh-Hans'),
       summary: '封锁敌方终端，阻止其发送或提取资源',
       e1: '封锁提取 10 tick',
       e2: '封锁提取 10 tick',
@@ -148,8 +149,8 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '封锁提取 10 tick',
     },
     p16: {
-      name: '强化超能母巢',
-      summary: '提高超能母巢每 tick 处理的 power 数量',
+      name: getGlossaryPowerName('PWR_OPERATE_POWER', 'zh-Hans'),
+      summary: '提高 Power Spawn 每 tick 处理的 power 数量',
       e1: '+1 power/tick',
       e2: '+2 power/tick',
       e3: '+3 power/tick',
@@ -157,7 +158,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '+5 power/tick',
     },
     p17: {
-      name: '绝对加固',
+      name: getGlossaryPowerName('PWR_FORTIFY', 'zh-Hans'),
       summary: '使指定城墙或建筑墙壁免疫一切伤害与技能',
       e1: '无敌护壁 1 tick',
       e2: '无敌护壁 2 tick',
@@ -166,7 +167,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '无敌护壁 5 tick',
     },
     p18: {
-      name: '强化控制器',
+      name: getGlossaryPowerName('PWR_OPERATE_CONTROLLER', 'zh-Hans'),
       summary: '提高 8 级控制器每 tick 的升级能量上限',
       e1: '+10 升级上限',
       e2: '+20 升级上限',
@@ -175,7 +176,7 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
       e5: '+50 升级上限',
     },
     p19: {
-      name: '赋能工厂',
+      name: getGlossaryPowerName('PWR_OPERATE_FACTORY', 'zh-Hans'),
       summary: '为工厂赋予对应等级以生产高级商品',
       e1: '赋能工厂 Lv.1',
       e2: '赋能工厂 Lv.2',
@@ -187,12 +188,12 @@ export const powerCreeps: DeepStringRecord<typeof enPowerCreeps> = {
   validation: {
     unknownSkill: '未知技能编号',
     skillMaxLevel: '该技能已达最高等级 (Lv.5)',
-    creepMaxLevel: '超能 creep 已达最高等级 (Lv.25)',
+    creepMaxLevel: 'Power Creep 已达最高等级 (Lv.25)',
     noFreeGpl: '暂无可分配的 GPL 点数',
-    requiresCreepLevel: '需要超能 creep 达到 Lv.{{level}}',
-    emptyName: '请输入超能 creep 名称',
+    requiresCreepLevel: '需要 Power Creep 达到 Lv.{{level}}',
+    emptyName: '请输入 Power Creep 名称',
     nameTooLong: '名称长度不能超过 50 个字符',
-    duplicateName: '已存在同名超能 creep「{{name}}」',
+    duplicateName: '已存在同名 Power Creep「{{name}}」',
   },
   countdown: {
     readySoon: '即将就绪',

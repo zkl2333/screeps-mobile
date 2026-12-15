@@ -16,7 +16,7 @@ export interface RoomMap2Data {
   k: RoomMap2Coord[];
   /** 传送门 (portal) */
   p: RoomMap2Coord[];
-  /** 超能宝库 (powerBank) */
+  /** Power Bank (powerBank) */
   pb: RoomMap2Coord[];
   /** 控制器 (controller) */
   c: RoomMap2Coord[];

@@ -51,6 +51,7 @@
     "react-native-web": "~0.21.0",
     "react-native-webview": "14.0.1",
     "react-native-worklets": "0.13.0",
+    "screeps-glossary": "github:zkl2333/screeps-glossary#193a166",
     "sf-symbols-typescript": "^2.2.0",
     "zustand": "^5.1.0"
   },

@@ -1,3 +1,4 @@
+import {FORMAT_STRUCTURE_KEYS} from './i18n/glossary.ts';
 import {compactUnits} from './i18n/locale.ts';
 import {
   getActiveLocale,
@@ -19,28 +20,7 @@ function getNumberFormatter(locale?: SupportedLocale): Intl.NumberFormat {
   return formatter;
 }
 
-const STRUCTURE_KEYS = [
-  'spawn',
-  'extension',
-  'road',
-  'container',
-  'storage',
-  'tower',
-  'rampart',
-  'constructedWall',
-  'link',
-  'extractor',
-  'lab',
-  'terminal',
-  'observer',
-  'factory',
-  'powerSpawn',
-  'nuker',
-  'controller',
-  'constructionSite',
-] as const;
-
-const STRUCTURE_KEY_SET = new Set<string>(STRUCTURE_KEYS);
+const STRUCTURE_KEY_SET = new Set<string>(FORMAT_STRUCTURE_KEYS);
 
 const OFFICIAL_STAT_KEYS = [
   'energyHarvested',
@@ -89,7 +69,7 @@ function createDynamicLabelProxy(
 }
 
 export const STRUCTURE_LABELS: Record<string, string> = createDynamicLabelProxy(
-  STRUCTURE_KEYS,
+  FORMAT_STRUCTURE_KEYS,
   STRUCTURE_KEY_SET,
   'format.structures',
 );

@@ -109,7 +109,7 @@ test('overview units describe the measured quantity in each locale', () => {
   for (const [names, kind, zh] of [
     [['energyHarvested', 'energyControl', 'energyConstruction', 'energyCreeps'], 'energy', '能量'],
     [['creepsProduced', 'creepsLost'], 'parts', '部件'],
-    [['powerProcessed'], 'power', '超能'],
+    [['powerProcessed'], 'power', 'Power'],
   ] as const) {
     for (const name of names) {
       assert.equal(getOfficialStatUnitKind(name), kind);

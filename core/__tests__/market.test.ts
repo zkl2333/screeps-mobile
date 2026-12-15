@@ -1235,20 +1235,20 @@ test('normalizeMoneyHistory extracts nested order fee fields, preserves exact ba
 });
 
 test('matchesMarketResourceSearch matches resource codes, localized names, and English names across locales', () => {
-  assert.equal(getMarketResourceInfo('power', 'zh-Hans').shortName, '超能');
-  assert.equal(getMarketResourceInfo('ops', 'zh-Hans').shortName, '操作点');
-  assert.equal(getMarketResourceInfo('token', 'zh-Hans').shortName, '令牌');
-  assert.equal(getMarketResourceInfo('pixel', 'zh-Hans').shortName, '像素');
-  assert.equal(getMarketResourceInfo('accessKey', 'zh-Hans').shortName, '通行密钥');
+  assert.equal(getMarketResourceInfo('power', 'zh-Hans').shortName, 'Power');
+  assert.equal(getMarketResourceInfo('ops', 'zh-Hans').shortName, 'Ops');
+  assert.equal(getMarketResourceInfo('token', 'zh-Hans').shortName, 'Token');
+  assert.equal(getMarketResourceInfo('pixel', 'zh-Hans').shortName, 'Pixel');
+  assert.equal(getMarketResourceInfo('accessKey', 'zh-Hans').shortName, 'Access Key');
 
   assert.equal(matchesMarketResourceSearch('power', '', 'zh-Hans'), true);
-  assert.equal(matchesMarketResourceSearch('power', '超能', 'zh-Hans'), true);
+  assert.equal(matchesMarketResourceSearch('power', 'Power', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('power', 'power', 'zh-Hans'), true);
-  assert.equal(matchesMarketResourceSearch('ops', '操作点', 'zh-Hans'), true);
-  assert.equal(matchesMarketResourceSearch('token', '令牌', 'zh-Hans'), true);
+  assert.equal(matchesMarketResourceSearch('ops', 'Ops', 'zh-Hans'), true);
+  assert.equal(matchesMarketResourceSearch('token', 'Token', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('token', 'subscription', 'zh-Hans'), true);
-  assert.equal(matchesMarketResourceSearch('pixel', '像素', 'zh-Hans'), true);
-  assert.equal(matchesMarketResourceSearch('accessKey', '通行密钥', 'zh-Hans'), true);
+  assert.equal(matchesMarketResourceSearch('pixel', 'Pixel', 'zh-Hans'), true);
+  assert.equal(matchesMarketResourceSearch('accessKey', 'Access Key', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('accessKey', 'access key', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('H', 'hydrogen', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('H', '氢', 'zh-Hans'), true);

@@ -214,7 +214,7 @@ test('runtime locale switching dynamically updates core modules without restart'
     // core/format
     assert.equal(STRUCTURE_LABELS.spawn, '母巢');
     assert.equal(STRUCTURE_LABELS.storage, '仓库');
-    assert.equal(STRUCTURE_LABELS.powerSpawn, '超能母巢');
+    assert.equal(STRUCTURE_LABELS.powerSpawn, 'Power Spawn');
     assert.equal(OFFICIAL_STAT_LABELS.energyHarvested, '能量采集');
     assert.equal(formatNumber(25_000), '2.5万');
     assert.equal(formatTicks(1_500), '1,500 tick');

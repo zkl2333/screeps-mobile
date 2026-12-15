@@ -1,24 +1,7 @@
+import {buildFormatStructures} from '../../glossary.ts';
+
 export const format = {
-  structures: {
-    spawn: 'Spawn',
-    extension: 'Extension',
-    road: 'Road',
-    container: 'Container',
-    storage: 'Storage',
-    tower: 'Tower',
-    rampart: 'Rampart',
-    constructedWall: 'Constructed Wall',
-    link: 'Link',
-    extractor: 'Extractor',
-    lab: 'Lab',
-    terminal: 'Terminal',
-    observer: 'Observer',
-    factory: 'Factory',
-    powerSpawn: 'Power Spawn',
-    nuker: 'Nuker',
-    controller: 'Controller',
-    constructionSite: 'Construction Site',
-  },
+  structures: buildFormatStructures('en'),
   statUnits: {energy: 'energy', parts: 'parts', power: 'power'},
   officialStats: {
     energyHarvested: 'Energy Harvested',

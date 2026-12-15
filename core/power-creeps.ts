@@ -1,3 +1,4 @@
+import type {OperatorPowerCode} from './i18n/glossary.ts';
 import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import type {ScreepsPowerCreepRaw} from './screeps-api.ts';
 
@@ -48,7 +49,7 @@ export function getPowerCreepClassLabel(
 
 export interface OperatorPowerMeta {
   id: number;
-  code: string;
+  code: OperatorPowerCode;
   name: string;
   nameZh: string;
   category: PowerSkillCategory;
@@ -62,7 +63,7 @@ export interface OperatorPowerMeta {
 
 interface OperatorPowerSpec {
   id: number;
-  code: string;
+  code: OperatorPowerCode;
   category: PowerSkillCategory;
   levels: readonly [number, number, number, number, number];
   cooldown: number;

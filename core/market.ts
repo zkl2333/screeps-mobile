@@ -1,3 +1,4 @@
+import {resources as glossaryResources} from 'screeps-glossary';
 import {parseRoomName as parseRoomCoords} from './world-coords.ts';
 import {isValidRoomName} from './screeps-routing.ts';
 import type {RoomTerminalSummary} from './overview.ts';
@@ -278,7 +279,7 @@ const ACCOUNT_RESOURCES = new Set([...OFFICIAL_ACCOUNT_CATALOG, 'token']);
 
 const BASE_RESOURCES = new Set(OFFICIAL_BASE_CATALOG);
 
-const KNOWN_RESOURCE_LABEL_CODES = new Set<string>(Object.keys(en.market.resources));
+const KNOWN_RESOURCE_LABEL_CODES = new Set<string>(Object.keys(glossaryResources));
 const KNOWN_MONEY_TYPE_KEYS = new Set<string>(Object.keys(en.market.moneyTypes));
 
 const marketNumberFormatters = new Map<SupportedLocale, Intl.NumberFormat>();
@@ -412,20 +413,6 @@ export function matchesMarketResourceSearch(
   return enInfo.name.toLowerCase().includes(q) || enInfo.shortName.toLowerCase().includes(q);
 }
 
-const COMPRESSED_COMMODITIES = new Set([
-  'utrium_bar',
-  'lemergium_bar',
-  'zynthium_bar',
-  'keanium_bar',
-  'ghodium_melt',
-  'oxidant',
-  'reductant',
-  'purifier',
-  'battery',
-]);
-
-const DEPOSIT_COMMODITIES = new Set(['metal', 'biomass', 'silicon', 'mist']);
-
 const RESOURCE_BADGE_SYMBOLS: Record<string, string> = {
   energy: 'E',
   power: 'P',
@@ -497,10 +484,11 @@ function resolveTierLabel(
   locale?: SupportedLocale,
 ): string {
   const opts = locale ? {lng: locale} : undefined;
+  const glossaryCategory = glossaryResources[code]?.category;
   if (category === 'account') return t('market.tiers.account', opts);
   if (code === 'energy') return t('market.tiers.base', opts);
   if (code === 'power' || code === 'ops') return t('market.tiers.power', opts);
-  if (BASE_RESOURCES.has(code)) return t('market.tiers.mineral', opts);
+  if (glossaryCategory === 'mineral' || BASE_RESOURCES.has(code)) return t('market.tiers.mineral', opts);
   if (category === 'compound') {
     if (code === 'OH' || code === 'ZK' || code === 'UL') return t('market.tiers.intermediary', opts);
     if (code.startsWith('X') && code.length >= 5) return 'T3';
@@ -508,8 +496,8 @@ function resolveTierLabel(
     if (code.length === 2) return 'T1';
     return t('market.tiers.compound', opts);
   }
-  if (COMPRESSED_COMMODITIES.has(code)) return t('market.tiers.compressed', opts);
-  if (DEPOSIT_COMMODITIES.has(code)) return t('market.tiers.deposit', opts);
+  if (glossaryCategory === 'compressed') return t('market.tiers.compressed', opts);
+  if (glossaryCategory === 'deposit') return t('market.tiers.deposit', opts);
   return t('market.tiers.commodity', opts);
 }
 
