@@ -8,11 +8,13 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Localized Overview chart interval pills (`1h / 24h / 7d`), Shard tick-speed units, power metric units, and SPP Custom Panel demo/settings labels across Simplified Chinese and English.
 - Compacted the Overview header by merging the server badge and connection status into a single compact status pill (`Server · Status`) with auto-scaling single-line fit, and placed the official API rate-limit unlock pill directly beneath the header row so it stays full-width and readable without crowding the avatar or right-side action controls.
 - Added optional **Custom Panel (SPP v1)** support (disabled by default with zero Overview layout changes and zero extra requests): configure a private RawMemory `Segment` (`0–99`, default `98`) and run on-demand diagnostics under Account → Tools; once enabled, a compact dual-state icon pill in the Overview header switches between **Empire** and **Bot Panel**, rendering telemetry (`CPU`/`Bucket`/`GCL`/`GPL`), grouped alerts with tappable room shortcuts, and all 5 native SPP v1 card primitives (`stat`, `bar`, `list`, `table`, `text`) with 30-second per-Shard caching, zero background polling, and bilingual offline Demo Mode snapshots.
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Localized Simplified Chinese short names for `power`, `ops`, `token`, `pixel`, and `accessKey` across Market lists, inventory slots, and trade sheets, unified `Terminal` / `Credits` Chinese terms, and kept Market resource search matching resource codes as well as both active-locale and English names.
 - Redesigned the Market Credits ledger into full-width 3-row receipt cards with resource icons (or semantic action badges), localized resource names, full-width unit-price/route/dealer details, and full exact Credits balances without compact truncation; parsed nested listing-fee payloads (`order`, `extendOrder`, `changeOrderPrice`) and replaced the top-bar Shard selector with a static **All Shards** badge on the account-wide **My Orders** and **Ledger** tabs.
 - Standardized Simplified Chinese short names for 6 commodities (`metal`, `biomass`, `silicon`, `mist`, `wire`, `switch`) so Market lists, inventory slots, and ledger rows display Chinese names consistently with their detail drawers.
 - Fixed high-unit-price layout overflow and truncation in the Market order-book sheet (such as `cpuUnlock` and `token`): stacked the hero latest average price on its own auto-scaling row above the 14-day delta pill and volume, switched `>= 1,000,000 Cr` Best Ask / Best Bid / Spread KPI cards and 14-day low/high chart range readouts to high-precision compact units following the **Number Units** setting, enabled header wrapping, and added flex-shrink guards on order rows.
@@ -25,6 +27,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Localized Live Room Inspector titles, detail sections (Lab compounds, Minerals, Deposits, dropped resources, Nuker Ghodium, Power Bank reserves, Power Creep classes, and Spawn fallback labels), TTL subtitles, and Safe Mode duration readouts.
 - Unified the Room History jump-to-Tick input with live thousands separators, unit-aware paste cleanup, and a quick clear button.
 - Split live-room rendering controls in Display Options into independent **Resolution (DPR)** (`1× / 2× / 3×`, default `3×`) and **Frame Rate (FPS)** (`20 / 30 / 60 / Native`, default `60`) selectors with automatic migration from legacy quality presets, auto-boosting `20/30 FPS` to `60 FPS` during pan/zoom gestures, fixing integer frame-interval truncation in the PixiJS ticker so locked frame rates hold steady across 60–120 Hz displays, and streamlining the performance HUD readout.
 - Upgraded the Creep body-parts panel with 30 standard boost compound tiers (`T1 / T2 / T3` color-coded badges and header tier summary), compact per-category stats with effective combat/output breakdown for all 8 part types, cleaner proportional black damage/destroyed overlays, and integer SVG canvas padding to eliminate right/bottom dot edge clipping.
@@ -50,6 +53,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### Player badges
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
+#### Account, Power Creeps & General
+- Localized remaining English labels across Account, Leaderboard, Power Creeps (`GPL`, class pill, `TTL`), World live/demo status badges, WebView engine error badges, and default Commander fallback names.
+
 #### Generic Web Shortcuts, Overview interval stats & room-alert refinements, clean login redesign, live room tools, and world-map overlays (0.2.0 OTA updates)
 - **Remove false-positive Overview hostile/low-tower alerts & room reordering**: Removed subjective hostile-creep (`attacked` / `Hostile ×N`) and low-tower-energy warnings along with alert-based room list reordering on Overview so passing scouts or allies no longer trigger false alarms or shuffle room cards, while preserving objective incoming-nuke badges (`Nuke ×N`) and mini-map unit dots.
 - **Generic Web Shortcuts & embedded viewer**: Added a global cross-account **Web Shortcuts** tool (under Account → Tools) for saving custom `http://` or `https://` dashboards and links with add/edit/delete/reorder management and automatic multi-chunk Keychain/Keystore persistence; stays completely hidden on Overview when empty, opens directly on one shortcut or shows a quick picker sheet when multiple exist, and opens in an embedded WebView retaining cookies/local storage with a progress bar, back navigation, quick-switch pills, reload, system browser launch, and error retry.
@@ -74,11 +80,13 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 补齐总览统计图时段切换（`1小时 / 24小时 / 7天`）、Shard 耗时单位（`秒/t`）、超能统计单位及 SPP 自定义面板设置与演示数据的简体中文表达（统一「仓库 / 存储段 / 信用点 / 终端队列」）。
 - 优化总览页顶栏排布：将服务器标签与连接状态合并为单行紧凑状态胶囊（如 `正式服 · 已连接`，支持自动微缩防折行），并将官方 API 限流提醒与「解除限制」胶囊移至顶栏正下方独立左对齐展示，避免右侧动作按钮增多时将顶栏撑成三层或拉歪头像。
 - 新增可选的**自定义面板（SPP v1）**支持（默认关闭，普通用户总览零像素变化、零额外请求）：可在「账户 → 工具」配置私有 RawMemory `Segment` 段号（`0–99`，默认 `98`）并按需测试诊断；开启后在总览页顶栏右侧呈现紧凑双态图标胶囊一键切换「帝国总览 / Bot 面板」，原生渲染单卡等分遥测（`CPU`/`Bucket`/`GCL`/`GPL`）、分组告警提醒（房间号可点击直达）及全部 5 种 SPP v1 原语（`stat`、`bar`、`list`、`table`、`text`），按 Shard 缓存 30 秒且零后台轮询，并提供中英双语离线演示数据。
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 将 `power`（超能）、`ops`（操作点）、`token`（令牌）、`pixel`（像素）与 `accessKey`（通行密钥）的库存与列表短名中文化，统一市场页面与弹窗中的「终端 / 信用点」用词，并支持按资源代码、当前语言名与英文名双向搜索匹配。
 - 重构市场资金流水为全宽三行账单卡：左侧展示资源图标（或语义动作图标），第 1 行排布类型短标、本地化资源短名与数量及红绿变化额，第 2 行全宽展示资源代码、挂单方向、单价/调价对比、路线与对手详情，第 3 行展示时间/Tick 与完整精确余额（不缩写防截断）；同步兼容解析 `market.order` / `extendOrder` / `changeOrderPrice` 嵌套挂单手续费明细，并在全账号范围的「我的挂单」与「资金流水」页将多 Shard 顶栏下拉切换改为静态「全部 Shard」胶囊以消除筛选歧义。
 - 统一 6 项商品（`metal` 金属、`biomass` 生物质、`silicon` 硅、`mist` 薄雾、`wire` 导线、`switch` 开关）的简体中文短名，使市场列表、仓库格子与资金流水与详情抽屉保持一致的中文主名展示。
 - 修复市场详情抽屉在百万/亿级高单价商品（如 `cpuUnlock`、`token`）下的排版溢出与截断问题：将顶部「最新均价」拆分为上下两层（完整精确均价独占一行并按长度阶梯自动缩字，下方一行排布 14 日涨跌胶囊与成交量），三列 KPI 卡（卖一价 / 买一价 / 价差）与 14 天走势高低值在 `≥ 100 万 Cr` 时切换为跟随「大数单位」的高精度紧凑格式，走势头支持折行并为盘口列表列补齐防挤压收缩约束。
@@ -91,6 +99,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank 超能储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
 - 统一房间历史回放「跳转至 Tick」输入框，接入实时千分位分隔、粘贴单位清洗与一键清空按钮。
 - 将实时房间显示设置拆分为独立的**分辨率（DPR）**（`1× / 2× / 3×`，默认 `3×`）与**帧率上限（FPS）**（`20 / 30 / 60 / 原生`，默认 `60`）两项分段开关，自动迁移旧版画质档位配置；拖拽缩放时自动将 `20/30 FPS` 临时升至 `60 FPS` 保持跟手，修复 PixiJS 渲染时钟整数截断导致的锁帧掉帧问题（60–120 Hz 屏幕全档稳帧），并精简性能监控条展示。
 - 升级 Creep 身体部件面板：识别全部 30 种标准强化化合物的 `T1 / T2 / T3` 档位与三色分层，新增顶栏档位摘要、精炼分类统计行及全部 8 类部件的有效实战数值折算（攻伤/破甲/治疗/承伤/容量/疲劳与采建修效率），统一受损与损毁圆点为按真实掉血比例自顶向下覆盖的纯黑遮罩，并采用整数画布留边修复圆点右下边缘轻微裁剪。
@@ -115,6 +124,9 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 #### 玩家头像
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
+
+#### 账号、超能与通用界面
+- 收口账号页（信用点 / `GCL · 超能` / 接口地址）、排行榜分类、超能页（全局超能等级 `GPL`、`超能` 单位、`操作员` 职业胶囊与剩余寿命）、世界页 `实时 / 演示` 状态胶囊、引擎异常标签及默认「指挥官」昵称兜底文案。
 
 #### 通用网页快捷方式、总览分时段统计与房间告警精简、登录页极简改版、实时房间工具及大地图图层升级（0.2.0 热更新批次）
 - **移除总览页敌情/塔缺能主观告警与房间列表重排**：移除总览页对非己方过境单位（侦察兵/友军）的「遇袭 / 敌情」与「塔缺能」告警标签、缩略图红黄角标及告警置顶重排，保持房间列表顺序固定、卡片稳定展示储能与 creep 数据，仅在房间确有核弹落点时展示「核弹来袭 / 核弹 ×N」标签（缩略图保留客观单位像素点）。
