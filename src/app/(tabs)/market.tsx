@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Minus,
+  Percent,
   Plus,
   Search,
   X,
@@ -588,12 +589,102 @@ function AccountMarket() {
 
   const renderMoneyHistoryItem = ({item, index}: {item: MoneyHistoryEntry; index: number}) => {
     const isFirst = index === 0;
-    const detail = item.detail;
     const isLast = index === moneyHistory.length - 1;
     const isIn = item.direction === 'in';
     const isOut = item.direction === 'out';
     const deltaColor = isIn ? palette.success : isOut ? palette.danger : palette.textSecondary;
-    const dotBg = isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted;
+    const isFee = item.type === 'market.fee' || item.feeKind !== null;
+    const resourceInfo = item.resourceType ? getMarketResourceInfo(item.resourceType, locale) : null;
+
+    let typeTag: {label: string; color: string; bg: string} | null = null;
+    if (item.type === 'market.sell') {
+      typeTag = {
+        label: t('screens.market.historyTags.sell'),
+        color: palette.success,
+        bg: palette.successSoft,
+      };
+    } else if (item.type === 'market.buy') {
+      typeTag = {
+        label: t('screens.market.historyTags.buy'),
+        color: palette.danger,
+        bg: palette.dangerSoft,
+      };
+    } else if (isFee) {
+      typeTag = {
+        label: t('screens.market.historyTags.fee'),
+        color: sellTint,
+        bg: palette.warningSoft,
+      };
+    } else if (item.type === 'market' && item.resourceType) {
+      typeTag = {
+        label: t('screens.market.historyTags.trade'),
+        color: deltaColor,
+        bg: isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted,
+      };
+    }
+
+    let primaryTitle: string;
+    if (resourceInfo) {
+      const amountSuffix =
+        item.amount !== null ? ` × ${formatNumber(item.amount, 'full', locale)}` : '';
+      primaryTitle = `${resourceInfo.shortName}${amountSuffix}`;
+    } else if (item.feeKind === 'extend') {
+      primaryTitle =
+        item.amount !== null
+          ? t('market.moneyFeeActions.extendWithAmount', {
+              amount: formatNumber(item.amount, 'full', locale),
+            })
+          : t('market.moneyFeeActions.extend');
+    } else if (item.feeKind === 'change_price') {
+      primaryTitle = t('market.moneyFeeActions.change_price');
+    } else if (item.feeKind === 'create') {
+      primaryTitle = t('market.moneyFeeActions.create');
+    } else {
+      typeTag = null;
+      primaryTitle = getMoneyHistoryTypeLabel(item.type, locale);
+    }
+
+    const detailParts: string[] = [];
+    if (
+      item.resourceType &&
+      resourceInfo &&
+      resourceInfo.shortName.toLowerCase() !== item.resourceType.toLowerCase()
+    ) {
+      detailParts.push(item.resourceType);
+    }
+    if (item.feeKind === 'create' && item.orderSide) {
+      detailParts.push(t(`market.orderSides.${item.orderSide}`));
+    }
+    if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
+      detailParts.push(
+        `@ ${formatCreditPrice(item.oldPrice, locale, compactNumberStylePreference)} → ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`,
+      );
+    } else if (item.price !== null) {
+      detailParts.push(
+        `@ ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`,
+      );
+    }
+    const route = [item.roomName, item.targetRoomName]
+      .filter((room): room is string => Boolean(room))
+      .join(' → ');
+    if (route) {
+      detailParts.push(route);
+    }
+    if (item.dealer) {
+      detailParts.push(t('market.dealerPrefix', {dealer: item.dealer}));
+    }
+    if (!item.resourceType && item.orderId) {
+      detailParts.push(`#${item.orderId.slice(-6)}`);
+    }
+    const detailText = detailParts.length > 0 ? detailParts.join(' · ') : null;
+
+    const fallbackIconBg = isFee
+      ? palette.warningSoft
+      : isIn
+        ? palette.successSoft
+        : isOut
+          ? palette.dangerSoft
+          : palette.bgMuted;
 
     return (
       <View
@@ -604,50 +695,80 @@ function AccountMarket() {
           isLast && styles.rowLast,
         ]}>
         <View style={styles.historyRowInner}>
-          <View style={[styles.historyDot, {backgroundColor: dotBg}]}>
-            {isIn ? (
-              <AppIcon
-                sf="plus"
-                size={14}
-                weight="bold"
-                color={palette.success}
-                fallback={<Plus size={15} strokeWidth={2.6} color={palette.success} />}
-              />
-            ) : isOut ? (
-              <AppIcon
-                sf="minus"
-                size={14}
-                weight="bold"
-                color={palette.danger}
-                fallback={<Minus size={15} strokeWidth={2.6} color={palette.danger} />}
-              />
+          <View style={styles.historyIconCol}>
+            {item.resourceType ? (
+              <ResourceIcon resourceType={item.resourceType} size={30} />
             ) : (
-              <View style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]} />
+              <View style={[styles.historyFallbackIcon, {backgroundColor: fallbackIconBg}]}>
+                {isFee ? (
+                  <AppIcon
+                    sf="percent"
+                    size={14}
+                    weight="bold"
+                    color={sellTint}
+                    fallback={<Percent size={14} strokeWidth={2.4} color={sellTint} />}
+                  />
+                ) : isIn ? (
+                  <AppIcon
+                    sf="plus"
+                    size={14}
+                    weight="bold"
+                    color={palette.success}
+                    fallback={<Plus size={15} strokeWidth={2.6} color={palette.success} />}
+                  />
+                ) : isOut ? (
+                  <AppIcon
+                    sf="minus"
+                    size={14}
+                    weight="bold"
+                    color={palette.danger}
+                    fallback={<Minus size={15} strokeWidth={2.6} color={palette.danger} />}
+                  />
+                ) : (
+                  <View style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]} />
+                )}
+              </View>
             )}
           </View>
 
-          <View style={styles.historyLeft}>
-            <Text style={[styles.historyType, {color: palette.textPrimary}]} numberOfLines={1}>
-              {getMoneyHistoryTypeLabel(item.type, locale)}
-            </Text>
-            {detail ? (
-              <Text style={[styles.historySub, {color: palette.textSecondary}]} numberOfLines={1}>
-                {detail}
+          <View style={styles.historyContentCol}>
+            <View style={styles.historyTopRow}>
+              <View style={styles.historyTitleWrap}>
+                {typeTag ? (
+                  <View style={[styles.sideTag, {backgroundColor: typeTag.bg}]}>
+                    <Text style={[styles.sideTagText, {color: typeTag.color}]} numberOfLines={1}>
+                      {typeTag.label}
+                    </Text>
+                  </View>
+                ) : null}
+                <Text
+                  style={[styles.historyMainTitle, {color: palette.textPrimary}]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {primaryTitle}
+                </Text>
+              </View>
+
+              <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
+                {item.formattedChange}
+              </Text>
+            </View>
+
+            {detailText ? (
+              <Text style={[styles.historyDetail, {color: palette.textSecondary}]} numberOfLines={2}>
+                {detailText}
               </Text>
             ) : null}
-            <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
-              {formatHistoryDateTime(item.date)}
-              {item.tick !== null ? ` · t:${item.tick}` : ''}
-            </Text>
-          </View>
 
-          <View style={styles.historyRight}>
-            <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
-              {item.formattedChange}
-            </Text>
-            <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
-              {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
-            </Text>
+            <View style={styles.historyBottomRow}>
+              <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
+                {formatHistoryDateTime(item.date)}
+                {item.tick !== null ? ` · t:${item.tick}` : ''}
+              </Text>
+              <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
+                {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
+              </Text>
+            </View>
           </View>
         </View>
         {!isLast ? (
@@ -691,7 +812,7 @@ function AccountMarket() {
                 {t('screens.market.title')}
               </Text>
 
-              {hasMultipleShards ? (
+              {activeTab === 'all' && hasMultipleShards ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('screens.market.switchShardA11y', {shard: activeShard})}
@@ -716,6 +837,16 @@ function AccountMarket() {
                     fallback={<ChevronDown size={12} color={palette.accent} />}
                   />
                 </Pressable>
+              ) : hasMultipleShards ? (
+                <View
+                  accessible
+                  accessibilityRole="text"
+                  accessibilityLabel={t('screens.market.allShardsA11y')}
+                  style={[styles.shardBadgeStatic, {backgroundColor: palette.bgMuted}]}>
+                  <Text style={[styles.shardAllText, {color: palette.textSecondary}]}>
+                    {t('screens.market.allShardsBadge')}
+                  </Text>
+                </View>
               ) : (
                 <View
                   accessible
@@ -1279,6 +1410,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontFamily: MONO_FONT,
   },
+  shardAllText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
   balanceSubRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -1609,15 +1744,21 @@ const styles = StyleSheet.create({
   },
   historyRowInner: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 12,
+    paddingVertical: 11,
+    gap: 11,
   },
-  historyDot: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  historyIconCol: {
+    width: 32,
+    alignItems: 'center',
+    paddingTop: 1,
+  },
+  historyFallbackIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1626,38 +1767,60 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 3.5,
   },
-  historyLeft: {
+  historyContentCol: {
     flex: 1,
-    gap: 2,
+    minWidth: 0,
+    gap: 4,
   },
-  historyType: {
-    fontSize: 15,
+  historyTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  historyTitleWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  historyMainTitle: {
+    fontSize: 14.5,
     fontWeight: '600',
-  },
-  historySub: {
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-  },
-  historyTime: {
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
-  },
-  historyRight: {
-    alignItems: 'flex-end',
-    gap: 2,
+    flexShrink: 1,
   },
   historyDelta: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
+    fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  historyDetail: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontVariant: ['tabular-nums'],
+  },
+  historyBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  historyTime: {
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   historyBalance: {
     fontSize: 11.5,
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   historyRowSeparator: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 60,
+    marginLeft: 57,
   },
   footerWrap: {
     paddingTop: SPACING.md,

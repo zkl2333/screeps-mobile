@@ -26,6 +26,16 @@ export const market = {
     cpu_unlock: 'CPU Unlock',
   },
   dealerPrefix: 'Dealer {{dealer}}',
+  orderSides: {
+    buy: 'Buy Order',
+    sell: 'Sell Order',
+  },
+  moneyFeeActions: {
+    create: 'New Order',
+    extend: 'Extend',
+    extendWithAmount: 'Extend +{{amount}}',
+    change_price: 'Reprice',
+  },
   resources: {
     energy: {name: 'Energy', shortName: 'Energy'},
     power: {name: 'Power', shortName: 'Power'},

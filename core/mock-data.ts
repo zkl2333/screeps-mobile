@@ -1089,12 +1089,44 @@ export function createDemoMoneyHistory(page = 0, nowMs = Date.now()): {
       market: {resourceType: 'XUH2O', amount: 20_000, price: 24.8, roomName: 'W14N23'},
     },
     {
+      _id: 'demo_mh_04b',
+      date: new Date(nowMs - 11.2 * hourMs).toISOString(),
+      tick: 68_408_900,
+      type: 'market.fee',
+      change: -15_500,
+      balance: 4_812_250,
+      market: {
+        order: {
+          type: 'sell',
+          resourceType: 'XKH2O',
+          price: 31.0,
+          totalAmount: 10_000,
+          roomName: 'E43N29',
+        },
+      },
+    },
+    {
+      _id: 'demo_mh_04c',
+      date: new Date(nowMs - 13.8 * hourMs).toISOString(),
+      tick: 68_405_200,
+      type: 'market.fee',
+      change: -2_150,
+      balance: 4_827_750,
+      market: {
+        changeOrderPrice: {
+          orderId: '66f8a1b2c3d4e5f6',
+          oldPrice: 28.4,
+          newPrice: 31.0,
+        },
+      },
+    },
+    {
       _id: 'demo_mh_05',
       date: new Date(nowMs - 16.5 * hourMs).toISOString(),
       tick: 68_402_110,
       type: 'market.sell',
       change: 47_730,
-      balance: 4_812_250,
+      balance: 4_829_900,
       market: {resourceType: 'U', amount: 21_500, price: 2.22, roomName: 'E23S11', targetRoomName: 'E14S19'},
     },
   ];

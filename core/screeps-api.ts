@@ -383,6 +383,26 @@ export interface ScreepsMoneyHistoryItemRaw {
     roomName?: string;
     targetRoomName?: string;
     dealer?: string;
+    npc?: boolean;
+    order?: {
+      type?: string;
+      resourceType?: string;
+      price?: number;
+      totalAmount?: number;
+      roomName?: string;
+      [key: string]: unknown;
+    };
+    extendOrder?: {
+      orderId?: string;
+      addAmount?: number;
+      [key: string]: unknown;
+    };
+    changeOrderPrice?: {
+      orderId?: string;
+      oldPrice?: number;
+      newPrice?: number;
+      [key: string]: unknown;
+    };
     [key: string]: unknown;
   };
 }

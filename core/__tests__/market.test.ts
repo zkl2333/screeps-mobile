@@ -1069,3 +1069,165 @@ test('resolveHeroPriceFontSize steps down cleanly across formatted price length 
   assert.equal(resolveHeroPriceFontSize('1,234,567,890.123'), 21); // length 17
   assert.equal(resolveHeroPriceFontSize('12,345,678,901.234'), 21); // length 18
 });
+
+test('normalizeMoneyHistory extracts nested order fee fields, preserves exact balances, and keeps top-level compatibility', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const entries = normalizeMoneyHistory(
+      {
+        ok: 1,
+        list: [
+          {
+            _id: 'fee-create',
+            date: '2026-12-15T12:00:00.000Z',
+            tick: 78_787_600,
+            type: 'market.fee',
+            change: -24_800,
+            balance: 627_820_830.2,
+            market: {
+              order: {
+                type: 'sell',
+                resourceType: 'XUH2O',
+                price: 24.8,
+                totalAmount: 20_000,
+                roomName: ' w14n23 ',
+              },
+            },
+          },
+          {
+            _id: 'fee-extend',
+            date: '2026-12-15T11:00:00.000Z',
+            tick: 78_787_590,
+            type: 'market.fee',
+            change: -6_200,
+            balance: 627_845_630.2,
+            market: {
+              extendOrder: {
+                orderId: '65a1b2c3d4e5f6',
+                addAmount: 5_000,
+              },
+            },
+          },
+          {
+            _id: 'fee-reprice',
+            date: '2026-12-15T10:00:00.000Z',
+            tick: 78_787_580,
+            type: 'market.fee',
+            change: -4_300,
+            balance: 627_851_830.2,
+            market: {
+              changeOrderPrice: {
+                orderId: '65a1b2c3d4e5f6',
+                oldPrice: 20.5,
+                newPrice: 24.8,
+              },
+            },
+          },
+          {
+            _id: 'legacy-top',
+            date: '2026-12-15T09:00:00.000Z',
+            tick: 78_787_570,
+            type: 'market.buy',
+            change: -218_136,
+            balance: 627_856_130.2,
+            market: {
+              resourceType: 'H',
+              amount: 600,
+              price: 363.56,
+              roomName: 'undefined',
+              targetRoomName: 'e43n29',
+              dealer: 'Alice',
+            },
+          },
+        ],
+      },
+      'zh-Hans',
+    );
+
+    assert.equal(entries.length, 4);
+
+    // 1. Nested create-order fee
+    const createFee = entries[0];
+    assert.equal(createFee.id, 'fee-create');
+    assert.equal(createFee.feeKind, 'create');
+    assert.equal(createFee.orderSide, 'sell');
+    assert.equal(createFee.resourceType, 'XUH2O');
+    assert.equal(createFee.amount, 20_000);
+    assert.equal(createFee.price, 24.8);
+    assert.equal(createFee.oldPrice, null);
+    assert.equal(createFee.roomName, 'W14N23');
+    assert.equal(createFee.targetRoomName, null);
+    assert.equal(createFee.orderId, null);
+    assert.equal(createFee.formattedBalance, '627,820,830.2');
+    assert.equal(createFee.detail, 'XUH2O × 20,000 · 卖单 · @ 24.8 · W14N23');
+
+    // 2. Nested extendOrder fee
+    const extendFee = entries[1];
+    assert.equal(extendFee.id, 'fee-extend');
+    assert.equal(extendFee.feeKind, 'extend');
+    assert.equal(extendFee.orderSide, null);
+    assert.equal(extendFee.resourceType, null);
+    assert.equal(extendFee.amount, 5_000);
+    assert.equal(extendFee.price, null);
+    assert.equal(extendFee.orderId, '65a1b2c3d4e5f6');
+    assert.equal(extendFee.formattedBalance, '627,845,630.2');
+    assert.equal(extendFee.detail, '追量 +5,000 · #d4e5f6');
+
+    // 3. Nested changeOrderPrice fee
+    const repriceFee = entries[2];
+    assert.equal(repriceFee.id, 'fee-reprice');
+    assert.equal(repriceFee.feeKind, 'change_price');
+    assert.equal(repriceFee.resourceType, null);
+    assert.equal(repriceFee.amount, null);
+    assert.equal(repriceFee.oldPrice, 20.5);
+    assert.equal(repriceFee.price, 24.8);
+    assert.equal(repriceFee.orderId, '65a1b2c3d4e5f6');
+    assert.equal(repriceFee.formattedBalance, '627,851,830.2');
+    assert.equal(repriceFee.detail, '改价 · @ 20.5 → 24.8 · #d4e5f6');
+
+    // 4. Legacy top-level market entry + dirty roomName sanitization
+    const legacy = entries[3];
+    assert.equal(legacy.id, 'legacy-top');
+    assert.equal(legacy.feeKind, null);
+    assert.equal(legacy.orderSide, null);
+    assert.equal(legacy.resourceType, 'H');
+    assert.equal(legacy.amount, 600);
+    assert.equal(legacy.price, 363.56);
+    assert.equal(legacy.roomName, null);
+    assert.equal(legacy.targetRoomName, 'E43N29');
+    assert.equal(legacy.dealer, 'Alice');
+    assert.equal(legacy.formattedBalance, '627,856,130.2');
+    assert.equal(legacy.detail, 'H × 600 · @ 363.56 · E43N29 · 对手 Alice');
+
+    // English locale check for nested fee details
+    const enEntries = normalizeMoneyHistory(
+      {
+        ok: 1,
+        list: [
+          {
+            _id: 'fee-create-en',
+            date: '2026-12-15T12:00:00.000Z',
+            type: 'market.fee',
+            change: -500,
+            balance: 627_820_830.2,
+            market: {
+              order: {
+                type: 'buy',
+                resourceType: 'pixel',
+                price: 20_000,
+                totalAmount: 1,
+                roomName: 'W1N1',
+              },
+            },
+          },
+        ],
+      },
+      'en',
+    );
+    assert.equal(enEntries[0].roomName, null);
+    assert.equal(enEntries[0].detail, 'pixel × 1 · Buy Order · @ 20,000');
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+});

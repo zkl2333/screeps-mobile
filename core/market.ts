@@ -113,6 +113,8 @@ export interface NormalizedMarketHistory {
   totalVolume: number;
 }
 
+export type MoneyHistoryFeeKind = 'create' | 'extend' | 'change_price';
+
 export interface MoneyHistoryEntry {
   id: string;
   date: string;
@@ -126,6 +128,16 @@ export interface MoneyHistoryEntry {
   formattedChange: string;
   formattedBalance: string;
   detail: string | null;
+  resourceType: string | null;
+  amount: number | null;
+  price: number | null;
+  oldPrice: number | null;
+  roomName: string | null;
+  targetRoomName: string | null;
+  dealer: string | null;
+  orderId: string | null;
+  feeKind: MoneyHistoryFeeKind | null;
+  orderSide: 'buy' | 'sell' | null;
 }
 
 const MARKET_CATEGORY_VALUES: readonly MarketResourceCategory[] = [
@@ -1048,39 +1060,181 @@ export function getMoneyHistoryTypeLabel(type: string, locale?: SupportedLocale)
   return type;
 }
 
+interface ExtractedMoneyMarketFields {
+  resourceType: string | null;
+  amount: number | null;
+  price: number | null;
+  oldPrice: number | null;
+  roomName: string | null;
+  targetRoomName: string | null;
+  dealer: string | null;
+  orderId: string | null;
+  feeKind: MoneyHistoryFeeKind | null;
+  orderSide: 'buy' | 'sell' | null;
+}
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toOptionalTrimmedString(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const trimmed = String(value).trim();
+  return trimmed ? trimmed : null;
+}
+
+function toOptionalFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function normalizeMoneyOrderSide(value: unknown): 'buy' | 'sell' | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'buy' || normalized === 'sell') return normalized;
+  return null;
+}
+
+function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): ExtractedMoneyMarketFields {
+  const m = raw?.market;
+  if (!isRecordObject(m)) {
+    return {
+      resourceType: null,
+      amount: null,
+      price: null,
+      oldPrice: null,
+      roomName: null,
+      targetRoomName: null,
+      dealer: null,
+      orderId: null,
+      feeKind: null,
+      orderSide: null,
+    };
+  }
+
+  const orderObj = isRecordObject(m.order) ? m.order : null;
+  const extendObj = isRecordObject(m.extendOrder) ? m.extendOrder : null;
+  const changePriceObj = isRecordObject(m.changeOrderPrice) ? m.changeOrderPrice : null;
+
+  const feeKind: MoneyHistoryFeeKind | null = orderObj
+    ? 'create'
+    : extendObj
+      ? 'extend'
+      : changePriceObj
+        ? 'change_price'
+        : null;
+
+  const resourceType =
+    toOptionalTrimmedString(m.resourceType) ??
+    toOptionalTrimmedString(orderObj?.resourceType);
+
+  const amount =
+    toOptionalFiniteNumber(m.amount) ??
+    toOptionalFiniteNumber(orderObj?.totalAmount) ??
+    toOptionalFiniteNumber(extendObj?.addAmount);
+
+  const price =
+    toOptionalFiniteNumber(m.price) ??
+    toOptionalFiniteNumber(orderObj?.price) ??
+    toOptionalFiniteNumber(changePriceObj?.newPrice);
+
+  const oldPrice = toOptionalFiniteNumber(changePriceObj?.oldPrice);
+
+  const roomName =
+    sanitizeMarketRoomName(m.roomName, resourceType) ??
+    sanitizeMarketRoomName(orderObj?.roomName, resourceType);
+
+  const targetRoomName = sanitizeMarketRoomName(m.targetRoomName, resourceType);
+  const dealer = toOptionalTrimmedString(m.dealer);
+  const orderId =
+    toOptionalTrimmedString(extendObj?.orderId) ??
+    toOptionalTrimmedString(changePriceObj?.orderId);
+  const orderSide = normalizeMoneyOrderSide(orderObj?.type);
+
+  return {
+    resourceType,
+    amount,
+    price,
+    oldPrice,
+    roomName,
+    targetRoomName,
+    dealer,
+    orderId,
+    feeKind,
+    orderSide,
+  };
+}
+
 function formatMoneyItemDetail(
   item: ScreepsMoneyHistoryItemRaw,
   locale?: SupportedLocale,
   compactStyle?: CompactNumberStylePreference,
 ): string | null {
   const m = item.market;
-  if (!m || typeof m !== 'object') return null;
+  if (!isRecordObject(m)) return null;
+
+  const fields = extractMoneyHistoryMarketFields(item);
   const parts: string[] = [];
-  if (m.resourceType) {
-    const amountStr = Number.isFinite(Number(m.amount))
-      ? ` × ${getMarketNumberFormatter(locale).format(Number(m.amount))}`
-      : '';
-    parts.push(`${String(m.resourceType)}${amountStr}`);
+
+  if (fields.resourceType) {
+    const amountStr =
+      fields.amount !== null
+        ? ` × ${getMarketNumberFormatter(locale).format(fields.amount)}`
+        : '';
+    parts.push(`${fields.resourceType}${amountStr}`);
+  } else if (fields.feeKind === 'extend') {
+    parts.push(
+      fields.amount !== null
+        ? t('market.moneyFeeActions.extendWithAmount', {
+            amount: getMarketNumberFormatter(locale).format(fields.amount),
+            ...(locale ? {lng: locale} : {}),
+          })
+        : t('market.moneyFeeActions.extend', locale ? {lng: locale} : undefined),
+    );
+  } else if (fields.feeKind === 'change_price') {
+    parts.push(
+      t('market.moneyFeeActions.change_price', locale ? {lng: locale} : undefined),
+    );
+  } else if (fields.feeKind === 'create') {
+    parts.push(
+      t('market.moneyFeeActions.create', locale ? {lng: locale} : undefined),
+    );
   }
-  if (Number.isFinite(Number(m.price))) {
-    parts.push(`@ ${formatCreditPrice(Number(m.price), locale, compactStyle)}`);
+
+  if (fields.feeKind === 'create' && fields.orderSide) {
+    parts.push(
+      t(`market.orderSides.${fields.orderSide}`, locale ? {lng: locale} : undefined),
+    );
   }
-  const resourceType = m.resourceType ? String(m.resourceType) : undefined;
-  const route = [
-    sanitizeMarketRoomName(m.roomName, resourceType),
-    sanitizeMarketRoomName(m.targetRoomName, resourceType),
-  ]
+
+  if (fields.feeKind === 'change_price' && fields.oldPrice !== null && fields.price !== null) {
+    parts.push(
+      `@ ${formatCreditPrice(fields.oldPrice, locale, compactStyle)} → ${formatCreditPrice(fields.price, locale, compactStyle)}`,
+    );
+  } else if (fields.price !== null) {
+    parts.push(`@ ${formatCreditPrice(fields.price, locale, compactStyle)}`);
+  }
+
+  const route = [fields.roomName, fields.targetRoomName]
     .filter((room): room is string => Boolean(room))
     .join(' → ');
   if (route) parts.push(route);
-  if (m.dealer) {
+
+  if (fields.dealer) {
     parts.push(
       t('market.dealerPrefix', {
-        dealer: String(m.dealer),
+        dealer: fields.dealer,
         ...(locale ? {lng: locale} : {}),
       }),
     );
   }
+
+  if (!fields.resourceType && fields.orderId) {
+    parts.push(`#${fields.orderId.slice(-6)}`);
+  }
+
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -1101,6 +1255,7 @@ export function normalizeMoneyHistory(
     const change = Number(raw?.change ?? 0) || 0;
     const balance = Number(raw?.balance ?? 0) || 0;
     const type = String(raw?.type || 'market');
+    const fields = extractMoneyHistoryMarketFields(raw);
 
     items.push({
       id,
@@ -1114,6 +1269,7 @@ export function normalizeMoneyHistory(
       direction: change > 0 ? 'in' : change < 0 ? 'out' : 'neutral',
       formattedChange: formatCreditsDelta(change, locale),
       formattedBalance: getMarketNumberFormatter(locale).format(Math.round(balance * 100) / 100),
+      ...fields,
       // 分页结果会保留在 store 中，读取时才按当前偏好生成单价。
       get detail() {
         return formatMoneyItemDetail(raw, locale, compactStyle);
