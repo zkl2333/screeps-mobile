@@ -7,7 +7,6 @@ import {FlashList} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import {usePathname, useRouter} from 'expo-router';
 import {
-  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -45,6 +44,7 @@ import {
   getMoneyHistoryTypeLabel,
   isSeasonShard,
   matchesMarketResourceSearch,
+  shouldShowMarketCodeInline,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
   type MoneyHistoryEntry,
@@ -338,17 +338,22 @@ function AccountMarket() {
     const displayPrice = cachedPrice ?? item.avgPrice;
     const periodDelta = cachedHistory?.periodChangePercent ?? null;
 
-    const showCodeInline = info.shortName.toLowerCase() !== item.code.toLowerCase();
+    const showCodeInline = shouldShowMarketCodeInline(info.shortName, item.code);
     const categoryLabel = categoryLabelMap[item.category] ?? item.category;
+    const showCategoryInSubtitle = selectedCategory === 'all';
 
     let subtitleText: string;
     let accessibilityLabel: string;
     if (item.indexSource === 'mmo') {
       const volumeText = formatNumber(item.volume14d ?? item.orderCount, 'compact', locale, compactNumberStylePreference);
-      subtitleText = t('screens.market.volume14d', {
-        category: categoryLabel,
-        volume: volumeText,
-      });
+      subtitleText = showCategoryInSubtitle
+        ? t('screens.market.volume14d', {
+            category: categoryLabel,
+            volume: volumeText,
+          })
+        : t('screens.market.volume14dOnly', {
+            volume: volumeText,
+          });
       accessibilityLabel = t('screens.market.mmoA11y', {
         name: info.name,
         volume: volumeText,
@@ -364,11 +369,16 @@ function AccountMarket() {
         item.buyingCount !== null && item.sellingCount !== null
           ? t('screens.market.pserverSplit', {buy: item.buyingCount, sell: item.sellingCount})
           : '';
-      subtitleText = t('screens.market.pserverSub', {
-        category: categoryLabel,
-        count: item.orderCount,
-        split: splitLabel,
-      });
+      subtitleText = showCategoryInSubtitle
+        ? t('screens.market.pserverSub', {
+            category: categoryLabel,
+            count: item.orderCount,
+            split: splitLabel,
+          })
+        : t('screens.market.pserverSubOnly', {
+            count: item.orderCount,
+            split: splitLabel,
+          });
       accessibilityLabel = t('screens.market.pserverA11y', {
         name: info.name,
         count: item.orderCount,
@@ -381,16 +391,22 @@ function AccountMarket() {
             : '',
       });
     } else if (item.indexSource === 'count') {
-      subtitleText = t('screens.market.countSub', {
-        category: categoryLabel,
-        count: item.orderCount,
-      });
+      subtitleText = showCategoryInSubtitle
+        ? t('screens.market.countSub', {
+            category: categoryLabel,
+            count: item.orderCount,
+          })
+        : t('screens.market.countSubOnly', {
+            count: item.orderCount,
+          });
       accessibilityLabel = t('screens.market.countA11y', {
         name: info.name,
         count: item.orderCount,
       });
     } else {
-      subtitleText = t('screens.market.noRecentSub', {category: categoryLabel});
+      subtitleText = showCategoryInSubtitle
+        ? t('screens.market.noRecentSub', {category: categoryLabel})
+        : t('screens.market.noRecentSubOnly');
       accessibilityLabel = t('screens.market.noRecentA11y', {name: info.name});
     }
 
@@ -446,7 +462,17 @@ function AccountMarket() {
           isLast && styles.rowLast,
         ]}>
         <View style={styles.indexRowInner}>
-          <ResourceIcon resourceType={item.code} size={38} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.market.resourceDetailA11y', {name: info.name})}
+            onPress={e => {
+              e.stopPropagation?.();
+              handleOpenResourceGuide(item.code);
+            }}
+            hitSlop={6}
+            style={({pressed}) => [styles.indexIconBtn, pressed && {opacity: 0.68}]}>
+            <ResourceIcon resourceType={item.code} size={38} />
+          </Pressable>
 
           <View style={styles.indexMetaCol}>
             <View style={styles.indexTitleLine}>
@@ -486,24 +512,6 @@ function AccountMarket() {
               {priceHintText}
             </Text>
           </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.market.resourceDetailA11y', {name: info.name})}
-            onPress={() => handleOpenResourceGuide(item.code)}
-            hitSlop={6}
-            style={({pressed}) => [
-              styles.indexGuideBtn,
-              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.65 : 1},
-            ]}>
-            <AppIcon
-              sf="book.closed"
-              size={13}
-              weight="semibold"
-              color={palette.textSecondary}
-              fallback={<BookOpen size={14} color={palette.textSecondary} />}
-            />
-          </Pressable>
 
           <AppIcon
             sf="chevron.right"
@@ -570,7 +578,7 @@ function AccountMarket() {
                 <Text style={[styles.myOrderName, {color: palette.textPrimary}]} numberOfLines={1}>
                   {info.shortName}
                 </Text>
-                {info.shortName.toLowerCase() !== info.code.toLowerCase() ? (
+                {shouldShowMarketCodeInline(info.shortName, info.code) ? (
                   <Text style={[styles.myOrderCode, {color: palette.textMuted}]} numberOfLines={1}>
                     {info.code}
                   </Text>
@@ -673,10 +681,13 @@ function AccountMarket() {
     }
 
     const detailParts: string[] = [];
+    if (item.shard) {
+      detailParts.push(item.shard);
+    }
     if (
       item.resourceType &&
       resourceInfo &&
-      resourceInfo.shortName.toLowerCase() !== item.resourceType.toLowerCase()
+      shouldShowMarketCodeInline(resourceInfo.shortName, item.resourceType)
     ) {
       detailParts.push(item.resourceType);
     }
@@ -1609,16 +1620,22 @@ const styles = StyleSheet.create({
     minHeight: 62,
     paddingHorizontal: 14,
     paddingVertical: 11,
-    gap: 12,
+    gap: 10,
+  },
+  indexIconBtn: {
+    flexShrink: 0,
   },
   indexMetaCol: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   indexTitleLine: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 6,
+    minWidth: 0,
+    overflow: 'hidden',
   },
   indexName: {
     fontSize: 15,
@@ -1628,10 +1645,11 @@ const styles = StyleSheet.create({
   indexCodeInline: {
     fontSize: 11.5,
     fontFamily: MONO_FONT,
-    flexShrink: 0,
+    flexShrink: 3,
+    minWidth: 0,
   },
   indexSub: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontVariant: ['tabular-nums'],
   },
   indexPriceCol: {
@@ -1656,17 +1674,9 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
-  indexGuideBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   indexRowSeparator: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 64,
+    marginLeft: 62,
   },
   summaryStrip: {
     flexDirection: 'row',
@@ -1755,7 +1765,8 @@ const styles = StyleSheet.create({
   myOrderCode: {
     fontSize: 11.5,
     fontFamily: MONO_FONT,
-    flexShrink: 0,
+    flexShrink: 2,
+    minWidth: 0,
   },
   myOrderPrice: {
     fontSize: 14.5,

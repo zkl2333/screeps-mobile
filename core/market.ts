@@ -129,6 +129,7 @@ export interface MoneyHistoryEntry {
   formattedChange: string;
   formattedBalance: string;
   detail: string | null;
+  shard: string | null;
   resourceType: string | null;
   amount: number | null;
   price: number | null;
@@ -388,6 +389,14 @@ export function getMarketResourceInfo(
     category,
     isAccountItem: ACCOUNT_RESOURCES.has(code),
   };
+}
+
+/** Whether inline raw resource code should be shown alongside a localized shortName. */
+export function shouldShowMarketCodeInline(shortName: string, code: string): boolean {
+  const normalize = (value: string): string => value.replace(/[\s_-]+/g, '').toLowerCase();
+  const normalizedCode = normalize(code);
+  if (!normalizedCode) return false;
+  return normalize(shortName) !== normalizedCode;
 }
 
 /** Match a market resource against user search across code, active locale labels, and English labels. */
@@ -1072,6 +1081,7 @@ export function getMoneyHistoryTypeLabel(type: string, locale?: SupportedLocale)
 }
 
 interface ExtractedMoneyMarketFields {
+  shard: string | null;
   resourceType: string | null;
   amount: number | null;
   price: number | null;
@@ -1109,9 +1119,11 @@ function normalizeMoneyOrderSide(value: unknown): 'buy' | 'sell' | null {
 }
 
 function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): ExtractedMoneyMarketFields {
+  const topShard = toOptionalTrimmedString(raw?.shard);
   const m = raw?.market;
   if (!isRecordObject(m)) {
     return {
+      shard: topShard,
       resourceType: null,
       amount: null,
       price: null,
@@ -1128,6 +1140,11 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
   const orderObj = isRecordObject(m.order) ? m.order : null;
   const extendObj = isRecordObject(m.extendOrder) ? m.extendOrder : null;
   const changePriceObj = isRecordObject(m.changeOrderPrice) ? m.changeOrderPrice : null;
+
+  const shard =
+    topShard ??
+    toOptionalTrimmedString(m.shard) ??
+    toOptionalTrimmedString(orderObj?.shard);
 
   const feeKind: MoneyHistoryFeeKind | null = orderObj
     ? 'create'
@@ -1165,6 +1182,7 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
   const orderSide = normalizeMoneyOrderSide(orderObj?.type);
 
   return {
+    shard,
     resourceType,
     amount,
     price,
@@ -1183,11 +1201,12 @@ function formatMoneyItemDetail(
   locale?: SupportedLocale,
   compactStyle?: CompactNumberStylePreference,
 ): string | null {
-  const m = item.market;
-  if (!isRecordObject(m)) return null;
-
   const fields = extractMoneyHistoryMarketFields(item);
   const parts: string[] = [];
+
+  if (fields.shard) {
+    parts.push(fields.shard);
+  }
 
   if (fields.resourceType) {
     const amountStr =

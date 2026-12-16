@@ -373,10 +373,12 @@ export interface ScreepsMoneyHistoryItemRaw {
   date: string;
   tick?: number;
   user?: string;
+  shard?: string;
   type: string;
   balance: number;
   change: number;
   market?: {
+    shard?: string;
     resourceType?: string;
     amount?: number;
     price?: number;
@@ -385,6 +387,7 @@ export interface ScreepsMoneyHistoryItemRaw {
     dealer?: string;
     npc?: boolean;
     order?: {
+      shard?: string;
       type?: string;
       resourceType?: string;
       price?: number;

@@ -42,6 +42,7 @@ import {
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
   sanitizeMarketRoomName,
+  shouldShowMarketCodeInline,
 } from '../market.ts';
 import {createDemoMarketOrderBook, createDemoMarketOrdersIndex} from '../mock-data.ts';
 
@@ -1253,4 +1254,126 @@ test('matchesMarketResourceSearch matches resource codes, localized names, and E
   assert.equal(matchesMarketResourceSearch('H', 'hydrogen', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('H', '氢', 'zh-Hans'), true);
   assert.equal(matchesMarketResourceSearch('energy', '催化剂', 'zh-Hans'), false);
+});
+
+test('shouldShowMarketCodeInline suppresses redundant normalized codes and keeps distinct ones', () => {
+  assert.equal(shouldShowMarketCodeInline('Access Key', 'accessKey'), false);
+  assert.equal(shouldShowMarketCodeInline('Pixel', 'pixel'), false);
+  assert.equal(shouldShowMarketCodeInline('Power', 'power'), false);
+  assert.equal(shouldShowMarketCodeInline('Utrium Bar', 'utrium_bar'), false);
+  assert.equal(shouldShowMarketCodeInline('CPU-Unlock', 'cpuUnlock'), false);
+
+  assert.equal(shouldShowMarketCodeInline('CPU 解锁', 'cpuUnlock'), true);
+  assert.equal(shouldShowMarketCodeInline('能量', 'energy'), true);
+  assert.equal(shouldShowMarketCodeInline('氢', 'H'), true);
+  assert.equal(shouldShowMarketCodeInline('Energy', ''), false);
+});
+
+test('normalizeMoneyHistory extracts shard across top-level, market, and order fallbacks and formats detail', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const entries = normalizeMoneyHistory(
+      {
+        ok: 1,
+        list: [
+          {
+            _id: 'top-shard-priority',
+            date: '2026-12-16T06:00:00.000Z',
+            type: 'market.sell',
+            change: 170_900,
+            balance: 5_000_000,
+            shard: ' shard3 ',
+            market: {
+              shard: 'shard1',
+              resourceType: 'energy',
+              amount: 1_000,
+              price: 170.9,
+              roomName: 'E1N1',
+              targetRoomName: 'E2N2',
+              order: {
+                shard: 'shard0',
+              },
+            },
+          },
+          {
+            _id: 'market-shard',
+            date: '2026-12-16T05:00:00.000Z',
+            type: 'market.buy',
+            change: -50_000,
+            balance: 4_829_100,
+            shard: '   ',
+            market: {
+              shard: 'shard1',
+              resourceType: 'U',
+              amount: 5_000,
+              price: 10,
+              roomName: 'E23S11',
+              order: {
+                shard: 'shard2',
+              },
+            },
+          },
+          {
+            _id: 'order-shard',
+            date: '2026-12-16T04:00:00.000Z',
+            type: 'market.fee',
+            change: -1_200,
+            balance: 4_879_100,
+            market: {
+              order: {
+                shard: 'shard2',
+                type: 'buy',
+                resourceType: 'H',
+                price: 12,
+                totalAmount: 2_000,
+                roomName: 'W8S4',
+              },
+            },
+          },
+          {
+            _id: 'top-shard-no-market',
+            date: '2026-12-16T03:00:00.000Z',
+            type: 'market.sell',
+            change: 1_000,
+            balance: 4_880_300,
+            shard: 'shard0',
+          },
+          {
+            _id: 'blank-shard-no-market',
+            date: '2026-12-16T02:00:00.000Z',
+            type: 'pixel.generate',
+            change: 0,
+            balance: 4_879_300,
+            shard: '   ',
+          },
+        ],
+      },
+      'zh-Hans',
+    );
+
+    assert.equal(entries.length, 5);
+
+    assert.equal(entries[0].id, 'top-shard-priority');
+    assert.equal(entries[0].shard, 'shard3');
+    assert.equal(entries[0].detail, 'shard3 · energy × 1,000 · @ 170.9 · E1N1 → E2N2');
+
+    assert.equal(entries[1].id, 'market-shard');
+    assert.equal(entries[1].shard, 'shard1');
+    assert.equal(entries[1].detail, 'shard1 · U × 5,000 · @ 10 · E23S11');
+
+    assert.equal(entries[2].id, 'order-shard');
+    assert.equal(entries[2].shard, 'shard2');
+    assert.equal(entries[2].detail, 'shard2 · H × 2,000 · 买单 · @ 12 · W8S4');
+
+    assert.equal(entries[3].id, 'top-shard-no-market');
+    assert.equal(entries[3].shard, 'shard0');
+    assert.equal(entries[3].detail, 'shard0');
+
+    assert.equal(entries[4].id, 'blank-shard-no-market');
+    assert.equal(entries[4].shard, null);
+    assert.equal(entries[4].detail, null);
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });
