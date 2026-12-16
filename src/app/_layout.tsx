@@ -292,7 +292,12 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
   return (
     <ThemeProvider value={navTheme}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
-      <Stack screenOptions={{headerShown: false, contentStyle: {backgroundColor: palette.bgBase}}}>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: {backgroundColor: palette.bgBase},
+          statusBarStyle: isDark ? 'light' : 'dark',
+        }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="login" options={{animation: 'fade'}} />
         <Stack.Screen name="leaderboard" />
