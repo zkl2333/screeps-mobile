@@ -1,4 +1,4 @@
-import {inferServerPreset} from './screeps-routing.ts';
+import {inferServerPreset, isSeasonServerConfig} from './screeps-routing.ts';
 import type {OfficialBadgeParams} from './badge.ts';
 import {computeGclProgress, computeGplProgress} from './format.ts';
 import type {
@@ -12,6 +12,32 @@ import type {
 } from './screeps-api.ts';
 
 export type LeaderboardTabMode = 'world' | 'power' | 'scoreboard';
+
+export interface LeaderboardAvailabilityContext {
+  serverUrl: string;
+  defaultShard?: string;
+  mode?: 'demo' | 'live' | 'unauthenticated';
+}
+
+export function isSeasonLeaderboardAvailable({
+  serverUrl,
+  defaultShard,
+  mode,
+}: LeaderboardAvailabilityContext): boolean {
+  return mode === 'demo' || isSeasonServerConfig({serverUrl, defaultShard});
+}
+
+export function getLeaderboardTabModes(context: LeaderboardAvailabilityContext): readonly LeaderboardTabMode[] {
+  return isSeasonLeaderboardAvailable(context) ? ['world', 'power', 'scoreboard'] : ['world', 'power'];
+}
+
+export function resolveEffectiveLeaderboardTab(
+  tabMode: LeaderboardTabMode,
+  context: LeaderboardAvailabilityContext,
+): LeaderboardTabMode {
+  const available = getLeaderboardTabModes(context);
+  return available.includes(tabMode) ? tabMode : 'world';
+}
 
 export interface LeaderboardSeason {
   id: string;
@@ -153,8 +179,8 @@ export function normalizeLeaderboardEntries(
   };
 }
 
-export function resolveDefaultLeaderboardTab(serverUrl: string): LeaderboardTabMode {
-  return inferServerPreset(serverUrl) === 'season' ? 'scoreboard' : 'world';
+export function resolveDefaultLeaderboardTab(serverUrl: string, defaultShard?: string): LeaderboardTabMode {
+  return inferServerPreset(serverUrl) === 'season' || defaultShard === 'shardSeason' ? 'scoreboard' : 'world';
 }
 
 export function findScoreboardMyRank(

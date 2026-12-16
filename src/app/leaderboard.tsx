@@ -18,7 +18,13 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatNumber} from '@core/format';
 import {computeGclProgress} from '@core/format';
-import type {LeaderboardEntry, LeaderboardTabMode, PlayerProfileSummary} from '@core/leaderboard';
+import {
+  getLeaderboardTabModes,
+  resolveEffectiveLeaderboardTab,
+  type LeaderboardEntry,
+  type LeaderboardTabMode,
+  type PlayerProfileSummary,
+} from '@core/leaderboard';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
@@ -37,15 +43,6 @@ export default function LeaderboardScreen() {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
 
-  const modeOptions = useMemo<ReadonlyArray<SegmentOption<LeaderboardTabMode>>>(
-    () => [
-      {value: 'world', label: t('screens.leaderboard.modes.world')},
-      {value: 'power', label: t('screens.leaderboard.modes.power')},
-      {value: 'scoreboard', label: t('screens.leaderboard.modes.scoreboard')},
-    ],
-    [t],
-  );
-
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
@@ -55,6 +52,25 @@ export default function LeaderboardScreen() {
   const defaultShard = useAuthStore(s => s.defaultShard);
 
   const tabMode = useLeaderboardStore(s => s.tabMode);
+  const availabilityContext = useMemo(
+    () => ({serverUrl, defaultShard, mode}),
+    [defaultShard, mode, serverUrl],
+  );
+  const effectiveTabMode = useMemo(
+    () => resolveEffectiveLeaderboardTab(tabMode, availabilityContext),
+    [availabilityContext, tabMode],
+  );
+  const modeOptions = useMemo<ReadonlyArray<SegmentOption<LeaderboardTabMode>>>(() => {
+    const labels: Record<LeaderboardTabMode, string> = {
+      world: t('screens.leaderboard.modes.world'),
+      power: t('screens.leaderboard.modes.power'),
+      scoreboard: t('screens.leaderboard.modes.scoreboard'),
+    };
+    return getLeaderboardTabModes(availabilityContext).map(value => ({
+      value,
+      label: labels[value],
+    }));
+  }, [availabilityContext, t]);
   const seasons = useLeaderboardStore(s => s.seasons);
   const selectedSeason = useLeaderboardStore(s => s.selectedSeason);
   const entries = useLeaderboardStore(s => s.entries);
@@ -94,16 +110,17 @@ export default function LeaderboardScreen() {
   }, [clientParams, loadInitialLeaderboard, mode]);
 
   useEffect(() => {
-    if (!searchPending || tabMode !== 'scoreboard' || mode !== 'live') return;
+    if (!searchPending || effectiveTabMode !== 'scoreboard' || mode !== 'live') return;
     const timer = setTimeout(() => {
       void fetchLeaderboardPage(clientParams, {loadMore: false, search: searchText});
     }, 300);
     return () => clearTimeout(timer);
-  }, [clientParams, fetchLeaderboardPage, mode, searchPending, searchText, tabMode]);
+  }, [clientParams, effectiveTabMode, fetchLeaderboardPage, mode, searchPending, searchText]);
 
   const handleTabChange = (nextMode: LeaderboardTabMode) => {
-    if (nextMode === tabMode) return;
-    setTabMode(nextMode);
+    const resolvedMode = resolveEffectiveLeaderboardTab(nextMode, availabilityContext);
+    if (resolvedMode === effectiveTabMode && tabMode === resolvedMode) return;
+    setTabMode(resolvedMode);
     void fetchLeaderboardPage(clientParams, {loadMore: false, search: searchText});
     void fetchMyRank(clientParams);
   };
@@ -139,9 +156,9 @@ export default function LeaderboardScreen() {
 
   const filteredEntries = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q || (tabMode === 'scoreboard' && mode === 'live')) return entries;
+    if (!q || (effectiveTabMode === 'scoreboard' && mode === 'live')) return entries;
     return entries.filter(item => item.username.toLowerCase().includes(q));
-  }, [entries, mode, searchText, tabMode]);
+  }, [effectiveTabMode, entries, mode, searchText]);
 
   const renderHeader = () => (
     <View style={styles.headerBlock}>
@@ -193,9 +210,9 @@ export default function LeaderboardScreen() {
         </Pressable>
       </View>
 
-      <SegmentedControl options={modeOptions} value={tabMode} onChange={handleTabChange} />
+      <SegmentedControl options={modeOptions} value={effectiveTabMode} onChange={handleTabChange} />
 
-      {tabMode !== 'scoreboard' && seasons.length > 0 ? (
+      {effectiveTabMode !== 'scoreboard' && seasons.length > 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -246,10 +263,10 @@ export default function LeaderboardScreen() {
           />
           <View style={styles.myRankMeta}>
             <Text style={[styles.myRankTitle, {color: palette.textSecondary}]}>
-              {tabMode === 'scoreboard'
+              {effectiveTabMode === 'scoreboard'
                 ? t('screens.leaderboard.mySeasonRankTitle')
                 : t('screens.leaderboard.myRankTitle', {
-                    kind: tabMode === 'power' ? t('screens.leaderboard.kindPower') : 'GCL',
+                    kind: effectiveTabMode === 'power' ? t('screens.leaderboard.kindPower') : 'GCL',
                     season: selectedSeason ?? t('screens.leaderboard.currentMonth'),
                   })}
             </Text>
@@ -269,7 +286,9 @@ export default function LeaderboardScreen() {
               </>
             ) : (
               <Text style={[styles.myRankUnranked, {color: palette.textMuted}]}>
-                {tabMode === 'scoreboard' ? t('screens.leaderboard.seasonUnranked') : t('screens.leaderboard.unranked')}
+                {effectiveTabMode === 'scoreboard'
+                  ? t('screens.leaderboard.seasonUnranked')
+                  : t('screens.leaderboard.unranked')}
               </Text>
             )}
           </View>
@@ -419,7 +438,7 @@ export default function LeaderboardScreen() {
       <FlashList
         data={filteredEntries}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${tabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}:${compactNumberStylePreference}`}
+        extraData={`${effectiveTabMode}:${selectedSeason}:${searchText}:${filteredEntries.length}:${locale}:${compactNumberStylePreference}`}
         keyExtractor={item => `${item.userId}:${item.rank}`}
         renderItem={renderItem}
         ListHeaderComponent={renderHeader()}
@@ -447,7 +466,7 @@ export default function LeaderboardScreen() {
           </View>
         }
         ListFooterComponent={
-          filteredEntries.length > 0 && hasMore && (tabMode === 'scoreboard' || !searchText.trim()) ? (
+          filteredEntries.length > 0 && hasMore && (effectiveTabMode === 'scoreboard' || !searchText.trim()) ? (
             <View style={styles.footerWrap}>
               <Pressable
                 accessibilityRole="button"

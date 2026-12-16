@@ -4,8 +4,11 @@ import assert from 'node:assert/strict';
 import {
   buildPlayerProfileSummary,
   findScoreboardMyRank,
+  getLeaderboardTabModes,
+  isSeasonLeaderboardAvailable,
   mergeScoreboardPage,
   resolveDefaultLeaderboardTab,
+  resolveEffectiveLeaderboardTab,
   normalizeLeaderboardEntries,
   normalizeLeaderboardFindRank,
   normalizeLeaderboardSeasons,
@@ -185,4 +188,69 @@ test('only season servers default to the scoreboard', () => {
   assert.equal(resolveDefaultLeaderboardTab('https://screeps.com/season/api/'), 'scoreboard');
   assert.equal(resolveDefaultLeaderboardTab('https://screeps.com'), 'world');
   assert.equal(resolveDefaultLeaderboardTab('https://example.org/season'), 'world');
+  assert.equal(resolveDefaultLeaderboardTab('https://custom.screeps.local', 'shardSeason'), 'scoreboard');
+});
+
+test('non-season live servers hide scoreboard while season servers and demo mode keep it', () => {
+  assert.equal(isSeasonLeaderboardAvailable({serverUrl: 'https://screeps.com', mode: 'live'}), false);
+  assert.equal(isSeasonLeaderboardAvailable({serverUrl: 'https://screeps.com/ptr', mode: 'live'}), false);
+  assert.equal(
+    isSeasonLeaderboardAvailable({serverUrl: 'https://private.example.com', defaultShard: 'shard0', mode: 'live'}),
+    false,
+  );
+
+  assert.equal(isSeasonLeaderboardAvailable({serverUrl: 'https://screeps.com/season', mode: 'live'}), true);
+  assert.equal(
+    isSeasonLeaderboardAvailable({serverUrl: 'https://private.example.com', defaultShard: 'shardSeason', mode: 'live'}),
+    true,
+  );
+  assert.equal(isSeasonLeaderboardAvailable({serverUrl: 'https://screeps.com', mode: 'demo'}), true);
+
+  assert.deepEqual(
+    getLeaderboardTabModes({serverUrl: 'https://screeps.com', mode: 'live'}),
+    ['world', 'power'],
+  );
+  assert.deepEqual(
+    getLeaderboardTabModes({serverUrl: 'https://screeps.com/ptr', mode: 'live'}),
+    ['world', 'power'],
+  );
+  assert.deepEqual(
+    getLeaderboardTabModes({serverUrl: 'https://private.example.com', mode: 'live'}),
+    ['world', 'power'],
+  );
+  assert.deepEqual(
+    getLeaderboardTabModes({serverUrl: 'https://screeps.com/season', mode: 'live'}),
+    ['world', 'power', 'scoreboard'],
+  );
+  assert.deepEqual(
+    getLeaderboardTabModes({serverUrl: 'https://screeps.com', mode: 'demo'}),
+    ['world', 'power', 'scoreboard'],
+  );
+});
+
+test('resolveEffectiveLeaderboardTab falls back scoreboard to world on non-season live servers', () => {
+  assert.equal(
+    resolveEffectiveLeaderboardTab('scoreboard', {serverUrl: 'https://screeps.com', mode: 'live'}),
+    'world',
+  );
+  assert.equal(
+    resolveEffectiveLeaderboardTab('scoreboard', {serverUrl: 'https://screeps.com/ptr', mode: 'live'}),
+    'world',
+  );
+  assert.equal(
+    resolveEffectiveLeaderboardTab('scoreboard', {serverUrl: 'https://private.example.com', mode: 'live'}),
+    'world',
+  );
+  assert.equal(
+    resolveEffectiveLeaderboardTab('power', {serverUrl: 'https://screeps.com', mode: 'live'}),
+    'power',
+  );
+  assert.equal(
+    resolveEffectiveLeaderboardTab('scoreboard', {serverUrl: 'https://screeps.com/season', mode: 'live'}),
+    'scoreboard',
+  );
+  assert.equal(
+    resolveEffectiveLeaderboardTab('scoreboard', {serverUrl: 'https://screeps.com', mode: 'demo'}),
+    'scoreboard',
+  );
 });
