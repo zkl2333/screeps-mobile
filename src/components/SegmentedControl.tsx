@@ -45,7 +45,7 @@ export function SegmentedControl<T extends string>({
             }}
             style={[
               styles.item,
-              fitContent && (size === 'compact' ? styles.fitCompactItem : styles.fitItem),
+              fitContent ? (size === 'compact' ? styles.fitCompactItem : styles.fitItem) : styles.equalItem,
               {minHeight: itemMinHeight},
               selected && [
                 styles.selectedItem,
@@ -82,23 +82,27 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   item: {
-    flex: 1,
     borderRadius: 8.5,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
   },
+  equalItem: {
+    flex: 1,
+  },
   fitItem: {
     flexGrow: 0,
     flexShrink: 0,
+    flexBasis: 'auto',
     paddingHorizontal: 10,
     minWidth: 40,
   },
   fitCompactItem: {
     flexGrow: 0,
     flexShrink: 0,
-    paddingHorizontal: 7,
+    flexBasis: 'auto',
+    paddingHorizontal: 8,
     minWidth: 34,
   },
   selectedItem: {},
