@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Fixed `SegmentedControl` `fitContent` buttons clamping to equal widths by explicitly setting `flexBasis: 'auto'`, preventing narrow-screen label truncation on the Overview interval stats selector (`1h / 24h / 7d`).
 - Fixed narrow-screen truncation on the Overview interval stats selector (`1h / 24h / 7d`) by letting the interval segmented control size to its label widths.
 - Localized Overview chart interval pills (`1h / 24h / 7d`), Shard tick-speed units, power metric units, and SPP Custom Panel demo/settings labels across Simplified Chinese and English.
 - Compacted the Overview header by merging the server badge and connection status into a single compact status pill (`Server · Status`) with auto-scaling single-line fit, and placed the official API rate-limit unlock pill directly beneath the header row so it stays full-width and readable without crowding the avatar or right-side action controls.
@@ -15,6 +16,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Upgraded the Resource Detail page (`/resource/[type]`) with an interactive top-down vertical recipe tree featuring in-card production badges (`Lab · cooldown` and tiered `Lv.0–5 · cooldown`), branch expand/collapse toggles, tap-icon detail navigation, `×1 / ×10 / ×100` batch scaling, and an aggregated raw base-materials summary grid.
+- Refined Market catalog rows (removing redundant category prefixes when filtered, shortening category labels, and improving layout balance) and surfaced the associated `Shard` badge directly on Credits ledger entries.
 - Added a standalone **Resource Detail** page (`/resource/[type]`) with Lab reaction and Factory production/decompression recipes, downstream usage lookups with multi-level chain navigation, Boost compound effect and per-part cost breakdowns, and live current-Shard Best Ask / Best Bid / average price snapshots with direct links to the Market order book; wired entry points from room inventory slots and Market order books.
 - Localized Simplified Chinese short names for `power`, `ops`, `token`, `pixel`, and `accessKey` across Market lists, inventory slots, and trade sheets, unified `Terminal` / `Credits` Chinese terms, and kept Market resource search matching resource codes as well as both active-locale and English names.
 - Redesigned the Market Credits ledger into full-width 3-row receipt cards with resource icons (or semantic action badges), localized resource names, full-width unit-price/route/dealer details, and full exact Credits balances without compact truncation; parsed nested listing-fee payloads (`order`, `extendOrder`, `changeOrderPrice`) and replaced the top-bar Shard selector with a static **All Shards** badge on the account-wide **My Orders** and **Ledger** tabs.
@@ -56,6 +59,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
 #### Account, Power Creeps & General
+- Fixed iOS status bar contrast (dark text on dark background) by syncing `statusBarStyle` (`light` / `dark`) on the root navigation `<Stack>` with the active theme.
 - Integrated the shared `screeps-glossary` terminology source across resources, structures, Power Creep classes, and 19 powers, standardizing Simplified Chinese labels to retain English terms for `Power`, `Ops`, `Subscription Token`, `Pixel`, `Access Key`, `Power Spawn`, `Power Bank`, and `Power Creep`.
 - Localized remaining English labels across Account, Leaderboard, Power Creeps (`GPL`, class pill, `TTL`), World live/demo status badges, WebView engine error badges, and default Commander fallback names.
 
@@ -83,6 +87,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 修复 `SegmentedControl` 在 `fitContent` 模式下未显式设置 `flexBasis: 'auto'` 导致窄屏按钮被强行均分截断的问题，确保总览「分时段统计」（`1小时 / 24小时 / 7天`）等控件按文案完整展示。
 - 修复总览「分时段统计」在窄屏下 `1小时 / 24小时 / 7天` 三档切换按钮被截断成省略号的问题，改为按文案宽度自然撑开。
 - 补齐总览统计图时段切换（`1小时 / 24小时 / 7天`）、Shard 耗时单位（`秒/t`）、超能统计单位及 SPP 自定义面板设置与演示数据的简体中文表达（统一「仓库 / 存储段 / 信用点 / 终端队列」）。
 - 优化总览页顶栏排布：将服务器标签与连接状态合并为单行紧凑状态胶囊（如 `正式服 · 已连接`，支持自动微缩防折行），并将官方 API 限流提醒与「解除限制」胶囊移至顶栏正下方独立左对齐展示，避免右侧动作按钮增多时将顶栏撑成三层或拉歪头像。
@@ -90,6 +95,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 升级资源详情页（`/resource/[type]`）为交互式纵向连线配方树：在节点卡片内嵌 Lab 与分色 Factory 等级/单次冷却角标（`Lab · 冷却` / `Lv.0–5 · 冷却`），支持子树展开收起、点图标跳转对应资源详情、`×1 / ×10 / ×100` 批次倍率缩放，并在下方汇总底层基础原料总需求。
+- 优化市场行情目录行排版（精简分类短标并在已筛选分类下省去重复前缀）并在资金流水账单卡中补充展示所属 `Shard` 标签。
 - 新增独立**资源详情页**（`/resource/[type]`）：展示 Lab 反应与 Factory 生产/解压配方、上下游原料与产物链式跳转、30 种 Boost 强化化合物的部位倍率与单部件消耗，以及当前 Shard 卖一/买一/历史均价与「在市场查看盘口」直达入口；同时打通房间库存格与市场列表/盘口抽屉点击入口。
 - 将 `power`（超能）、`ops`（操作点）、`token`（令牌）、`pixel`（像素）与 `accessKey`（通行密钥）的库存与列表短名中文化，统一市场页面与弹窗中的「终端 / 信用点」用词，并支持按资源代码、当前语言名与英文名双向搜索匹配。
 - 重构市场资金流水为全宽三行账单卡：左侧展示资源图标（或语义动作图标），第 1 行排布类型短标、本地化资源短名与数量及红绿变化额，第 2 行全宽展示资源代码、挂单方向、单价/调价对比、路线与对手详情，第 3 行展示时间/Tick 与完整精确余额（不缩写防截断）；同步兼容解析 `market.order` / `extendOrder` / `changeOrderPrice` 嵌套挂单手续费明细，并在全账号范围的「我的挂单」与「资金流水」页将多 Shard 顶栏下拉切换改为静态「全部 Shard」胶囊以消除筛选歧义。
@@ -131,6 +138,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 
 #### 账号、Power 与通用界面
+- 修复 iOS 顶部状态栏在深色模式下出现黑底黑字的问题，为根导航 `<Stack>` 补齐随主题同步的 `statusBarStyle`（`light` / `dark`）。
 - 接入统一的 `screeps-glossary` 术语词典（覆盖资源、建筑、Power Creep 职业与 19 项技能），并将简体中文文案中的 `Power`、`Ops`、`Subscription Token`、`Pixel`、`Access Key`、`Power Spawn`、`Power Bank` 与 `Power Creep` 统一保留英文原词口径。
 - 收口账号页（信用点 / `GCL · 超能` / 接口地址）、排行榜分类、超能页（全局超能等级 `GPL`、`超能` 单位、`操作员` 职业胶囊与剩余寿命）、世界页 `实时 / 演示` 状态胶囊、引擎异常标签及默认「指挥官」昵称兜底文案。
 
