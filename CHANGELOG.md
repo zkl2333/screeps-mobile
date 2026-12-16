@@ -47,6 +47,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Hid the Season scoreboard tab on non-seasonal live servers (official, PTR, and non-seasonal custom servers), automatically falling back to the World (GCL) tab in both leaderboard controls and persisted store caches while keeping it available on Season servers and Demo Mode.
 - Synced World Map Canvas resolution with the independent `maxDpr` setting (`1× / 2× / 3×`).
 - Refined World Map safe-mode indicators to a translucent flush yellow inner border drawn beneath player badges and room labels, and switched Novice/Respawn zone overlays to clean full-cell translucent shading without glowing outer outlines or double-stacking on claimable masks.
 - Enabled up to native 3× DPR on the World Map Canvas synced with the active render quality preset, and switched room thumbnail smoothing to physical-pixel thresholds for sharper zoom clarity.
@@ -126,6 +127,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 在非赛季线上服务器（官方服、PTR 及非赛季自定义服务器）的排行榜隐藏「赛季榜」分页，并在界面交互与本地缓存状态层自动兜底回退至 GCL 榜；赛季服与演示模式继续保留赛季榜。
 - 大地图 Canvas 同步跟随独立的分辨率（`maxDpr`）设置渲染。
 - 优化大地图安全模式提示为贴内边的半透明黄色细框（绘于玩家头像与房间名下方），并将新手区与重生区改为简洁的半透明整格铺底，去除发光外框并避免与可占领高亮遮罩双重叠加。
 - 大地图 Canvas 接入画质策略支持最高 3× 原生 DPR，并按实际物理像素阈值关闭房间缩略图模糊插值，提升缩放锐度。
