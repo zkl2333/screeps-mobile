@@ -7,6 +7,11 @@ import {
   LAB_BOOST_COMPOUND_COST,
   LAB_BOOST_ENERGY_COST,
   LAB_RECIPES,
+  buildResourceRecipeTree,
+  collectRecipeTreeRawTotals,
+  getAllExpandableRecipeNodeIds,
+  getDefaultExpandedRecipeNodeIds,
+  getRecipeTreeStats,
   getResourceBoostDetail,
   getResourceClassification,
   getResourceRecipe,
@@ -183,4 +188,168 @@ test('unknown resources fail safely across all catalog query helpers', () => {
   assert.equal(cls.factoryLevel, null);
 
   assert.equal(FACTORY_PRODUCTION_RECIPES.length > 0, true);
+});
+
+test('buildResourceRecipeTree builds 5-layer Lab tree for XGHO2 and aggregates raw mineral totals', () => {
+  const tree = buildResourceRecipeTree('xgho2');
+  assert.equal(tree.code, 'XGHO2');
+  assert.equal(tree.amount, 5);
+  assert.equal(tree.depth, 0);
+  assert.equal(tree.recipe?.kind, 'lab');
+
+  const stats = getRecipeTreeStats(tree);
+  assert.equal(stats.maxDepth, 5);
+  assert.equal(stats.totalNodes, 15);
+
+  const [gho2, x] = tree.children;
+  assert.equal(gho2.code, 'GHO2');
+  assert.equal(gho2.amount, 5);
+  assert.equal(x.code, 'X');
+  assert.equal(x.amount, 5);
+  assert.equal(x.recipe, null);
+  assert.equal(x.children.length, 0);
+
+  const [go, oh] = gho2.children;
+  assert.equal(go.code, 'GO');
+  assert.equal(oh.code, 'OH');
+  const [g, oFromGo] = go.children;
+  assert.equal(g.code, 'G');
+  assert.equal(oFromGo.code, 'O');
+  const [zk, ul] = g.children;
+  assert.equal(zk.code, 'ZK');
+  assert.equal(ul.code, 'UL');
+  assert.deepEqual(
+    zk.children.map(c => c.code),
+    ['Z', 'K'],
+  );
+  assert.deepEqual(
+    ul.children.map(c => c.code),
+    ['U', 'L'],
+  );
+
+  // O appears twice (in GO and in OH) => 10; H/K/L/U/X/Z each => 5 (sorted desc by amount, then code asc)
+  assert.deepEqual(collectRecipeTreeRawTotals(tree), [
+    {code: 'O', amount: 10},
+    {code: 'H', amount: 5},
+    {code: 'K', amount: 5},
+    {code: 'L', amount: 5},
+    {code: 'U', amount: 5},
+    {code: 'X', amount: 5},
+    {code: 'Z', amount: 5},
+  ]);
+
+  // Scaling targetAmount = 50 (10x batch) scales all nodes and raw totals proportionally
+  const scaled = buildResourceRecipeTree('XGHO2', 50);
+  assert.equal(scaled.amount, 50);
+  assert.deepEqual(collectRecipeTreeRawTotals(scaled), [
+    {code: 'O', amount: 100},
+    {code: 'H', amount: 50},
+    {code: 'K', amount: 50},
+    {code: 'L', amount: 50},
+    {code: 'U', amount: 50},
+    {code: 'X', amount: 50},
+    {code: 'Z', amount: 50},
+  ]);
+});
+
+test('buildResourceRecipeTree scales multi-branch Factory trees (fixtures & machine) and merges raw totals', () => {
+  const fixtures = buildResourceRecipeTree('fixtures');
+  assert.equal(fixtures.code, 'fixtures');
+  assert.equal(fixtures.amount, 1);
+  assert.equal(fixtures.recipe?.kind, 'factory');
+  assert.equal(getRecipeTreeStats(fixtures).maxDepth, 3);
+
+  assert.deepEqual(collectRecipeTreeRawTotals(fixtures), [
+    {code: 'O', amount: 805},
+    {code: 'energy', amount: 594},
+    {code: 'Z', amount: 305},
+    {code: 'metal', amount: 205},
+    {code: 'U', amount: 100},
+  ]);
+
+  const fixtures10 = buildResourceRecipeTree('fixtures', 10);
+  assert.deepEqual(collectRecipeTreeRawTotals(fixtures10), [
+    {code: 'O', amount: 8050},
+    {code: 'energy', amount: 5940},
+    {code: 'Z', amount: 3050},
+    {code: 'metal', amount: 2050},
+    {code: 'U', amount: 1000},
+  ]);
+
+  // machine shares subcomponents (fixtures, tube) across multiple branches; each branch must expand independently
+  const machine = buildResourceRecipeTree('machine');
+  assert.equal(machine.code, 'machine');
+  assert.equal(machine.amount, 1);
+  assert.equal(getRecipeTreeStats(machine).maxDepth, 6);
+
+  const hydraulics = machine.children.find(c => c.code === 'hydraulics');
+  const frame = machine.children.find(c => c.code === 'frame');
+  const directFixtures = machine.children.find(c => c.code === 'fixtures');
+  assert.ok(hydraulics && hydraulics.children.length > 0);
+  assert.ok(frame && frame.children.length > 0);
+  assert.ok(directFixtures && directFixtures.children.length > 0);
+  assert.ok((hydraulics.children.find(c => c.code === 'fixtures')?.children.length ?? 0) > 0);
+  assert.ok((frame.children.find(c => c.code === 'fixtures')?.children.length ?? 0) > 0);
+
+  const machineTotals = collectRecipeTreeRawTotals(machine);
+  const rawCodes = new Set(machineTotals.map(item => item.code));
+  assert.deepEqual([...rawCodes].sort(), ['H', 'K', 'L', 'O', 'U', 'X', 'Z', 'energy', 'metal']);
+  assert.ok(machineTotals.every((item, idx) => idx === 0 || machineTotals[idx - 1].amount >= item.amount));
+});
+
+test('buildResourceRecipeTree stops at base resources without expanding decompression recipes (no cycles)', () => {
+  const uBar = buildResourceRecipeTree('utrium_bar');
+  assert.equal(uBar.code, 'utrium_bar');
+  assert.equal(uBar.amount, 100);
+  assert.equal(getRecipeTreeStats(uBar).maxDepth, 1);
+  assert.deepEqual(
+    uBar.children.map(c => ({code: c.code, amount: c.amount, hasRecipe: c.recipe !== null})),
+    [
+      {code: 'U', amount: 500, hasRecipe: false},
+      {code: 'energy', amount: 200, hasRecipe: false},
+    ],
+  );
+  assert.deepEqual(collectRecipeTreeRawTotals(uBar), [
+    {code: 'U', amount: 500},
+    {code: 'energy', amount: 200},
+  ]);
+
+  const battery = buildResourceRecipeTree('battery');
+  assert.equal(battery.amount, 50);
+  assert.deepEqual(collectRecipeTreeRawTotals(battery), [{code: 'energy', amount: 600}]);
+
+  const energy = buildResourceRecipeTree('energy');
+  assert.equal(energy.code, 'energy');
+  assert.equal(energy.amount, 1);
+  assert.equal(energy.recipe, null);
+  assert.deepEqual(energy.children, []);
+  assert.deepEqual(collectRecipeTreeRawTotals(energy), [{code: 'energy', amount: 1}]);
+
+  const rawU = buildResourceRecipeTree('U', 250);
+  assert.equal(rawU.code, 'U');
+  assert.equal(rawU.amount, 250);
+  assert.equal(rawU.recipe, null);
+  assert.deepEqual(rawU.children, []);
+  assert.deepEqual(collectRecipeTreeRawTotals(rawU), [{code: 'U', amount: 250}]);
+});
+
+test('getDefaultExpandedRecipeNodeIds and getAllExpandableRecipeNodeIds follow depth threshold rules', () => {
+  // maxDepth <= 2: expands all expandable nodes by default
+  const gTree = buildResourceRecipeTree('G'); // G -> ZK+UL -> Z/K/U/L (maxDepth = 2)
+  assert.equal(getRecipeTreeStats(gTree).maxDepth, 2);
+  const gAll = getAllExpandableRecipeNodeIds(gTree);
+  assert.equal(gAll.length, 3); // G, ZK, UL
+  assert.deepEqual(getDefaultExpandedRecipeNodeIds(gTree), gAll);
+
+  // maxDepth > 2: expands only depth < 2 by default
+  const xgho2 = buildResourceRecipeTree('XGHO2'); // maxDepth = 5
+  const xgho2All = getAllExpandableRecipeNodeIds(xgho2);
+  assert.equal(xgho2All.length, 7); // XGHO2, GHO2, GO, OH, G, ZK, UL
+  const xgho2Default = getDefaultExpandedRecipeNodeIds(xgho2);
+  assert.equal(xgho2Default.length, 2); // XGHO2(0) and GHO2(1)
+  assert.equal(xgho2Default[0], xgho2.id);
+  assert.equal(xgho2Default[1], xgho2.children[0].id);
+
+  // Custom maxOpenDepth = 1 expands only root
+  assert.deepEqual(getDefaultExpandedRecipeNodeIds(xgho2, 1), [xgho2.id]);
 });

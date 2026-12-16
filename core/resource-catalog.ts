@@ -101,6 +101,15 @@ export interface ResourceClassification {
   isPowerResource: boolean;
 }
 
+export interface ResourceRecipeTreeNode {
+  id: string;
+  code: string;
+  amount: number;
+  depth: number;
+  recipe: LabRecipe | FactoryRecipe | null;
+  children: ResourceRecipeTreeNode[];
+}
+
 export const LAB_RECIPES: readonly LabRecipe[] = [
   // Base intermediary compounds & Ghodium
   {kind: 'lab', output: 'OH', inputs: ['H', 'O'], cooldown: 20, batchAmount: LAB_REACTION_BATCH_AMOUNT},
@@ -898,4 +907,207 @@ export function getResourceClassification(rawCode: string): ResourceClassificati
     factoryLevel,
     isPowerResource: code === 'power' || code === 'ops',
   };
+}
+
+function normalizeRecipeAmount(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (Number.isInteger(value)) return value;
+  return Math.round(value * 1e9) / 1e9;
+}
+
+function findProductionRecipe(code: string): LabRecipe | FactoryRecipe | null {
+  const normalized = normalizeResourceCode(code);
+  if (!normalized) return null;
+  return (
+    LAB_RECIPE_BY_OUTPUT.get(normalized) ??
+    FACTORY_PRODUCTION_BY_OUTPUT.get(normalized) ??
+    null
+  );
+}
+
+function buildRecipeTreeNode(
+  rawCode: string,
+  amount: number,
+  depth: number,
+  id: string,
+  visited: ReadonlySet<string>,
+): ResourceRecipeTreeNode {
+  const normalized = normalizeResourceCode(rawCode);
+  const resolvedCode = normalized ?? rawCode.trim();
+  const cleanAmount = normalizeRecipeAmount(amount);
+
+  if (!resolvedCode || visited.has(resolvedCode)) {
+    return {
+      id,
+      code: resolvedCode,
+      amount: cleanAmount,
+      depth,
+      recipe: null,
+      children: [],
+    };
+  }
+
+  const recipe = findProductionRecipe(resolvedCode);
+  if (!recipe) {
+    return {
+      id,
+      code: resolvedCode,
+      amount: cleanAmount,
+      depth,
+      recipe: null,
+      children: [],
+    };
+  }
+
+  const nextVisited = new Set(visited);
+  nextVisited.add(resolvedCode);
+
+  const children: ResourceRecipeTreeNode[] =
+    recipe.kind === 'lab'
+      ? recipe.inputs.map((inputCode, index) =>
+          buildRecipeTreeNode(
+            inputCode,
+            (cleanAmount * recipe.batchAmount) / recipe.batchAmount,
+            depth + 1,
+            `${id}>${index}:${inputCode}`,
+            nextVisited,
+          ),
+        )
+      : recipe.components.map((component, index) =>
+          buildRecipeTreeNode(
+            component.resource,
+            (cleanAmount * component.amount) / recipe.amount,
+            depth + 1,
+            `${id}>${index}:${component.resource}`,
+            nextVisited,
+          ),
+        );
+
+  return {
+    id,
+    code: resolvedCode,
+    amount: cleanAmount,
+    depth,
+    recipe,
+    children,
+  };
+}
+
+/** Build a recursive synthesis tree for Lab and Factory production recipes (never expanding decompression). */
+export function buildResourceRecipeTree(
+  rawCode: string,
+  targetAmount?: number,
+): ResourceRecipeTreeNode {
+  const normalized = normalizeResourceCode(rawCode);
+  const resolvedCode = normalized ?? (typeof rawCode === 'string' ? rawCode.trim() : '');
+  const rootRecipe = findProductionRecipe(resolvedCode);
+  const defaultAmount = rootRecipe
+    ? rootRecipe.kind === 'lab'
+      ? rootRecipe.batchAmount
+      : rootRecipe.amount
+    : 1;
+  const resolvedAmount =
+    targetAmount !== undefined && Number.isFinite(targetAmount) && targetAmount > 0
+      ? targetAmount
+      : defaultAmount;
+
+  return buildRecipeTreeNode(
+    resolvedCode,
+    resolvedAmount,
+    0,
+    `0:${resolvedCode}`,
+    new Set<string>(),
+  );
+}
+
+/** Aggregate leaf raw resource requirements across the recipe tree, sorted by descending amount then code. */
+export function collectRecipeTreeRawTotals(
+  root: ResourceRecipeTreeNode,
+): Array<{code: string; amount: number}> {
+  const totals = new Map<string, number>();
+
+  const visit = (node: ResourceRecipeTreeNode) => {
+    if (node.children.length === 0) {
+      totals.set(
+        node.code,
+        normalizeRecipeAmount((totals.get(node.code) ?? 0) + node.amount),
+      );
+      return;
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+
+  visit(root);
+
+  return [...totals.entries()]
+    .map(([code, amount]) => ({code, amount}))
+    .sort((a, b) => {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
+    });
+}
+
+/** Return the maximum depth (0-indexed from root) and total node count in a recipe tree. */
+export function getRecipeTreeStats(
+  root: ResourceRecipeTreeNode,
+): {maxDepth: number; totalNodes: number} {
+  let maxDepth = 0;
+  let totalNodes = 0;
+
+  const visit = (node: ResourceRecipeTreeNode) => {
+    totalNodes += 1;
+    if (node.depth > maxDepth) {
+      maxDepth = node.depth;
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+
+  visit(root);
+  return {maxDepth, totalNodes};
+}
+
+/** Return IDs of all nodes in the recipe tree that have child ingredients to expand. */
+export function getAllExpandableRecipeNodeIds(root: ResourceRecipeTreeNode): string[] {
+  const ids: string[] = [];
+
+  const visit = (node: ResourceRecipeTreeNode) => {
+    if (node.children.length > 0) {
+      ids.push(node.id);
+      for (const child of node.children) {
+        visit(child);
+      }
+    }
+  };
+
+  visit(root);
+  return ids;
+}
+
+/** Return default expanded node IDs: all expandable nodes if maxDepth <= 2, otherwise depth < maxOpenDepth (default 2). */
+export function getDefaultExpandedRecipeNodeIds(
+  root: ResourceRecipeTreeNode,
+  maxOpenDepth?: number,
+): string[] {
+  const {maxDepth} = getRecipeTreeStats(root);
+  if (maxOpenDepth === undefined && maxDepth <= 2) {
+    return getAllExpandableRecipeNodeIds(root);
+  }
+  const limit = maxOpenDepth ?? 2;
+  const ids: string[] = [];
+
+  const visit = (node: ResourceRecipeTreeNode) => {
+    if (node.children.length > 0 && node.depth < limit) {
+      ids.push(node.id);
+      for (const child of node.children) {
+        visit(child);
+      }
+    }
+  };
+
+  visit(root);
+  return ids;
 }

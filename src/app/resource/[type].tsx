@@ -37,6 +37,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
+import {RecipeTreeView} from '@/components/RecipeTreeView';
 import {ResourceIcon} from '@/components/ResourceIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
@@ -261,7 +262,6 @@ export default function ResourceDetailScreen() {
   ]);
 
   const subtlePillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.08)';
-  const subtleTileBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(60, 60, 67, 0.045)';
   const shardBadgeText = info.isAccountItem
     ? t('screens.resourceDetail.globalMarket')
     : effectiveShard;
@@ -566,100 +566,31 @@ export default function ResourceDetailScreen() {
           </GroupedSection>
         ) : null}
 
-        {/* 3A. Synthesis / Production Recipe or Source */}
-        {recipe.kind === 'lab' ? (
-          <GroupedSection
-            title={t('screens.resourceDetail.recipeSectionLab')}
-            rightTitle={t('screens.resourceDetail.labReactionMeta', {
-              cooldown: formatNumber(recipe.cooldown, 'full', locale),
-              amount: recipe.batchAmount,
-            })}>
-            <View style={styles.labBlock}>
-              <View style={styles.labTilesRow}>
-                {recipe.inputs.map((inputCode, idx) => {
-                  const inputInfo = getMarketResourceInfo(inputCode, locale);
-                  const showInputCode =
-                    inputInfo.shortName.toLowerCase() !== inputCode.toLowerCase();
-                  return (
-                    <React.Fragment key={`${inputCode}:${idx}`}>
-                      {idx > 0 ? (
-                        <Text style={[styles.labPlus, {color: palette.textMuted}]}>+</Text>
-                      ) : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('screens.resourceDetail.ingredientA11y', {
-                          name: inputInfo.name,
-                        })}
-                        onPress={() => handleOpenResource(inputCode)}
-                        style={({pressed}) => [
-                          styles.labTile,
-                          {
-                            backgroundColor: pressed ? palette.bgPressed : subtleTileBg,
-                          },
-                        ]}>
-                        <ResourceIcon resourceType={inputCode} size={28} />
-                        <View style={styles.labTileTextCol}>
-                          <Text
-                            style={[styles.labTileName, {color: palette.textPrimary}]}
-                            numberOfLines={1}>
-                            {inputInfo.shortName}
-                          </Text>
-                          {showInputCode ? (
-                            <Text
-                              style={[styles.labTileCode, {color: palette.textMuted}]}
-                              numberOfLines={1}>
-                              {inputCode}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <AppIcon
-                          sf="chevron.right"
-                          size={11}
-                          weight="semibold"
-                          color={palette.textMuted}
-                          fallback={<ChevronRight size={14} color={palette.textMuted} />}
-                        />
-                      </Pressable>
-                    </React.Fragment>
-                  );
-                })}
-              </View>
-
-              <Text style={[styles.labCaption, {color: palette.textMuted}]}>
-                {t('screens.resourceDetail.labFormulaCaption', {
-                  batch: recipe.batchAmount,
-                })}
-              </Text>
-            </View>
-
-            {recipe.decompressRecipe ? (
-              <>
-                <View style={[styles.fullDivider, {backgroundColor: palette.separator}]} />
-                <View style={styles.subHeaderStrip}>
-                  <Text style={[styles.subHeaderTitle, {color: palette.textSecondary}]}>
-                    {t('screens.resourceDetail.decompressionTitle')}
-                  </Text>
-                  <Text style={[styles.subHeaderMeta, {color: palette.textMuted}]}>
-                    {t('screens.resourceDetail.decompressionMeta', {
-                      cooldown: formatNumber(recipe.decompressRecipe.cooldown, 'full', locale),
-                      amount: formatNumber(recipe.decompressRecipe.amount, 'full', locale),
-                    })}
-                  </Text>
-                </View>
-                {renderFactoryComponents(recipe.decompressRecipe)}
-              </>
-            ) : null}
-          </GroupedSection>
-        ) : recipe.kind === 'factory' ? (
-          <GroupedSection
-            title={t('screens.resourceDetail.recipeSectionFactory')}
-            rightTitle={t('screens.resourceDetail.factoryRecipeMeta', {
-              level: recipe.level ?? 0,
-              cooldown: formatNumber(recipe.cooldown, 'full', locale),
-              amount: formatNumber(recipe.amount, 'full', locale),
-            })}>
-            {renderFactoryComponents(recipe)}
-          </GroupedSection>
+        {/* 3A. Synthesis / Production Recipe Tree or Source */}
+        {recipe.kind === 'lab' || recipe.kind === 'factory' ? (
+          <RecipeTreeView
+            code={code}
+            onOpenResource={handleOpenResource}
+            footerSlot={
+              recipe.kind === 'lab' && recipe.decompressRecipe ? (
+                <>
+                  <View style={[styles.fullDivider, {backgroundColor: palette.separator}]} />
+                  <View style={styles.subHeaderStrip}>
+                    <Text style={[styles.subHeaderTitle, {color: palette.textSecondary}]}>
+                      {t('screens.resourceDetail.decompressionTitle')}
+                    </Text>
+                    <Text style={[styles.subHeaderMeta, {color: palette.textMuted}]}>
+                      {t('screens.resourceDetail.decompressionMeta', {
+                        cooldown: formatNumber(recipe.decompressRecipe.cooldown, 'full', locale),
+                        amount: formatNumber(recipe.decompressRecipe.amount, 'full', locale),
+                      })}
+                    </Text>
+                  </View>
+                  {renderFactoryComponents(recipe.decompressRecipe)}
+                </>
+              ) : undefined
+            }
+          />
         ) : recipe.kind === 'source' ? (
           <GroupedSection title={t('screens.resourceDetail.recipeSectionSource')}>
             <View style={styles.sourceDescWrap}>
@@ -1056,50 +987,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-  },
-  labBlock: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.md,
-    gap: 8,
-  },
-  labTilesRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  labPlus: {
-    fontSize: 16,
-    fontWeight: '700',
-    paddingHorizontal: 2,
-  },
-  labTile: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-  },
-  labTileTextCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 1,
-  },
-  labTileName: {
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  labTileCode: {
-    fontSize: 11,
-    fontFamily: MONO_FONT,
-  },
-  labCaption: {
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-    paddingHorizontal: 2,
   },
   subHeaderStrip: {
     flexDirection: 'row',
