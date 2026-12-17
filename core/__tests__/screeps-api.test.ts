@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+import {PersistentJsonCache, type PersistentCacheStorage} from '../persistent-cache.ts';
 import {
   extractServerMapCapabilities,
   extractServerMapTileBaseUrl,
@@ -1080,4 +1081,76 @@ test('season scope extraction ignores main currentSeason and detects real season
     ),
     false,
   );
+});
+
+test('PersistentJsonCache with staleWhileRevalidate keeps capabilities past 24h TTL so cross-day season rollover still triggers cleanup', async () => {
+  let fakeNow = 1_000_000;
+  let storedPayload: string | null = null;
+  const storage: PersistentCacheStorage = {
+    async read() {
+      return storedPayload;
+    },
+    async write(payload) {
+      storedPayload = payload;
+    },
+    async remove() {
+      storedPayload = null;
+    },
+  };
+
+  const season12Caps = extractServerMapCapabilities({
+    ok: 1,
+    serverData: {
+      features: [
+        {name: 'season12'},
+        {
+          name: 'map-url-replace',
+          mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+        },
+      ],
+    },
+  });
+  const season13Caps = extractServerMapCapabilities({
+    ok: 1,
+    serverData: {
+      features: [
+        {name: 'season13'},
+        {
+          name: 'map-url-replace',
+          mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season13/map',
+        },
+      ],
+    },
+  });
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const session1 = new PersistentJsonCache<typeof season12Caps>({
+    storage,
+    maxEntries: 32,
+    ttlMs: DAY_MS,
+    staleWhileRevalidate: true,
+    persistDebounceMs: 0,
+    now: () => fakeNow,
+  });
+  await session1.hydrate();
+  session1.set('https://screeps.com/season', season12Caps);
+  await session1.flushPersistence();
+  assert.ok(storedPayload);
+
+  // User reopens the app 72 hours later (well past 24h TTL) during Season 13
+  fakeNow += 3 * DAY_MS;
+
+  const session2 = new PersistentJsonCache<typeof season12Caps>({
+    storage,
+    maxEntries: 32,
+    ttlMs: DAY_MS,
+    staleWhileRevalidate: true,
+    persistDebounceMs: 0,
+    now: () => fakeNow,
+  });
+  await session2.hydrate();
+
+  const prevEntry = session2.get('https://screeps.com/season');
+  assert.deepEqual(prevEntry, season12Caps);
+  assert.equal(hasServerMapScopeChanged(prevEntry, season13Caps), true);
 });

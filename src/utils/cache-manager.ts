@@ -372,6 +372,10 @@ export function clearCachedTerrainsForServer(serverUrl: string | null | undefine
 
 registerServerMapScopeChangeHook(async event => {
   await Promise.all([
+    hydrateMapTileCache().catch(() => undefined),
+    terrainCache.hydrate().catch(() => undefined),
+  ]);
+  await Promise.all([
     pruneStaleMapTilesForServer(event.serverUrl, event.nextScope),
     ExpoImage.clearDiskCache().catch(() => false),
     ExpoImage.clearMemoryCache().catch(() => false),

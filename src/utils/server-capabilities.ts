@@ -68,6 +68,7 @@ const capabilitiesCache = new PersistentJsonCache<CachedServerCapabilities>({
   storage: serverCapabilitiesStorage,
   maxEntries: SERVER_CAPABILITIES_MAX_ENTRIES,
   ttlMs: SERVER_CAPABILITIES_TTL_MS,
+  staleWhileRevalidate: true,
   persistDebounceMs: 250,
   validateValue: validateCapabilities,
 });

@@ -295,3 +295,28 @@ test('MapTileCacheStore pruneServerOtherScopes and deleteByServer isolate server
   await store.clear();
   assert.equal(store.getStats().entryCount, 0);
 });
+
+test('MapTileCacheStore cold-start hydrate before pruneServerOtherScopes prevents stale disk entries from resurrecting', async () => {
+  const storage = createMemoryStorage();
+  const sampleOld = encodeMapTileBytesToDataUri(makePngBytes(0x51))!;
+  const sampleOtherServer = encodeMapTileBytesToDataUri(makePngBytes(0x52))!;
+
+  const prevSession = new MapTileCacheStore({storage, persistDebounceMs: 0});
+  await prevSession.hydrate();
+  prevSession.seedDataUri('https://screeps.com/season', 'season12', 'shardSeason', 'E4S4', sampleOld);
+  prevSession.seedDataUri('https://screeps.com', 'official', 'shard0', 'E4S4', sampleOtherServer);
+  await prevSession.flushPersistence();
+
+  const coldStartStore = new MapTileCacheStore({storage, persistDebounceMs: 0});
+  await coldStartStore.hydrate();
+  const removed = coldStartStore.pruneServerOtherScopes('https://screeps.com/season', 'season13');
+  assert.equal(removed, 1);
+  assert.equal(
+    coldStartStore.getCachedDataUri('https://screeps.com/season', 'season12', 'shardSeason', 'E4S4'),
+    null,
+  );
+  assert.equal(
+    coldStartStore.getCachedDataUri('https://screeps.com', 'official', 'shard0', 'E4S4'),
+    sampleOtherServer,
+  );
+});
