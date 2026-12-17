@@ -16,6 +16,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Updated market room-distance and energy-freight estimates to use flat planar room distance without world-edge wraparound, and added dedicated bilingual error messages when a trade fails due to a broken Terminal Node relay chain (`ERR_NO_PATH`).
 - Upgraded the Resource Detail page (`/resource/[type]`) with an interactive top-down vertical recipe tree featuring in-card production badges (`Lab · cooldown` and tiered `Lv.0–5 · cooldown`), branch expand/collapse toggles, tap-icon detail navigation, `×1 / ×10 / ×100` batch scaling, and an aggregated raw base-materials summary grid.
 - Refined Market catalog rows (removing redundant category prefixes when filtered, shortening category labels, and improving layout balance) and surfaced the associated `Shard` badge directly on Credits ledger entries.
 - Added a standalone **Resource Detail** page (`/resource/[type]`) with Lab reaction and Factory production/decompression recipes, downstream usage lookups with multi-level chain navigation, Boost compound effect and per-part cost breakdowns, and live current-Shard Best Ask / Best Bid / average price snapshots with direct links to the Market order book; wired entry points from room inventory slots and Market order books.
@@ -32,6 +33,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Added damaged-progress percentages and estimated full-repair / activation countdowns (at `400 hits/tick`) for `StructureTerminalNode` objects in the Live Room Inspector.
 - Localized Live Room Inspector titles, detail sections (Lab compounds, Minerals, Deposits, dropped resources, Nuker Ghodium, Power Bank reserves, Power Creep classes, and Spawn fallback labels), TTL subtitles, and Safe Mode duration readouts.
 - Unified the Room History jump-to-Tick input with live thousands separators, unit-aware paste cleanup, and a quick clear button.
 - Split live-room rendering controls in Display Options into independent **Resolution (DPR)** (`1× / 2× / 3×`, default `3×`) and **Frame Rate (FPS)** (`20 / 30 / 60 / Native`, default `60`) selectors with automatic migration from legacy quality presets, auto-boosting `20/30 FPS` to `60 FPS` during pan/zoom gestures, fixing integer frame-interval truncation in the PixiJS ticker so locked frame rates hold steady across 60–120 Hz displays, and streamlining the performance HUD readout.
@@ -47,6 +49,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Added the **Terminal Nodes** network topology layer (`terminal0`) showing active/regrowing hexagon node icons, 20-segment durability rings, orthogonal active-to-active relay links, per-room node status/countdown rows in the room detail card, graceful fallback to basic map view on older private servers, and Demo Mode topology examples; also added 3-period **PvP Damage** heatmaps (`1h / 24h / 7d`) and updated `statsMax` parsing to support keyed object responses alongside legacy numeric values.
 - Added a unified persistent map tile cache (stored under `screeps-cache-v1` and integrated into Storage & Cache stats/clearing) shared across Overview room thumbnails and the World Map, with automatic per-server season-change detection and cache reset (clearing stale previous-season tiles and terrain when `/api/version` changes `mapTileBaseUrl` or `seasonN` features), instant zero-network local `terrainCache` fallback rendering, and recoverable retry/timeout handling.
 - Hid the Season scoreboard tab on non-seasonal live servers (official, PTR, and non-seasonal custom servers), automatically falling back to the World (GCL) tab in both leaderboard controls and persisted store caches while keeping it available on Season servers and Demo Mode.
 - Synced World Map Canvas resolution with the independent `maxDpr` setting (`1× / 2× / 3×`).
@@ -97,6 +100,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 将市场房距与能量运费估算改为平面直线距离（移除世界边界绕边折算），并在交易因终端节点链路中断失败（`ERR_NO_PATH`）时展示清晰的中英双语断链提示。
 - 升级资源详情页（`/resource/[type]`）为交互式纵向连线配方树：在节点卡片内嵌 Lab 与分色 Factory 等级/单次冷却角标（`Lab · 冷却` / `Lv.0–5 · 冷却`），支持子树展开收起、点图标跳转对应资源详情、`×1 / ×10 / ×100` 批次倍率缩放，并在下方汇总底层基础原料总需求。
 - 优化市场行情目录行排版（精简分类短标并在已筛选分类下省去重复前缀）并在资金流水账单卡中补充展示所属 `Shard` 标签。
 - 新增独立**资源详情页**（`/resource/[type]`）：展示 Lab 反应与 Factory 生产/解压配方、上下游原料与产物链式跳转、30 种 Boost 强化化合物的部位倍率与单部件消耗，以及当前 Shard 卖一/买一/历史均价与「在市场查看盘口」直达入口；同时打通房间库存格与市场列表/盘口抽屉点击入口。
@@ -113,6 +117,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 在实时房间检查器中为终端节点（`StructureTerminalNode`）补齐受损比例与按 `400/tick` 估算的预计回满/激活倒计时。
 - 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank 超能储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
 - 统一房间历史回放「跳转至 Tick」输入框，接入实时千分位分隔、粘贴单位清洗与一键清空按钮。
 - 将实时房间显示设置拆分为独立的**分辨率（DPR）**（`1× / 2× / 3×`，默认 `3×`）与**帧率上限（FPS）**（`20 / 30 / 60 / 原生`，默认 `60`）两项分段开关，自动迁移旧版画质档位配置；拖拽缩放时自动将 `20/30 FPS` 临时升至 `60 FPS` 保持跟手，修复 PixiJS 渲染时钟整数截断导致的锁帧掉帧问题（60–120 Hz 屏幕全档稳帧），并精简性能监控条展示。
@@ -128,6 +133,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 新增大地图**终端节点（Terminal Nodes）**拓扑图层（`terminal0`），支持活跃/再生六边形节点图标、20 格耐久进度环、四邻格双活跃正交链路连线、房间详情状态与预计倒计时行、旧版私服自动降级提示及演示模式断链示例；同步新增 3 档 **PvP 伤害**热图（`1小时 / 24小时 / 7天`）并兼容解析对象与数字双格式的 `statsMax`。
 - 将地图瓦片纳入统一持久缓存体系（归口 `screeps-cache-v1` 并接入「存储与缓存管理」的瓦片容量统计与清理），总览房间缩略图与世界大地图共享命中；新增按服务器维度的赛季切换自动检测与双清重置（当 `/api/version` 的 `mapTileBaseUrl` 或 `seasonN` 特性变更时自动隔离并清理旧赛季瓦片与地形，杜绝换季串图），并补齐基于本地 `terrainCache` 的零网络秒兜底绘制及可恢复重试/超时降级机制。
 - 在非赛季线上服务器（官方服、PTR 及非赛季自定义服务器）的排行榜隐藏「赛季榜」分页，并在界面交互与本地缓存状态层自动兜底回退至 GCL 榜；赛季服与演示模式继续保留赛季榜。
 - 大地图 Canvas 同步跟随独立的分辨率（`maxDpr`）设置渲染。
