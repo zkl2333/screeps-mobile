@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {
+  extractServerMapCapabilities,
   extractServerMapTileBaseUrl,
+  extractServerSeasonFeatureName,
   getMemorySegment,
+  hasServerMapScopeChanged,
   registerApiRateLimitObserver,
+  resolveServerMapScope,
   ScreepsApiClient,
   ScreepsApiError,
   type ApiRateLimitEvent,
@@ -976,5 +980,104 @@ test('ScreepsApiClient.getMemorySegment surfaces 429 rate limit errors', async (
   await assert.rejects(
     () => client.getMemorySegment({segment: 98, shard: 'shard0'}),
     (error: unknown) => error instanceof ScreepsApiError && error.status === 429,
+  );
+});
+
+test('season scope extraction ignores main currentSeason and detects real season switch transitions cleanly', () => {
+  const mainServerVersion = {
+    ok: 1,
+    serverData: {
+      currentSeason: '12',
+      features: [{name: 'power-creeps'}],
+    },
+  };
+  assert.equal(extractServerSeasonFeatureName(mainServerVersion), null);
+  assert.deepEqual(extractServerMapCapabilities(mainServerVersion), {
+    mapTileBaseUrl: null,
+    seasonFeature: null,
+    mapScope: 'official',
+  });
+
+  const season12Version = {
+    ok: 1,
+    serverData: {
+      features: [
+        {name: 'season12'},
+        {
+          name: 'map-url-replace',
+          mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/',
+        },
+      ],
+    },
+  };
+  assert.equal(extractServerSeasonFeatureName(season12Version), 'season12');
+  assert.deepEqual(extractServerMapCapabilities(season12Version), {
+    mapTileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+    seasonFeature: 'season12',
+    mapScope: 'season12:https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+  });
+
+  assert.equal(
+    resolveServerMapScope({mapTileBaseUrl: null, seasonFeature: 'season13'}),
+    'season13',
+  );
+
+  // Fresh install or cleared capabilities cache never triggers wipe
+  assert.equal(
+    hasServerMapScopeChanged(null, extractServerMapCapabilities(season12Version)),
+    false,
+  );
+  // Upgrading legacy main-server {mapTileBaseUrl: null} entry does NOT trigger reset
+  assert.equal(
+    hasServerMapScopeChanged(
+      {mapTileBaseUrl: null},
+      extractServerMapCapabilities(mainServerVersion),
+    ),
+    false,
+  );
+  // Upgrading legacy season12 entry with matching URL does NOT falsely wipe season12 cache
+  assert.equal(
+    hasServerMapScopeChanged(
+      {mapTileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map'},
+      extractServerMapCapabilities(season12Version),
+    ),
+    false,
+  );
+
+  const season13Version = {
+    ok: 1,
+    serverData: {
+      features: [
+        {name: 'season13'},
+        {
+          name: 'map-url-replace',
+          mapUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season13/map/',
+        },
+      ],
+    },
+  };
+
+  // Switching season12 -> season13 triggers reset both from legacy and explicit scope entries
+  assert.equal(
+    hasServerMapScopeChanged(
+      {mapTileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map'},
+      extractServerMapCapabilities(season13Version),
+    ),
+    true,
+  );
+  assert.equal(
+    hasServerMapScopeChanged(
+      extractServerMapCapabilities(season12Version),
+      extractServerMapCapabilities(season13Version),
+    ),
+    true,
+  );
+  // Same season stays unchanged
+  assert.equal(
+    hasServerMapScopeChanged(
+      extractServerMapCapabilities(season13Version),
+      extractServerMapCapabilities(season13Version),
+    ),
+    false,
   );
 });

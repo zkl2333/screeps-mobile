@@ -555,6 +555,33 @@ export class PersistentJsonCache<TValue> {
     return true;
   }
 
+  /**
+   * Deletes all entries matching `predicate` in one batch, emitting a single change event
+   * and scheduling a single debounced disk write when at least one entry was removed.
+   */
+  public deleteWhere(predicate: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of Array.from(this.entries.keys())) {
+      let matched = false;
+      try {
+        matched = predicate(key);
+      } catch {
+        matched = false;
+      }
+      if (!matched) continue;
+      if (this.entries.delete(key)) {
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      this.updatedAt = this.now();
+      this.invalidateBytesCache();
+      this.schedulePersist();
+      this.emitChange();
+    }
+    return removed;
+  }
+
   public entriesSnapshot(): Array<[string, PersistentCacheReadResult<TValue>]> {
     const nowMs = this.now();
     this.pruneExpiredNonSwr(nowMs);

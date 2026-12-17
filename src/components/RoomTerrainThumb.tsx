@@ -1,5 +1,5 @@
 import {Image} from 'expo-image';
-import React, {useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useSyncExternalStore} from 'react';
 import {StyleSheet, Text, View, type StyleProp, type ViewStyle} from 'react-native';
 import Svg, {Path, Rect} from 'react-native-svg';
 
@@ -14,17 +14,27 @@ import {
   resolveRoomThumbTileUrl,
   type RoomThumbAuthMode,
 } from '@core/room-thumb';
+import {resolveServerMapScope} from '@core/screeps-api';
 import {
   buildMiniMapPointPath,
+  decodeTerrainRuns,
   type RoomMiniMapOverlay,
 } from '@core/terrain';
 import {useTheme} from '@/theme/useTheme';
-import {useServerMapTileBaseUrl} from '@/utils/server-capabilities';
+import {getCachedTerrain, subscribeTerrainCache} from '@/utils/cache-manager';
+import {
+  ensureMapTile,
+  getCachedMapTileDataUri,
+  getMapTileSnapshot,
+  subscribeMapTileCache,
+} from '@/utils/map-tile-cache';
+import {useServerCapabilities} from '@/utils/server-capabilities';
 
 interface RoomTerrainThumbProps {
   roomMap2?: RoomMap2Data | null;
   currentUserId?: string | null;
   miniMap?: RoomMiniMapOverlay | null;
+  terrainEncoded?: string | null;
   roomName?: string | null;
   shard?: string | null;
   serverUrl?: string | null;
@@ -42,6 +52,7 @@ export function RoomTerrainThumb({
   roomMap2,
   currentUserId,
   miniMap,
+  terrainEncoded,
   roomName,
   shard,
   serverUrl,
@@ -56,13 +67,20 @@ export function RoomTerrainThumb({
 }: RoomTerrainThumbProps) {
   const {palette} = useTheme();
 
-  const discoveredMapTileBaseUrl = useServerMapTileBaseUrl(
+  const discoveredCaps = useServerCapabilities(
     customMapTileBaseUrl !== undefined ? null : serverUrl,
     undefined,
     customMapTileBaseUrl !== undefined ? undefined : mode,
   );
   const effectiveMapTileBaseUrl =
-    customMapTileBaseUrl !== undefined ? customMapTileBaseUrl : discoveredMapTileBaseUrl;
+    customMapTileBaseUrl !== undefined ? customMapTileBaseUrl : discoveredCaps.mapTileBaseUrl;
+  const effectiveMapScope = useMemo(
+    () =>
+      customMapTileBaseUrl !== undefined
+        ? resolveServerMapScope({mapTileBaseUrl: customMapTileBaseUrl})
+        : discoveredCaps.mapScope,
+    [customMapTileBaseUrl, discoveredCaps.mapScope],
+  );
 
   const tileUrl = useMemo(
     () =>
@@ -76,10 +94,99 @@ export function RoomTerrainThumb({
     [effectiveMapTileBaseUrl, mode, roomName, serverUrl, shard],
   );
 
-  // Track the exact URL that failed instead of a boolean so FlashList cell recycling
-  // never leaks a previous room's failure state onto a newly bound room.
-  const [failedTileUrl, setFailedTileUrl] = useState<string | null>(null);
-  const showOfficialTile = Boolean(tileUrl && failedTileUrl !== tileUrl);
+  const getTileSyncKey = useCallback(() => {
+    if (!tileUrl) return '';
+    const snap = getMapTileSnapshot(serverUrl, effectiveMapScope, shard, roomName);
+    return `${snap.key ?? ''}|${snap.status}|${snap.failureCount}|${snap.nextRetryAt}|${snap.dataUri ? 1 : 0}`;
+  }, [effectiveMapScope, roomName, serverUrl, shard, tileUrl]);
+
+  const tileSyncKey = useSyncExternalStore(
+    subscribeMapTileCache,
+    getTileSyncKey,
+    getTileSyncKey,
+  );
+
+  const cachedTileDataUri = useMemo(() => {
+    if (!tileUrl) return null;
+    void tileSyncKey;
+    return getCachedMapTileDataUri(serverUrl, effectiveMapScope, shard, roomName);
+  }, [effectiveMapScope, roomName, serverUrl, shard, tileSyncKey, tileUrl]);
+
+  const tileSnapshot = useMemo(() => {
+    if (!tileUrl) {
+      return {
+        key: null,
+        status: 'idle' as const,
+        dataUri: null,
+        failureCount: 0,
+        nextRetryAt: 0,
+      };
+    }
+    void tileSyncKey;
+    return getMapTileSnapshot(serverUrl, effectiveMapScope, shard, roomName);
+  }, [effectiveMapScope, roomName, serverUrl, shard, tileSyncKey, tileUrl]);
+
+  useEffect(() => {
+    if (!tileUrl || cachedTileDataUri) return;
+    if (tileSnapshot.status === 'loading') return;
+
+    const triggerFetch = () => {
+      void ensureMapTile({
+        serverUrl,
+        scope: effectiveMapScope,
+        shard,
+        roomName,
+        tileUrl,
+      });
+    };
+
+    if (tileSnapshot.status === 'idle') {
+      triggerFetch();
+      return;
+    }
+
+    if (tileSnapshot.status === 'failed') {
+      const waitMs = Math.max(0, tileSnapshot.nextRetryAt - Date.now());
+      if (waitMs === 0) {
+        triggerFetch();
+        return;
+      }
+      const timerId = setTimeout(triggerFetch, waitMs + 25);
+      return () => {
+        clearTimeout(timerId);
+      };
+    }
+  }, [
+    cachedTileDataUri,
+    effectiveMapScope,
+    roomName,
+    serverUrl,
+    shard,
+    tileSnapshot.nextRetryAt,
+    tileSnapshot.status,
+    tileUrl,
+  ]);
+
+  const getCachedTerrainStr = useCallback(() => {
+    if (typeof terrainEncoded === 'string' && terrainEncoded.length === 2500) {
+      return terrainEncoded;
+    }
+    return getCachedTerrain(serverUrl, shard, roomName) ?? '';
+  }, [roomName, serverUrl, shard, terrainEncoded]);
+
+  const resolvedTerrainEncoded = useSyncExternalStore(
+    subscribeTerrainCache,
+    getCachedTerrainStr,
+    getCachedTerrainStr,
+  );
+
+  const decodedTerrain = useMemo(() => {
+    if (cachedTileDataUri || !resolvedTerrainEncoded) return null;
+    const decoded = decodeTerrainRuns(resolvedTerrainEncoded);
+    return decoded.valid ? decoded : null;
+  }, [cachedTileDataUri, resolvedTerrainEncoded]);
+
+  const hasLocalTerrain = Boolean(decodedTerrain);
 
   const map2Paths = useMemo(
     () => (roomMap2 ? buildRoomMap2SvgPaths(roomMap2, currentUserId ?? null) : null),
@@ -127,6 +234,7 @@ export function RoomTerrainThumb({
   }, [hasMap2Overlay, miniMap]);
 
   const hasMiniOverlay = Boolean(!hasMap2Overlay && miniPaths?.hasAny);
+  const showSvgLayer = hasLocalTerrain || hasMap2Overlay || hasMiniOverlay;
 
   const renderRoomMap2Layers = () => {
     if (!map2Paths || !map2Paths.hasAny) return null;
@@ -143,35 +251,43 @@ export function RoomTerrainThumb({
         {map2Paths.controllerPath ? (
           <Path d={map2Paths.controllerPath} fill={ROOM_MAP2_COLORS.controller} />
         ) : null}
-        {map2Paths.portalPath ? (
-          <Path d={map2Paths.portalPath} fill={ROOM_MAP2_COLORS.portal} />
-        ) : null}
         {map2Paths.keeperLairPath ? (
           <Path d={map2Paths.keeperLairPath} fill={ROOM_MAP2_COLORS.keeperLair} />
+        ) : null}
+        {map2Paths.portalPath ? (
+          <Path d={map2Paths.portalPath} fill={ROOM_MAP2_COLORS.portal} />
         ) : null}
         {map2Paths.powerBankPath ? (
           <Path d={map2Paths.powerBankPath} fill={ROOM_MAP2_COLORS.powerBank} />
         ) : null}
-        {map2Paths.npcPath ? <Path d={map2Paths.npcPath} fill={ROOM_MAP2_COLORS.npc} /> : null}
         {map2Paths.otherPath ? (
           <Path d={map2Paths.otherPath} fill={ROOM_MAP2_COLORS.other} />
         ) : null}
-        {map2Paths.ownPath ? <Path d={map2Paths.ownPath} fill={ROOM_MAP2_COLORS.own} /> : null}
+        {map2Paths.npcPath ? (
+          <Path d={map2Paths.npcPath} fill={ROOM_MAP2_COLORS.npc} />
+        ) : null}
+        {map2Paths.ownPath ? (
+          <Path d={map2Paths.ownPath} fill={ROOM_MAP2_COLORS.own} />
+        ) : null}
       </>
     );
   };
 
   const renderMiniMapLayers = () => {
-    if (!miniPaths) return null;
+    if (!miniMap || !miniPaths) return null;
     return (
       <>
-        {miniPaths.roads ? <Path d={miniPaths.roads} fill={ROOM_THUMB_OVERLAY_COLORS.road} /> : null}
-        {miniPaths.walls ? <Path d={miniPaths.walls} fill={ROOM_THUMB_OVERLAY_COLORS.wall} /> : null}
-        {miniPaths.ramparts ? (
-          <Path d={miniPaths.ramparts} fill={ROOM_THUMB_OVERLAY_COLORS.rampart} />
+        {miniPaths.roads ? (
+          <Path d={miniPaths.roads} fill={ROOM_THUMB_OVERLAY_COLORS.road} />
+        ) : null}
+        {miniPaths.walls ? (
+          <Path d={miniPaths.walls} fill={ROOM_THUMB_OVERLAY_COLORS.wall} />
         ) : null}
         {miniPaths.structures ? (
           <Path d={miniPaths.structures} fill={ROOM_THUMB_OVERLAY_COLORS.structure} />
+        ) : null}
+        {miniPaths.ramparts ? (
+          <Path d={miniPaths.ramparts} fill={ROOM_THUMB_OVERLAY_COLORS.rampart} />
         ) : null}
         {miniPaths.sources ? (
           <Path d={miniPaths.sources} fill={ROOM_THUMB_OVERLAY_COLORS.source} />
@@ -188,8 +304,8 @@ export function RoomTerrainThumb({
         {miniPaths.hostiles ? (
           <Path d={miniPaths.hostiles} fill={ROOM_THUMB_OVERLAY_COLORS.hostile} />
         ) : null}
-        {miniMap?.spawns.map(([sx, sy], idx) => (
-          <React.Fragment key={`sp_${idx}_${sx}_${sy}`}>
+        {miniMap.spawns.map(([sx, sy], idx) => (
+          <React.Fragment key={`${sx}-${sy}-${idx}`}>
             <Rect
               x={sx - 0.25}
               y={sy - 0.25}
@@ -223,32 +339,35 @@ export function RoomTerrainThumb({
         style,
       ]}>
       <View style={styles.placeholder}>
-        {!showOfficialTile && !hasMap2Overlay && !hasMiniOverlay ? (
+        {!cachedTileDataUri && !hasLocalTerrain && !hasMap2Overlay && !hasMiniOverlay ? (
           <View style={styles.placeholderGrid} />
         ) : null}
       </View>
 
-      {showOfficialTile && tileUrl ? (
+      {cachedTileDataUri ? (
         <Image
-          source={tileUrl}
-          recyclingKey={tileUrl}
-          cachePolicy="memory-disk"
+          source={{uri: cachedTileDataUri}}
+          recyclingKey={tileSnapshot.key ?? tileUrl ?? undefined}
+          cachePolicy="memory"
           contentFit="cover"
           transition={120}
           style={StyleSheet.absoluteFill}
-          onError={() => {
-            setFailedTileUrl(tileUrl);
-          }}
         />
       ) : null}
 
-      {hasMap2Overlay || hasMiniOverlay ? (
+      {showSvgLayer ? (
         <Svg
           viewBox="0 0 50 50"
           width="100%"
           height="100%"
           style={StyleSheet.absoluteFill}
           pointerEvents="none">
+          {decodedTerrain?.swampPath ? (
+            <Path d={decodedTerrain.swampPath} fill={ROOM_THUMB_TERRAIN_COLORS.swamp} />
+          ) : null}
+          {decodedTerrain?.wallPath ? (
+            <Path d={decodedTerrain.wallPath} fill={ROOM_THUMB_TERRAIN_COLORS.wall} />
+          ) : null}
           {hasMap2Overlay ? renderRoomMap2Layers() : renderMiniMapLayers()}
         </Svg>
       ) : null}

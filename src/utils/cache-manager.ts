@@ -46,8 +46,18 @@ import {
   hydrateOfficialDecorationCache,
 } from '@/utils/official-decoration-cache';
 import {
+  clearMapTileCache,
+  flushMapTileCachePersistence,
+  getMapTileCacheStats,
+  getMapTileDiskBytes,
+  hydrateMapTileCache,
+  isMapTileCacheHydrated,
+  pruneStaleMapTilesForServer,
+} from '@/utils/map-tile-cache';
+import {
   clearServerCapabilitiesCache,
   hydrateServerCapabilitiesCache,
+  registerServerMapScopeChangeHook,
 } from '@/utils/server-capabilities';
 
 export type {StorageCategoryId, StorageCategorySummary, StorageSegment};
@@ -253,6 +263,8 @@ const clearHooksByCategory: Record<StorageCategoryId, Set<() => void>> = {
   snapshots: new Set(),
 };
 
+const terrainServerResetHooks = new Set<(serverUrl: string) => void>();
+
 let tilesClearedInSession = false;
 let hydrateAllPromise: Promise<void> | null = null;
 
@@ -266,6 +278,19 @@ export function registerCacheClearHook(
   clearHooksByCategory[category].add(hook);
   return () => {
     clearHooksByCategory[category].delete(hook);
+  };
+}
+
+/**
+ * Registers an in-memory terrain reset callback scoped to a specific normalized `serverUrl`
+ * (used on seasonal rollovers without clearing unrelated servers).
+ */
+export function registerTerrainServerResetHook(
+  hook: (serverUrl: string) => void,
+): () => void {
+  terrainServerResetHooks.add(hook);
+  return () => {
+    terrainServerResetHooks.delete(hook);
   };
 }
 
@@ -305,6 +330,10 @@ export function getCachedTerrain(
   return terrainCache.get(key);
 }
 
+export function subscribeTerrainCache(listener: () => void): () => void {
+  return terrainCache.subscribe(listener);
+}
+
 export function setCachedTerrain(
   serverUrl: string | null | undefined,
   shard: string | null | undefined,
@@ -315,6 +344,41 @@ export function setCachedTerrain(
   if (!key || typeof encoded !== 'string' || encoded.length !== 2500) return;
   terrainCache.set(key, encoded);
 }
+
+function matchesTerrainServerKey(key: string, serverUrl: string): boolean {
+  const cleanServer = normalizeCacheServerUrl(serverUrl);
+  if (!cleanServer) return false;
+  const sepIndex = key.indexOf('|');
+  return sepIndex > 0 && key.slice(0, sepIndex) === cleanServer;
+}
+
+/**
+ * Clears persisted terrain entries belonging strictly to `serverUrl` (exact first-segment match)
+ * and notifies server-scoped terrain listeners.
+ */
+export function clearCachedTerrainsForServer(serverUrl: string | null | undefined): number {
+  const cleanServer = normalizeCacheServerUrl(serverUrl);
+  if (!cleanServer) return 0;
+  const removed = terrainCache.deleteWhere(key => matchesTerrainServerKey(key, cleanServer));
+  for (const hook of Array.from(terrainServerResetHooks)) {
+    try {
+      hook(cleanServer);
+    } catch {
+      // Ignore cleanup hook failures
+    }
+  }
+  return removed;
+}
+
+registerServerMapScopeChangeHook(async event => {
+  await Promise.all([
+    pruneStaleMapTilesForServer(event.serverUrl, event.nextScope),
+    ExpoImage.clearDiskCache().catch(() => false),
+    ExpoImage.clearMemoryCache().catch(() => false),
+  ]);
+  clearCachedTerrainsForServer(event.serverUrl);
+  runClearHooks('tiles');
+});
 
 // ---------------------------------------------------------------------------
 // Domain 4: User Directory + Player Profile Snapshots
@@ -562,6 +626,7 @@ export function hydrateStartupOverviewCaches(): Promise<void> {
 export function hydrateAllCaches(): Promise<void> {
   if (!hydrateAllPromise) {
     hydrateAllPromise = Promise.all([
+      hydrateMapTileCache(),
       hydrateOfficialBadgeCache(),
       hydrateOfficialDecorationCache(),
       hydrateServerCapabilitiesCache(),
@@ -578,6 +643,7 @@ export function hydrateAllCaches(): Promise<void> {
 
 export async function flushAllCachePersistence(): Promise<void> {
   await Promise.all([
+    flushMapTileCachePersistence(),
     flushOfficialBadgeCachePersistence(),
     flushOfficialDecorationCachePersistence(),
     terrainCache.flushPersistence(),
@@ -795,6 +861,16 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
   );
 
   const tilesMeasurement = measureExpoImageDiskCache();
+  const mapTileStats = getMapTileCacheStats();
+  const managedTilesBytes = resolveManagedBytes(
+    mapTileStats.entryCount,
+    mapTileStats.bytes,
+    getMapTileDiskBytes(),
+  );
+  const tilesBytes = managedTilesBytes + tilesMeasurement.bytes;
+  const tilesEntryCount = mapTileStats.entryCount + tilesMeasurement.fileCount;
+  const tilesMeasured =
+    isMapTileCacheHydrated() || mapTileStats.entryCount > 0 || tilesMeasurement.measured;
 
   const badgeStats = getOfficialBadgeCacheStats();
   const badgeBytes = resolveManagedBytes(
@@ -860,12 +936,12 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       id: 'tiles',
       label: getStorageCategoryMeta('tiles').label,
       color: pickColor('tiles'),
-      bytes: tilesMeasurement.bytes,
-      entryCount: tilesMeasurement.fileCount,
-      measured: tilesMeasurement.measured,
+      bytes: tilesBytes,
+      entryCount: tilesEntryCount,
+      measured: tilesMeasured,
       subtitle: buildCategorySubtitle('tiles', {
-        entryCount: tilesMeasurement.fileCount,
-        measured: tilesMeasurement.measured,
+        entryCount: tilesEntryCount,
+        measured: tilesMeasured,
       }),
     },
     {
@@ -941,6 +1017,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
     case 'tiles':
       try {
         await Promise.all([
+          clearMapTileCache().catch(() => undefined),
           ExpoImage.clearDiskCache().catch(() => false),
           ExpoImage.clearMemoryCache().catch(() => false),
           clearServerCapabilitiesCache().catch(() => undefined),

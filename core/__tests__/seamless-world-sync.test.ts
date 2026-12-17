@@ -807,3 +807,46 @@ test('selectSkinnedRoomsNeedingTerrain returns only visible rooms with floor/wal
     [],
   );
 });
+
+test('computeWorldDataDelta emits managedTileCache, tileDataUris incrementally, and resetTileCache on tile clear', () => {
+  const tileA = 'data:image/png;base64,iVBORw0KGgo=';
+  const tileB = 'data:image/png;base64,R0lGODlhAQAB';
+
+  const base: SeamlessWorldSyncState = {
+    ...makeBaseState(),
+    managedTileCache: true,
+    tileCacheResetRevision: 0,
+    tileDataUrisByKey: {
+      'shard0:W14N23': tileA,
+      'shard1:E23S11': tileB,
+    },
+  };
+
+  const initialDelta = computeWorldDataDelta(null, base);
+  assert.ok(initialDelta);
+  assert.equal(initialDelta.managedTileCache, true);
+  assert.deepEqual(initialDelta.tileDataUris, {W14N23: tileA});
+
+  // Unchanged tile map returns null
+  assert.equal(computeWorldDataDelta(base, {...base}), null);
+
+  // Adding one newly cached tile emits ONLY the added room
+  const withAdded: SeamlessWorldSyncState = {
+    ...base,
+    tileDataUrisByKey: {
+      ...base.tileDataUrisByKey,
+      'shard0:W14N24': tileB,
+    },
+  };
+  const addedDelta = computeWorldDataDelta(base, withAdded);
+  assert.deepEqual(addedDelta, {tileDataUris: {W14N24: tileB}});
+
+  // Explicit cache reset revision emits resetTileCache and clears stale injected URIs
+  const afterClear: SeamlessWorldSyncState = {
+    ...withAdded,
+    tileCacheResetRevision: 1,
+    tileDataUrisByKey: {},
+  };
+  const clearDelta = computeWorldDataDelta(withAdded, afterClear);
+  assert.deepEqual(clearDelta, {resetTileCache: true});
+});

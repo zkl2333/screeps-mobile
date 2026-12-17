@@ -18,6 +18,7 @@ import type {RawRoomDecorationItem} from './room-decorations.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
 import {normalizeSppSegmentNumber} from './spp-panel.ts';
 import type {MapStatName} from './world-map.ts';
+import {normalizeMapTileBaseUrl} from './world-map.ts';
 
 export type FetchLike = typeof globalThis.fetch;
 
@@ -184,6 +185,116 @@ export function extractServerMapTileBaseUrl(versionPayload: unknown): string | n
     }
   }
   return null;
+}
+
+export interface ServerMapScopeSnapshot {
+  mapTileBaseUrl: string | null;
+  seasonFeature?: string | null;
+  mapScope?: string | null;
+}
+
+export interface ResolvedServerMapCapabilities {
+  mapTileBaseUrl: string | null;
+  seasonFeature: string | null;
+  mapScope: string;
+}
+
+const SEASON_FEATURE_PATTERN = /^season\d+$/i;
+
+/**
+ * Extracts seasonal feature identifier (e.g. `season12`) strictly from
+ * `serverData.features`. Main-server top-level `currentSeason` is intentionally
+ * ignored so persistent shards (`shard0`..`shard3`) are not treated as seasonal resets.
+ */
+export function extractServerSeasonFeatureName(versionPayload: unknown): string | null {
+  if (!versionPayload || typeof versionPayload !== 'object') return null;
+  const serverData = (versionPayload as Record<string, unknown>).serverData;
+  if (!serverData || typeof serverData !== 'object') return null;
+  const features = (serverData as Record<string, unknown>).features;
+  if (!Array.isArray(features)) return null;
+
+  for (const item of features) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== 'string') continue;
+    const clean = rec.name.trim();
+    if (SEASON_FEATURE_PATTERN.test(clean)) {
+      return clean.toLowerCase();
+    }
+  }
+  return null;
+}
+
+/**
+ * Derives a deterministic map source scope key from normalized `mapTileBaseUrl`
+ * and/or seasonal feature identifier.
+ */
+export function resolveServerMapScope(params: {
+  mapTileBaseUrl?: string | null;
+  seasonFeature?: string | null;
+}): string {
+  const cleanUrl = normalizeMapTileBaseUrl(params.mapTileBaseUrl);
+  const cleanSeason =
+    typeof params.seasonFeature === 'string' && params.seasonFeature.trim().length > 0
+      ? params.seasonFeature.trim().toLowerCase()
+      : null;
+  if (cleanSeason && cleanUrl) {
+    return `${cleanSeason}:${cleanUrl}`;
+  }
+  if (cleanUrl) {
+    return cleanUrl;
+  }
+  if (cleanSeason) {
+    return cleanSeason;
+  }
+  return 'official';
+}
+
+export function extractServerMapCapabilities(
+  versionPayload: unknown,
+): ResolvedServerMapCapabilities {
+  const mapTileBaseUrl = normalizeMapTileBaseUrl(extractServerMapTileBaseUrl(versionPayload));
+  const seasonFeature = extractServerSeasonFeatureName(versionPayload);
+  const mapScope = resolveServerMapScope({mapTileBaseUrl, seasonFeature});
+  return {mapTileBaseUrl, seasonFeature, mapScope};
+}
+
+/**
+ * Returns `true` only when an existing persisted server entry had a known active map
+ * source (`mapScope` or legacy `mapTileBaseUrl`) and the freshly fetched capabilities
+ * switched to a different scope/URL. Fresh installs, cleared caches, and upgrade
+ * migrations of legacy `{mapTileBaseUrl: null}` entries return `false`.
+ */
+export function hasServerMapScopeChanged(
+  prev: ServerMapScopeSnapshot | null | undefined,
+  next: ServerMapScopeSnapshot,
+): boolean {
+  if (!prev) return false;
+  const prevExplicitScope =
+    typeof prev.mapScope === 'string' && prev.mapScope.trim().length > 0
+      ? prev.mapScope.trim()
+      : null;
+  if (prevExplicitScope) {
+    const nextScope =
+      typeof next.mapScope === 'string' && next.mapScope.trim().length > 0
+        ? next.mapScope.trim()
+        : resolveServerMapScope({
+            mapTileBaseUrl: next.mapTileBaseUrl,
+            seasonFeature: next.seasonFeature,
+          });
+    return prevExplicitScope !== nextScope;
+  }
+
+  // Legacy persisted records only had `{mapTileBaseUrl}`.
+  const prevLegacyUrl = normalizeMapTileBaseUrl(prev.mapTileBaseUrl);
+  if (!prevLegacyUrl) {
+    return false;
+  }
+  const nextUrl = normalizeMapTileBaseUrl(next.mapTileBaseUrl);
+  if (nextUrl) {
+    return prevLegacyUrl !== nextUrl;
+  }
+  return Boolean(next.seasonFeature);
 }
 
 export interface ScreepsSignInResponse {

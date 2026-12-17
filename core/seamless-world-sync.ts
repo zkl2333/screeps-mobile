@@ -36,6 +36,8 @@ export interface SeamlessWorldSyncState {
   selectedRoomName: string | null;
   currentUserId: string | null;
   tileBaseUrl: string | null;
+  managedTileCache?: boolean;
+  tileCacheResetRevision?: number;
   isDark: boolean;
   showDecorations?: boolean;
   showPlayerUnits?: boolean;
@@ -48,6 +50,7 @@ export interface SeamlessWorldSyncState {
   terrainsByKey: Record<string, string>;
   roomMap2ByKey: Record<string, RoomMap2Data>;
   badgesByUsername: Record<string, string>;
+  tileDataUrisByKey?: Record<string, string>;
 }
 
 export interface LiveRoomSessionSyncParams {
@@ -544,6 +547,44 @@ export function computeWorldDataDelta(
   );
   if (badgesDelta) {
     payload.badges = badgesDelta;
+    hasChanges = true;
+  }
+
+  if (
+    nextState.managedTileCache !== undefined &&
+    (isInitial || prevSnapshot?.managedTileCache !== nextState.managedTileCache)
+  ) {
+    payload.managedTileCache = Boolean(nextState.managedTileCache);
+    hasChanges = true;
+  }
+
+  const prevTileKeysCount = prevSnapshot?.tileDataUrisByKey
+    ? Object.keys(prevSnapshot.tileDataUrisByKey).length
+    : 0;
+  const nextTileKeysCount = nextState.tileDataUrisByKey
+    ? Object.keys(nextState.tileDataUrisByKey).length
+    : 0;
+  const tileResetTriggered =
+    !isInitial &&
+    !shardChanged &&
+    ((nextState.tileCacheResetRevision !== undefined &&
+      prevSnapshot?.tileCacheResetRevision !== nextState.tileCacheResetRevision) ||
+      (prevTileKeysCount > 0 && nextTileKeysCount === 0));
+
+  if (tileResetTriggered) {
+    payload.resetTileCache = true;
+    hasChanges = true;
+  }
+
+  const tileDataUrisDelta = diffShardRecord(
+    prevSnapshot?.tileDataUrisByKey,
+    nextState.tileDataUrisByKey,
+    nextShard,
+    fullShardEmit || tileResetTriggered,
+    val => typeof val === 'string' && val.startsWith('data:image/'),
+  );
+  if (tileDataUrisDelta) {
+    payload.tileDataUris = tileDataUrisDelta;
     hasChanges = true;
   }
 

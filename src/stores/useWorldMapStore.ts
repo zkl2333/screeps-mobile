@@ -48,7 +48,9 @@ import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getCachedTerrain,
   getCachedUsersForServer,
+  normalizeCacheServerUrl,
   registerCacheClearHook,
+  registerTerrainServerResetHook,
   setCachedTerrain,
   setCachedUserDirectoryEntries,
 } from '@/utils/cache-manager';
@@ -675,16 +677,6 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     ensureFallbackTerrains: async (params, shard, rooms, options?: {bypassOfficialCheck?: boolean}) => {
       if (params.mode !== 'live' || rooms.length === 0) return;
 
-      // Official main server & dynamically resolved map-url-replace servers render PNG tiles
-      // directly, unless explicitly bypassed as an onError fallback for a failed tile.
-      const customMapTileBaseUrl = getCachedServerMapTileBaseUrl(params.serverUrl);
-      if (
-        !options?.bypassOfficialCheck &&
-        buildOfficialMapTileUrl(params.serverUrl, shard, rooms[0], customMapTileBaseUrl) !== null
-      ) {
-        return;
-      }
-
       const normalizedRooms: string[] = [];
       const seenRooms = new Set<string>();
       for (const raw of rooms) {
@@ -716,7 +708,19 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         }
       };
 
+      // Always zero-network hydrate from local persistent terrainCache regardless of whether
+      // static PNG tiles are configured, giving instant fallback while remote PNG tiles load.
       hydrateFromSharedCache(normalizedRooms, params.serverUrl);
+
+      // Official main server & dynamically resolved map-url-replace servers render PNG tiles
+      // directly, unless explicitly bypassed as an onError fallback for a failed tile.
+      const customMapTileBaseUrl = getCachedServerMapTileBaseUrl(params.serverUrl);
+      if (
+        !options?.bypassOfficialCheck &&
+        buildOfficialMapTileUrl(params.serverUrl, shard, normalizedRooms[0], customMapTileBaseUrl) !== null
+      ) {
+        return;
+      }
 
       let queue = fallbackQueueByShard.get(shard);
       if (!queue) {
@@ -1163,6 +1167,22 @@ registerCacheClearHook('terrain', () => {
   }
   for (const world of worlds.values()) world.terrainsByKey = {};
   useWorldMapStore.setState({terrainsByKey: {}});
+});
+
+registerTerrainServerResetHook(resetServerUrl => {
+  for (const queue of fallbackQueueByShard.values()) {
+    if (normalizeCacheServerUrl(queue.params.serverUrl) === resetServerUrl) {
+      queue.failedKeys.clear();
+    }
+  }
+  for (const [worldKey, world] of worlds.entries()) {
+    if (normalizeCacheServerUrl(worldKey) === resetServerUrl) {
+      world.terrainsByKey = {};
+    }
+  }
+  if (!currentServer || normalizeCacheServerUrl(currentServer) === resetServerUrl) {
+    useWorldMapStore.setState({terrainsByKey: {}});
+  }
 });
 
 registerCacheClearHook('profiles', () => {

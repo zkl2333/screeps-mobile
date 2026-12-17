@@ -825,6 +825,7 @@ export class WorldMapRenderer {
   public currentUserId: string | null = null;
   public displayMode: SeamlessDisplayMode = 'owner0';
   public tileBaseUrl: string | null | undefined = undefined;
+  public managedTileCache = false;
   public isDark = true;
   public selectedRoomName: string | null = null;
   public showDecorations = true;
@@ -839,6 +840,7 @@ export class WorldMapRenderer {
   private terrains = new Map<string, string>();
   private roomMap2 = new Map<string, RoomMap2Data>();
   private badgeUris = new Map<string, string>();
+  private injectedTileUris = new Map<string, string>();
   private statsMaxByMode = new Map<string, number>();
   private fallbackStatsMax = 0;
   private rawMapVisual: string | null = null;
@@ -975,8 +977,12 @@ export class WorldMapRenderer {
     this.displayMode = payload.displayMode || 'owner0';
     if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
+      this.injectedTileUris.clear();
       this.tileImageCache.clear();
       this.resetTileLoaderState();
+    }
+    if (payload.managedTileCache !== undefined) {
+      this.managedTileCache = Boolean(payload.managedTileCache);
     }
     if (payload.isDark !== undefined) {
       this.isDark = Boolean(payload.isDark);
@@ -1009,6 +1015,7 @@ export class WorldMapRenderer {
     this.parsedMapVisual = [];
     this.terrainCanvasCache.clear();
     this.roomMap2CanvasCache.clear();
+    this.injectedTileUris.clear();
     this.tileImageCache.clear();
     this.graffitiImageCache.clear();
     this.inFlightGraffitiUrls.clear();
@@ -1049,9 +1056,24 @@ export class WorldMapRenderer {
       this.currentUserId = payload.currentUserId;
     }
     let tileBaseUrlChanged = false;
+    if (payload.resetTileCache) {
+      this.injectedTileUris.clear();
+      this.tileImageCache.clear();
+      this.resetTileLoaderState();
+      tileBaseUrlChanged = true;
+    }
     if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
+      this.injectedTileUris.clear();
       this.tileImageCache.clear();
+      this.resetTileLoaderState();
+      tileBaseUrlChanged = true;
+    }
+    if (
+      payload.managedTileCache !== undefined &&
+      Boolean(payload.managedTileCache) !== this.managedTileCache
+    ) {
+      this.managedTileCache = Boolean(payload.managedTileCache);
       this.resetTileLoaderState();
       tileBaseUrlChanged = true;
     }
@@ -1160,6 +1182,19 @@ export class WorldMapRenderer {
       }
     }
 
+    if (payload.tileDataUris && typeof payload.tileDataUris === 'object') {
+      for (const [rawRoom, uri] of Object.entries(payload.tileDataUris)) {
+        const roomName = rawRoom.trim().toUpperCase();
+        if (!roomName || typeof uri !== 'string' || !uri.startsWith('data:image/')) continue;
+        const prevUri = this.injectedTileUris.get(roomName);
+        if (prevUri !== uri) {
+          this.injectedTileUris.set(roomName, uri);
+          this.tileImageCache.delete(`managed:${this.shard}:${roomName}`);
+          tileBaseUrlChanged = true;
+        }
+      }
+    }
+
     if (tileBaseUrlChanged) {
       this.onAssetLoaded();
     }
@@ -1208,6 +1243,40 @@ export class WorldMapRenderer {
     nextVisibleCandidates: Map<string, PendingTileRequest>,
     desiredCandidates: PendingTileRequest[],
   ): HTMLImageElement | null {
+    if (this.managedTileCache) {
+      if (this.tileBaseUrl === null) return null;
+      const injectedUri = this.injectedTileUris.get(roomName);
+      if (!injectedUri) {
+        return null;
+      }
+
+      const cacheKey = `managed:${this.shard}:${roomName}`;
+      const cached = lruTouch(this.tileImageCache, cacheKey);
+      if (cached) {
+        this.activeTileKeys?.add(cacheKey);
+        if (cached.status === 'ready' && cached.img) {
+          return cached.img;
+        }
+      }
+
+      if (!allowNetworkFetch) {
+        return null;
+      }
+
+      const req: PendingTileRequest = {
+        key: cacheKey,
+        shard: this.shard,
+        roomName,
+        url: injectedUri,
+        distanceSq,
+      };
+      nextVisibleCandidates.set(cacheKey, req);
+      if (canScheduleTileEntry(cached, nowMs)) {
+        desiredCandidates.push(req);
+      }
+      return null;
+    }
+
     const url = this.resolveTileUrl(roomName);
     if (!url) return null;
 

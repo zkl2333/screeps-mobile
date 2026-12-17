@@ -42,7 +42,9 @@ import {ScreepsWsClient} from '@core/screeps-ws';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getCachedTerrain,
+  normalizeCacheServerUrl,
   registerCacheClearHook,
+  registerTerrainServerResetHook,
   setCachedTerrain,
 } from '@/utils/cache-manager';
 
@@ -773,4 +775,11 @@ void displayOptionsStorage.read().then(raw => {
 registerCacheClearHook('terrain', () => {
   authGeneration++;
   clearRoomCache();
+});
+
+registerTerrainServerResetHook(resetServerUrl => {
+  if (!identity || normalizeCacheServerUrl(identity.serverUrl) === resetServerUrl) {
+    authGeneration++;
+    clearRoomCache();
+  }
 });

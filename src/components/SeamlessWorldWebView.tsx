@@ -62,13 +62,25 @@ import {
   type SeamlessWorldSyncState,
 } from '@core/seamless-world-sync';
 import {WebViewRecoveryGuard} from '@core/webview-recovery';
-import {formatRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
+import {formatRoomName, parseRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
 import {resolveCompactNumberStyle} from '@core/format';
-import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from '@core/world-map';
+import {
+  buildOfficialMapTileUrl,
+  type MapRoomStat,
+  type MapRoomUser,
+  type WorldMapDisplayMode,
+} from '@core/world-map';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useLiveRoomStore, type LiveRoomLayerOptions, type LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
+import {registerCacheClearHook} from '@/utils/cache-manager';
+import {
+  getCachedMapTileDataUri,
+  getMapTileSnapshot,
+  prefetchMapTiles,
+  subscribeMapTileCache,
+} from '@/utils/map-tile-cache';
 import {
   getFallbackBadgeDataUri,
   getOfficialBadgeSnapshot,
@@ -77,7 +89,7 @@ import {
 } from '@/utils/official-badge-cache';
 import {loadRoomDecorationsForWebView} from '@/utils/official-decoration-cache';
 import {loadOfficialRendererHtml} from '@/utils/official-renderer-html';
-import {useServerMapTileBaseUrl} from '@/utils/server-capabilities';
+import {useServerCapabilities} from '@/utils/server-capabilities';
 
 const INIT_TIMEOUT_MS = 12_000;
 const BASE_URL = 'https://screeps.local/';
@@ -261,7 +273,14 @@ export const SeamlessWorldWebView = forwardRef<
       : null,
   );
   const [badgeRevision, setBadgeRevision] = useState(0);
+  const [tileRevision, setTileRevision] = useState(0);
+  const [tileCacheResetRevision, setTileCacheResetRevision] = useState(0);
   const [visibleRooms, setVisibleRooms] = useState<string[]>([]);
+  const [visibleWindowLod, setVisibleWindowLod] = useState<VisibleRoomWindow['lod']>('overview');
+  const visibleWindowCenterRef = useRef<{wx: number; wy: number}>({wx: 0, wy: 0});
+  const fallbackNotifiedTilesRef = useRef(new Set<string>());
+  const latestOnTileImageErrorRef = useRef(onTileImageError);
+  latestOnTileImageErrorRef.current = onTileImageError;
 
   const overlayOpacity = useRef(new Animated.Value(1)).current;
   const bootStageRef = useRef<SeamlessBootStage>('loading_html');
@@ -324,12 +343,17 @@ export const SeamlessWorldWebView = forwardRef<
     return resolveShardBaselineTickSeconds(shardInfos, shard);
   }, [mode, shard, shardInfos]);
 
-  const customMapTileBaseUrl = useServerMapTileBaseUrl(serverUrl, token, mode);
+  const {mapTileBaseUrl: customMapTileBaseUrl, mapScope} = useServerCapabilities(serverUrl, token, mode);
 
   const tileBaseUrl = useMemo(
     () => resolveOfficialTileBaseUrl(serverUrl, mode, shard, customMapTileBaseUrl),
     [customMapTileBaseUrl, mode, serverUrl, shard],
   );
+  const managedTileCache = Boolean(tileBaseUrl && mode === 'live' && serverUrl);
+
+  useEffect(() => {
+    fallbackNotifiedTilesRef.current.clear();
+  }, [mapScope, serverUrl, shard, tileBaseUrl]);
 
   const effectiveMapVisual = showMapVisuals ? mapVisual : null;
 
@@ -344,6 +368,7 @@ export const SeamlessWorldWebView = forwardRef<
     initialFocusRoom,
     initialCellPx,
     tileBaseUrl,
+    managedTileCache,
     isDark,
     showDecorations: liveLayers.showDecorations,
     showPlayerUnits,
@@ -362,6 +387,7 @@ export const SeamlessWorldWebView = forwardRef<
     initialFocusRoom,
     initialCellPx,
     tileBaseUrl,
+    managedTileCache,
     isDark,
     showDecorations: liveLayers.showDecorations,
     showPlayerUnits,
@@ -597,6 +623,154 @@ export const SeamlessWorldWebView = forwardRef<
     });
   }, []);
 
+  // Subscribe to shared persistent map tile cache and manual/season tile cache clears
+  useEffect(() => {
+    return subscribeMapTileCache(() => {
+      setTileRevision(n => n + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    return registerCacheClearHook('tiles', () => {
+      fallbackNotifiedTilesRef.current.clear();
+      setTileCacheResetRevision(n => n + 1);
+      setTileRevision(n => n + 1);
+    });
+  }, []);
+
+  const buildVisibleTilePrefetchItems = useCallback(() => {
+    if (!managedTileCache || !serverUrl || visibleWindowLod === 'overview' || visibleRooms.length === 0) {
+      return [];
+    }
+    const center = visibleWindowCenterRef.current;
+    const items: Array<{roomName: string; tileUrl: string; priority: number}> = [];
+    for (let i = 0; i < visibleRooms.length; i++) {
+      const roomName = visibleRooms[i];
+      const url = buildOfficialMapTileUrl(serverUrl, shard, roomName, customMapTileBaseUrl);
+      if (!url) continue;
+      const parsed = parseRoomName(roomName);
+      const distSq = parsed
+        ? (parsed.wx - center.wx) * (parsed.wx - center.wx) +
+          (parsed.wy - center.wy) * (parsed.wy - center.wy)
+        : i;
+      items.push({roomName, tileUrl: url, priority: distSq});
+    }
+    return items;
+  }, [customMapTileBaseUrl, managedTileCache, serverUrl, shard, visibleRooms, visibleWindowLod]);
+
+  // Prefetch visible map tiles in RN persistent storage (center-out, non-overview only)
+  useEffect(() => {
+    if (engineError || !managedTileCache || !serverUrl) return;
+    const items = buildVisibleTilePrefetchItems();
+    if (items.length === 0) return;
+    let cancelled = false;
+    const visibleSet = new Set(items.map(item => item.roomName));
+    prefetchMapTiles({
+      serverUrl,
+      scope: mapScope,
+      shard,
+      items,
+      isCancelled: () => cancelled,
+      isRoomStillNeeded: roomName => visibleSet.has(roomName),
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    buildVisibleTilePrefetchItems,
+    engineError,
+    managedTileCache,
+    mapScope,
+    serverUrl,
+    shard,
+    tileCacheResetRevision,
+  ]);
+
+  // Monitor tile failures: trigger rapid fallback terrain fetch (~10-12s after 2 failures) and auto-retry backoff
+  useEffect(() => {
+    void tileRevision;
+    if (engineError || !managedTileCache || !serverUrl || visibleWindowLod === 'overview') return;
+    const items = buildVisibleTilePrefetchItems();
+    if (items.length === 0) return;
+
+    let earliestRetryAt = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const snap = getMapTileSnapshot(serverUrl, mapScope, shard, item.roomName);
+      if (snap.status !== 'failed') continue;
+      if (snap.failureCount >= 2) {
+        const notifKey = `${shard}|${mapScope}|${item.roomName}`;
+        if (!fallbackNotifiedTilesRef.current.has(notifKey)) {
+          fallbackNotifiedTilesRef.current.add(notifKey);
+          latestOnTileImageErrorRef.current?.(item.roomName, shard);
+        }
+      }
+      if (snap.nextRetryAt > 0 && snap.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = snap.nextRetryAt;
+      }
+    }
+
+    if (!Number.isFinite(earliestRetryAt)) return;
+    let cancelled = false;
+    const delayMs = Math.max(50, earliestRetryAt - Date.now() + 25);
+    const timerId = setTimeout(() => {
+      if (cancelled) return;
+      const visibleSet = new Set(items.map(item => item.roomName));
+      prefetchMapTiles({
+        serverUrl,
+        scope: mapScope,
+        shard,
+        items,
+        isCancelled: () => cancelled,
+        isRoomStillNeeded: roomName => visibleSet.has(roomName),
+      });
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timerId);
+    };
+  }, [
+    buildVisibleTilePrefetchItems,
+    engineError,
+    managedTileCache,
+    mapScope,
+    serverUrl,
+    shard,
+    tileRevision,
+    visibleWindowLod,
+  ]);
+
+  const tileDataUrisByKey = useMemo(() => {
+    void tileRevision;
+    void tileCacheResetRevision;
+    if (!managedTileCache || !serverUrl) return {};
+    const map: Record<string, string> = {};
+    const candidateRooms = new Set<string>(visibleRooms);
+    for (const key of Object.keys(roomsByKey)) {
+      const colonIdx = key.indexOf(':');
+      if (colonIdx > 0 && key.slice(0, colonIdx) !== shard) continue;
+      const roomName = colonIdx > 0 ? key.slice(colonIdx + 1) : key;
+      if (roomName) candidateRooms.add(roomName);
+    }
+    for (const roomName of candidateRooms) {
+      const dataUri = getCachedMapTileDataUri(serverUrl, mapScope, shard, roomName);
+      if (dataUri) {
+        map[mapRoomKey(shard, roomName)] = dataUri;
+      }
+    }
+    return map;
+  }, [
+    managedTileCache,
+    mapScope,
+    roomsByKey,
+    serverUrl,
+    shard,
+    tileCacheResetRevision,
+    tileRevision,
+    visibleRooms,
+  ]);
+
   // Prefetch official player badge SVGs for visible world owners in live mode (bounded concurrency)
   useEffect(() => {
     if (engineError || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
@@ -683,6 +857,8 @@ export const SeamlessWorldWebView = forwardRef<
       selectedRoomName,
       currentUserId,
       tileBaseUrl,
+      managedTileCache,
+      tileCacheResetRevision,
       isDark,
       showDecorations: liveLayers.showDecorations,
       showPlayerUnits,
@@ -695,6 +871,7 @@ export const SeamlessWorldWebView = forwardRef<
       terrainsByKey,
       roomMap2ByKey,
       badgesByUsername,
+      tileDataUrisByKey,
     };
 
     const delta = computeWorldDataDelta(prevWorldSnapshotRef.current, nextSnapshot);
@@ -715,6 +892,7 @@ export const SeamlessWorldWebView = forwardRef<
     isDark,
     liveLayers.maxDpr,
     liveLayers.showDecorations,
+    managedTileCache,
     roomMap2ByKey,
     roomsByKey,
     selectedRoomName,
@@ -727,6 +905,8 @@ export const SeamlessWorldWebView = forwardRef<
     shardClock,
     terrainsByKey,
     tileBaseUrl,
+    tileCacheResetRevision,
+    tileDataUrisByKey,
     usersById,
     worldReady,
   ]);
@@ -1116,6 +1296,11 @@ export const SeamlessWorldWebView = forwardRef<
             };
           }
           const gridSig = `${win.startWx}:${win.endWx}:${win.startWy}:${win.endWy}`;
+          visibleWindowCenterRef.current = {
+            wx: Number.isFinite(centerWx) ? centerWx : 0,
+            wy: Number.isFinite(centerWy) ? centerWy : 0,
+          };
+          setVisibleWindowLod(prev => (prev === win.lod ? prev : win.lod));
           if (gridSig !== lastVisibleGridSigRef.current) {
             lastVisibleGridSigRef.current = gridSig;
             setVisibleRooms(win.rooms);

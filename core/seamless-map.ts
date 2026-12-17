@@ -162,6 +162,7 @@ export interface SeamlessInitWorldPayload {
   initialFocusRoom?: string;
   initialCellPx?: number;
   tileBaseUrl?: string | null;
+  managedTileCache?: boolean;
   isDark?: boolean;
   showDecorations?: boolean;
   showPlayerUnits?: boolean;
@@ -201,7 +202,10 @@ export interface SeamlessUpdateWorldDataPayload {
   terrains?: Record<string, string>;
   roomMap2?: Record<string, RoomMap2Data>;
   badges?: Record<string, string>;
+  tileDataUris?: Record<string, string>;
   resetShardData?: boolean;
+  resetTileCache?: boolean;
+  managedTileCache?: boolean;
   currentUserId?: string | null;
   tileBaseUrl?: string | null;
   isDark?: boolean;

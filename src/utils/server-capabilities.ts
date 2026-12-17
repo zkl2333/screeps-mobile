@@ -1,13 +1,28 @@
 import {useEffect, useState} from 'react';
 
 import {normalizeCacheServerUrl} from '@core/cache-keys';
+import {normalizeMapTileScope} from '@core/map-tile-cache';
 import {PersistentJsonCache} from '@core/persistent-cache';
-import {extractServerMapTileBaseUrl, ScreepsApiClient} from '@core/screeps-api';
+import {
+  extractServerMapCapabilities,
+  hasServerMapScopeChanged,
+  resolveServerMapScope,
+  ScreepsApiClient,
+} from '@core/screeps-api';
 import {normalizeMapTileBaseUrl} from '@core/world-map';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 
 export interface CachedServerCapabilities {
   mapTileBaseUrl: string | null;
+  seasonFeature?: string | null;
+  mapScope?: string | null;
+}
+
+export interface ServerMapScopeChangeEvent {
+  serverUrl: string;
+  prevScope: string | null;
+  nextScope: string;
+  nextMapTileBaseUrl: string | null;
 }
 
 const SERVER_CAPABILITIES_MAX_ENTRIES = 32;
@@ -21,25 +36,46 @@ const serverCapabilitiesStorage = createPlatformJsonStorage({
 function validateCapabilities(raw: unknown): CachedServerCapabilities | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
+
+  let mapTileBaseUrl: string | null;
   if (rec.mapTileBaseUrl === null) {
-    return {mapTileBaseUrl: null};
+    mapTileBaseUrl = null;
+  } else {
+    const normalized = normalizeMapTileBaseUrl(
+      typeof rec.mapTileBaseUrl === 'string' ? rec.mapTileBaseUrl : null,
+    );
+    if (!normalized) return null;
+    mapTileBaseUrl = normalized;
   }
-  const normalized = normalizeMapTileBaseUrl(
-    typeof rec.mapTileBaseUrl === 'string' ? rec.mapTileBaseUrl : null,
-  );
-  if (!normalized) return null;
-  return {mapTileBaseUrl: normalized};
+
+  const seasonFeature =
+    typeof rec.seasonFeature === 'string' && rec.seasonFeature.trim().length > 0
+      ? rec.seasonFeature.trim().toLowerCase()
+      : undefined;
+  const mapScope =
+    typeof rec.mapScope === 'string' && rec.mapScope.trim().length > 0
+      ? rec.mapScope.trim()
+      : undefined;
+
+  return {
+    mapTileBaseUrl,
+    ...(seasonFeature ? {seasonFeature} : {}),
+    ...(mapScope ? {mapScope} : {}),
+  };
 }
 
 const capabilitiesCache = new PersistentJsonCache<CachedServerCapabilities>({
   storage: serverCapabilitiesStorage,
   maxEntries: SERVER_CAPABILITIES_MAX_ENTRIES,
   ttlMs: SERVER_CAPABILITIES_TTL_MS,
-  staleWhileRevalidate: true,
+  persistDebounceMs: 250,
   validateValue: validateCapabilities,
 });
 
 const listeners = new Set<() => void>();
+const scopeChangeHooks = new Set<
+  (event: ServerMapScopeChangeEvent) => void | Promise<void>
+>();
 const inFlightByServer = new Map<string, Promise<string | null>>();
 const refreshedInSession = new Set<string>();
 let hydratePromise: Promise<void> | null = null;
@@ -54,10 +90,29 @@ function notifyListeners(): void {
   }
 }
 
+async function notifyScopeChangeHooks(event: ServerMapScopeChangeEvent): Promise<void> {
+  for (const hook of Array.from(scopeChangeHooks)) {
+    try {
+      await hook(event);
+    } catch {
+      // isolate cleanup hook errors
+    }
+  }
+}
+
 export function subscribeServerCapabilities(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+export function registerServerMapScopeChangeHook(
+  hook: (event: ServerMapScopeChangeEvent) => void | Promise<void>,
+): () => void {
+  scopeChangeHooks.add(hook);
+  return () => {
+    scopeChangeHooks.delete(hook);
   };
 }
 
@@ -84,10 +139,28 @@ export function getCachedServerMapTileBaseUrl(
   return entry?.mapTileBaseUrl ?? null;
 }
 
+export function getCachedServerMapScope(
+  serverUrl: string | null | undefined,
+): string {
+  const key = normalizeCacheServerUrl(serverUrl);
+  if (!key) return 'official';
+  const entry = capabilitiesCache.get(key);
+  if (!entry) return 'official';
+  if (typeof entry.mapScope === 'string' && entry.mapScope.trim().length > 0) {
+    return normalizeMapTileScope(entry.mapScope);
+  }
+  return normalizeMapTileScope(
+    resolveServerMapScope({
+      mapTileBaseUrl: entry.mapTileBaseUrl,
+      seasonFeature: entry.seasonFeature,
+    }),
+  );
+}
+
 /**
- * Resolves and caches `/api/version` -> `map-url-replace` base URL per normalized `serverUrl`.
+ * Resolves and caches `/api/version` -> `map-url-replace` base URL & season scope per normalized `serverUrl`.
  * Deduplicates concurrent requests and silently revalidates once per app session so season
- * rollovers (e.g. season12 -> season13) automatically refresh persisted entries.
+ * rollovers (e.g. season12 -> season13) automatically refresh persisted entries and trigger cleanup.
  */
 export function ensureServerMapTileBaseUrl(
   serverUrl: string | null | undefined,
@@ -110,19 +183,37 @@ export function ensureServerMapTileBaseUrl(
   const req = (async () => {
     try {
       await hydrateServerCapabilitiesCache();
+      const prevEntry = capabilitiesCache.get(key);
       const api = new ScreepsApiClient({
         serverUrl,
         token: token ?? undefined,
       });
       const version = await api.getServerVersion();
-      const nextUrl = extractServerMapTileBaseUrl(version);
+      const nextCaps = extractServerMapCapabilities(version);
       refreshedInSession.add(key);
-      const prevUrl = capabilitiesCache.get(key)?.mapTileBaseUrl ?? null;
-      capabilitiesCache.set(key, {mapTileBaseUrl: nextUrl});
-      if (prevUrl !== nextUrl) {
+
+      const scopeChanged = hasServerMapScopeChanged(prevEntry, nextCaps);
+      const prevUrl = prevEntry?.mapTileBaseUrl ?? null;
+      const changed =
+        prevUrl !== nextCaps.mapTileBaseUrl ||
+        (prevEntry?.mapScope ?? null) !== nextCaps.mapScope ||
+        (prevEntry?.seasonFeature ?? null) !== nextCaps.seasonFeature;
+
+      capabilitiesCache.set(key, nextCaps);
+
+      if (scopeChanged) {
+        await notifyScopeChangeHooks({
+          serverUrl: key,
+          prevScope: prevEntry?.mapScope ?? prevEntry?.mapTileBaseUrl ?? null,
+          nextScope: nextCaps.mapScope,
+          nextMapTileBaseUrl: nextCaps.mapTileBaseUrl,
+        });
+      }
+
+      if (changed || scopeChanged) {
         notifyListeners();
       }
-      return nextUrl;
+      return nextCaps.mapTileBaseUrl;
     } catch {
       return capabilitiesCache.get(key)?.mapTileBaseUrl ?? null;
     } finally {
@@ -141,14 +232,14 @@ export async function clearServerCapabilitiesCache(): Promise<void> {
 }
 
 /**
- * React hook returning the cached dynamic `mapTileBaseUrl` for the given live server,
+ * React hook returning both cached dynamic `mapTileBaseUrl` and `mapScope` for the given live server,
  * automatically triggering `/api/version` resolution & re-rendering when updated.
  */
-export function useServerMapTileBaseUrl(
+export function useServerCapabilities(
   serverUrl: string | null | undefined,
   token: string | null | undefined,
   mode: 'live' | 'demo' | 'unauthenticated' | undefined,
-): string | null {
+): {mapTileBaseUrl: string | null; mapScope: string} {
   const [, setRevision] = useState(0);
 
   useEffect(() => {
@@ -162,6 +253,23 @@ export function useServerMapTileBaseUrl(
     void ensureServerMapTileBaseUrl(serverUrl, token);
   }, [mode, serverUrl, token]);
 
-  if (mode !== 'live' || !serverUrl) return null;
-  return getCachedServerMapTileBaseUrl(serverUrl);
+  if (mode !== 'live' || !serverUrl) {
+    return {mapTileBaseUrl: null, mapScope: 'official'};
+  }
+  return {
+    mapTileBaseUrl: getCachedServerMapTileBaseUrl(serverUrl),
+    mapScope: getCachedServerMapScope(serverUrl),
+  };
+}
+
+/**
+ * React hook returning the cached dynamic `mapTileBaseUrl` for the given live server,
+ * automatically triggering `/api/version` resolution & re-rendering when updated.
+ */
+export function useServerMapTileBaseUrl(
+  serverUrl: string | null | undefined,
+  token: string | null | undefined,
+  mode: 'live' | 'demo' | 'unauthenticated' | undefined,
+): string | null {
+  return useServerCapabilities(serverUrl, token, mode).mapTileBaseUrl;
 }

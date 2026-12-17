@@ -1704,3 +1704,53 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   assert.equal(fillColors.includes('rgba(77, 15, 15, 0.50)'), true);
   assert.equal(arcCalls, 0, 'claim0 display mode must not draw center circles');
 });
+
+test('WorldMapRenderer managedTileCache uses RN-injected data URIs without remote S3 requests and clears on resetTileCache', t => {
+  const {createdImages} = installFakeDom(t);
+  let assetLoadedCount = 0;
+
+  const renderer = new WorldMapRenderer({
+    canvas: createFakeCanvas(),
+    onAssetLoaded: () => {
+      assetLoadedCount += 1;
+    },
+  });
+  t.after(() => renderer.destroy());
+
+  renderer.initWorld({
+    shard: 'shardSeason',
+    bounds: getWorldBoundsFromSize(122),
+    serverUrl: 'https://screeps.com/season',
+    authMode: 'live',
+    currentUserId: null,
+    displayMode: 'owner0',
+    tileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map',
+    managedTileCache: true,
+  });
+
+  // Render E0S0 when no tileDataUri has been injected yet -> must NOT open remote S3 Image()
+  const vp = {width: 90, height: 90};
+  const cam = {offsetX: -5, offsetY: -5, cellPx: 100};
+  renderer.render({viewport: vp, dpr: 1, camera: cam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 0);
+
+  // Inject RN cached data URI -> render decodes the local data URI directly via Image
+  const tileUri = 'data:image/png;base64,iVBORw0KGgo=';
+  renderer.applyWorldData({
+    tileDataUris: {E0S0: tileUri},
+  });
+  renderer.render({viewport: vp, dpr: 1, camera: cam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 1);
+  assert.equal(createdImages[0].src, tileUri);
+  createdImages[0].onload?.();
+  assert.equal(renderer.getCacheSizes().tiles, 1);
+
+  // resetTileCache wipes injected URIs & tileImageCache and avoids remote requests again
+  const prevLoaded = assetLoadedCount;
+  renderer.applyWorldData({resetTileCache: true});
+  assert.equal(renderer.getCacheSizes().tiles, 0);
+  assert.ok(assetLoadedCount > prevLoaded);
+
+  renderer.render({viewport: vp, dpr: 1, camera: cam, focusedRoom: null, liveStageVisible: false});
+  assert.equal(createdImages.length, 1);
+});
