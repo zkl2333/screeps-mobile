@@ -3,6 +3,3 @@ contact_links:
   - name: Support & FAQ Portal
     url: https://zkl2333.github.io/screeps-mobile/support.html
     about: Setup guides for Demo Mode, Official/Season Auth Tokens, Private Servers, and HTTP 429 rate limits.
-  - name: GitHub Discussions
-    url: https://github.com/zkl2333/screeps-mobile/discussions
-    about: Ask questions, share SPP v1 Bot Panels, or discuss ideas with the community.

@@ -2,7 +2,7 @@
 
 # Terminal for Screeps
 
-**Official Portal:** [Website](https://zkl2333.github.io/screeps-mobile/) · [App Store (iOS / iPadOS)](https://apps.apple.com/app/id6845443325) · [Android APK (GitHub Releases)](https://github.com/zkl2333/screeps-mobile/releases/latest) · [Privacy Policy](https://zkl2333.github.io/screeps-mobile/privacy.html) · [Support & FAQ](https://zkl2333.github.io/screeps-mobile/support.html)
+**Links:** [Website](https://zkl2333.github.io/screeps-mobile/) · [App Store (iOS / iPadOS)](https://apps.apple.com/app/id6845443325) · [Android APK (GitHub Releases)](https://github.com/zkl2333/screeps-mobile/releases/latest) · [Privacy Policy](https://zkl2333.github.io/screeps-mobile/privacy.html) · [Support & FAQ](https://zkl2333.github.io/screeps-mobile/support.html)
 
 An independent, open-source **iOS, iPadOS, and Android third-party mobile client for Screeps**, built with Expo 58, React Native 0.88, React 19, and TypeScript. It bundles an offline build of the open-source `@screeps/renderer` engine and connects directly from your device to the Official server, Season server, or custom private servers—with zero developer backend and zero third-party tracking.
 
