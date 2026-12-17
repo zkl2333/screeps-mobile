@@ -36,7 +36,7 @@
     <div class="container-narrow">
       <article class="doc-sheet">
         <h1 data-i18n="privacy.heading">隐私政策</h1>
-        <p class="doc-meta" data-i18n="privacy.updated">生效与更新日期：2026 年 12 月 12 日</p>
+        <p class="doc-meta" data-i18n="privacy.updated">生效与更新日期：2026 年 12 月 17 日</p>
 
         <p data-i18n="privacy.intro">
           Terminal for Screeps 是一款独立的开源第三方 Screeps 移动客户端（与 Screeps, LLC 无任何隶属、授权或赞助关系）。我们重视你的隐私与账号凭据安全，本政策如实说明本应用如何处理你的数据。
@@ -77,12 +77,15 @@
 
         <h2 data-i18n="privacy.h3">3. 网络通信与直连说明</h2>
         <p data-i18n="privacy.p3">
-          本应用的所有网络请求均由你的设备直接发往你在登录页主动选择或填写的目标服务器，不经过任何开发者中转服务器：
+          本应用不经由任何开发者中转服务器。除以下列明的公开静态资源、版本更新检查及你主动打开的网页快捷方式外，所有游戏网络请求均由你的设备直接发往你在登录页选定或填写的目标服务器：
         </p>
         <ul>
           <li data-i18n-html="privacy.liNet1"><strong>Screeps 官方服 / 赛季服</strong>：当你连接官方服务器时，请求直连 <code>screeps.com</code> 相关 API 与 WebSocket 端点，其数据处理受 Screeps 官方隐私政策约束。</li>
           <li data-i18n-html="privacy.liNet2"><strong>自建私服</strong>：当你填写自定义 HTTP/HTTPS 地址时，请求仅发往你指定的私有服务器（含局域网地址）。</li>
           <li data-i18n-html="privacy.liNet3"><strong>演示模式</strong>：点击「先用演示数据体验」后完全使用内置离线样本数据运行，不要求登录也不发起账号认证请求。</li>
+          <li data-i18n-html="privacy.liNet4"><strong>游戏公开静态资源</strong>：连接官方或赛季服浏览大地图或房间装饰时，设备会直接拉取游戏官方静态资源域名（如 <code>static.screeps.com</code>）的瓦片与贴图。</li>
+          <li data-i18n-html="privacy.liNet5"><strong>公开版本与热更新检查</strong>：Android 版会向 GitHub Releases（<code>github.com</code>）检查新版签名 APK，双端会向 Expo Updates（<code>u.expo.dev</code>）检查 <code>0.2.0</code> 补丁；上述请求仅携带基础应用版本信息，不包含用户账号凭据或游戏数据。</li>
+          <li data-i18n-html="privacy.liNet6"><strong>用户自配网页快捷方式</strong>：仅当你主动添加并点击「网页快捷方式」时，内嵌网页视图才会访问你自行填写的目标网址。</li>
         </ul>
 
         <h2 data-i18n="privacy.h4">4. 设备权限</h2>

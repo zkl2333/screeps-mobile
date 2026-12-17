@@ -96,7 +96,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### 启动与总览
 - 修复 `SegmentedControl` 在 `fitContent` 模式下未显式设置 `flexBasis: 'auto'` 导致窄屏按钮被强行均分截断的问题，确保总览「分时段统计」（`1小时 / 24小时 / 7天`）等控件按文案完整展示。
 - 修复总览「分时段统计」在窄屏下 `1小时 / 24小时 / 7天` 三档切换按钮被截断成省略号的问题，改为按文案宽度自然撑开。
-- 补齐总览统计图时段切换（`1小时 / 24小时 / 7天`）、Shard 耗时单位（`秒/t`）、超能统计单位及 SPP 自定义面板设置与演示数据的简体中文表达（统一「仓库 / 存储段 / 信用点 / 终端队列」）。
+- 补齐总览统计图时段切换（`1小时 / 24小时 / 7天`）、Shard 耗时单位（`秒/t`）、Power 统计单位及 SPP 自定义面板设置与演示数据的简体中文表达（统一「仓库 / 存储段 / 信用点 / 终端队列」）。
 - 优化总览页顶栏排布：将服务器标签与连接状态合并为单行紧凑状态胶囊（如 `正式服 · 已连接`，支持自动微缩防折行），并将官方 API 限流提醒与「解除限制」胶囊移至顶栏正下方独立左对齐展示，避免右侧动作按钮增多时将顶栏撑成三层或拉歪头像。
 - 新增可选的**自定义面板（SPP v1）**支持（默认关闭，普通用户总览零像素变化、零额外请求）：可在「账户 → 工具」配置私有 RawMemory `Segment` 段号（`0–99`，默认 `98`）并按需测试诊断；开启后在总览页顶栏右侧呈现紧凑双态图标胶囊一键切换「帝国总览 / Bot 面板」，原生渲染单卡等分遥测（`CPU`/`Bucket`/`GCL`/`GPL`）、分组告警提醒（房间号可点击直达）及全部 5 种 SPP v1 原语（`stat`、`bar`、`list`、`table`、`text`），按 Shard 缓存 30 秒且零后台轮询，并提供中英双语离线演示数据。
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
@@ -106,7 +106,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 升级资源详情页（`/resource/[type]`）为交互式纵向连线配方树：在节点卡片内嵌 Lab 与分色 Factory 等级/单次冷却角标（`Lab · 冷却` / `Lv.0–5 · 冷却`），支持子树展开收起、点图标跳转对应资源详情、`×1 / ×10 / ×100` 批次倍率缩放，并在下方汇总底层基础原料总需求。
 - 优化市场行情目录行排版（精简分类短标并在已筛选分类下省去重复前缀）并在资金流水账单卡中补充展示所属 `Shard` 标签。
 - 新增独立**资源详情页**（`/resource/[type]`）：展示 Lab 反应与 Factory 生产/解压配方、上下游原料与产物链式跳转、30 种 Boost 强化化合物的部位倍率与单部件消耗，以及当前 Shard 卖一/买一/历史均价与「在市场查看盘口」直达入口；同时打通房间库存格与市场列表/盘口抽屉点击入口。
-- 将 `power`（超能）、`ops`（操作点）、`token`（令牌）、`pixel`（像素）与 `accessKey`（通行密钥）的库存与列表短名中文化，统一市场页面与弹窗中的「终端 / 信用点」用词，并支持按资源代码、当前语言名与英文名双向搜索匹配。
+- 统一 `power`（`Power`）、`ops`（`Ops`）、`token`（`Token`）、`pixel`（`Pixel`）与 `accessKey`（`Access Key`）的库存与列表短名，规范市场页面与弹窗中的「终端 / 信用点」用词，并支持按资源代码、当前语言名与英文名双向搜索匹配。
 - 重构市场资金流水为全宽三行账单卡：左侧展示资源图标（或语义动作图标），第 1 行排布类型短标、本地化资源短名与数量及红绿变化额，第 2 行全宽展示资源代码、挂单方向、单价/调价对比、路线与对手详情，第 3 行展示时间/Tick 与完整精确余额（不缩写防截断）；同步兼容解析 `market.order` / `extendOrder` / `changeOrderPrice` 嵌套挂单手续费明细，并在全账号范围的「我的挂单」与「资金流水」页将多 Shard 顶栏下拉切换改为静态「全部 Shard」胶囊以消除筛选歧义。
 - 统一 6 项商品（`metal` 金属、`biomass` 生物质、`silicon` 硅、`mist` 薄雾、`wire` 导线、`switch` 开关）的简体中文短名，使市场列表、仓库格子与资金流水与详情抽屉保持一致的中文主名展示。
 - 修复市场详情抽屉在百万/亿级高单价商品（如 `cpuUnlock`、`token`）下的排版溢出与截断问题：将顶部「最新均价」拆分为上下两层（完整精确均价独占一行并按长度阶梯自动缩字，下方一行排布 14 日涨跌胶囊与成交量），三列 KPI 卡（卖一价 / 买一价 / 价差）与 14 天走势高低值在 `≥ 100 万 Cr` 时切换为跟随「大数单位」的高精度紧凑格式，走势头支持折行并为盘口列表列补齐防挤压收缩约束。
@@ -120,7 +120,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 #### 房间视图
 - 在实时房间检查器中为终端节点（`StructureTerminalNode`）补齐受损比例与按 `400/tick` 估算的预计回满/激活倒计时。
-- 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank 超能储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
+- 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank Power 储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
 - 统一房间历史回放「跳转至 Tick」输入框，接入实时千分位分隔、粘贴单位清洗与一键清空按钮。
 - 将实时房间显示设置拆分为独立的**分辨率（DPR）**（`1× / 2× / 3×`，默认 `3×`）与**帧率上限（FPS）**（`20 / 30 / 60 / 原生`，默认 `60`）两项分段开关，自动迁移旧版画质档位配置；拖拽缩放时自动将 `20/30 FPS` 临时升至 `60 FPS` 保持跟手，修复 PixiJS 渲染时钟整数截断导致的锁帧掉帧问题（60–120 Hz 屏幕全档稳帧），并精简性能监控条展示。
 - 升级 Creep 身体部件面板：识别全部 30 种标准强化化合物的 `T1 / T2 / T3` 档位与三色分层，新增顶栏档位摘要、精炼分类统计行及全部 8 类部件的有效实战数值折算（攻伤/破甲/治疗/承伤/容量/疲劳与采建修效率），统一受损与损毁圆点为按真实掉血比例自顶向下覆盖的纯黑遮罩，并采用整数画布留边修复圆点右下边缘轻微裁剪。
@@ -154,7 +154,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### 账号、Power 与通用界面
 - 修复 iOS 顶部状态栏在深色模式下出现黑底黑字的问题，为根导航 `<Stack>` 补齐随主题同步的 `statusBarStyle`（`light` / `dark`）。
 - 接入统一的 `screeps-glossary` 术语词典（覆盖资源、建筑、Power Creep 职业与 19 项技能），并将简体中文文案中的 `Power`、`Ops`、`Subscription Token`、`Pixel`、`Access Key`、`Power Spawn`、`Power Bank` 与 `Power Creep` 统一保留英文原词口径。
-- 收口账号页（信用点 / `GCL · 超能` / 接口地址）、排行榜分类、超能页（全局超能等级 `GPL`、`超能` 单位、`操作员` 职业胶囊与剩余寿命）、世界页 `实时 / 演示` 状态胶囊、引擎异常标签及默认「指挥官」昵称兜底文案。
+- 收口账号页（信用点 / `GCL · Power` / 接口地址）、排行榜分类、Power Creep 页（`GPL`、`Power` 单位、`操作员` 职业胶囊与剩余寿命）、世界页 `实时 / 演示` 状态胶囊、引擎异常标签及默认「指挥官」昵称兜底文案。
 
 #### 通用网页快捷方式、总览分时段统计与房间告警精简、登录页极简改版、实时房间工具及大地图图层升级（0.2.0 热更新批次）
 - **移除总览页敌情/塔缺能主观告警与房间列表重排**：移除总览页对非己方过境单位（侦察兵/友军）的「遇袭 / 敌情」与「塔缺能」告警标签、缩略图红黄角标及告警置顶重排，保持房间列表顺序固定、卡片稳定展示储能与 creep 数据，仅在房间确有核弹落点时展示「核弹来袭 / 核弹 ×N」标签（缩略图保留客观单位像素点）。
@@ -175,7 +175,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **优化更新提示文案与 iOS 端静默更新体验**：清理中英双语界面中的开发者术语，在 iOS 端隐藏手动检查更新入口与重启提示横幅（改为后台静默拉取并在下次打开时自动生效），Android 端保留完整的应用内更新体验。
 - **总览页三层数据可视化升级与多 Shard 统计对齐**：重构顶部 2×2 账号概况卡片（GCL/GPL 双进度条、CPU 负载百分比与完整内存展示、Credits 点击直达市场、控制房间汇总总储能与异常状态），将横滑截断的 Shard 区升级为全宽多色堆叠配额条与联动筛选列表，并将分时段统计图升级为支持平滑趋势线切换的 Shard 堆叠柱状图，修复多 Shard 时间桶错位锯齿并补齐 Y 轴刻度、均值虚线与触控明细栏。
 - **身体部件圆点比例优化与大地图限流提示去重**：按标准比例放大并等距排版 creep 与母巢面板中的身体部件圆点，去除大地图顶部重复出现的限流胶囊，并统一中英双语的速率限制文案。
-- **移除房间详情弹窗并收口独立房间页为纯历史回放**：清理总览、大地图、控制台与超能 creep 流程中的冗余房间详情弹窗，将独立房间路由收口为纯粹的历史回放页面。
+- **移除房间详情弹窗并收口独立房间页为纯历史回放**：清理总览、大地图、控制台与 Power Creep 流程中的冗余房间详情弹窗，将独立房间路由收口为纯粹的历史回放页面。
 - **重构大地图与实时房切换状态机并修复空房基线误判**：按对象版本、连接代号与主屏首帧绘制结果统一两条 WebView 路径的切房交接，引入共享预热请求、短期租约、限流窗口与装饰解码预算，并修复官方服空房间有效基线及首帧降级误判问题。
 
 ## [0.2.0] - 2026-12-11
@@ -232,13 +232,13 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### Official room decorations, non-intrusive API rate-limit pill, and official creep body dot styling
 - **Official room skins & decorations rendering**: Added support for all 5 official `/api/game/room-decorations` categories (floor landscape, wall landscape, animated wall graffiti, creep skins, and object decorations) with native disk LRU texture caching (`data:` URI inlining to bypass S3 CORS restrictions and sanitize SVGs), safe teardown without room leakage or `wallMask` wall-tint glitches, and synced **Room Decorations** toggles in both the live room display options and the world map layer sheet.
 - **Non-intrusive API rate-limit indicator & 2-hour unblock**: Added a compact rate-limit status pill in screen headers that appears on quota pressure or cooldown without blocking navigation, opens a detail sheet with remaining quota and cooldown countdown, and supports one-tap official 2-hour rate-limit unblocking alongside a status card in Account settings.
-- **Official client creep body dot styling**: Aligned `CreepBodyPanel` dot proportions (`13px` base / `17px` boosted with crisp solid white border, scaled proportionally in embedded Spawn cards) and damaged-part overlays with the official Screeps client CSS.
+- **Standard creep body dot styling**: Matched `CreepBodyPanel` dot proportions (`13px` base / `17px` boosted with crisp solid white border, scaled proportionally in embedded Spawn cards) and damaged-part overlays to standard Screeps client display conventions.
 
 ### 简体中文
 #### 官方房间皮肤与装饰渲染、API 限额状态徽标与原版身体圆点样式
 - **官方房间皮肤与装饰渲染**：完整接入 `/api/game/room-decorations` 全部 5 类官方皮肤与装饰（地面皮肤、自然墙皮肤、墙面涂鸦与动画、creep 饰品及建筑装饰），内置原生侧贴图磁盘 LRU 缓存（自动转为离线 `data:` URI 绕开跨域限制并清理 SVG），切房与热关开关严格清理不串房、不变色；同步在实时房「显示设置 → 图层与覆盖层」与世界地图「图层」面板新增联动的「房间装饰层」开关。
 - **API 限额状态位小警告与一键解禁**：在顶部栏新增不打断浏览的轻量 API 限额状态徽标，触发配额紧张或冷却时自动提示，点击可查看剩余配额、冷却倒计时并一键申请官方 2 小时限额解禁，同时在「账号」页提供完整限额状态卡片。
-- **身体部件圆点对齐官方原版样式**：将 `CreepBodyPanel` 的圆点尺寸（常规 `13px`、强化 `17px` 配纯白实线边框，母巢内嵌区等比缩放）与受损暗遮罩严格对齐 Screeps 官方客户端视觉规范。
+- **身体部件圆点适配标准视觉样式**：将 `CreepBodyPanel` 的圆点尺寸（常规 `13px`、强化 `17px` 配纯白实线边框，母巢内嵌区等比缩放）与受损暗遮罩统一兼容 Screeps 客户端展示规范。
 
 ## [0.1.0-b7] - 2026-12-11
 
@@ -255,15 +255,15 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [0.1.0-b6] - 2026-12-11
 
 ### English
-#### Align official spawn inspector card, 10-column dot body array, and bilingual release notes
-- **Official-style embedded Spawn progress card**: Automatically merge a spawning creep on the same tile into its parent Spawn inspector (hiding duplicate switcher pills while keeping active live creeps accessible) and render an embedded `Spawning` block showing remaining/total time, `directions` arrows (`↑ ↗ → ↘ ↓ ↙ ← ↖`), creep name, and inline body parts.
-- **Official 10-column dot creep body array**: Replaced rectangular body pills across both live creeps and spawning creeps with the official 10-column circular dot grid—showing intact, damaged, destroyed, and boosted (golden ring) states clearly—while retaining compact part-count and boost summary chips underneath.
+#### Standardize embedded spawn inspector card, 10-column dot body array, and bilingual release notes
+- **Embedded Spawn progress card**: Automatically merge a spawning creep on the same tile into its parent Spawn inspector (hiding duplicate switcher pills while keeping active live creeps accessible) and render an embedded `Spawning` block showing remaining/total time, `directions` arrows (`↑ ↗ → ↘ ↓ ↙ ← ↖`), creep name, and inline body parts.
+- **10-column dot creep body array**: Replaced rectangular body pills across both live creeps and spawning creeps with a 10-column circular dot grid—showing intact, damaged, destroyed, and boosted (golden ring) states clearly—while retaining compact part-count and boost summary chips underneath.
 - **Bilingual release-note routing**: Android in-app update dialogs now render only the active language from `localizedNotes`, TestFlight receives separate `en-US` and `zh-Hans` beta notes, and GitHub Releases preserve the full bilingual changelog.
 
 ### 简体中文
-#### 对齐官方母巢孵化面板、10 列圆点身体部件阵列与双语更新日志分流
-- **母巢内嵌官方样式孵化区块**：自动将同格正在孵化的 creep 归并进母巢检视面板（隐藏重复的对象切换标签，普通存活 creep 正常保留），并在母巢详情内直接展示剩余/总时长、孵化方向箭头（`↑ ↗ → ↘ ↓ ↙ ← ↖`）、creep 名称与内嵌部件图，同步修正房间摘要孵化计数去重。
-- **全局 10 列正圆点身体部件阵列**：将普通 creep 与母巢孵化中 creep 的身体部件统一升级为官方 10 列正圆点阵列，清晰区分完好、受损、已损毁与已强化（金色外环）状态，并在下方保留紧凑的部件数量与强化汇总标签。
+#### 优化母巢孵化面板、10 列圆点身体部件阵列与双语更新日志分流
+- **母巢内嵌式孵化进度区块**：自动将同格正在孵化的 creep 归并进母巢检视面板（隐藏重复的对象切换标签，普通存活 creep 正常保留），并在母巢详情内直接展示剩余/总时长、孵化方向箭头（`↑ ↗ → ↘ ↓ ↙ ← ↖`）、creep 名称与内嵌部件图，同步修正房间摘要孵化计数去重。
+- **全局 10 列正圆点身体部件阵列**：将普通 creep 与母巢孵化中 creep 的身体部件统一升级为 10 列正圆点阵列，清晰区分完好、受损、已损毁与已强化（金色外环）状态，并在下方保留紧凑的部件数量与强化汇总标签。
 - **双语版本更新日志按端分流**：Android 应用内更新弹窗按当前语言展示对应版本说明，iOS TestFlight 分别写入英文与简体中文测试说明，GitHub Release 保留完整中英对照正文。
 
 ## [0.1.0-b5] - 2026-12-11
@@ -272,26 +272,26 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### Full Chinese & English localization and cleaner seamless world map rendering
 - **Full bilingual support (English & Simplified Chinese)**: Migrated all core logic, tabs, secondary screens, modals, room inspector, market catalog, and WebView prompts to `i18next` + `react-i18next` with zero new native dependencies; follows the system language by default and adds an instant-apply Language selector (`System` / `简体中文` / `English`) in Account settings alongside iOS `CFBundleLocalizations`.
 - **Fix partial world-map terrain fallback**: Unified terrain LOD thresholds (`< 18px` or `> 450` rooms for macro overview), added a 14-concurrent viewport-center-priority PNG tile loader with exponential retry and `tileImageError` fallback wiring, and upgraded Season/private-server fallback terrain fetching to batched viewport continuation.
-- **Align world map visuals with official client**: Render Novice/Respawn zone boundaries as clean outer perimeters instead of per-room grids, remove full-cell tinted overlays in `owner0` terrain zoom levels to keep native terrain and player badges crisp, and raise room-label/grid-line thresholds for cleaner mid/far zoom readability.
+- **Follow standard world map visual conventions**: Render Novice/Respawn zone boundaries as clean outer perimeters instead of per-room grids, remove full-cell tinted overlays in `owner0` terrain zoom levels to keep native terrain and player badges crisp, and raise room-label/grid-line thresholds for cleaner mid/far zoom readability.
 
 ### 简体中文
 #### 完整中英双语本地化与更清爽的无缝世界地图渲染
 - **完整中英双语支持（简体中文与 English）**：将全部核心逻辑、底部导航页、二级页面、弹窗、房间对象检视、市场资源目录与 WebView 提示迁移至 `i18next` + `react-i18next`，零新增原生依赖；默认跟随系统语言，并在「账号」设置中新增即时生效的语言切换器（`跟随系统` / `简体中文` / `English`），同时配置 iOS `CFBundleLocalizations`。
 - **修复世界地图局部地形缺失回退**：统一地形 LOD 切换阈值（单房 `< 18px` 或视口 `> 450` 间房时切入宏观概览），新增 14 并发、视口中心优先的 PNG 缩略图加载器并支持指数退避重试与 `tileImageError` 兜底链路，同时将赛季服与私服的地形回退拉取升级为按视口分批续拉。
-- **对齐官方客户端世界地图视觉**：将新手区与重生区边界改为清爽的整体外轮廓线（不再逐房画网格），移除 `owner0` 地形缩放层级下的整格染色遮罩以保持原生地形与玩家徽章清晰，并提高房间标签与网格线的显示阈值，让中远距缩放更易读。
+- **适配标准世界地图视觉规范**：将新手区与重生区边界改为清爽的整体外轮廓线（不再逐房画网格），移除 `owner0` 地形缩放层级下的整格染色遮罩以保持原生地形与玩家徽章清晰，并提高房间标签与网格线的显示阈值，让中远距缩放更易读。
 
 ## [0.1.0-b4] - 2026-12-11
 
 ### English
-#### Align market catalog with official client and highlight NPC highway orders
-- **Full official market catalog baseline**: Always render the complete official resource catalog (account items omitted by default on Season shards) and overlay live `orders-index` stats, fixing empty market catalogs on Season shards and preserving server-returned extras.
-- **Official MMO & private-server stats semantics**: Display 14-day average price and volume for official MMO shards (using last-entry deduplication for repeated account records) and buy/sell order counts on private servers.
+#### Follow standard market catalog conventions and highlight NPC highway orders
+- **Full market catalog baseline**: Always render the complete resource catalog (account items omitted by default on Season shards) and overlay live `orders-index` stats, fixing empty market catalogs on Season shards and preserving server-returned extras.
+- **MMO & private-server stats semantics**: Display 14-day average price and volume for official MMO shards (using last-entry deduplication for repeated account records) and buy/sell order counts on private servers.
 - **NPC highway order badge & smart order-book side**: Automatically detect highway intersection rooms (`E0/10/20… N0/10/20…`) and tag their orders with an `NPC` badge, and default the order book to the Buy tab when no sell orders exist.
 
 ### 简体中文
-#### 市场目录对齐官方客户端，新增高速过道 NPC 挂单标识
-- **补齐官方市场资源目录基线**：始终展示完整的官方资源目录（赛季服默认不显示账号物品）并叠加实时 `orders-index` 统计，修复赛季服市场目录空白问题，同时保留服务端返回的额外资源。
-- **对齐官方服与私服统计口径**：官方 MMO Shard 展示 14 日均价与成交量（对重复账号记录按末条去重），私服展示买单/卖单挂单数量。
+#### 兼容标准市场资源目录口径，新增高速过道 NPC 挂单标识
+- **补齐标准市场资源目录基线**：始终展示完整的资源目录（赛季服默认不显示账号物品）并叠加实时 `orders-index` 统计，修复赛季服市场目录空白问题，同时保留服务端返回的额外资源。
+- **适配官方服与私服统计口径**：官方 MMO Shard 展示 14 日均价与成交量（对重复账号记录按末条去重），私服展示买单/卖单挂单数量。
 - **NPC 过道挂单徽章与智能默认买卖页签**：自动识别高速过道交叉口房间（`E0/10/20… N0/10/20…`）并为对应挂单打上 `NPC` 徽章；当卖单为空时，订单簿默认切至「买入」页签。
 
 ## [0.1.0-b3] - 2026-12-11
@@ -320,4 +320,4 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 #### 首批自动化签名 Android 发版流水线与零 GMS 应用内更新
 - **单调递增云端 Android 签名与发版流水线**：新增严格远端 Tag 探测、`versionCode` 单调递增、发布签名证书指纹校验，以及签名 `arm64-v8a` APK 与 `android-latest.json` 的自动发布和线上端点校验。
 - **零 GMS 应用内更新检测与 SHA-256 校验安装**：新增原生 Android 更新模块与更新弹窗，支持启动自动检查、账号页手动检查更新、流式下载进度展示、串行化取消/重下生命周期保护，以及拉起安装前的本地 `SHA-256` 校验。
-- **Screeps 移动客户端核心基线**：内置离线官方渲染器支持实时房间与历史回放，覆盖无缝世界地图、多 Shard 帝国总览与实时控制台、跨 Shard 市场、超能 creep（Power Creep）管理，以及官方服、赛季服与私服的多账号无缝切换。
+- **Screeps 移动客户端核心基线**：内置离线 `@screeps/renderer` 支持实时房间与历史回放，覆盖无缝世界地图、多 Shard 帝国总览与实时控制台、跨 Shard 市场、Power Creep 管理，以及官方服、赛季服与私服的多账号无缝切换。

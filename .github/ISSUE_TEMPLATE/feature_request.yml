@@ -1,0 +1,43 @@
+name: Feature Request
+description: Suggest an improvement, new panel, or Screeps workflow enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What Screeps workflow or monitoring need are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the feature, screen, or interaction you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target Platform
+      options:
+        - Both iOS / iPadOS and Android
+        - iOS / iPadOS only
+        - Android only
+    validations:
+      required: true
+  - type: dropdown
+    id: server_type
+    attributes:
+      label: Relevant Server Type
+      options:
+        - All (Official / Season / Private Server)
+        - Official Server (MMO)
+        - Season Server
+        - Private Server (Self-hosted)
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Links, SPP v1 examples, API references, or mockups (optional).

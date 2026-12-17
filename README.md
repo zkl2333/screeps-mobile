@@ -2,27 +2,45 @@
 
 # Terminal for Screeps
 
-An independent native **iOS and Android third-party mobile client for Screeps**, built with Expo 58, React Native 0.88, React 19, and TypeScript. It bundles an offline build of the official `@screeps/renderer` engine and connects directly to the Official server, Season server, or custom private servers.
+**Official Portal:** [Website](https://zkl2333.github.io/screeps-mobile/) · [App Store (iOS / iPadOS)](https://apps.apple.com/app/id6845443325) · [Android APK (GitHub Releases)](https://github.com/zkl2333/screeps-mobile/releases/latest) · [Privacy Policy](https://zkl2333.github.io/screeps-mobile/privacy.html) · [Support & FAQ](https://zkl2333.github.io/screeps-mobile/support.html)
+
+An independent, open-source **iOS, iPadOS, and Android third-party mobile client for Screeps**, built with Expo 58, React Native 0.88, React 19, and TypeScript. It bundles an offline build of the open-source `@screeps/renderer` engine and connects directly from your device to the Official server, Season server, or custom private servers—with zero developer backend and zero third-party tracking.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="./site/assets/screenshots/overview.png" width="160" alt="Multi-Shard Overview" /><br /><sub><b>Overview & Telemetry</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/live-room.png" width="160" alt="Live Room Renderer" /><br /><sub><b>Live Room & Tools</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/world-map.png" width="160" alt="World Map with Room Skins" /><br /><sub><b>World Map & Skins</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/market.png" width="160" alt="Cross-Shard Market" /><br /><sub><b>Market & Recipes</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/console.png" width="160" alt="Real-Time Console" /><br /><sub><b>Live Console</b></sub></td>
+  </tr>
+</table>
 
 ## Downloads & Updates
 
-- **Android**: Download the signed `arm64-v8a` APK from [GitHub Releases](https://github.com/zkl2333/screeps-mobile/releases/latest) for fresh installation or in-place upgrades. The app includes a zero-GMS in-app updater that checks `android-latest.json` on launch (or manually in **Account → Check for Updates**), verifies the APK `SHA-256` locally, and triggers system installation.
-- **iOS**: Distributed via Apple **TestFlight** (automatically built, signed, and uploaded to App Store Connect by GitHub Actions).
+- **iOS & iPadOS**: Available on the **[App Store](https://apps.apple.com/app/id6845443325)** across 174 countries and regions (excluding Mainland China / `CHN`).
+- **Android**: Download the signed `arm64-v8a` APK from **[GitHub Releases](https://github.com/zkl2333/screeps-mobile/releases/latest)** for fresh installation or in-place upgrades. Includes a zero-GMS in-app updater that checks `android-latest.json`, verifies the APK `SHA-256` locally, and launches system installation.
+- **Demo Mode**: No Screeps account required—tap **Explore with Demo Data** on the Sign In screen to explore every tab and tool offline with bundled sample data.
+- **OTA Updates**: Both iOS and Android automatically sync `0.2.0` JS/UI/renderer patches over the `production` Expo Updates channel (silent background sync on next launch for iOS; in-app updater + OTA patches for Android).
 
 ## Features
 
-- **Official-Grade Live Room & History Replay**: Offline bundled `@screeps/renderer` pipeline with metadata patches, on-demand WebSocket room subscriptions, per-part creep HP and action interpolation, interactive object inspector drawer, overlay toggles, and room tick history replay.
-- **Seamless World Map**: Pan and zoom across multi-shard and seasonal dynamic world maps with official display modes, territory/status overlays, and quick room summaries.
-- **Multi-Shard Overview & Live Console**: Aggregated GCL / GPL / CPU / bucket telemetry and per-shard room economy charts, paired with a real-time interactive Console supporting rich log rendering and command execution.
-- **Market, Power Creeps & Multi-Account Security**: Cross-shard market order books, Power Creep management, code branch inspection, leaderboards, and in-game messages, with credentials stored securely via system keychain (`expo-secure-store`) for fast multi-server / multi-account switching.
+- **Multi-Shard Overview, Bot Panel (SPP v1) & Web Shortcuts**: Aggregated GCL / GPL progress, CPU allocation bar, bucket telemetry, and multi-shard interval charts (`1h / 24h / 7d`), plus an optional **Bot Panel (SPP v1)** reading a private RawMemory `Segment` (`0–99`, default `98`) with native `stat / bar / list / table / text` primitives, and global **Web Shortcuts** with an embedded cookie-retaining WebView.
+- **Live Room Rendering, Tools & History Replay**: Offline-bundled `@screeps/renderer` pipeline supporting room decorations, interactive object & Creep body-part inspection (`T1 / T2 / T3` boost tiers), flag placement/editing, 16-structure construction placement, structure/unit actions, and tick history replay with independent DPR (`1×–3×`) and FPS (`20 / 30 / 60 / Native`) controls.
+- **Seamless World Map & Terminal Nodes Topology**: Pan and zoom across Official MMO, Season, and private-server world maps with 512×512 room skins, Owner/Minerals/Terminal Network (`terminal0`) topology, Novice & Respawn zones, MapVisual overlays, 21 statistical heatmaps, player/random room search, and persistent tile caching.
+- **Market, Resource Recipe Tree & Console**: Cross-shard virtualized order books, freight-adjusted pricing, Credits ledger receipts, standalone **Resource Detail** pages with interactive `×1 / ×10 / ×100` Lab & Factory recipe trees, and a real-time multi-shard Console with command execution.
+- **Power Creeps, Multi-Account & Local Security**: Power Creep management, code branch inspection, leaderboards, and in-game messages, with credentials stored exclusively on-device in system secure storage (`iOS Keychain` / `Android Keystore`) via `expo-secure-store`.
 
 ## Project Structure
 
 - `src/`: Mobile UI and navigation layer covering the 5 primary tabs (Overview, World, Console, Market, Account), live room and secondary screens, shared components, Zustand stores, and theming.
-- `core/`: UI-agnostic core logic covering Screeps HTTP/WebSocket protocols, official renderer bridge and metadata patches, world map synchronization, in-app update verification, and `core/__tests__/` unit tests.
-- `renderer-web/` & `assets/official-renderer.html`: Source and single-file offline bundle for the official room renderer.
+- `core/`: UI-agnostic core logic covering Screeps HTTP/WebSocket protocols, renderer bridge and metadata patches, world map synchronization, in-app update verification, and `core/__tests__/` unit tests.
+- `renderer-web/` & `assets/official-renderer.html`: Source and single-file offline bundle for the bundled `@screeps/renderer` room engine.
 - `modules/android-app-updater/`: Native Android zero-GMS downloader and `SHA-256` verifying installer Expo module.
 - `plugins/` & `scripts/`: Expo native build/signing config plugins, renderer bundler, and Android / iOS automated release scripts.
+- `site/`: Static bilingual portal (`index.html`, `privacy.html`, `support.html`) published via GitHub Pages.
 
 ## Prerequisites
 
@@ -34,7 +52,7 @@ Node.js 22+ and npm are required. Building native binaries locally also requires
 npm install
 npm start
 
-# Rebuild the bundled offline official renderer
+# Rebuild the bundled offline renderer
 npm run build:renderer
 
 # TypeScript typecheck and unit tests
@@ -48,4 +66,4 @@ npm run ios
 
 ## License
 
-Licensed under [AGPL-3.0](./LICENSE). See [NOTICE](./NOTICE) for Apple TestFlight / App Store official distribution permissions, non-affiliation disclaimer, and third-party notices for `@screeps/renderer` (ISC).
+Licensed under [AGPL-3.0](./LICENSE). See [NOTICE](./NOTICE) for Apple TestFlight / App Store distribution permissions, non-affiliation disclaimer, and third-party notices for `@screeps/renderer` (ISC).

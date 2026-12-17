@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="home.title">Terminal for Screeps · 独立开源 Screeps 移动客户端</title>
-  <meta name="description" content="面向 Screeps 开发者的原生移动客户端，支持总览监控、离线房间渲染、多 Shard 世界地图、实时控制台、市场行情与私服直连。" data-i18n-attr="content:home.description">
+  <meta name="description" content="面向 Screeps 开发者的原生移动客户端，支持多 Shard 总览、Bot Panel（SPP v1）、离线房间渲染与操作、新版世界地图、实时控制台、市场配方树与私服直连。" data-i18n-attr="content:home.description">
   <link rel="icon" type="image/png" href="./assets/favicon.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -39,7 +39,7 @@
           <div class="hero-top">
             <img class="hero-icon" src="./assets/app-icon.png" alt="Terminal for Screeps Icon">
             <div>
-              <div class="eyebrow" data-i18n="home.eyebrow">OPEN-SOURCE · iOS / iPadOS / ANDROID</div>
+              <div class="eyebrow" data-i18n="home.eyebrow">OPEN-SOURCE · iOS / iPadOS / ANDROID · v0.2.0</div>
               <h1 data-i18n="home.heading">随身掌控你的 Screeps 帝国</h1>
             </div>
           </div>
@@ -49,10 +49,14 @@
           </p>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="./support.html" data-i18n="home.ctaSupport">查看技术支持</a>
-            <a class="btn btn-secondary" href="./privacy.html" data-i18n="home.ctaPrivacy">阅读隐私政策</a>
+            <a class="btn btn-primary" href="https://apps.apple.com/app/id6845443325" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaAppStore">App Store 下载（iOS / iPadOS）</a>
+            <a class="btn btn-primary" href="https://github.com/zkl2333/screeps-mobile/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaAndroid">Android APK 下载</a>
             <a class="btn btn-secondary" href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaRepo">浏览 GitHub 源码</a>
+            <a class="btn btn-secondary" href="./support.html" data-i18n="home.ctaSupport">查看技术支持</a>
+            <a class="btn btn-secondary" href="./privacy.html" data-i18n="home.ctaPrivacy">阅读隐私政策</a>
           </div>
+
+          <p class="cta-note" data-i18n="home.ctaNote">App Store 已覆盖 174 个国家/地区（不含中国大陆区）；Android 提供 GitHub Releases 签名 arm64-v8a APK（内置 SHA-256 校验更新器）；双端均通过 Expo Updates 自动同步 0.2.0 补丁。</p>
 
           <div class="badge-row">
             <span class="pill" data-i18n="home.pill1">无开发者后端</span>
@@ -67,45 +71,106 @@
     <section class="section">
       <div class="container">
         <div class="section-header">
+          <h2 data-i18n="home.screensTitle">界面预览</h2>
+          <p data-i18n="home.screensSubtitle">基于实机运行截图（演示模式与官方 shard3 公开地图，不包含任何个人账号凭据）。</p>
+        </div>
+
+        <div class="screens-grid">
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/overview.png" alt="多 Shard 总览与指标监控" loading="lazy" data-i18n-attr="alt:home.s1Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s1Title">多 Shard 总览</span>
+              <span class="screen-desc" data-i18n="home.s1Desc">GCL / GPL、CPU 配额条与分时段统计</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/live-room.png" alt="实时房间渲染与操作工具" loading="lazy" data-i18n-attr="alt:home.s2Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s2Title">实时房间与工具</span>
+              <span class="screen-desc" data-i18n="home.s2Desc">离线渲染、插旗建工地与 Creep 检视</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/world-map.png" alt="新版世界大地图与房间皮肤" loading="lazy" data-i18n-attr="alt:home.s3Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s3Title">世界地图与皮肤</span>
+              <span class="screen-desc" data-i18n="home.s3Desc">房间皮肤合成、矿物与 Terminal Nodes</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/market.png" alt="跨 Shard 市场与资源配方树" loading="lazy" data-i18n-attr="alt:home.s4Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s4Title">市场与资源配方</span>
+              <span class="screen-desc" data-i18n="home.s4Desc">跨 Shard 盘口、账单流水与配方树</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/console.png" alt="多 Shard 实时交互控制台" loading="lazy" data-i18n-attr="alt:home.s5Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s5Title">实时交互控制台</span>
+              <span class="screen-desc" data-i18n="home.s5Desc">按 Shard 流式日志与远程指令执行</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
           <h2 data-i18n="home.featuresTitle">核心能力</h2>
           <p data-i18n="home.featuresSubtitle">为日常巡检、应急排障与跨 Shard 运营而设计的移动端工作台。</p>
         </div>
 
         <div class="feature-grid">
           <article class="feature-card">
-            <span class="feature-tag" data-i18n="home.f1Tag">OVERVIEW</span>
-            <h3 data-i18n="home.f1Title">多 Shard 总览与指标监控</h3>
-            <p data-i18n="home.f1Body">一屏查看 GCL / GPL 进度、CPU 负载与 Bucket 余量、内存占用及多 Shard 经济趋势图，异常波动一目了然。</p>
+            <span class="feature-tag" data-i18n="home.f1Tag">OVERVIEW &amp; SPP</span>
+            <h3 data-i18n="home.f1Title">多 Shard 总览、Bot Panel 与网页快捷方式</h3>
+            <p data-i18n="home.f1Body">一屏查看 GCL / GPL、CPU 配额条与多 Shard 趋势图；支持可选的 SPP v1 自定义 Bot Panel（读取私有 Segment）与跨账号网页快捷方式内嵌查看。</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag" data-i18n="home.f2Tag">LIVE ROOM</span>
-            <h3 data-i18n="home.f2Title">高帧率离线房间渲染与回放</h3>
-            <p data-i18n="home.f2Body">内置离线打包的 @screeps/renderer 渲染管线（ISC 许可），支持实时房间观察、对象检视抽屉、图层切换与历史 Tick 回放。</p>
+            <h3 data-i18n="home.f2Title">高帧率离线房间渲染、工具与回放</h3>
+            <p data-i18n="home.f2Body">内置离线打包的 @screeps/renderer 渲染管线（ISC 许可），支持插旗、16 种工地建造、单位与 T1–T3 部件检视、独立 DPR/FPS 调节及历史 Tick 回放。</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag" data-i18n="home.f3Tag">WORLD MAP</span>
-            <h3 data-i18n="home.f3Title">无缝世界大地图与 Shard 切换</h3>
-            <p data-i18n="home.f3Body">流畅缩放浏览多 Shard 与赛季服世界地图，查看领地归属、能量矿点、MapVisual 覆盖层与房间状态摘要。</p>
+            <h3 data-i18n="home.f3Title">新版世界地图与 Terminal Nodes 拓扑</h3>
+            <p data-i18n="home.f3Body">支持 512×512 房间皮肤与装饰、Terminal Nodes 网络拓扑、新手/重生区渐变遮罩、21 档统计图层、玩家/随机房搜索及按季自动隔离的瓦片缓存。</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag" data-i18n="home.f4Tag">CONSOLE</span>
             <h3 data-i18n="home.f4Title">实时交互控制台</h3>
-            <p data-i18n="home.f4Body">实时接收 Shard 日志输出并直接发送游戏命令，移动端也能快速执行应急脚本或排查报错。</p>
+            <p data-i18n="home.f4Body">实时接收多 Shard 日志流、按错误筛选与快捷指令历史，移动端也能快速执行应急脚本或排查报错。</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag" data-i18n="home.f5Tag">MARKET &amp; MORE</span>
-            <h3 data-i18n="home.f5Title">市场行情、超能 Creep 与消息</h3>
-            <p data-i18n="home.f5Body">浏览跨 Shard 资源目录、订单簿与个人挂单，管理 Power Creep、代码分支、排行榜与游戏内私信。</p>
+            <h3 data-i18n="home.f5Title">市场行情、资源配方树与 Power Creep</h3>
+            <p data-i18n="home.f5Body">浏览跨 Shard 盘口、含运费比价与资金流水，查看 Lab/Factory 交互式配方树，并管理 Power Creep、代码分支、排行榜与游戏内私信。</p>
           </article>
 
           <article class="feature-card">
             <span class="feature-tag" data-i18n="home.f6Tag">DEMO &amp; SECURITY</span>
-            <h3 data-i18n="home.f6Title">内置演示模式与本地安全存储</h3>
-            <p data-i18n="home.f6Body">无需账号即可体验完整界面；正式登录凭据仅存于系统安全存储（iOS Keychain / Android Keystore），支持多服务器快速切换。</p>
+            <h3 data-i18n="home.f6Title">演示模式与本地系统安全存储</h3>
+            <p data-i18n="home.f6Body">无需账号即可离线体验全部功能；正式凭据与网页快捷方式均加密存于系统安全存储（iOS Keychain / Android Keystore），支持多服务器快速切换。</p>
           </article>
         </div>
       </div>
@@ -121,7 +186,7 @@
         <div class="info-panel">
           <div class="info-box">
             <h3 data-i18n="home.box1Title">完全直连，无自建后端</h3>
-            <p data-i18n="home.box1Body">本应用没有开发者自建后端服务器，不集成第三方广告或数据统计 SDK。所有请求仅由你的设备直接发往所选 Screeps 官方服、赛季服或自建私服。</p>
+            <p data-i18n="home.box1Body">本应用没有开发者自建后端服务器，不集成第三方广告或数据统计 SDK。所有游戏数据请求仅由你的设备直接发往所选 Screeps 官方服、赛季服或自建私服。</p>
           </div>
           <div class="info-box">
             <h3 data-i18n="home.box2Title">独立开源第三方项目</h3>

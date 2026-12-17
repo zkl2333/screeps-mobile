@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a crash, rendering glitch, network error, or compatibility issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **Terminal for Screeps**! Please avoid pasting Auth Tokens, passwords, or private server credentials.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can maintainers reproduce the issue?
+      placeholder: |
+        1. Go to '...'
+        2. Tap '...'
+        3. See error
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device Model
+      placeholder: "e.g., iPhone 15 Pro, iPad Air M2, Pixel 8"
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS Version
+      placeholder: "e.g., iOS 18.2, iPadOS 18.2, Android 15"
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version & Patch
+      description: Found under Account → Version (include OTA Patch ID if shown).
+      placeholder: "e.g., 0.2.0 (14) / Android v0.2.0-b12"
+    validations:
+      required: true
+  - type: dropdown
+    id: server_type
+    attributes:
+      label: Server Type
+      options:
+        - Official Server (MMO)
+        - Season Server
+        - Private Server (Self-hosted)
+        - Demo Mode
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Additional Context / Screenshots / Logs
+      description: Please mask any personal Auth Tokens or private URLs before attaching.
