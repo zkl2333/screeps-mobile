@@ -47,6 +47,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Added a unified persistent map tile cache (stored under `screeps-cache-v1` and integrated into Storage & Cache stats/clearing) shared across Overview room thumbnails and the World Map, with automatic per-server season-change detection and cache reset (clearing stale previous-season tiles and terrain when `/api/version` changes `mapTileBaseUrl` or `seasonN` features), instant zero-network local `terrainCache` fallback rendering, and recoverable retry/timeout handling.
 - Hid the Season scoreboard tab on non-seasonal live servers (official, PTR, and non-seasonal custom servers), automatically falling back to the World (GCL) tab in both leaderboard controls and persisted store caches while keeping it available on Season servers and Demo Mode.
 - Synced World Map Canvas resolution with the independent `maxDpr` setting (`1× / 2× / 3×`).
 - Refined World Map safe-mode indicators to a translucent flush yellow inner border drawn beneath player badges and room labels, and switched Novice/Respawn zone overlays to clean full-cell translucent shading without glowing outer outlines or double-stacking on claimable masks.
@@ -127,6 +128,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 将地图瓦片纳入统一持久缓存体系（归口 `screeps-cache-v1` 并接入「存储与缓存管理」的瓦片容量统计与清理），总览房间缩略图与世界大地图共享命中；新增按服务器维度的赛季切换自动检测与双清重置（当 `/api/version` 的 `mapTileBaseUrl` 或 `seasonN` 特性变更时自动隔离并清理旧赛季瓦片与地形，杜绝换季串图），并补齐基于本地 `terrainCache` 的零网络秒兜底绘制及可恢复重试/超时降级机制。
 - 在非赛季线上服务器（官方服、PTR 及非赛季自定义服务器）的排行榜隐藏「赛季榜」分页，并在界面交互与本地缓存状态层自动兜底回退至 GCL 榜；赛季服与演示模式继续保留赛季榜。
 - 大地图 Canvas 同步跟随独立的分辨率（`maxDpr`）设置渲染。
 - 优化大地图安全模式提示为贴内边的半透明黄色细框（绘于玩家头像与房间名下方），并将新手区与重生区改为简洁的半透明整格铺底，去除发光外框并避免与可占领高亮遮罩双重叠加。
