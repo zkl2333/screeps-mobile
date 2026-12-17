@@ -25,6 +25,7 @@ import {formatNumber} from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
 import {
+  formatWorldRoomTerminalNodeStatus,
   getDisplayModeMeta,
   formatZoneRemainingDuration,
   getMineralDensityLabel,
@@ -209,6 +210,8 @@ export function WorldMapRoomCard({
       ? t('components.worldRoomSheet.metricPower', {value: formatNumber(stat?.metrics.power0, 'compact', locale, compactNumberStylePreference)})
       : null;
 
+  const terminalNodeInfo = formatWorldRoomTerminalNodeStatus(stat, displayMode, locale);
+
   const fallbackBg = isDark ? 'rgba(28, 28, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
   const innerPillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
 
@@ -369,6 +372,31 @@ export function WorldMapRoomCard({
               </Text>
             </View>
           )}
+        </View>
+      ) : null}
+
+      {terminalNodeInfo ? (
+        <View style={styles.metaRow}>
+          <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
+            <View
+              style={[
+                styles.terminalDot,
+                {
+                  backgroundColor:
+                    terminalNodeInfo.tone === 'active'
+                      ? '#4FD8FF'
+                      : terminalNodeInfo.tone === 'warning'
+                        ? '#9A9A9A'
+                        : palette.textMuted,
+                },
+              ]}
+            />
+            <Text style={[styles.metaChipText, {color: palette.textPrimary}]} numberOfLines={1}>
+              {t('components.worldRoomSheet.terminalNodePrefix', {
+                summary: terminalNodeInfo.summary,
+              })}
+            </Text>
+          </View>
         </View>
       ) : null}
 
@@ -744,6 +772,11 @@ const styles = StyleSheet.create({
   metaChipText: {
     fontSize: 11.5,
     fontWeight: '600',
+  },
+  terminalDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   signText: {
     fontSize: 11.5,

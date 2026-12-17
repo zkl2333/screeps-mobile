@@ -29,6 +29,9 @@ const NON_STORE_RESOURCE_TYPES = new Set(['source', 'mineral', 'powerBank']);
 
 const DISRUPTION_EFFECT_IDS = new Set([9, 10, 11, 15, 1002]);
 
+export const TERMINAL_NODE_HITS = 2_000_000;
+export const TERMINAL_NODE_REPAIR_PER_TICK = 400;
+
 function getMineralDensityDisplay(density: number, locale?: SupportedLocale): string {
   const opts = locale ? {lng: locale} : undefined;
   if (density >= 1 && density <= 4) {
@@ -2040,18 +2043,43 @@ export function buildObjectInspectSections(
       rows: pcRows,
     });
   } else if (obj.type === 'terminalNode') {
+    const isActive = Boolean(obj.active);
+    const hasHitsPair =
+      hitsCurrent !== null && hitsMax !== null && hitsMax > 0;
+    const effectiveHitsMax = hasHitsPair ? hitsMax : TERMINAL_NODE_HITS;
+    const isDamaged =
+      hitsCurrent !== null && hitsCurrent < effectiveHitsMax;
+    const rows: InspectMetricRow[] = [
+      {
+        label: t('inspector.fields.nodeStatus', opts),
+        value: isActive
+          ? isDamaged
+            ? t('inspector.fields.nodeActiveDamaged', opts)
+            : t('inspector.fields.active', opts)
+          : hitsCurrent !== null
+            ? t('inspector.fields.nodeRegrowing', opts)
+            : t('inspector.fields.inactive', opts),
+        tone: isActive && !isDamaged ? 'success' : 'warning',
+      },
+    ];
+
+    if (hasHitsPair && hitsCurrent !== null && hitsCurrent < hitsMax) {
+      const remainTicks = Math.max(
+        1,
+        Math.ceil((hitsMax - hitsCurrent) / TERMINAL_NODE_REPAIR_PER_TICK),
+      );
+      rows.push({
+        label: isActive
+          ? t('inspector.fields.nodeFullRepairIn', opts)
+          : t('inspector.fields.nodeActivatesIn', opts),
+        value: formatTicks(remainTicks, activeLocale),
+      });
+    }
+
     sections.push({
       id: 'terminalNode',
       title: t('inspector.sections.terminalNode', opts),
-      rows: [
-        {
-          label: t('inspector.fields.nodeStatus', opts),
-          value: obj.active
-            ? t('inspector.fields.active', opts)
-            : t('inspector.fields.inactive', opts),
-          tone: obj.active ? 'success' : 'default',
-        },
-      ],
+      rows,
     });
   } else if (!(obj.type in OBJECT_TYPE_LABELS)) {
     const extraRows: InspectMetricRow[] = [];

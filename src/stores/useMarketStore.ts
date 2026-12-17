@@ -10,6 +10,7 @@ import {
   isValidMarketStatsPayload,
   isValidMyMarketOrdersPayload,
   resolveGlobalMarketWriteShard,
+  resolveMarketTradeErrorKey,
   isAccountMarketResource,
   isIntershardOrderGroup,
   isSeasonShard,
@@ -303,8 +304,7 @@ export const useMarketStore = create<MarketState>((write, read) => {
       }
       return true;
     } catch (error) {
-      set({tradeError: error instanceof Error && error.message === 'invalid args'
-        ? t('stores.market.invalidTrade') : t('stores.market.tradeFailed')});
+      set({tradeError: t(resolveMarketTradeErrorKey(error))});
       return false;
     } finally {
       set({tradeSubmitting: false});

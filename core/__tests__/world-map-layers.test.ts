@@ -27,7 +27,7 @@ test('each metric and period round trips, merges and tracks its own maximum', ()
   const demo = createDemoWorldMapState('shard0', ['W14N23', 'W15N22']);
   let cached;
   let value = 0;
-  for (const metric of ['energyHarvested', 'energyControl', 'energyConstruction', 'energyCreeps', 'creepsProduced', 'creepsLost', 'powerProcessed'] as const) {
+  for (const metric of ['energyHarvested', 'energyControl', 'energyConstruction', 'energyCreeps', 'creepsProduced', 'creepsLost', 'powerProcessed', 'pvpDamage'] as const) {
     for (const period of [8, 180, 1440] as const) {
       const id = composeHeatMode(metric, period);
       assert.deepEqual(parseHeatMode(id), {metric, period, id: metric + period});
@@ -39,7 +39,7 @@ test('each metric and period round trips, merges and tracks its own maximum', ()
       assert.equal(demo.statsMax[id], Math.max(...Object.values(demo.rooms).map(r => r.metrics[id]!)));
     }
   }
-  assert.equal(Object.keys(cached!.metrics).length, 21);
+  assert.equal(Object.keys(cached!.metrics).length, 24);
   assert.equal(parseHeatMode('energyControl18'), undefined);
 });
 
@@ -112,6 +112,42 @@ test('world data delta emits when only compactStyle or shardClock changes', () =
   assert.deepEqual(computeWorldDataDelta(withClock, withDpr), {maxDpr: 2});
   assert.deepEqual(computeWorldDataDelta(withDpr, {...withDpr, maxDpr: 3}), {maxDpr: 3});
   assert.equal(computeWorldDataDelta(withDpr, {...withDpr}), null);
+
+  const terminalRoom = normalizeMapStatsResponse(
+    {stats: {W0N0: {terminalNode: {active: false, hits: 1_240_000, hitsMax: 2_000_000}}}},
+    'shard0',
+    'terminal0',
+  ).rooms.W0N0;
+  const withTerminal: SeamlessWorldSyncState = {
+    ...withDpr,
+    displayMode: 'terminal0',
+    roomsByKey: {'shard0:W0N0': terminalRoom},
+  };
+  const termDelta = computeWorldDataDelta(withDpr, withTerminal);
+  assert.equal(termDelta?.displayMode, 'terminal0');
+  assert.deepEqual(termDelta?.rooms?.W0N0?.terminalNode, {
+    active: false,
+    hits: 1_240_000,
+    hitsMax: 2_000_000,
+  });
+
+  const healedRoom = mergeMapRoomStat(
+    terminalRoom,
+    normalizeMapStatsResponse(
+      {stats: {W0N0: {terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}}}},
+      'shard0',
+      'terminal0',
+    ).rooms.W0N0,
+  );
+  const healedDelta = computeWorldDataDelta(withTerminal, {
+    ...withTerminal,
+    roomsByKey: {'shard0:W0N0': healedRoom},
+  });
+  assert.deepEqual(healedDelta?.rooms?.W0N0?.terminalNode, {
+    active: true,
+    hits: 2_000_000,
+    hitsMax: 2_000_000,
+  });
 });
 
 test('reserved badges draw a single translucent image while opaque and fallback badges retain their backing', () => {

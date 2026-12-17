@@ -6,6 +6,7 @@ export const heatMetrics = {
   creepsProduced: '#A78BFA',
   creepsLost: '#F43F5E',
   powerProcessed: '#EF4444',
+  pvpDamage: '#EC4899',
 } as const;
 export const heatPeriods = [8, 180, 1440] as const;
 export type HeatPeriod = typeof heatPeriods[number];

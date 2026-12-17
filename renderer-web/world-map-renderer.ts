@@ -29,6 +29,7 @@ import {
   type WorldMapLodDecision,
 } from '../core/seamless-map.ts';
 import {
+  formatRoomName,
   getWorldBoundsFromSize,
   type RoomSectorKind,
   type WorldBounds,
@@ -1154,6 +1155,11 @@ export class WorldMapRenderer {
           ...(prev ?? {}),
           ...stat,
           roomName,
+          ...(stat.terminalNode !== undefined
+            ? {terminalNode: stat.terminalNode}
+            : prev?.terminalNode !== undefined
+              ? {terminalNode: prev.terminalNode}
+              : {}),
           metrics: {
             ...(prev?.metrics ?? {}),
             ...(stat.metrics ?? {}),
@@ -1844,6 +1850,11 @@ export class WorldMapRenderer {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(worldX0, worldY0, worldW, worldH);
 
+    // 3.5 Terminal Nodes network topology overlay
+    if (this.displayMode === 'terminal0') {
+      this.drawTerminalNodesLayer(ctx, visibleWindow, camera);
+    }
+
     // 3.8 Game.map.visual continuous cross-room vector overlay
     if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
       this.drawMapVisualLayer(ctx, camera, width, height);
@@ -2205,7 +2216,7 @@ export class WorldMapRenderer {
     statsMax: number,
   ): void {
     const mode = this.displayMode;
-    if (mode === 'none' || mode === 'claim0') return;
+    if (mode === 'none' || mode === 'claim0' || mode === 'terminal0') return;
 
     if (stat?.status === 'closed' || stat?.status === 'out of borders') {
       return;
@@ -2410,6 +2421,139 @@ export class WorldMapRenderer {
       ctx.strokeStyle = haloColor;
       ctx.lineWidth = Math.max(1.4, ringWidth * 0.85);
       ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private traceHexagon(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+  ): void {
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const angle = (Math.PI / 3) * i - Math.PI / 2;
+      const px = cx + Math.cos(angle) * radius;
+      const py = cy + Math.sin(angle) * radius;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  private drawTerminalNodesLayer(
+    ctx: CanvasRenderingContext2D,
+    visibleWindow: SeamlessVisibleWindow,
+    camera: SeamlessCamera,
+  ): void {
+    const cellPx = visibleWindow.cellPx;
+    if (cellPx <= 0 || visibleWindow.cells.length === 0) return;
+
+    const orthogonalDirs: ReadonlyArray<readonly [number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    const hexRadius = Math.max(2, cellPx * 0.19);
+    const TOTAL_SEGMENTS = 20;
+
+    ctx.save();
+
+    // Pass 1: orthogonal active-to-active relay links across room edges
+    ctx.strokeStyle = 'rgba(79, 216, 255, 0.7)';
+    ctx.lineWidth = Math.max(1.5, cellPx * 0.06);
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    for (const cell of visibleWindow.cells) {
+      const stat = this.rooms.get(cell.roomName);
+      if (
+        !stat ||
+        stat.status === 'closed' ||
+        stat.status === 'out of borders' ||
+        !stat.terminalNode?.active
+      ) {
+        continue;
+      }
+      const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
+      const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
+      for (const [dx, dy] of orthogonalDirs) {
+        const neighbor = this.rooms.get(formatRoomName(cell.wx + dx, cell.wy + dy));
+        if (
+          !neighbor ||
+          neighbor.status === 'closed' ||
+          neighbor.status === 'out of borders' ||
+          !neighbor.terminalNode?.active
+        ) {
+          continue;
+        }
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + dx * (cellPx * 0.5), cy + dy * (cellPx * 0.5));
+      }
+    }
+    ctx.stroke();
+
+    // Pass 2: hexagon node icons and 20-segment durability rings
+    for (const cell of visibleWindow.cells) {
+      const stat = this.rooms.get(cell.roomName);
+      const node = stat?.terminalNode;
+      if (
+        !stat ||
+        !node ||
+        stat.status === 'closed' ||
+        stat.status === 'out of borders'
+      ) {
+        continue;
+      }
+
+      const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
+      const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
+      const nodeColor = node.active ? '#4FD8FF' : '#9A9A9A';
+
+      if (cellPx >= 10) {
+        this.traceHexagon(ctx, cx, cy, hexRadius + 1.2);
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.85)';
+        ctx.fill();
+      }
+
+      this.traceHexagon(ctx, cx, cy, hexRadius);
+      ctx.fillStyle = nodeColor;
+      ctx.fill();
+
+      if (cellPx >= 16) {
+        this.traceHexagon(ctx, cx, cy, hexRadius * 0.52);
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.9)';
+        ctx.fill();
+        this.traceHexagon(ctx, cx, cy, hexRadius * 0.26);
+        ctx.fillStyle = nodeColor;
+        ctx.fill();
+      }
+
+      if (node.hitsMax > 0 && node.hits < node.hitsMax && cellPx >= 10) {
+        const filledSegments = Math.max(
+          0,
+          Math.min(TOTAL_SEGMENTS - 1, Math.floor((node.hits / node.hitsMax) * TOTAL_SEGMENTS)),
+        );
+        const ringRadius = Math.max(hexRadius + 2.2, cellPx * 0.29);
+        const ringWidth = Math.max(1.2, Math.min(3.5, cellPx * 0.036));
+        const step = (Math.PI * 2) / TOTAL_SEGMENTS;
+        const gap = Math.min(0.08, step * 0.28);
+        const startBase = -Math.PI / 2;
+
+        ctx.lineCap = 'butt';
+        ctx.lineWidth = ringWidth;
+        for (let seg = 0; seg < TOTAL_SEGMENTS; seg++) {
+          const a0 = startBase + seg * step + gap * 0.5;
+          const a1 = startBase + (seg + 1) * step - gap * 0.5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, ringRadius, a0, a1);
+          ctx.strokeStyle =
+            seg < filledSegments ? nodeColor : 'rgba(255, 255, 255, 0.22)';
+          ctx.stroke();
+        }
+      }
     }
 
     ctx.restore();

@@ -242,6 +242,7 @@ interface WorldMapState {
   loadingStats: boolean;
   error: string | null;
   errorIsRateLimited: boolean;
+  notice: string | null;
 
   applySharedShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
@@ -252,6 +253,7 @@ interface WorldMapState {
   requestSeamlessRoomNavigation: (params: SeamlessRoomNavigationInput) => void;
   clearPendingNavigation: (seq?: number) => void;
   clearError: () => void;
+  clearNotice: () => void;
 
   ensureWorldSize: (params: WorldMapClientParams, shard: string) => Promise<WorldBounds>;
   fetchWorldStartRoom: (
@@ -343,6 +345,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     loadingStats: false,
     error: null,
     errorIsRateLimited: false,
+    notice: null,
 
     applySharedShard: nextShard => {
       if (!nextShard || nextShard === get().shard) return;
@@ -358,6 +361,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         roomMap2Connected: false,
         error: null,
         errorIsRateLimited: false,
+        notice: null,
       });
     },
 
@@ -369,6 +373,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         loadingStats: false,
         error: null,
         errorIsRateLimited: false,
+        notice: null,
       });
     },
 
@@ -417,6 +422,8 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     },
 
     clearError: () => set({error: null, errorIsRateLimited: false}),
+
+    clearNotice: () => set({notice: null}),
 
     ensureWorldSize: async (params, shard) => {
       const existing = get().worldSizeByShard[shard];
@@ -567,6 +574,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             loadingStats: false,
             error: null,
             errorIsRateLimited: false,
+            notice: null,
           };
         });
         return;
@@ -592,6 +600,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         const mergedRooms: Record<string, MapRoomStat> = {};
         const mergedUsers: Record<string, MapRoomUser> = {};
         let chunkStatsMax = 0;
+        let usedTerminalFallback = false;
 
         for (const chunk of chunks) {
           if (isStale()) return;
@@ -600,8 +609,11 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           try {
             payload = await api.getMapStats(chunk, apiStatName, targetShard);
           } catch (err) {
-            if (apiStatName === 'power0') {
+            if ((apiStatName === 'power0' || apiStatName === 'terminal0') && !isRateLimitApiError(err)) {
               payload = await api.getMapStats(chunk, 'owner0', targetShard);
+              if (apiStatName === 'terminal0') {
+                usedTerminalFallback = true;
+              }
             } else {
               throw err;
             }
@@ -662,6 +674,11 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             loadingStats: false,
             error: null,
             errorIsRateLimited: false,
+            notice: usedTerminalFallback
+              ? t('stores.worldMap.terminalLayerUnsupported')
+              : apiStatName === 'terminal0'
+                ? null
+                : state.notice,
           };
         });
       } catch (err: any) {
@@ -1130,6 +1147,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         loadingStats: false,
         error: null,
         errorIsRateLimited: false,
+        notice: null,
       });
     },
   };

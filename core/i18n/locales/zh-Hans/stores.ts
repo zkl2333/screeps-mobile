@@ -75,6 +75,7 @@ export const stores: DeepStringRecord<typeof enStores> = {
   market: {
     tradeFailed: '市场操作提交失败',
     invalidTrade: '订单参数无效',
+    terminalChainBroken: '终端节点链路断开，目标房间当前无法连通',
     fetchIndexFailed: '拉取全服行情失败',
     fetchDepthFailed: '拉取盘口深度失败',
     fetchMyOrdersFailed: '拉取我的挂单失败',
@@ -115,6 +116,7 @@ export const stores: DeepStringRecord<typeof enStores> = {
   },
   worldMap: {
     fetchFailed: '拉取世界地图数据失败',
+    terminalLayerUnsupported: '当前服务器不支持终端节点图层',
   },
   cache: {
     terrain: {

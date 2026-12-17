@@ -203,6 +203,8 @@ export default function WorldScreen() {
   const mapError = useWorldMapStore(s => s.error);
   const mapErrorIsRateLimited = useWorldMapStore(s => s.errorIsRateLimited);
   const clearMapError = useWorldMapStore(s => s.clearError);
+  const mapNotice = useWorldMapStore(s => s.notice);
+  const clearMapNotice = useWorldMapStore(s => s.clearNotice);
   const setShard = useCallback(
     (next: string) => setSharedActiveShard(accountKey, next, {manual: true}),
     [accountKey],
@@ -1739,6 +1741,15 @@ export default function WorldScreen() {
                   {mapErrorIsRateLimited
                     ? t('screens.world.mapLoadLimited')
                     : t('screens.world.mapLoadFailed')}
+                </Text>
+              </Pressable>
+            ) : mapNotice ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={clearMapNotice}
+                style={[styles.errorPill, {backgroundColor: palette.warning}]}>
+                <Text style={styles.errorPillText} numberOfLines={2}>
+                  {mapNotice}
                 </Text>
               </Pressable>
             ) : null}

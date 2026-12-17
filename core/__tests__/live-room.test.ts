@@ -1335,14 +1335,63 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
 
   // 7. Seasonal terminalNode + unknown seasonal object fallback
   const termNode = buildObjectInspectSections(
-    {_id: 'tn_1', type: 'terminalNode', x: 30, y: 30, active: true},
+    {_id: 'tn_1', type: 'terminalNode', x: 30, y: 30, active: true, hits: 2_000_000, hitsMax: 2_000_000},
     users,
     nowTick,
     'u1',
     nowMs,
   );
   assert.equal(termNode.title, '终端节点');
-  assert.ok(termNode.sections.find(s => s.id === 'terminalNode')?.rows.some(r => r.label === '节点状态' && r.value === '已激活'));
+  const fullActiveSec = termNode.sections.find(s => s.id === 'terminalNode');
+  assert.equal(fullActiveSec?.rows.length, 1);
+  assert.deepEqual(fullActiveSec?.rows[0], {label: '节点状态', value: '已激活', tone: 'success'});
+
+  const damagedTermNode = buildObjectInspectSections(
+    {_id: 'tn_2', type: 'terminalNode', x: 30, y: 30, active: true, hits: 1_999_200, hitsMax: 2_000_000},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  const damagedRows = damagedTermNode.sections.find(s => s.id === 'terminalNode')?.rows ?? [];
+  assert.deepEqual(damagedRows[0], {label: '节点状态', value: '已激活（受损）', tone: 'warning'});
+  assert.equal(damagedRows[1]?.label, '自愈满血');
+  assert.ok(damagedRows[1]?.value.includes('2'));
+
+  const regrowingTermNode = buildObjectInspectSections(
+    {_id: 'tn_3', type: 'terminalNode', x: 30, y: 30, active: false, hits: 1_200_000, hitsMax: 2_000_000},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+    'en',
+  );
+  const regrowRows = regrowingTermNode.sections.find(s => s.id === 'terminalNode')?.rows ?? [];
+  assert.deepEqual(regrowRows[0], {label: 'Node Status', value: 'Regrowing', tone: 'warning'});
+  assert.equal(regrowRows[1]?.label, 'Activates In');
+  assert.ok(regrowRows[1]?.value.includes('2,000'));
+
+  const noHitsActive = buildObjectInspectSections(
+    {_id: 'tn_4', type: 'terminalNode', x: 30, y: 30, active: true},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.deepEqual(noHitsActive.sections.find(s => s.id === 'terminalNode')?.rows, [
+    {label: '节点状态', value: '已激活', tone: 'success'},
+  ]);
+
+  const noHitsInactive = buildObjectInspectSections(
+    {_id: 'tn_5', type: 'terminalNode', x: 30, y: 30, active: false},
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+  );
+  assert.deepEqual(noHitsInactive.sections.find(s => s.id === 'terminalNode')?.rows, [
+    {label: '节点状态', value: '未激活', tone: 'warning'},
+  ]);
 
   assert.equal(getObjectTypeLabel('scoreCollector'), 'Score Collector');
   const unknownSeasonObj = buildObjectInspectSections(

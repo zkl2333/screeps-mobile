@@ -23,6 +23,7 @@ import {
   buildOfficialMapTileUrl,
   createDemoWorldMapState,
   DEFAULT_WORLD_MAP_PREFERENCES,
+  formatWorldRoomTerminalNodeStatus,
   getDisplayModeMeta,
   getMineralColor,
   getPlayerColor,
@@ -40,10 +41,10 @@ test('map layer groups cover every mode once and preserve input order', () => {
   const modes = getWorldMapDisplayModes();
   const {primary, extraBase, heat} = partitionWorldMapDisplayModes(modes);
   assert.deepEqual(primary.map(item => item.id), ['none', 'owner0', 'minerals0']);
-  assert.deepEqual(extraBase.map(item => item.id), ['claim0', 'power0']);
-  assert.equal(heat.length, 21);
+  assert.deepEqual(extraBase.map(item => item.id), ['claim0', 'power0', 'terminal0']);
+  assert.equal(heat.length, 24);
   const ids = [...primary, ...extraBase, ...heat].map(item => item.id);
-  assert.equal(new Set(ids).size, 26);
+  assert.equal(new Set(ids).size, 30);
   assert.deepEqual(ids.sort(), modes.map(item => item.id).sort());
 
   for (const {id} of modes) {
@@ -67,9 +68,9 @@ test('each map period keeps both base groups and seven distinct heat metrics', (
     const {primary, extraBase, heat} = partitionWorldMapDisplayModes(filtered);
     assert.deepEqual(primary, all.primary);
     assert.deepEqual(extraBase, all.extraBase);
-    assert.equal(heat.length, 7);
+    assert.equal(heat.length, 8);
     assert.ok(heat.every(({id}) => parseHeatMode(id)?.period === period));
-    assert.equal(new Set(heat.map(({id}) => parseHeatMode(id)?.metric)).size, 7);
+    assert.equal(new Set(heat.map(({id}) => parseHeatMode(id)?.metric)).size, 8);
   }
 });
 
@@ -500,10 +501,101 @@ test('color helpers and createDemoWorldMapState produce deterministic rich world
   assert.equal(demo.rooms.W14N23.mineral?.type, 'X');
   assert.equal(demo.rooms.W14N22.isReserved, true);
   assert.equal(demo.rooms.W10N20.mineral, null);
-  assert.ok((demo.rooms.W18N27.noviceUntil ?? 0) > 1_700_000_000_000);
-  assert.ok((demo.rooms.W11N28.respawnUntil ?? 0) > 1_700_000_000_000);
+  assert.equal(demo.rooms.W18N27.noviceUntil && demo.rooms.W18N27.noviceUntil > 1_700_000_000_000, true);
+  assert.equal(demo.rooms.W11N28.respawnUntil && demo.rooms.W11N28.respawnUntil > 1_700_000_000_000, true);
   assert.equal(demo.terrains.W14N23.length, 2500);
   assert.ok(demo.users.demo_user_001.username === 'DemoCommander');
+  assert.deepEqual(demo.rooms.W14N23.terminalNode, {active: true, hits: 2_000_000, hitsMax: 2_000_000});
+  assert.deepEqual(demo.rooms.W14N22.terminalNode, {active: true, hits: 1_450_000, hitsMax: 2_000_000});
+  assert.equal(demo.rooms.W10N20.terminalNode, null);
+  assert.ok(demo.statsMax.pvpDamage8 > 0);
+});
+
+test('normalizeMapStatsResponse parses statsMax object keyed by statName, max fallback, and legacy number', () => {
+  const byExactKey = normalizeMapStatsResponse(
+    {
+      stats: {W1N1: {pvpDamage8: [{value: 200}]}},
+      statsMax: {pvpDamage8: 123_456, pvpDamage180: 999_999},
+    },
+    'shard0',
+    'pvpDamage8',
+  );
+  assert.equal(byExactKey.statsMax, 123_456);
+
+  const byObjectMaxFallback = normalizeMapStatsResponse(
+    {
+      stats: {W1N1: {pvpDamage8: [{value: 200}]}},
+      statsMax: {otherMetric: 88_000, energyHarvested8: 42_000, invalid: -5},
+    },
+    'shard0',
+    'pvpDamage8',
+  );
+  assert.equal(byObjectMaxFallback.statsMax, 88_000);
+
+  const byLocalFallback = normalizeMapStatsResponse(
+    {
+      stats: {W1N1: {pvpDamage8: [{value: 3_500}]}},
+      statsMax: {pvpDamage8: 0},
+    },
+    'shard0',
+    'pvpDamage8',
+  );
+  assert.equal(byLocalFallback.statsMax, 3_500);
+
+  const legacyNumeric = normalizeMapStatsResponse(
+    {
+      stats: {W1N1: {powerProcessed8: [{value: 1_000}]}},
+      statsMax: 50_000,
+    },
+    'shard0',
+    'powerProcessed8',
+  );
+  assert.equal(legacyNumeric.statsMax, 50_000);
+});
+
+test('terminal0 normalization parses node fields and mergeMapRoomStat preserves terminalNode across non-terminal refreshes', () => {
+  const termPayload = normalizeMapStatsResponse(
+    {
+      ok: 1,
+      stats: {
+        W14N23: {status: 'normal', terminalNode: {active: true, hits: 1_800_000, hitsMax: 2_000_000}},
+        W14N22: {status: 'normal', terminalNode: {active: false, hits: 500_000}},
+        W14N24: {status: 'normal', terminalNode: null},
+      },
+    },
+    'shard0',
+    'terminal0',
+  );
+  assert.deepEqual(termPayload.rooms.W14N23.terminalNode, {active: true, hits: 1_800_000, hitsMax: 2_000_000});
+  assert.deepEqual(termPayload.rooms.W14N22.terminalNode, {active: false, hits: 500_000, hitsMax: 2_000_000});
+  assert.equal(termPayload.rooms.W14N24.terminalNode, null);
+
+  const nonTermPayload = normalizeMapStatsResponse(
+    {
+      ok: 1,
+      stats: {
+        W14N23: {status: 'normal', own: {user: 'u1', level: 8}},
+        W14N24: {status: 'normal', own: {user: 'u2', level: 4}},
+      },
+    },
+    'shard0',
+    'owner0',
+  );
+  assert.equal(nonTermPayload.rooms.W14N23.terminalNode, undefined);
+
+  const preservedActive = mergeMapRoomStat(termPayload.rooms.W14N23, nonTermPayload.rooms.W14N23);
+  assert.deepEqual(preservedActive.terminalNode, {active: true, hits: 1_800_000, hitsMax: 2_000_000});
+  assert.equal(preservedActive.ownerUserId, 'u1');
+
+  const preservedNull = mergeMapRoomStat(termPayload.rooms.W14N24, nonTermPayload.rooms.W14N24);
+  assert.equal(preservedNull.terminalNode, null);
+  assert.equal(preservedNull.ownerUserId, 'u2');
+
+  const clearedByTerminalRefresh = mergeMapRoomStat(
+    preservedActive,
+    normalizeMapStatsResponse({stats: {W14N23: {status: 'normal'}}}, 'shard0', 'terminal0').rooms.W14N23,
+  );
+  assert.equal(clearedByTerminalRefresh.terminalNode, null);
 });
 
 test('normalizeMapStatsResponse parses top-level and per-room decorations into world-visible skins and preserves across mode merges', () => {
@@ -720,4 +812,43 @@ test('normalizeWorldMapPreferences falls back cleanly and preserves boolean over
       highlightClaimableRooms: false,
     },
   );
+});
+
+test('formatWorldRoomTerminalNodeStatus handles visibility, null, full active, damaged, and regrowing states', () => {
+  assert.equal(formatWorldRoomTerminalNodeStatus(undefined, 'owner0', 'en'), null);
+  assert.deepEqual(formatWorldRoomTerminalNodeStatus(undefined, 'terminal0', 'en'), {
+    summary: 'Loading…',
+    tone: 'muted',
+  });
+  assert.deepEqual(
+    formatWorldRoomTerminalNodeStatus({terminalNode: null, loadedModes: {terminal0: true}}, 'owner0', 'zh-Hans'),
+    {summary: '无节点', tone: 'muted'},
+  );
+  assert.deepEqual(
+    formatWorldRoomTerminalNodeStatus(
+      {terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}, loadedModes: {terminal0: true}},
+      'terminal0',
+      'en',
+    ),
+    {summary: 'Active', tone: 'active'},
+  );
+
+  const damaged = formatWorldRoomTerminalNodeStatus(
+    {terminalNode: {active: true, hits: 1_450_000, hitsMax: 2_000_000}, loadedModes: {terminal0: true}},
+    'terminal0',
+    'zh-Hans',
+  );
+  assert.equal(damaged?.tone, 'warning');
+  assert.ok(damaged?.summary.includes('已激活（受损）'));
+  assert.ok(damaged?.summary.includes('72.5%'));
+  assert.ok(damaged?.summary.includes('1,375'));
+
+  const regrowing = formatWorldRoomTerminalNodeStatus(
+    {terminalNode: {active: false, hits: 1_240_000, hitsMax: 2_000_000}, loadedModes: {terminal0: true}},
+    'terminal0',
+    'en',
+  );
+  assert.equal(regrowing?.tone, 'warning');
+  assert.ok(regrowing?.summary.startsWith('Regrowing'));
+  assert.ok(regrowing?.summary.includes('1,900'));
 });

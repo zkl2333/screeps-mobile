@@ -20,6 +20,7 @@ import {
   isValidMyMarketOrdersPayload,
   resolveGlobalMarketWriteShard,
   buildOrderBookRows, calcMarketRoomsDistance, calcMarketTransactionEnergyCost,
+  resolveMarketTradeErrorKey,
   calcCreateOrderFee, calcChangeOrderPriceFee, calcExtendOrderFee, formatExactCreditPrice,
   evaluateMarketDeal, evaluateCreateMarketOrder, evaluateChangeOrderPrice, evaluateExtendOrder,
   normalizeCreditPrice, reconcileMarketDeals, reconcileMyMarketOrders, resolveMarketDetailShard, withoutDemoMarketCache,
@@ -582,16 +583,31 @@ test('exact credit prices preserve thousands and thousandths', () => {
   assert.equal(formatExactCreditPrice(NaN), '—');
 });
 
-test('terminal shipping uses the larger axis and wraps valid dimensions independently', () => {
+test('terminal shipping uses flat Chebyshev distance without world wraparound', () => {
   assert.equal(calcMarketRoomsDistance('W0N0', 'E0S0'), 1);
+  assert.equal(calcMarketRoomsDistance('W0N0', 'E0N0'), 1);
+  assert.equal(calcMarketRoomsDistance('W0N0', 'W0S0'), 1);
   assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3'), 9);
-  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', 10), 3);
-  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', {width: 10, height: 8}), 1);
-  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', 5), 9);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', 10), 9);
+  assert.equal(calcMarketRoomsDistance('W4N3', 'E4S3', {width: 10, height: 8}), 9);
+  assert.equal(calcMarketRoomsDistance('W55N10', 'E55N10'), 111);
+  assert.equal(calcMarketRoomsDistance('W55N10', 'E55N10', 122), 111);
+  assert.equal(calcMarketTransactionEnergyCost(1000, 'W55N10', 'E55N10'), 976);
   assert.equal(calcMarketTransactionEnergyCost(100, 'E0S0', 'E30S0'), 64);
-  assert.equal(calcMarketTransactionEnergyCost(100, 'W4N3', 'E4S3', {width: 10, height: 8}), 4);
+  assert.equal(calcMarketTransactionEnergyCost(100, 'W4N3', 'E4S3', {width: 10, height: 8}), 26);
   assert.equal(calcMarketTransactionEnergyCost(100, 'E0S0', 'E0S0'), 0);
   assert.equal(calcMarketTransactionEnergyCost(0, 'bad', 'E0S0'), null);
+});
+
+test('resolveMarketTradeErrorKey maps terminal node chain broken errors cleanly', () => {
+  assert.equal(resolveMarketTradeErrorKey(new Error('ERR_NO_PATH')), 'stores.market.terminalChainBroken');
+  assert.equal(resolveMarketTradeErrorKey(new Error('-2')), 'stores.market.terminalChainBroken');
+  assert.equal(resolveMarketTradeErrorKey({error: -2}), 'stores.market.terminalChainBroken');
+  assert.equal(resolveMarketTradeErrorKey(new Error('HTTP 400: no path between terminals')), 'stores.market.terminalChainBroken');
+  assert.equal(resolveMarketTradeErrorKey(new Error('Target room not connected')), 'stores.market.terminalChainBroken');
+  assert.equal(resolveMarketTradeErrorKey(new Error('invalid args')), 'stores.market.invalidTrade');
+  assert.equal(resolveMarketTradeErrorKey(new Error('HTTP 502 Bad Gateway')), 'stores.market.tradeFailed');
+  assert.equal(resolveMarketTradeErrorKey(new Error('not enough energy')), 'stores.market.tradeFailed');
 });
 
 test('order fees round up once after multiplying integer milli-credits', () => {

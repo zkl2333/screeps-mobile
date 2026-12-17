@@ -365,6 +365,7 @@ export interface ScreepsMapStatsRoomRaw {
   own?: {user: string; level: number} | null;
   sign?: {user?: string; text?: string; time?: number} | null;
   minerals0?: {type: string; density?: number} | null;
+  terminalNode?: {active?: boolean; hits?: number; hitsMax?: number} | null;
   [key: string]: unknown;
 }
 
@@ -372,7 +373,7 @@ export interface ScreepsMapStatsResponse {
   ok?: number;
   stats?: Record<string, ScreepsMapStatsRoomRaw>;
   users?: Record<string, {_id?: string; username?: string; badge?: OfficialBadgeParams | null}>;
-  statsMax?: number;
+  statsMax?: number | Record<string, number>;
 }
 
 export interface ScreepsRoomOverviewResponse {

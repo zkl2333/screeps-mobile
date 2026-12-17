@@ -1,4 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
+import {formatPercent, formatTicks} from './format.ts';
 import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
@@ -11,6 +12,7 @@ export type WorldMapDisplayMode =
   | 'claim0'
   | 'minerals0'
   | 'power0'
+  | 'terminal0'
   | HeatMode;
 
 export function parseWorldSearch(input: string) {
@@ -173,6 +175,11 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
     statName: 'power0',
     legendColors: ['#FF453A', '#BF5AF2', '#FF9F0A', '#FF375F'],
   },
+  {
+    id: 'terminal0',
+    statName: 'terminal0',
+    legendColors: ['#4FD8FF', '#9A9A9A', 'rgba(79, 216, 255, 0.7)'],
+  },
   ...heatModes.map(({id}) => ({
     id,
     statName: id,
@@ -253,6 +260,12 @@ export interface MapRoomUser {
 export interface MapRoomMineral {
   type: string;
   density: number;
+}
+
+export interface MapRoomTerminalNode {
+  active: boolean;
+  hits: number;
+  hitsMax: number;
 }
 
 export interface MapRoomSign {
@@ -355,6 +368,7 @@ export interface MapRoomStat {
   isReserved: boolean;
   sign: MapRoomSign | null;
   mineral: MapRoomMineral | null;
+  terminalNode?: MapRoomTerminalNode | null;
   skin?: MapRoomSkin | null;
   metrics: Partial<Record<WorldMapDisplayMode, number>>;
   loadedModes: Partial<Record<WorldMapDisplayMode, boolean>>;
@@ -763,6 +777,106 @@ function extractRoomSkinFromMapStats(
 
 const metricKeys: WorldMapDisplayMode[] = ['power0', ...heatModes.map(item => item.id)];
 
+const DEFAULT_TERMINAL_NODE_HITS_MAX = 2_000_000;
+const TERMINAL_NODE_REPAIR_PER_TICK = 400;
+
+export interface WorldRoomTerminalNodeSummary {
+  summary: string;
+  tone: 'active' | 'warning' | 'muted';
+}
+
+/**
+ * Formats terminal node status and repair/activation countdown for world room details.
+ */
+export function formatWorldRoomTerminalNodeStatus(
+  stat: Pick<MapRoomStat, 'terminalNode' | 'loadedModes'> | undefined,
+  displayMode: WorldMapDisplayMode,
+  locale?: SupportedLocale,
+): WorldRoomTerminalNodeSummary | null {
+  if (displayMode !== 'terminal0' && stat?.terminalNode === undefined) {
+    return null;
+  }
+  const opts = locale ? {lng: locale} : undefined;
+  const node = stat?.terminalNode;
+  if (node === undefined) {
+    return {
+      summary: stat?.loadedModes?.terminal0
+        ? t('components.worldRoomSheet.terminalNone', opts)
+        : t('components.worldRoomSheet.terminalLoading', opts),
+      tone: 'muted',
+    };
+  }
+  if (node === null) {
+    return {
+      summary: t('components.worldRoomSheet.terminalNone', opts),
+      tone: 'muted',
+    };
+  }
+  const hitsMax = node.hitsMax > 0 ? node.hitsMax : DEFAULT_TERMINAL_NODE_HITS_MAX;
+  const hits = Math.max(0, node.hits);
+  const isDamaged = hits < hitsMax;
+  if (node.active && !isDamaged) {
+    return {
+      summary: t('components.worldRoomSheet.terminalActive', opts),
+      tone: 'active',
+    };
+  }
+  const remainTicks = isDamaged
+    ? Math.max(1, Math.ceil((hitsMax - hits) / TERMINAL_NODE_REPAIR_PER_TICK))
+    : 0;
+  if (node.active) {
+    return {
+      summary: t('components.worldRoomSheet.terminalActiveDamaged', {
+        percent: formatPercent((hits / hitsMax) * 100),
+        ticks: formatTicks(remainTicks, locale),
+        ...opts,
+      }),
+      tone: 'warning',
+    };
+  }
+  if (isDamaged) {
+    return {
+      summary: t('components.worldRoomSheet.terminalRegrowing', {
+        ticks: formatTicks(remainTicks, locale),
+        ...opts,
+      }),
+      tone: 'warning',
+    };
+  }
+  return {
+    summary: t('components.worldRoomSheet.terminalInactive', opts),
+    tone: 'warning',
+  };
+}
+
+function extractStatsMax(
+  rawStatsMax: unknown,
+  requestedMode?: WorldMapDisplayMode,
+): number {
+  if (typeof rawStatsMax === 'number' || typeof rawStatsMax === 'string') {
+    const parsed = Number(rawStatsMax);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  if (isPlainRecord(rawStatsMax)) {
+    const statKey = requestedMode ? getDisplayModeMeta(requestedMode).statName : null;
+    if (statKey) {
+      const direct = Number(rawStatsMax[statKey]);
+      if (Number.isFinite(direct) && direct > 0) {
+        return direct;
+      }
+    }
+    let fallbackMax = 0;
+    for (const val of Object.values(rawStatsMax)) {
+      const parsed = Number(val);
+      if (Number.isFinite(parsed) && parsed > fallbackMax) {
+        fallbackMax = parsed;
+      }
+    }
+    return fallbackMax;
+  }
+  return 0;
+}
+
 export function normalizeMapStatsResponse(
   payload: unknown,
   shard: string,
@@ -775,7 +889,7 @@ export function normalizeMapStatsResponse(
     rec.decorations && typeof rec.decorations === 'object' && !Array.isArray(rec.decorations)
       ? (rec.decorations as Record<string, unknown>)
       : {};
-  let statsMax = Number.isFinite(Number(rec.statsMax)) ? Number(rec.statsMax) : 0;
+  let statsMax = extractStatsMax(rec.statsMax, requestedMode);
 
   const decorationTemplates: Record<string, Record<string, unknown>> = {};
   for (const [decoId, rawSpec] of Object.entries(rawDecorations)) {
@@ -862,6 +976,28 @@ export function normalizeMapStatsResponse(
     if (mineral) {
       loadedModes.minerals0 = true;
     }
+
+    let terminalNode: MapRoomTerminalNode | null | undefined;
+    if (requestedMode === 'terminal0' || 'terminalNode' in r) {
+      const rawTn = r.terminalNode;
+      if (rawTn && typeof rawTn === 'object') {
+        const tn = rawTn as Record<string, unknown>;
+        const rawHits = Number(tn.hits);
+        const rawHitsMax = Number(tn.hitsMax);
+        terminalNode = {
+          active: Boolean(tn.active),
+          hits: Number.isFinite(rawHits) ? Math.max(0, rawHits) : 0,
+          hitsMax:
+            Number.isFinite(rawHitsMax) && rawHitsMax > 0
+              ? rawHitsMax
+              : DEFAULT_TERMINAL_NODE_HITS_MAX,
+        };
+      } else {
+        terminalNode = null;
+      }
+      loadedModes.terminal0 = true;
+    }
+
     for (const key of metricKeys) {
       if (metrics[key] !== undefined) loadedModes[key] = true;
     }
@@ -886,6 +1022,7 @@ export function normalizeMapStatsResponse(
       isReserved: Boolean(ownerUserId && ownerLevel === 0),
       sign,
       mineral,
+      ...(terminalNode !== undefined ? {terminalNode} : {}),
       skin,
       metrics,
       loadedModes,
@@ -910,6 +1047,9 @@ export function mergeMapRoomStat(
     incoming.loadedModes.owner0 || incoming.loadedModes.claim0 || incoming.loadedModes.none,
   );
   const hasMineralSnapshot = Boolean(incoming.loadedModes.minerals0);
+  const hasTerminalNodeSnapshot = Boolean(
+    incoming.loadedModes.terminal0 || incoming.terminalNode !== undefined,
+  );
 
   const ownerUserId = hasOwnershipSnapshot
     ? incoming.ownerUserId
@@ -939,6 +1079,11 @@ export function mergeMapRoomStat(
     isReserved: useIncomingOwnership ? incoming.isReserved : existing.isReserved,
     sign: hasOwnershipSnapshot ? incoming.sign : (incoming.sign ?? existing.sign),
     mineral: hasMineralSnapshot ? incoming.mineral : (incoming.mineral ?? existing.mineral),
+    ...(hasTerminalNodeSnapshot
+      ? {terminalNode: incoming.terminalNode}
+      : existing.terminalNode !== undefined
+        ? {terminalNode: existing.terminalNode}
+        : {}),
     skin:
       incoming.skin != null
         ? incoming.skin
@@ -1130,7 +1275,7 @@ export function createDemoWorldMapState(
 
   const nonMeFactions = DEMO_WORLD_FACTIONS.slice(1);
   const statsMax = Object.fromEntries(WORLD_MAP_DISPLAY_MODE_SPECS.map(({id}) => [id, 0])) as Record<WorldMapDisplayMode, number>;
-  Object.assign(statsMax, {owner0: 8, claim0: 8, minerals0: 4, power0: 10000});
+  Object.assign(statsMax, {owner0: 8, claim0: 8, minerals0: 4, power0: 10000, terminal0: DEFAULT_TERMINAL_NODE_HITS_MAX});
 
   for (const rawName of rooms) {
     const parsed = parseRoomName(rawName);
@@ -1216,9 +1361,38 @@ export function createDemoWorldMapState(
       creepsProduced: harvested / 250,
       creepsLost: harvested / 310,
       powerProcessed: ownerLevel === 8 ? powerMetric : 0,
+      pvpDamage:
+        sectorKind === 'highway'
+          ? 0
+          : ownerLevel > 0
+            ? roomName === 'W15N22'
+              ? 45_000
+              : seed % 4 === 0
+                ? 12_000 + (seed % 38_000)
+                : 1_200 + (seed % 3_500)
+            : sectorKind === 'sk' && seed % 3 === 0
+              ? 8_000 + (seed % 14_000)
+              : 0,
     };
+    const demoTerminalNode: MapRoomTerminalNode | null =
+      sectorKind !== 'normal'
+        ? null
+        : roomName === 'W14N24' || (roomName !== 'W14N23' && seed % 13 === 0)
+          ? null
+          : roomName === 'W15N23' || (roomName !== 'W14N23' && seed % 17 === 0)
+            ? {active: false, hits: 1_240_000, hitsMax: DEFAULT_TERMINAL_NODE_HITS_MAX}
+            : roomName === 'W14N22' || (roomName !== 'W14N23' && seed % 11 === 0)
+              ? {active: true, hits: 1_450_000, hitsMax: DEFAULT_TERMINAL_NODE_HITS_MAX}
+              : {active: true, hits: DEFAULT_TERMINAL_NODE_HITS_MAX, hitsMax: DEFAULT_TERMINAL_NODE_HITS_MAX};
     const metrics: MapRoomStat['metrics'] = {power0: powerMetric};
-    const loadedModes: MapRoomStat['loadedModes'] = {none: true, owner0: true, claim0: true, minerals0: true, power0: true};
+    const loadedModes: MapRoomStat['loadedModes'] = {
+      none: true,
+      owner0: true,
+      claim0: true,
+      minerals0: true,
+      power0: true,
+      terminal0: true,
+    };
     for (const {metric, period, id} of heatModes) {
       const value = Math.round(hourly[metric] * (period === 8 ? 1 : period === 180 ? 24 : 168));
       metrics[id] = value;
@@ -1246,6 +1420,7 @@ export function createDemoWorldMapState(
             }
           : null,
       mineral,
+      terminalNode: demoTerminalNode,
       skin:
         shard === 'shard0' && roomName === 'W14N23'
           ? {

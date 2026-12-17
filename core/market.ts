@@ -1362,15 +1362,58 @@ export function resolveHeroPriceFontSize(formattedPrice: string): number {
 type WorldSize = {width: number; height: number} | number | null;
 type RoomName = string | null | undefined;
 
-export function calcMarketRoomsDistance(room1: RoomName, room2: RoomName, worldSize?: WorldSize): number | null {
+/**
+ * Compute flat Chebyshev distance between two Screeps rooms without world wraparound.
+ * The optional `_worldSize` parameter is retained for caller signature compatibility.
+ */
+export function calcMarketRoomsDistance(
+  room1: RoomName,
+  room2: RoomName,
+  _worldSize?: WorldSize,
+): number | null {
   const a = parseRoomCoords(room1 ?? '');
   const b = parseRoomCoords(room2 ?? '');
   if (!a || !b) return null;
-  const size = typeof worldSize === 'number' ? {width: worldSize, height: worldSize} : worldSize;
-  function axis(delta: number, span = 0) {
-    return span > 0 && delta <= span ? Math.min(span - delta, delta) : delta;
+  return Math.max(Math.abs(a.wx - b.wx), Math.abs(a.wy - b.wy));
+}
+
+export type MarketTradeErrorKey =
+  | 'stores.market.invalidTrade'
+  | 'stores.market.terminalChainBroken'
+  | 'stores.market.tradeFailed';
+
+/**
+ * Map a market trade submission exception to its localized store error key.
+ */
+export function resolveMarketTradeErrorKey(error: unknown): MarketTradeErrorKey {
+  const candidates: string[] = [];
+  if (error instanceof Error) {
+    if (error.message === 'invalid args') return 'stores.market.invalidTrade';
+    if (error.message) candidates.push(error.message);
   }
-  return Math.max(axis(Math.abs(a.wx - b.wx), size?.width), axis(Math.abs(a.wy - b.wy), size?.height));
+  if (error && typeof error === 'object') {
+    const rec = error as Record<string, unknown>;
+    if (rec.message !== undefined && rec.message !== null) candidates.push(String(rec.message));
+    if (rec.error !== undefined && rec.error !== null) candidates.push(String(rec.error));
+    if (rec.code !== undefined && rec.code !== null) candidates.push(String(rec.code));
+  } else if (error !== undefined && error !== null) {
+    candidates.push(String(error));
+  }
+
+  for (const raw of candidates) {
+    const text = raw.trim();
+    if (!text) continue;
+    if (text === 'invalid args') return 'stores.market.invalidTrade';
+    if (
+      /\berr_no_path\b/i.test(text) ||
+      /no[\s_-]+path/i.test(text) ||
+      /not[\s_-]+connected/i.test(text) ||
+      /(?:^|[^\w-])-2(?=$|[^\w-])/.test(text)
+    ) {
+      return 'stores.market.terminalChainBroken';
+    }
+  }
+  return 'stores.market.tradeFailed';
 }
 
 function energyRatio(distance: number) {

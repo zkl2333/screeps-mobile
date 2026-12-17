@@ -72,6 +72,7 @@ export const stores = {
   market: {
     tradeFailed: 'Failed to submit market order action',
     invalidTrade: 'Invalid market order details',
+    terminalChainBroken: 'Terminal node chain is broken; target room is not connected',
     fetchIndexFailed: 'Failed to load market index',
     fetchDepthFailed: 'Failed to load order book',
     fetchMyOrdersFailed: 'Failed to load your orders',
@@ -112,6 +113,7 @@ export const stores = {
   },
   worldMap: {
     fetchFailed: 'Failed to load world map data',
+    terminalLayerUnsupported: 'Terminal Nodes layer is not supported by this server',
   },
   cache: {
     terrain: {
