@@ -31,6 +31,7 @@ import {
   getDisplayModeMeta,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
+  normalizeWorldMapDisplayMode,
   normalizeWorldMapPreferences,
   type MapRoomStat,
   type MapRoomUser,
@@ -246,7 +247,7 @@ interface WorldMapState {
 
   applySharedShard: (shard: string) => void;
   setDisplayMode: (mode: WorldMapDisplayMode) => void;
-  setPreference: (key: WorldMapPreferenceKey, value: boolean) => void;
+  setPreference: <K extends WorldMapPreferenceKey>(key: K, value: WorldMapPreferences[K]) => void;
   togglePreference: (key: WorldMapPreferenceKey) => void;
   resetPreferences: () => void;
   selectRoom: (roomName: string | null) => void;
@@ -366,10 +367,11 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     },
 
     setDisplayMode: nextMode => {
-      if (nextMode === get().displayMode) return;
+      const normalizedMode = normalizeWorldMapDisplayMode(nextMode);
+      if (normalizedMode === get().displayMode) return;
       statsReqSeq += 1;
       set({
-        displayMode: nextMode,
+        displayMode: normalizedMode,
         loadingStats: false,
         error: null,
         errorIsRateLimited: false,
@@ -386,7 +388,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           [key]: value,
         };
         persistWorldMapPreferences(nextPrefs);
-        if (key === 'showMapVisuals' && !value) {
+        if (key === 'showMapVisuals' && value === false) {
           teardownMapVisualWs();
         }
         return {preferences: nextPrefs};
@@ -394,7 +396,9 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     },
 
     togglePreference: key => {
-      get().setPreference(key, !get().preferences[key]);
+      const current = get().preferences[key];
+      if (typeof current !== 'boolean') return;
+      get().setPreference(key, !current as WorldMapPreferences[typeof key]);
     },
 
     resetPreferences: () => {
@@ -609,11 +613,9 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           try {
             payload = await api.getMapStats(chunk, apiStatName, targetShard);
           } catch (err) {
-            if ((apiStatName === 'power0' || apiStatName === 'terminal0') && !isRateLimitApiError(err)) {
+            if (apiStatName === 'terminal0' && !isRateLimitApiError(err)) {
               payload = await api.getMapStats(chunk, 'owner0', targetShard);
-              if (apiStatName === 'terminal0') {
-                usedTerminalFallback = true;
-              }
+              usedTerminalFallback = true;
             } else {
               throw err;
             }

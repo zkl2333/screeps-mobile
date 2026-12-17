@@ -203,14 +203,11 @@ function validBadgePath(path: string): boolean {
   return !comma && complete();
 }
 
-function customBadgeColor(value: OfficialBadgeParams['color1']): string | null {
-  if (value === undefined) return '#000000';
-  if (typeof value === 'string') return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) ? value : null;
-  if (!Number.isInteger(value) || value < 0 || value >= 80) return null;
+function officialPaletteIndexToHex(index: number): string {
   // Four lightness bands, each starting with gray followed by 19 hues.
-  const band = Math.floor(value / 20);
+  const band = Math.floor(index / 20);
   const lightness = [0.8, 0.5, 0.3, 0.1][band];
-  const slot = value % 20;
+  const slot = index % 20;
   const saturation = slot ? [0.6, 0.7, 0.4, 0.5][band] : 0;
   const amplitude = saturation * Math.min(lightness, 1 - lightness);
   const channels = [0, 8, 4].map(offset => {
@@ -219,6 +216,47 @@ function customBadgeColor(value: OfficialBadgeParams['color1']): string | null {
     return Math.round(channel * 255).toString(16).padStart(2, '0');
   });
   return '#' + channels.join('');
+}
+
+/**
+ * Resolve an official badge color value (0..79 palette index or `#hex` string)
+ * to a normalized `#rrggbb` hex string, or `null` if invalid.
+ */
+export function resolveOfficialBadgeColorHex(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^#[\da-f]{3}$/i.test(trimmed)) {
+      const r = trimmed[1];
+      const g = trimmed[2];
+      const b = trimmed[3];
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    if (/^#[\da-f]{6}$/i.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    if (/^#[\da-f]{8}$/i.test(trimmed)) {
+      return trimmed.slice(0, 7).toLowerCase();
+    }
+    if (/^\d+$/.test(trimmed)) {
+      const idx = Number(trimmed);
+      if (Number.isInteger(idx) && idx >= 0 && idx < 80) {
+        return officialPaletteIndexToHex(idx);
+      }
+    }
+    return null;
+  }
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 80) {
+    return officialPaletteIndexToHex(value);
+  }
+  return null;
+}
+
+function customBadgeColor(value: OfficialBadgeParams['color1']): string | null {
+  if (value === undefined) return '#000000';
+  if (typeof value === 'string') return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) ? value : null;
+  if (!Number.isInteger(value) || value < 0 || value >= 80) return null;
+  return officialPaletteIndexToHex(value);
 }
 
 export function buildCustomPathBadgeSvg(badge?: OfficialBadgeParams | null): string | null {

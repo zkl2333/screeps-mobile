@@ -1,5 +1,6 @@
+import {resolveOfficialBadgeColorHex} from './badge.ts';
 import {classifyRoomSector, parseRoomName} from './world-coords.ts';
-import type {MapRoomStat} from './world-map.ts';
+import type {MapRoomStat, WorldMapUnitsColorMode} from './world-map.ts';
 
 export type RoomMap2Coord = readonly [number, number];
 
@@ -40,18 +41,124 @@ export interface RoomMap2SvgPaths {
 }
 
 export const ROOM_MAP2_COLORS = {
-  road: 'rgba(118, 120, 124, 0.72)',
-  wall: '#080808',
-  source: '#FFEB3B',
-  mineral: '#D4D4D8',
-  keeperLair: '#991B1B',
-  portal: '#38BDF8',
-  powerBank: '#F97316',
-  controller: '#E2E8F0',
-  own: '#22FF44',
-  npc: '#F59E0B',
-  other: '#FF3B3B',
+  road: '#3C3C3C',
+  wall: '#000000',
+  source: '#FFF246',
+  mineral: '#AAAAAA',
+  keeperLair: '#640000',
+  portal: '#00C8FF',
+  powerBank: '#FFFFFF',
+  controller: '#505050',
+  own: '#00FF00',
+  npc: '#FF9600',
+  other: '#EB5547',
 } as const;
+
+const CLASSIC_RED_HUE_OFFSETS = [-15, -10, -5, 0, 5, 10, 15] as const;
+const CLASSIC_RED_SATURATIONS = [0.8, 0.9, 1] as const;
+const CLASSIC_RED_LIGHTNESSES = [0.4, 0.5, 0.6] as const;
+
+function hslFloatToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 1) + 1) % 1;
+  const sat = Math.max(0, Math.min(1, s));
+  const light = Math.max(0, Math.min(1, l));
+  const a = sat * Math.min(light, 1 - light);
+  const channels = [0, 8, 4].map(offset => {
+    const k = (offset + hue * 12) % 12;
+    const channel = light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(Math.max(0, Math.min(1, channel)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  });
+  return `#${channels.join('')}`.toUpperCase();
+}
+
+function hexToHslFloat(hex: string): [number, number, number] | null {
+  const clean = hex.trim();
+  if (!/^#[\da-f]{6}$/i.test(clean)) return null;
+  const r = parseInt(clean.slice(1, 3), 16) / 255;
+  const g = parseInt(clean.slice(3, 5), 16) / 255;
+  const b = parseInt(clean.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) {
+    return [0, 0, l];
+  }
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) {
+    h = (g - b) / d + (g < b ? 6 : 0);
+  } else if (max === g) {
+    h = (b - r) / d + 2;
+  } else {
+    h = (r - g) / d + 4;
+  }
+  return [h / 6, s, l];
+}
+
+const CLASSIC_OTHER_PLAYER_RED_PALETTE: readonly string[] = (() => {
+  const table: string[] = [];
+  for (const hDeg of CLASSIC_RED_HUE_OFFSETS) {
+    for (const s of CLASSIC_RED_SATURATIONS) {
+      for (const l of CLASSIC_RED_LIGHTNESSES) {
+        table.push(hslFloatToHex(hDeg / 360, s, l));
+      }
+    }
+  }
+  return table;
+})();
+
+export interface UnitPixelColorUserInfo {
+  color?: string | number | null;
+  badge?: {
+    color1?: string | number | null;
+  } | null;
+}
+
+export interface ResolveUnitPixelColorOptions {
+  mode?: WorldMapUnitsColorMode;
+  currentUserId?: string | null;
+  user?: UnitPixelColorUserInfo | null;
+}
+
+/**
+ * Resolve the pixel hex color used to render a player's structures and creeps on the world map.
+ * - NPCs (`'2'`, `'3'`) always use `#FF9600`.
+ * - `badge`: resolves `user.color` or `user.badge.color1` with minimum lightness 0.4, fallback `#EB5547`.
+ * - `classic`: own user uses `#00FF00`; others map deterministically into the 63-color red table.
+ */
+export function resolveUnitPixelColor(
+  uid: string,
+  options: ResolveUnitPixelColorOptions = {},
+): string {
+  if (NPC_USER_IDS.has(uid)) {
+    return ROOM_MAP2_COLORS.npc;
+  }
+  const mode = options.mode === 'classic' ? 'classic' : 'badge';
+  if (mode === 'classic') {
+    if (options.currentUserId && uid === options.currentUserId) {
+      return ROOM_MAP2_COLORS.own;
+    }
+    const idx = hashSeed(uid) % CLASSIC_OTHER_PLAYER_RED_PALETTE.length;
+    return CLASSIC_OTHER_PLAYER_RED_PALETTE[idx];
+  }
+  const rawColor = options.user?.color ?? options.user?.badge?.color1;
+  const resolvedHex = resolveOfficialBadgeColorHex(rawColor);
+  if (!resolvedHex) {
+    return ROOM_MAP2_COLORS.other;
+  }
+  const hsl = hexToHslFloat(resolvedHex);
+  if (!hsl) {
+    return ROOM_MAP2_COLORS.other;
+  }
+  return hslFloatToHex(hsl[0], hsl[1], Math.max(hsl[2], 0.4));
+}
+
+export function getClassicOtherPlayerRedPalette(): readonly string[] {
+  return CLASSIC_OTHER_PLAYER_RED_PALETTE;
+}
 
 const RESERVED_MAP2_KEYS = new Set(['r', 'w', 's', 'm', 'k', 'p', 'pb', 'c', 'users']);
 const NPC_USER_IDS = new Set(['2', '3']);
@@ -347,7 +454,7 @@ export function createDemoRoomMap2(
 
   // Highway rooms: occasional powerBank + NPC patrols
   if (sectorKind === 'highway') {
-    if (seed % 4 === 0 || (stat?.metrics.power0 ?? 0) > 100) {
+    if (seed % 4 === 0 || stat?.isPowerEnabled) {
       const pbPos = findNearestPassable(encodedTerrain, 16 + rand() * 18, 16 + rand() * 18);
       pb.push(pbPos);
       users['2'] = [

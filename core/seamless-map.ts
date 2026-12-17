@@ -10,7 +10,13 @@ import {
   type VisibleRoomCell,
   type WorldBounds,
 } from './world-coords.ts';
-import type {MapRoomStat, MapRoomUser, WorldMapDisplayMode} from './world-map.ts';
+import type {
+  MapRoomStat,
+  MapRoomUser,
+  WorldMapDisplayMode,
+  WorldMapHighlightMode,
+  WorldMapUnitsColorMode,
+} from './world-map.ts';
 
 export const SEAMLESS_MIN_CELL_PX = 16;
 export const SEAMLESS_MAX_CELL_PX = 2500;
@@ -166,7 +172,11 @@ export interface SeamlessInitWorldPayload {
   isDark?: boolean;
   showDecorations?: boolean;
   showPlayerUnits?: boolean;
+  unitsColorMode?: WorldMapUnitsColorMode;
   showMapVisuals?: boolean;
+  showZones?: boolean;
+  highlightMode?: WorldMapHighlightMode;
+  /** @deprecated Legacy flag preserved for bridge compatibility */
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
   maxDpr?: RoomDprCap;
@@ -211,7 +221,11 @@ export interface SeamlessUpdateWorldDataPayload {
   isDark?: boolean;
   showDecorations?: boolean;
   showPlayerUnits?: boolean;
+  unitsColorMode?: WorldMapUnitsColorMode;
   showMapVisuals?: boolean;
+  showZones?: boolean;
+  highlightMode?: WorldMapHighlightMode;
+  /** @deprecated Legacy flag preserved for bridge compatibility */
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
   maxDpr?: RoomDprCap;

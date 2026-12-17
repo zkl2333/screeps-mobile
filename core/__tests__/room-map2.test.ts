@@ -5,7 +5,10 @@ import {
   buildRoomMap2SvgPaths,
   createDemoRoomMap2,
   formatRoomMap2Channel,
+  getClassicOtherPlayerRedPalette,
   normalizeRoomMap2Payload,
+  resolveUnitPixelColor,
+  ROOM_MAP2_COLORS,
 } from '../room-map2.ts';
 import {createDemoWorldMapState} from '../world-map.ts';
 
@@ -127,10 +130,10 @@ test('createDemoRoomMap2 deterministically generates realistic claimed, highway,
   assert.equal(sk.k.length, 3);
   assert.ok((sk.users['3']?.length ?? 0) > 0);
 
-  // Highway room with active power metric -> powerBank + NPC
+  // Highway room with Power enabled -> powerBank + NPC
   const highwayStat = {
     ...demo.rooms.W10N20,
-    metrics: {...demo.rooms.W10N20.metrics, power0: 8500},
+    isPowerEnabled: true,
   };
   const highway = createDemoRoomMap2('W10N20', highwayStat, demo.terrains.W10N20);
   assert.equal(highway.pb.length, 1);
@@ -141,4 +144,40 @@ test('createDemoRoomMap2 deterministically generates realistic claimed, highway,
   assert.equal(closed.s.length, 0);
   assert.equal(closed.c.length, 0);
   assert.deepEqual(closed.users, {});
+});
+
+test('resolveUnitPixelColor handles badge lightness floor, classic 63-red hashing, and fixed NPC color', () => {
+  // NPC fixed across both modes
+  assert.equal(resolveUnitPixelColor('2', {mode: 'badge', currentUserId: 'me'}), ROOM_MAP2_COLORS.npc);
+  assert.equal(resolveUnitPixelColor('3', {mode: 'classic', currentUserId: 'me'}), ROOM_MAP2_COLORS.npc);
+
+  // Badge mode: palette index, minimum lightness 0.4 enforcement, and fallback
+  const darkBadgeResolved = resolveUnitPixelColor('u_dark', {
+    mode: 'badge',
+    currentUserId: 'me',
+    user: {badge: {color1: '#050510'}},
+  });
+  assert.notEqual(darkBadgeResolved.toUpperCase(), '#050510');
+  const paletteResolved = resolveUnitPixelColor('u_pal', {
+    mode: 'badge',
+    currentUserId: 'me',
+    user: {badge: {color1: 0}},
+  });
+  assert.match(paletteResolved, /^#[0-9a-fA-F]{6}$/);
+  assert.equal(
+    resolveUnitPixelColor('u_missing', {mode: 'badge', currentUserId: 'me'}),
+    ROOM_MAP2_COLORS.other,
+  );
+
+  // Classic mode: own is green, other deterministically hashes into 63-red palette
+  assert.equal(
+    resolveUnitPixelColor('me', {mode: 'classic', currentUserId: 'me', user: {color: '#112233'}}),
+    ROOM_MAP2_COLORS.own,
+  );
+  const redPalette = new Set(getClassicOtherPlayerRedPalette());
+  assert.equal(redPalette.size, 63);
+  const hostileColorA = resolveUnitPixelColor('enemy_alpha', {mode: 'classic', currentUserId: 'me'});
+  const hostileColorB = resolveUnitPixelColor('enemy_alpha', {mode: 'classic', currentUserId: 'me'});
+  assert.equal(hostileColorA, hostileColorB);
+  assert.equal(redPalette.has(hostileColorA), true);
 });

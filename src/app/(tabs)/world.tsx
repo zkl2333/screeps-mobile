@@ -210,6 +210,7 @@ export default function WorldScreen() {
     [accountKey],
   );
   const setDisplayMode = useWorldMapStore(s => s.setDisplayMode);
+  const setWorldPreference = useWorldMapStore(s => s.setPreference);
   const toggleWorldPreference = useWorldMapStore(s => s.togglePreference);
   const selectRoom = useWorldMapStore(s => s.selectRoom);
   const clearPendingNavigation = useWorldMapStore(s => s.clearPendingNavigation);
@@ -1420,8 +1421,10 @@ export default function WorldScreen() {
         statsMaxByMode={statsMaxByMode}
         selectedRoomName={selectedRoomName}
         showPlayerUnits={worldPreferences.showPlayerUnits}
+        unitsColorMode={worldPreferences.unitsColorMode}
         showMapVisuals={worldPreferences.showMapVisuals}
-        highlightClaimableRooms={worldPreferences.highlightClaimableRooms}
+        showZones={worldPreferences.showZones}
+        highlightMode={worldPreferences.highlightMode}
         mapVisual={mapVisualByShard[shard] ?? null}
         initialFocusRoom={initialFocusRoom}
         isDark={isDark}
@@ -2093,6 +2096,7 @@ export default function WorldScreen() {
         displayMode={displayMode}
         onSelectMode={setDisplayMode}
         preferences={worldPreferences}
+        onSetPreference={setWorldPreference}
         onTogglePreference={toggleWorldPreference}
         showDecorations={liveLayers.showDecorations}
         onToggleDecorations={() => toggleLiveLayer('showDecorations')}

@@ -69,6 +69,8 @@ import {
   type MapRoomStat,
   type MapRoomUser,
   type WorldMapDisplayMode,
+  type WorldMapHighlightMode,
+  type WorldMapUnitsColorMode,
 } from '@core/world-map';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useLiveRoomStore, type LiveRoomLayerOptions, type LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
@@ -176,7 +178,11 @@ export interface SeamlessWorldWebViewProps {
   statsMaxByMode: Partial<Record<WorldMapDisplayMode, number>>;
   selectedRoomName: string | null;
   showPlayerUnits?: boolean;
+  unitsColorMode?: WorldMapUnitsColorMode;
   showMapVisuals?: boolean;
+  showZones?: boolean;
+  highlightMode?: WorldMapHighlightMode;
+  /** @deprecated Legacy alias preserved for external callers; prefer `highlightMode`. */
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
   initialFocusRoom: string;
@@ -224,7 +230,10 @@ export const SeamlessWorldWebView = forwardRef<
     statsMaxByMode,
     selectedRoomName,
     showPlayerUnits = true,
+    unitsColorMode = 'badge',
     showMapVisuals = true,
+    showZones = true,
+    highlightMode,
     highlightClaimableRooms = false,
     mapVisual = null,
     initialFocusRoom,
@@ -356,6 +365,8 @@ export const SeamlessWorldWebView = forwardRef<
   }, [mapScope, serverUrl, shard, tileBaseUrl]);
 
   const effectiveMapVisual = showMapVisuals ? mapVisual : null;
+  const resolvedHighlightMode: WorldMapHighlightMode =
+    highlightMode ?? (highlightClaimableRooms ? 'claimable' : 'none');
 
   // Keep latest init props in ref so `ready` handler always uses current values without rebinding
   const latestInitPayloadRef = useRef({
@@ -372,8 +383,10 @@ export const SeamlessWorldWebView = forwardRef<
     isDark,
     showDecorations: liveLayers.showDecorations,
     showPlayerUnits,
+    unitsColorMode,
     showMapVisuals,
-    highlightClaimableRooms,
+    showZones,
+    highlightMode: resolvedHighlightMode,
     mapVisual: effectiveMapVisual,
     maxDpr: liveLayers.maxDpr,
   });
@@ -391,8 +404,10 @@ export const SeamlessWorldWebView = forwardRef<
     isDark,
     showDecorations: liveLayers.showDecorations,
     showPlayerUnits,
+    unitsColorMode,
     showMapVisuals,
-    highlightClaimableRooms,
+    showZones,
+    highlightMode: resolvedHighlightMode,
     mapVisual: effectiveMapVisual,
     maxDpr: liveLayers.maxDpr,
   };
@@ -862,8 +877,10 @@ export const SeamlessWorldWebView = forwardRef<
       isDark,
       showDecorations: liveLayers.showDecorations,
       showPlayerUnits,
+      unitsColorMode,
       showMapVisuals,
-      highlightClaimableRooms,
+      showZones,
+      highlightMode: resolvedHighlightMode,
       mapVisual: effectiveMapVisual,
       maxDpr: liveLayers.maxDpr,
       roomsByKey,
@@ -887,12 +904,12 @@ export const SeamlessWorldWebView = forwardRef<
     displayMode,
     effectiveMapVisual,
     engineError,
-    highlightClaimableRooms,
     injectMessage,
     isDark,
     liveLayers.maxDpr,
     liveLayers.showDecorations,
     managedTileCache,
+    resolvedHighlightMode,
     roomMap2ByKey,
     roomsByKey,
     selectedRoomName,
@@ -900,6 +917,7 @@ export const SeamlessWorldWebView = forwardRef<
     shard,
     showMapVisuals,
     showPlayerUnits,
+    showZones,
     statsMaxByMode,
     compactStyle,
     shardClock,
@@ -907,6 +925,7 @@ export const SeamlessWorldWebView = forwardRef<
     tileBaseUrl,
     tileCacheResetRevision,
     tileDataUrisByKey,
+    unitsColorMode,
     usersById,
     worldReady,
   ]);

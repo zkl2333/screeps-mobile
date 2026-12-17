@@ -21,6 +21,8 @@ import {
   OFFICIAL_MAP_TILE_CDN_BASE,
   type MapRoomStat,
   type MapRoomUser,
+  type WorldMapHighlightMode,
+  type WorldMapUnitsColorMode,
 } from './world-map.ts';
 
 export type WorldAuthMode = 'live' | 'demo' | 'unauthenticated';
@@ -41,7 +43,10 @@ export interface SeamlessWorldSyncState {
   isDark: boolean;
   showDecorations?: boolean;
   showPlayerUnits?: boolean;
+  unitsColorMode?: WorldMapUnitsColorMode;
   showMapVisuals?: boolean;
+  showZones?: boolean;
+  highlightMode?: WorldMapHighlightMode;
   highlightClaimableRooms?: boolean;
   mapVisual?: string | null;
   maxDpr?: RoomDprCap;
@@ -439,44 +444,22 @@ export function computeWorldDataDelta(
     hasChanges = true;
   }
 
-  if (
-    nextState.showDecorations !== undefined &&
-    (isInitial || prevSnapshot.showDecorations !== nextState.showDecorations)
-  ) {
-    payload.showDecorations = nextState.showDecorations;
-    hasChanges = true;
-  }
-
-  if (
-    nextState.showPlayerUnits !== undefined &&
-    (isInitial || prevSnapshot.showPlayerUnits !== nextState.showPlayerUnits)
-  ) {
-    payload.showPlayerUnits = nextState.showPlayerUnits;
-    hasChanges = true;
-  }
-
-  if (
-    nextState.showMapVisuals !== undefined &&
-    (isInitial || prevSnapshot.showMapVisuals !== nextState.showMapVisuals)
-  ) {
-    payload.showMapVisuals = nextState.showMapVisuals;
-    hasChanges = true;
-  }
-
-  if (
-    nextState.highlightClaimableRooms !== undefined &&
-    (isInitial || prevSnapshot.highlightClaimableRooms !== nextState.highlightClaimableRooms)
-  ) {
-    payload.highlightClaimableRooms = nextState.highlightClaimableRooms;
-    hasChanges = true;
-  }
-
-  if (
-    nextState.maxDpr !== undefined &&
-    (isInitial || prevSnapshot.maxDpr !== nextState.maxDpr)
-  ) {
-    payload.maxDpr = nextState.maxDpr;
-    hasChanges = true;
+  const preferenceFields = [
+    'showDecorations',
+    'showPlayerUnits',
+    'unitsColorMode',
+    'showMapVisuals',
+    'showZones',
+    'highlightMode',
+    'highlightClaimableRooms',
+    'maxDpr',
+  ] as const;
+  for (const key of preferenceFields) {
+    const val = nextState[key];
+    if (val !== undefined && (isInitial || prevSnapshot[key] !== val)) {
+      (payload as Record<string, unknown>)[key] = val;
+      hasChanges = true;
+    }
   }
 
   const nextMapVisual = nextState.mapVisual ?? null;

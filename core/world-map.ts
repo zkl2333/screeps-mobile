@@ -9,11 +9,31 @@ import {formatRoomName, getWorldBoundsFromSize, isWithinWorldBounds, classifyRoo
 export type WorldMapDisplayMode =
   | 'none'
   | 'owner0'
-  | 'claim0'
   | 'minerals0'
-  | 'power0'
   | 'terminal0'
   | HeatMode;
+
+/**
+ * Normalize legacy or persisted world map display mode identifiers into the
+ * current 12-mode set (4 base modes + 8 heat metrics across 3 periods).
+ */
+export function normalizeWorldMapDisplayMode(raw: unknown): WorldMapDisplayMode {
+  if (typeof raw !== 'string') return 'owner0';
+  const trimmed = raw.trim();
+  if (!trimmed) return 'owner0';
+  if (trimmed === 'none0') return 'none';
+  if (trimmed === 'claim0' || trimmed === 'power0') return 'owner0';
+  if (
+    trimmed === 'none' ||
+    trimmed === 'owner0' ||
+    trimmed === 'minerals0' ||
+    trimmed === 'terminal0' ||
+    Boolean(parseHeatMode(trimmed))
+  ) {
+    return trimmed as WorldMapDisplayMode;
+  }
+  return 'owner0';
+}
 
 export function parseWorldSearch(input: string) {
   const query = input.trim();
@@ -153,11 +173,6 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
     legendColors: ['#30D158', '#5AC8FA', '#57FF59', '#006EFF', '#FFE800'],
   },
   {
-    id: 'claim0',
-    statName: 'claim0',
-    legendColors: ['transparent', 'rgba(255, 50, 50, 0.20)', 'rgba(77, 15, 15, 0.50)', 'rgba(87, 255, 89, 0.10)', 'rgba(0, 110, 255, 0.15)'],
-  },
-  {
     id: 'minerals0',
     statName: 'minerals0',
     legendColors: [
@@ -169,11 +184,6 @@ const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
       MINERAL_COLORS.Z,
       MINERAL_COLORS.X,
     ],
-  },
-  {
-    id: 'power0',
-    statName: 'power0',
-    legendColors: ['#FF453A', '#BF5AF2', '#FF9F0A', '#FF375F'],
   },
   {
     id: 'terminal0',
@@ -208,22 +218,14 @@ function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedL
   };
 }
 
-const primaryModes: readonly WorldMapDisplayMode[] = ['none', 'owner0', 'minerals0'];
-
-export function isAdvancedWorldMapDisplayMode(mode: WorldMapDisplayMode): boolean {
-  return !primaryModes.includes(mode);
-}
-
 export function partitionWorldMapDisplayModes(modes: readonly WorldMapDisplayModeMeta[]) {
-  const primary: WorldMapDisplayModeMeta[] = [];
-  const extraBase: WorldMapDisplayModeMeta[] = [];
+  const base: WorldMapDisplayModeMeta[] = [];
   const heat: WorldMapDisplayModeMeta[] = [];
   for (const mode of modes) {
-    if (!isAdvancedWorldMapDisplayMode(mode.id)) primary.push(mode);
-    else if (parseHeatMode(mode.id)) heat.push(mode);
-    else extraBase.push(mode);
+    if (parseHeatMode(mode.id)) heat.push(mode);
+    else base.push(mode);
   }
-  return {primary, extraBase, heat};
+  return {base, heat};
 }
 
 export function getWorldMapDisplayModes(locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta[] {
@@ -309,6 +311,7 @@ export interface MapRoomWallGraffiti {
   brightness: number;
   rotation: number;
   flip: boolean;
+  lighting?: boolean;
   color?: string;
 }
 
@@ -318,18 +321,25 @@ export interface MapRoomSkin {
   graffiti?: MapRoomWallGraffiti[];
 }
 
+export type WorldMapUnitsColorMode = 'badge' | 'classic';
+export type WorldMapHighlightMode = 'none' | 'claimable' | 'power';
+
 export interface WorldMapPreferences {
   showPlayerUnits: boolean;
+  unitsColorMode: WorldMapUnitsColorMode;
   showMapVisuals: boolean;
-  highlightClaimableRooms: boolean;
+  showZones: boolean;
+  highlightMode: WorldMapHighlightMode;
 }
 
 export type WorldMapPreferenceKey = keyof WorldMapPreferences;
 
 export const DEFAULT_WORLD_MAP_PREFERENCES: WorldMapPreferences = {
   showPlayerUnits: true,
+  unitsColorMode: 'badge',
   showMapVisuals: true,
-  highlightClaimableRooms: false,
+  showZones: true,
+  highlightMode: 'none',
 };
 
 export function normalizeWorldMapPreferences(
@@ -340,15 +350,28 @@ export function normalizeWorldMapPreferences(
     return {...base};
   }
   const obj = raw as Record<string, unknown>;
+  let highlightMode: WorldMapHighlightMode = base.highlightMode;
+  if (
+    obj.highlightMode === 'none' ||
+    obj.highlightMode === 'claimable' ||
+    obj.highlightMode === 'power'
+  ) {
+    highlightMode = obj.highlightMode;
+  } else if (obj.highlightMode === undefined && obj.highlightClaimableRooms === true) {
+    highlightMode = 'claimable';
+  }
   return {
     showPlayerUnits:
       typeof obj.showPlayerUnits === 'boolean' ? obj.showPlayerUnits : base.showPlayerUnits,
+    unitsColorMode:
+      obj.unitsColorMode === 'badge' || obj.unitsColorMode === 'classic'
+        ? obj.unitsColorMode
+        : base.unitsColorMode,
     showMapVisuals:
       typeof obj.showMapVisuals === 'boolean' ? obj.showMapVisuals : base.showMapVisuals,
-    highlightClaimableRooms:
-      typeof obj.highlightClaimableRooms === 'boolean'
-        ? obj.highlightClaimableRooms
-        : base.highlightClaimableRooms,
+    showZones:
+      typeof obj.showZones === 'boolean' ? obj.showZones : base.showZones,
+    highlightMode,
   };
 }
 
@@ -619,10 +642,10 @@ function coerceSkinBoolean(value: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
-function normalizeSkinHexColor(value: unknown, fallback: string): string {
-  if (typeof value !== 'string') return fallback;
+function parseSkinHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  if (!trimmed) return fallback;
+  if (!trimmed) return undefined;
   const raw = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
   if (/^[0-9a-fA-F]{3}$/.test(raw)) {
     return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toLowerCase();
@@ -633,7 +656,11 @@ function normalizeSkinHexColor(value: unknown, fallback: string): string {
   if (/^[0-9a-fA-F]{8}$/.test(raw)) {
     return `#${raw.slice(0, 6).toLowerCase()}`;
   }
-  return fallback;
+  return undefined;
+}
+
+function normalizeSkinHexColor(value: unknown, fallback: string): string {
+  return parseSkinHexColor(value) ?? fallback;
 }
 
 function isSafeHttpsUrl(value: unknown): value is string {
@@ -700,12 +727,17 @@ function extractRoomSkinFromMapStats(
 
     const decoType = typeof template.type === 'string' ? template.type.trim() : '';
     if (decoType === 'floorLandscape' || decoType === 'landscape') {
+      const floorForegroundColor = parseSkinHexColor(merged.floorForegroundColor);
       floor = {
         floorBackgroundColor: normalizeSkinHexColor(merged.floorBackgroundColor, '#555555'),
         floorBackgroundBrightness: Math.max(0, coerceSkinNumber(merged.floorBackgroundBrightness, 1)),
-        floorForegroundColor: normalizeSkinHexColor(merged.floorForegroundColor, '#ffffff'),
-        floorForegroundBrightness: Math.max(0, coerceSkinNumber(merged.floorForegroundBrightness, 1)),
-        floorForegroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.floorForegroundAlpha, 1))),
+        ...(floorForegroundColor
+          ? {
+              floorForegroundColor,
+              floorForegroundBrightness: Math.max(0, coerceSkinNumber(merged.floorForegroundBrightness, 1)),
+              floorForegroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.floorForegroundAlpha, 1))),
+            }
+          : {}),
         swampColor: normalizeSkinHexColor(merged.swampColor, '#4a501e'),
         swampStrokeColor: normalizeSkinHexColor(merged.swampStrokeColor, '#4a501e'),
         roadsColor: normalizeSkinHexColor(merged.roadsColor, '#aaaaaa'),
@@ -714,12 +746,17 @@ function extractRoomSkinFromMapStats(
     }
 
     if (decoType === 'wallLandscape' || decoType === 'landscape') {
+      const foregroundColor = parseSkinHexColor(merged.foregroundColor);
       wall = {
         backgroundColor: normalizeSkinHexColor(merged.backgroundColor, '#111111'),
         backgroundBrightness: Math.max(0, coerceSkinNumber(merged.backgroundBrightness, 1)),
-        foregroundColor: normalizeSkinHexColor(merged.foregroundColor, '#ffffff'),
-        foregroundBrightness: Math.max(0, coerceSkinNumber(merged.foregroundBrightness, 1)),
-        foregroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.foregroundAlpha, 1))),
+        ...(foregroundColor
+          ? {
+              foregroundColor,
+              foregroundBrightness: Math.max(0, coerceSkinNumber(merged.foregroundBrightness, 1)),
+              foregroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.foregroundAlpha, 1))),
+            }
+          : {}),
         strokeColor: normalizeSkinHexColor(merged.strokeColor, '#000000'),
         strokeBrightness: Math.max(0, coerceSkinNumber(merged.strokeBrightness, 1)),
         strokeWidth: Math.max(0, coerceSkinNumber(merged.strokeWidth, 10)),
@@ -744,9 +781,7 @@ function extractRoomSkinFromMapStats(
         const alpha = coerceSkinUnit(merged[alphaProp] ?? merged.alpha, 1);
         if (alpha <= 0) continue;
 
-        const color = colorProp
-          ? normalizeSkinHexColor(merged[colorProp], '#ffffff')
-          : undefined;
+        const color = colorProp ? parseSkinHexColor(merged[colorProp]) : undefined;
         graffiti.push({
           ...(baseId ? {id: graphics.length > 1 ? `${baseId}:${gi}` : baseId} : {}),
           url: g.url.trim(),
@@ -758,6 +793,7 @@ function extractRoomSkinFromMapStats(
           brightness: Math.max(0, coerceSkinNumber(merged.brightness, 1)),
           rotation: coerceSkinNumber(merged.rotation, 0),
           flip: coerceSkinBoolean(merged.flip, false),
+          lighting: coerceSkinBoolean(merged.lighting, false),
           ...(color ? {color} : {}),
         });
       }
@@ -775,7 +811,7 @@ function extractRoomSkinFromMapStats(
   };
 }
 
-const metricKeys: WorldMapDisplayMode[] = ['power0', ...heatModes.map(item => item.id)];
+const metricKeys: WorldMapDisplayMode[] = heatModes.map(item => item.id);
 
 const DEFAULT_TERMINAL_NODE_HITS_MAX = 2_000_000;
 const TERMINAL_NODE_REPAIR_PER_TICK = 400;
@@ -967,10 +1003,9 @@ export function normalizeMapStatsResponse(
     const loadedModes: Partial<Record<WorldMapDisplayMode, boolean>> = {};
     if (requestedMode) {
       loadedModes[requestedMode] = true;
-      if (requestedMode === 'owner0' || requestedMode === 'claim0' || requestedMode === 'none') {
+      if (requestedMode === 'owner0' || requestedMode === 'none') {
         loadedModes.none = true;
         loadedModes.owner0 = true;
-        loadedModes.claim0 = true;
       }
     }
     if (mineral) {
@@ -1044,7 +1079,7 @@ export function mergeMapRoomStat(
   if (!existing) return incoming;
 
   const hasOwnershipSnapshot = Boolean(
-    incoming.loadedModes.owner0 || incoming.loadedModes.claim0 || incoming.loadedModes.none,
+    incoming.loadedModes.owner0 || incoming.loadedModes.none,
   );
   const hasMineralSnapshot = Boolean(incoming.loadedModes.minerals0);
   const hasTerminalNodeSnapshot = Boolean(
@@ -1275,7 +1310,7 @@ export function createDemoWorldMapState(
 
   const nonMeFactions = DEMO_WORLD_FACTIONS.slice(1);
   const statsMax = Object.fromEntries(WORLD_MAP_DISPLAY_MODE_SPECS.map(({id}) => [id, 0])) as Record<WorldMapDisplayMode, number>;
-  Object.assign(statsMax, {owner0: 8, claim0: 8, minerals0: 4, power0: 10000, terminal0: DEFAULT_TERMINAL_NODE_HITS_MAX});
+  Object.assign(statsMax, {owner0: 8, minerals0: 4, terminal0: DEFAULT_TERMINAL_NODE_HITS_MAX});
 
   for (const rawName of rooms) {
     const parsed = parseRoomName(rawName);
@@ -1384,13 +1419,11 @@ export function createDemoWorldMapState(
             : roomName === 'W14N22' || (roomName !== 'W14N23' && seed % 11 === 0)
               ? {active: true, hits: 1_450_000, hitsMax: DEFAULT_TERMINAL_NODE_HITS_MAX}
               : {active: true, hits: DEFAULT_TERMINAL_NODE_HITS_MAX, hitsMax: DEFAULT_TERMINAL_NODE_HITS_MAX};
-    const metrics: MapRoomStat['metrics'] = {power0: powerMetric};
+    const metrics: MapRoomStat['metrics'] = {};
     const loadedModes: MapRoomStat['loadedModes'] = {
       none: true,
       owner0: true,
-      claim0: true,
       minerals0: true,
-      power0: true,
       terminal0: true,
     };
     for (const {metric, period, id} of heatModes) {
@@ -1399,6 +1432,12 @@ export function createDemoWorldMapState(
       loadedModes[id] = true;
       statsMax[id] = Math.max(statsMax[id], value);
     }
+
+    const demoGraffitiDiamondUri =
+      'data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><polygon points="32,4 60,32 32,60 4,32" fill="white"/></svg>',
+      );
 
     outRooms[roomName] = {
       roomName,
@@ -1446,6 +1485,22 @@ export function createDemoWorldMapState(
                 strokeWidth: 24,
                 strokeLighting: 0.35,
               },
+              graffiti: [
+                {
+                  id: 'demo-graffiti-w14n23',
+                  url: demoGraffitiDiamondUri,
+                  x: 2,
+                  y: 2,
+                  width: 14,
+                  height: 14,
+                  alpha: 0.85,
+                  brightness: 1,
+                  rotation: 0,
+                  flip: false,
+                  lighting: false,
+                  color: '#a855f7',
+                },
+              ],
             }
           : shard === 'shard0' && roomName === 'W15N22'
             ? {
@@ -1471,10 +1526,26 @@ export function createDemoWorldMapState(
                   strokeWidth: 20,
                   strokeLighting: 0.25,
                 },
+                graffiti: [
+                  {
+                    id: 'demo-graffiti-w15n22',
+                    url: demoGraffitiDiamondUri,
+                    x: 4,
+                    y: 4,
+                    width: 12,
+                    height: 12,
+                    alpha: 0.9,
+                    brightness: 1,
+                    rotation: 0,
+                    flip: false,
+                    lighting: true,
+                    color: '#f43f5e',
+                  },
+                ],
               }
             : null,
       safeMode: ownerUserId === 'demo_user_001' && ownerLevel === 8,
-      isPowerEnabled: ownerLevel === 8,
+      isPowerEnabled: ownerLevel === 8 || (sectorKind === 'normal' && !ownerUserId && seed % 9 === 0),
       metrics,
       loadedModes,
     };

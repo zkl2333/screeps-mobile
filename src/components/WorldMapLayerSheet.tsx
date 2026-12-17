@@ -1,17 +1,18 @@
 import * as Haptics from 'expo-haptics';
-import {Check, ChevronDown, ChevronRight, Layers, X} from 'lucide-react-native';
+import {Check, Layers, X} from 'lucide-react-native';
 import React from 'react';
 import {Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
   getWorldMapDisplayModes,
-  isAdvancedWorldMapDisplayMode,
   partitionWorldMapDisplayModes,
   type WorldMapDisplayMode,
   type WorldMapDisplayModeMeta,
+  type WorldMapHighlightMode,
   type WorldMapPreferenceKey,
   type WorldMapPreferences,
+  type WorldMapUnitsColorMode,
 } from '@core/world-map';
 import {composeHeatMode, heatPeriods, parseHeatMode, type HeatPeriod} from '@core/world-map-stats';
 import {AppIcon} from '@/components/AppIcon';
@@ -25,11 +26,15 @@ export interface WorldMapLayerSheetProps {
   displayMode: WorldMapDisplayMode;
   onSelectMode: (mode: WorldMapDisplayMode) => void;
   preferences?: WorldMapPreferences;
+  onSetPreference?: <K extends WorldMapPreferenceKey>(key: K, value: WorldMapPreferences[K]) => void;
   onTogglePreference?: (key: WorldMapPreferenceKey) => void;
   showDecorations?: boolean;
   onToggleDecorations?: () => void;
   onClose: () => void;
 }
+
+const UNITS_COLOR_OPTIONS: readonly WorldMapUnitsColorMode[] = ['badge', 'classic'];
+const HIGHLIGHT_OPTIONS: readonly WorldMapHighlightMode[] = ['none', 'claimable', 'power'];
 
 export function WorldMapLayerSheet({
   visible,
@@ -37,6 +42,7 @@ export function WorldMapLayerSheet({
   displayMode,
   onSelectMode,
   preferences,
+  onSetPreference,
   onTogglePreference,
   showDecorations,
   onToggleDecorations,
@@ -46,22 +52,36 @@ export function WorldMapLayerSheet({
   const {palette, isDark} = useTheme();
   const heat = parseHeatMode(displayMode);
   const [period, setPeriod] = React.useState<HeatPeriod>(heat?.period ?? 8);
+  React.useEffect(() => {
+    if (heat?.period) setPeriod(heat.period);
+  }, [heat?.period]);
   const current = heat?.period ?? period;
-  const advanced = isAdvancedWorldMapDisplayMode(displayMode);
-  const [expanded, setExpanded] = React.useState(advanced);
-  React.useLayoutEffect(() => {
-    if (visible) setExpanded(advanced);
-  }, [visible, advanced]);
 
-  const {primary, extraBase, heat: heatViews} = React.useMemo(
+  const {base: baseViews, heat: heatViews} = React.useMemo(
     () => partitionWorldMapDisplayModes(getWorldMapDisplayModes(locale, overview)),
     [locale, overview],
   );
-  const selectedAdvanced = (heat ? heatViews : extraBase).find(item => item.id === displayMode);
-  const Chevron = expanded ? ChevronDown : ChevronRight;
+  const visibleHeatViews = React.useMemo(
+    () => heatViews.filter(item => parseHeatMode(item.id)?.period === current),
+    [heatViews, current],
+  );
+
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
+
+  function updatePreference<K extends WorldMapPreferenceKey>(
+    key: K,
+    value: WorldMapPreferences[K],
+  ) {
+    if (onSetPreference) {
+      onSetPreference(key, value);
+      return;
+    }
+    if (onTogglePreference && typeof value === 'boolean') {
+      onTogglePreference(key);
+    }
+  }
 
   function renderMode(item: WorldMapDisplayModeMeta, compact = false) {
     const active = item.id === displayMode;
@@ -147,6 +167,206 @@ export function WorldMapLayerSheet({
     );
   }
 
+  function renderPreferenceSection() {
+    const hasPrefs = Boolean(preferences && (onSetPreference || onTogglePreference));
+    const hasDecorations = showDecorations !== undefined && Boolean(onToggleDecorations);
+    if (!hasPrefs && !hasDecorations) return null;
+
+    return (
+      <View style={styles.liveLayerSection}>
+        <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+          {t('components.worldLayerSheet.preferencesSectionTitle')}
+        </Text>
+        <View
+          style={[
+            styles.liveLayerCard,
+            {backgroundColor: cardBg, borderColor: palette.separator},
+          ]}>
+          {hasPrefs && preferences ? (
+            <>
+              <View style={styles.liveLayerRow}>
+                <View style={styles.liveLayerTextCol}>
+                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                    {t('components.worldLayerSheet.showRoomObjects')}
+                  </Text>
+                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                    {t('components.worldLayerSheet.showRoomObjectsDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('components.worldLayerSheet.showRoomObjects')}
+                  value={preferences.showPlayerUnits}
+                  onValueChange={nextValue => {
+                    void Haptics.selectionAsync();
+                    updatePreference('showPlayerUnits', nextValue);
+                  }}
+                  trackColor={{false: palette.bgMuted, true: palette.accent}}
+                />
+              </View>
+
+              {preferences.showPlayerUnits ? (
+                <View style={styles.subSegmentBlock}>
+                  <Text style={[styles.subSegmentLabel, {color: palette.textSecondary}]}>
+                    {t('components.worldLayerSheet.unitsColorMode')}
+                  </Text>
+                  <View style={[styles.segmentedTrack, {backgroundColor: palette.bgMuted}]}>
+                    {UNITS_COLOR_OPTIONS.map(option => {
+                      const selected = preferences.unitsColorMode === option;
+                      const labelKey =
+                        option === 'badge'
+                          ? 'components.worldLayerSheet.unitsColorBadge'
+                          : 'components.worldLayerSheet.unitsColorClassic';
+                      return (
+                        <Pressable
+                          key={option}
+                          accessibilityRole="button"
+                          accessibilityState={{selected}}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            updatePreference('unitsColorMode', option);
+                          }}
+                          style={[
+                            styles.segmentedOption,
+                            selected && {backgroundColor: palette.accent},
+                          ]}>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.segmentedText,
+                              {color: selected ? palette.accentText : palette.textPrimary},
+                            ]}>
+                            {t(labelKey)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+
+              <View style={styles.liveLayerRow}>
+                <View style={styles.liveLayerTextCol}>
+                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                    {t('components.worldLayerSheet.showMapVisuals')}
+                  </Text>
+                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                    {t('components.worldLayerSheet.showMapVisualsDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('components.worldLayerSheet.showMapVisuals')}
+                  value={preferences.showMapVisuals}
+                  onValueChange={nextValue => {
+                    void Haptics.selectionAsync();
+                    updatePreference('showMapVisuals', nextValue);
+                  }}
+                  trackColor={{false: palette.bgMuted, true: palette.accent}}
+                />
+              </View>
+
+              <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+
+              <View style={styles.liveLayerRow}>
+                <View style={styles.liveLayerTextCol}>
+                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                    {t('components.worldLayerSheet.showZones')}
+                  </Text>
+                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                    {t('components.worldLayerSheet.showZonesDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('components.worldLayerSheet.showZones')}
+                  value={preferences.showZones}
+                  onValueChange={nextValue => {
+                    void Haptics.selectionAsync();
+                    updatePreference('showZones', nextValue);
+                  }}
+                  trackColor={{false: palette.bgMuted, true: palette.accent}}
+                />
+              </View>
+
+              <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+
+              <View style={styles.highlightBlock}>
+                <View style={styles.liveLayerTextCol}>
+                  <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                    {t('components.worldLayerSheet.highlightMode')}
+                  </Text>
+                  <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                    {t('components.worldLayerSheet.highlightModeDesc')}
+                  </Text>
+                </View>
+                <View style={[styles.segmentedTrack, {backgroundColor: palette.bgMuted}]}>
+                  {HIGHLIGHT_OPTIONS.map(option => {
+                    const selected = preferences.highlightMode === option;
+                    const labelKey =
+                      option === 'claimable'
+                        ? 'components.worldLayerSheet.highlightClaimable'
+                        : option === 'power'
+                          ? 'components.worldLayerSheet.highlightPower'
+                          : 'components.worldLayerSheet.highlightNone';
+                    return (
+                      <Pressable
+                        key={option}
+                        accessibilityRole="button"
+                        accessibilityState={{selected}}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          updatePreference('highlightMode', option);
+                        }}
+                        style={[
+                          styles.segmentedOption,
+                          selected && {backgroundColor: palette.accent},
+                        ]}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.segmentedText,
+                            {color: selected ? palette.accentText : palette.textPrimary},
+                          ]}>
+                          {t(labelKey)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </>
+          ) : null}
+
+          {hasPrefs && hasDecorations ? (
+            <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+          ) : null}
+
+          {hasDecorations && onToggleDecorations ? (
+            <View style={styles.liveLayerRow}>
+              <View style={styles.liveLayerTextCol}>
+                <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
+                  {t('components.worldLayerSheet.showDecorations')}
+                </Text>
+                <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
+                  {t('components.worldLayerSheet.showDecorationsDesc')}
+                </Text>
+              </View>
+              <Switch
+                accessibilityLabel={t('components.worldLayerSheet.showDecorations')}
+                value={showDecorations}
+                onValueChange={() => {
+                  void Haptics.selectionAsync();
+                  onToggleDecorations();
+                }}
+                trackColor={{false: palette.bgMuted, true: palette.accent}}
+              />
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
   return (
     <Modal
       visible={visible}
@@ -192,191 +412,41 @@ export function WorldMapLayerSheet({
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <View style={styles.modeList}>
             <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-              {t('world.primaryViews')}
+              {t('world.baseViews')}
             </Text>
-            {primary.map(item => renderMode(item, true))}
+            {baseViews.map(item => renderMode(item, item.legend.length === 0))}
           </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{expanded}}
-            accessibilityHint={t(expanded ? 'world.collapseAdvancedLayers' : 'world.expandAdvancedLayers')}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setExpanded(value => !value);
-            }}
-            style={({pressed}) => [
-              styles.modeCard,
-              styles.modeTopRow,
-              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.75 : 1},
-            ]}>
-            <View style={styles.liveLayerTextCol}>
-              <Text style={[styles.modeLabel, {color: palette.textPrimary}]}>
-                {t('world.advancedLayers')}
-              </Text>
-              {!expanded && (
-                <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                  {t('world.advancedLayersSummary')}
-                </Text>
-              )}
+          <View style={styles.modeList}>
+            <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
+              {t('world.statViews')}
+            </Text>
+            <View style={[styles.periodRow, {backgroundColor: palette.bgMuted}]}>
+              {heatPeriods.map(value => (
+                <Pressable
+                  key={value}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: value === current}}
+                  style={[styles.period, value === current && {backgroundColor: palette.accent}]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setPeriod(value);
+                    if (heat) onSelectMode(composeHeatMode(heat.metric, value));
+                  }}>
+                  <Text
+                    style={{
+                      fontWeight: '600',
+                      color: value === current ? palette.accentText : palette.textPrimary,
+                    }}>
+                    {t(`world.periods.p${value}`)}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
-            {selectedAdvanced && (
-              <Text style={[styles.badge, {backgroundColor: palette.accent, color: palette.accentText}]}>
-                {selectedAdvanced.shortLabel}
-              </Text>
-            )}
-            <AppIcon
-              sf={expanded ? 'chevron.down' : 'chevron.right'}
-              size={15}
-              color={palette.accent}
-              fallback={<Chevron size={18} color={palette.accent} />}
-            />
-          </Pressable>
+            {visibleHeatViews.map(item => renderMode(item, true))}
+          </View>
 
-          {expanded && (
-            <>
-              <View style={styles.modeList}>
-                <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-                  {t('world.extraViews')}
-                </Text>
-                {extraBase.map(item => renderMode(item))}
-              </View>
-              <View style={styles.modeList}>
-                <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-                  {t('world.heatViews')}
-                </Text>
-                <View style={[styles.periodRow, {backgroundColor: palette.bgMuted}]}>
-                  {heatPeriods.map(value => (
-                    <Pressable
-                      key={value}
-                      accessibilityRole="button"
-                      accessibilityState={{selected: value === current}}
-                      style={[styles.period, value === current && {backgroundColor: palette.accent}]}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        setPeriod(value);
-                        if (heat) onSelectMode(composeHeatMode(heat.metric, value));
-                      }}>
-                      <Text style={{color: value === current ? palette.accentText : palette.textPrimary}}>
-                        {t(`world.periods.p${value}`)}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-                {heatViews.filter(item => parseHeatMode(item.id)?.period === current).map(item => renderMode(item))}
-              </View>
-            </>
-          )}
-
-          {preferences && onTogglePreference ? (
-            <View style={styles.liveLayerSection}>
-              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-                {t('components.worldLayerSheet.preferencesSectionTitle')}
-              </Text>
-              <View
-                style={[
-                  styles.liveLayerCard,
-                  {backgroundColor: cardBg, borderColor: palette.separator},
-                ]}>
-                <View style={styles.liveLayerRow}>
-                  <View style={styles.liveLayerTextCol}>
-                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
-                      {t('components.worldLayerSheet.showPlayerUnits')}
-                    </Text>
-                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                      {t('components.worldLayerSheet.showPlayerUnitsDesc')}
-                    </Text>
-                  </View>
-                  <Switch
-                    accessibilityLabel={t('components.worldLayerSheet.showPlayerUnits')}
-                    value={preferences.showPlayerUnits}
-                    onValueChange={() => {
-                      void Haptics.selectionAsync();
-                      onTogglePreference('showPlayerUnits');
-                    }}
-                    trackColor={{false: palette.bgMuted, true: palette.accent}}
-                  />
-                </View>
-
-                <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
-
-                <View style={styles.liveLayerRow}>
-                  <View style={styles.liveLayerTextCol}>
-                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
-                      {t('components.worldLayerSheet.showMapVisuals')}
-                    </Text>
-                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                      {t('components.worldLayerSheet.showMapVisualsDesc')}
-                    </Text>
-                  </View>
-                  <Switch
-                    accessibilityLabel={t('components.worldLayerSheet.showMapVisuals')}
-                    value={preferences.showMapVisuals}
-                    onValueChange={() => {
-                      void Haptics.selectionAsync();
-                      onTogglePreference('showMapVisuals');
-                    }}
-                    trackColor={{false: palette.bgMuted, true: palette.accent}}
-                  />
-                </View>
-
-                <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
-
-                <View style={styles.liveLayerRow}>
-                  <View style={styles.liveLayerTextCol}>
-                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
-                      {t('components.worldLayerSheet.highlightClaimableRooms')}
-                    </Text>
-                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                      {t('components.worldLayerSheet.highlightClaimableRoomsDesc')}
-                    </Text>
-                  </View>
-                  <Switch
-                    accessibilityLabel={t('components.worldLayerSheet.highlightClaimableRooms')}
-                    value={preferences.highlightClaimableRooms}
-                    onValueChange={() => {
-                      void Haptics.selectionAsync();
-                      onTogglePreference('highlightClaimableRooms');
-                    }}
-                    trackColor={{false: palette.bgMuted, true: palette.accent}}
-                  />
-                </View>
-              </View>
-            </View>
-          ) : null}
-
-          {showDecorations !== undefined && onToggleDecorations ? (
-            <View style={styles.liveLayerSection}>
-              <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
-                {t('components.worldLayerSheet.liveRoomSectionTitle')}
-              </Text>
-              <View
-                style={[
-                  styles.liveLayerCard,
-                  {backgroundColor: cardBg, borderColor: palette.separator},
-                ]}>
-                <View style={styles.liveLayerRow}>
-                  <View style={styles.liveLayerTextCol}>
-                    <Text style={[styles.liveLayerLabel, {color: palette.textPrimary}]}>
-                      {t('components.worldLayerSheet.showDecorations')}
-                    </Text>
-                    <Text style={[styles.liveLayerDesc, {color: palette.textSecondary}]}>
-                      {t('components.worldLayerSheet.showDecorationsDesc')}
-                    </Text>
-                  </View>
-                  <Switch
-                    accessibilityLabel={t('components.worldLayerSheet.showDecorations')}
-                    value={showDecorations}
-                    onValueChange={() => {
-                      void Haptics.selectionAsync();
-                      onToggleDecorations();
-                    }}
-                    trackColor={{false: palette.bgMuted, true: palette.accent}}
-                  />
-                </View>
-              </View>
-            </View>
-          ) : null}
+          {renderPreferenceSection()}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -432,14 +502,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: SPACING.sm,
   },
-  badge: {
-    ...TYPOGRAPHY.footnote,
-    maxWidth: '45%',
-    borderRadius: RADIUS.md,
-    overflow: 'hidden',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
   modeCard: {
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
@@ -463,8 +525,17 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
-  periodRow: {flexDirection: 'row', borderRadius: 12, padding: 3},
-  period: {flex: 1, alignItems: 'center', borderRadius: 10, paddingVertical: 10},
+  periodRow: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+  },
+  period: {
+    flex: 1,
+    alignItems: 'center',
+    borderRadius: 10,
+    paddingVertical: 10,
+  },
   checkCircle: {
     width: 24,
     height: 24,
@@ -534,6 +605,38 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 12,
+  },
+  subSegmentBlock: {
+    paddingHorizontal: 14,
+    paddingBottom: 12,
+    gap: 6,
+  },
+  subSegmentLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  highlightBlock: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  segmentedTrack: {
+    flexDirection: 'row',
+    borderRadius: 10,
+    padding: 3,
+    gap: 3,
+  },
+  segmentedOption: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+  },
+  segmentedText: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   rowSeparator: {
     height: StyleSheet.hairlineWidth,

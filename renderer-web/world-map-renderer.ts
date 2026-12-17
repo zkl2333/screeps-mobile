@@ -1,4 +1,4 @@
-import {heatFill, heatMetrics, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
+import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
 import {
   clampRoomDpr,
   DEFAULT_ROOM_DPR_CAP,
@@ -11,7 +11,7 @@ import {
   type MapVisualLineStyle,
   type MapVisualPrimitive,
 } from '../core/map-visual.ts';
-import {ROOM_MAP2_COLORS, type RoomMap2Data} from '../core/room-map2.ts';
+import {ROOM_MAP2_COLORS, resolveUnitPixelColor, type RoomMap2Data} from '../core/room-map2.ts';
 import {
   computeRoomScreenRect,
   computeSeamlessVisibleWindow,
@@ -39,8 +39,11 @@ import {
   getMineralColor,
   getPlayerColor,
   isZoneActive,
+  normalizeWorldMapDisplayMode,
   type MapRoomSkin,
   type MapRoomWallGraffiti,
+  type WorldMapHighlightMode,
+  type WorldMapUnitsColorMode,
 } from '../core/world-map.ts';
 
 export {
@@ -145,6 +148,8 @@ export interface CachedRoomMap2CanvasEntry {
   data: RoomMap2Data;
   currentUserId: string | null;
   showPlayerUnits: boolean;
+  unitsColorMode?: WorldMapUnitsColorMode;
+  userColorSignature?: string;
   canvas: HTMLCanvasElement;
 }
 
@@ -161,20 +166,61 @@ export function resolveWorldMapDpr(
   return Math.min(clampRoomDpr(candidate, maxDpr), WORLD_MAP_MAX_DPR);
 }
 
+export function computeRoomMap2UserColorSignature(
+  data: RoomMap2Data,
+  users: ReadonlyMap<string, SeamlessWorldUserData> | Record<string, SeamlessWorldUserData> | undefined,
+  currentUserId: string | null,
+  unitsColorMode: WorldMapUnitsColorMode = 'badge',
+  showPlayerUnits = true,
+): string {
+  if (!showPlayerUnits || !data.users || typeof data.users !== 'object') {
+    return '';
+  }
+  const uids = Object.keys(data.users).sort();
+  if (uids.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < uids.length; i++) {
+    const uid = uids[i];
+    const pts = data.users[uid];
+    if (!pts || pts.length === 0) continue;
+    const user = users
+      ? users instanceof Map
+        ? users.get(uid)
+        : (users as Record<string, SeamlessWorldUserData | undefined>)[uid]
+      : undefined;
+    const hex = resolveUnitPixelColor(uid, {
+      mode: unitsColorMode,
+      currentUserId,
+      user,
+    });
+    parts.push(`${uid}:${hex}`);
+  }
+  return parts.join('|');
+}
+
 export function isRoomMap2CacheEntryValid(
   entry:
-    | (Pick<CachedRoomMap2CanvasEntry, 'data' | 'currentUserId'> & {showPlayerUnits?: boolean})
+    | (Pick<CachedRoomMap2CanvasEntry, 'data' | 'currentUserId'> & {
+        showPlayerUnits?: boolean;
+        unitsColorMode?: WorldMapUnitsColorMode;
+        userColorSignature?: string;
+      })
     | undefined,
   data: RoomMap2Data,
   currentUserId: string | null,
   showPlayerUnits = true,
+  unitsColorMode: WorldMapUnitsColorMode = 'badge',
+  userColorSignature?: string,
 ): boolean {
-  return Boolean(
-    entry &&
-      entry.data === data &&
-      entry.currentUserId === currentUserId &&
-      (entry.showPlayerUnits ?? true) === showPlayerUnits,
-  );
+  if (!entry) return false;
+  if (entry.data !== data) return false;
+  if (entry.currentUserId !== currentUserId) return false;
+  if ((entry.showPlayerUnits ?? true) !== showPlayerUnits) return false;
+  if ((entry.unitsColorMode ?? 'badge') !== unitsColorMode) return false;
+  if (userColorSignature !== undefined && entry.userColorSignature !== userColorSignature) {
+    return false;
+  }
+  return true;
 }
 
 function lruTouch<K, V>(map: Map<K, V>, key: K): V | undefined {
@@ -311,21 +357,81 @@ export function resolveSafeModeFrameGeometry(cellPx: number): SafeModeFrameGeome
     return null;
   }
   return {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth,
     inset,
   };
 }
 
+export const WORLD_ZONE_BORDER_RGB: Record<Exclude<RoomZoneKind, null>, RgbTuple> = {
+  novice: [87, 255, 89],
+  respawn: [0, 110, 255],
+};
+
+export interface ZoneBorderEdges {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+}
+
 /**
- * Resolves the standard translucent full-cell fill color for active Novice / Respawn zones.
+ * Determine which orthogonal edges of a Novice/Respawn room face outside the zone.
+ * Shared edges between two adjacent active rooms of the same zone are omitted.
  */
-export function resolveWorldZoneOverlayFill(zoneKind: RoomZoneKind): string | null {
-  if (zoneKind === 'novice') {
-    return 'rgba(87, 255, 89, 0.10)';
+export function resolveZoneBorderEdges(
+  wx: number,
+  wy: number,
+  zoneKind: Exclude<RoomZoneKind, null>,
+  lookupRoomZone: (roomName: string) => RoomZoneKind,
+): ZoneBorderEdges {
+  return {
+    top: lookupRoomZone(formatRoomName(wx, wy - 1)) !== zoneKind,
+    right: lookupRoomZone(formatRoomName(wx + 1, wy)) !== zoneKind,
+    bottom: lookupRoomZone(formatRoomName(wx, wy + 1)) !== zoneKind,
+    left: lookupRoomZone(formatRoomName(wx - 1, wy)) !== zoneKind,
+  };
+}
+
+/**
+ * Resolve fill tint for Power highlight mode:
+ * - `isPowerEnabled === true` (active normal room): `rgba(255, 50, 50, 0.20)`
+ * - `isPowerEnabled === false` (loaded normal/non-closed room): `rgba(0, 110, 255, 0.16)`
+ * - Closed / out-of-borders / unknown: `null`
+ */
+export function resolvePowerHighlightFill(
+  stat: Pick<SeamlessWorldRoomData, 'status' | 'isPowerEnabled'> | null | undefined,
+): string | null {
+  if (!stat) return null;
+  const status = typeof stat.status === 'string' && stat.status ? stat.status : 'normal';
+  if (status === 'closed' || status === 'out of borders' || status !== 'normal') {
+    return null;
   }
-  if (zoneKind === 'respawn') {
-    return 'rgba(0, 110, 255, 0.15)';
+  if (stat.isPowerEnabled === true) {
+    return 'rgba(255, 50, 50, 0.20)';
+  }
+  if (stat.isPowerEnabled === false) {
+    return 'rgba(0, 110, 255, 0.16)';
+  }
+  return null;
+}
+
+/**
+ * Resolve overlay mask for the independent AvailableLayer:
+ * closed / out-of-borders / non-normal / future openTime rooms (unless safeMode) -> `rgba(0, 0, 0, 0.50)`.
+ */
+export function resolveAvailableMaskFill(
+  stat: Pick<SeamlessWorldRoomData, 'status' | 'openTime' | 'safeMode'> | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!stat) return null;
+  const hasSafeMode = Boolean(stat.safeMode);
+  if (hasSafeMode) return null;
+  const status = typeof stat.status === 'string' && stat.status ? stat.status : 'normal';
+  const isPendingOpen =
+    typeof stat.openTime === 'number' && Number.isFinite(stat.openTime) && stat.openTime > nowMs;
+  if (status === 'closed' || status === 'out of borders' || status !== 'normal' || isPendingOpen) {
+    return 'rgba(0, 0, 0, 0.50)';
   }
   return null;
 }
@@ -347,13 +453,9 @@ export type ClaimableMaskStatInput = Partial<
 };
 
 /**
- * Resolves the reverse-mask fill color for
- * "Highlight claimable areas" (and `claim0` display mode):
- * 1. Closed / out-of-borders / pending `openTime` -> `#4D0F0F` @ 0.50
- * 2. Unclaimable (owned / reserved / highway / center / SK / non-normal) -> `#FF3232` @ 0.20
- * 3. Claimable inside active Novice area -> `#57FF59` @ 0.10
- * 4. Claimable inside active Respawn area -> `#006EFF` @ 0.15
- * 5. Normal unowned claimable room (or unloaded `stat`) -> `null` (clean terrain)
+ * Resolve overlay fill for ClaimableLayer (`highlightMode === 'claimable'`):
+ * - Non-claimable rooms (owned / reserved / highway / center / SK / closed / out of borders / pending openTime) -> `rgba(255, 50, 50, 0.20)`
+ * - Claimable rooms (including unowned Novice/Respawn rooms) -> `null` (clean terrain; Novice/Respawn borders render in Layers 12-13)
  */
 export function resolveOfficialClaimableMaskFill(
   sectorKind: RoomSectorKind,
@@ -369,15 +471,6 @@ export function resolveOfficialClaimableMaskFill(
   const isPendingOpen =
     typeof stat.openTime === 'number' && Number.isFinite(stat.openTime) && stat.openTime > nowMs;
 
-  if (
-    status === 'closed' ||
-    status === 'out of borders' ||
-    (status !== 'normal' && !hasSafeMode) ||
-    isPendingOpen
-  ) {
-    return 'rgba(77, 15, 15, 0.50)';
-  }
-
   const isOwnedOrReserved = Boolean(
     stat.ownerUserId ||
       stat.isClaimed ||
@@ -392,20 +485,24 @@ export function resolveOfficialClaimableMaskFill(
     sectorKind === 'highway' ||
     sectorKind === 'center' ||
     sectorKind === 'sk' ||
-    status !== 'normal'
+    status === 'closed' ||
+    status === 'out of borders' ||
+    (status !== 'normal' && !hasSafeMode) ||
+    isPendingOpen
   ) {
     return 'rgba(255, 50, 50, 0.20)';
   }
 
-  if (isZoneActive(stat.noviceUntil, nowMs)) {
-    return 'rgba(87, 255, 89, 0.10)';
-  }
-
-  if (isZoneActive(stat.respawnUntil, nowMs)) {
-    return 'rgba(0, 110, 255, 0.15)';
-  }
-
   return null;
+}
+
+/**
+ * Compute scale factor for mineral icons from mineral density (clamped 1..4).
+ */
+export function resolveMineralIconScale(density: number | null | undefined): number {
+  const safe = typeof density === 'number' && Number.isFinite(density) ? density : 2;
+  const clamped = Math.max(1, Math.min(4, Math.round(safe)));
+  return 1 - 0.2 * (4 - clamped);
 }
 
 /**
@@ -527,8 +624,108 @@ function rgbToHex(rgb: RgbTuple): string {
   return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
 }
 
-function rgbLuminance(rgb: RgbTuple): number {
-  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+function clampUnit(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+export function rgbToHsl(rgb: RgbTuple): [number, number, number] {
+  const r = clampChannel(rgb[0]) / 255;
+  const g = clampChannel(rgb[1]) / 255;
+  const b = clampChannel(rgb[2]) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) {
+    return [0, 0, l];
+  }
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) {
+    h = (g - b) / d + (g < b ? 6 : 0);
+  } else if (max === g) {
+    h = (b - r) / d + 2;
+  } else {
+    h = (r - g) / d + 4;
+  }
+  return [clampUnit(h / 6), clampUnit(s), clampUnit(l)];
+}
+
+export function hslToRgb(hsl: [number, number, number]): RgbTuple {
+  const h = Number.isFinite(hsl[0]) ? ((hsl[0] % 1) + 1) % 1 : 0;
+  const s = clampUnit(hsl[1]);
+  const l = clampUnit(hsl[2]);
+  if (s === 0) {
+    const v = clampChannel(l * 255);
+    return [v, v, v];
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hueToChannel = (tInput: number) => {
+    let t = tInput;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [
+    clampChannel(hueToChannel(h + 1 / 3) * 255),
+    clampChannel(hueToChannel(h) * 255),
+    clampChannel(hueToChannel(h - 1 / 3) * 255),
+  ];
+}
+
+/**
+ * Pure HSL tint transformation: scales saturation and lightness cleanly with clamping.
+ */
+export function calcDecorationTint(
+  rgb: RgbTuple,
+  saturationScale: number,
+  brightnessScale: number,
+): RgbTuple {
+  const [h, s, l] = rgbToHsl(rgb);
+  const safeSatScale = Number.isFinite(saturationScale) ? Math.max(0, saturationScale) : 1;
+  const safeBrightScale = Number.isFinite(brightnessScale) ? Math.max(0, brightnessScale) : 1;
+  return hslToRgb([h, clampUnit(s * safeSatScale), clampUnit(l * safeBrightScale)]);
+}
+
+export interface GraffitiTintStyle {
+  multiplyHex: string | null;
+  effectiveAlpha: number;
+}
+
+export function resolveGraffitiTintStyle(g: MapRoomWallGraffiti): GraffitiTintStyle {
+  const baseAlpha = clampUnit(g.alpha ?? 1);
+  const brightness = Math.max(0, Math.min(2, Number.isFinite(g.brightness) ? g.brightness : 1));
+  const lighting = Boolean(g.lighting);
+
+  if (g.color) {
+    const colorRgb = parseHexRgb(g.color, [255, 255, 255]);
+    const [h, s, l] = rgbToHsl(colorRgb);
+    const tintedRgb = lighting
+      ? hslToRgb([h, clampUnit(s * 1), clampUnit(l * brightness)])
+      : hslToRgb([h, clampUnit(s * 0.25), clampUnit(l * 0.50)]);
+    return {
+      multiplyHex: rgbToHex(tintedRgb),
+      effectiveAlpha: baseAlpha,
+    };
+  }
+
+  if (!lighting) {
+    const dimRgb = scaleRgb([136, 136, 136], Math.max(0.5, Math.min(1.2, brightness)));
+    return {
+      multiplyHex: rgbToHex(dimRgb),
+      effectiveAlpha: clampUnit(baseAlpha * 0.72),
+    };
+  }
+
+  return {
+    multiplyHex: brightness < 0.99 ? rgbToHex(scaleRgb([255, 255, 255], Math.min(1, brightness))) : null,
+    effectiveAlpha: baseAlpha,
+  };
 }
 
 export function hasLandscapeSkin(skin: MapRoomSkin | null | undefined): boolean {
@@ -541,90 +738,54 @@ export function buildRoomSkinCacheKey(skin: MapRoomSkin | null | undefined): str
   const w = skin.wall;
   return [
     f
-      ? `f:${f.floorBackgroundColor}:${f.floorBackgroundBrightness}:${f.floorForegroundColor ?? ''}:${f.floorForegroundBrightness ?? ''}:${f.floorForegroundAlpha ?? ''}:${f.swampColor}:${f.swampStrokeColor ?? ''}`
+      ? `f:${f.floorBackgroundColor}:${f.floorBackgroundBrightness}:${f.swampColor}`
       : 'f:0',
     w
-      ? `w:${w.backgroundColor}:${w.backgroundBrightness}:${w.foregroundColor ?? ''}:${w.foregroundBrightness ?? ''}:${w.foregroundAlpha ?? ''}:${w.strokeColor ?? ''}:${w.strokeBrightness ?? ''}:${w.strokeLighting ?? ''}`
+      ? `w:${w.backgroundColor}:${w.backgroundBrightness}`
       : 'w:0',
   ].join('|');
 }
 
 /**
- * Derives balanced 50x50 offscreen terrain colors from official Screeps room skin parameters
- * (`floorLandscape` / `wallLandscape` / `landscape`) while preserving high readability for
- * roads, resources, controllers, and player units.
+ * Derives HSL-softened 50x50 terrain palette colors from room skin parameters
+ * without foreground solid washouts or glowing wall strokes.
  */
 export function resolveRoomSkinPalette(skin: MapRoomSkin): SkinnedTerrainPalette {
   let plainRgb: RgbTuple = [43, 43, 43];
   let swampRgb: RgbTuple = [35, 41, 23];
-  let swampStrokeHex: string | null = null;
 
   if (skin.floor) {
     const f = skin.floor;
-    let floorBase = scaleRgb(
-      parseHexRgb(f.floorBackgroundColor, [85, 85, 85]),
-      Math.max(0.25, Math.min(1.6, f.floorBackgroundBrightness)),
-    );
-    if (f.floorForegroundColor) {
-      const floorFg = scaleRgb(
-        parseHexRgb(f.floorForegroundColor, floorBase),
-        Math.max(0.25, Math.min(1.6, f.floorForegroundBrightness ?? 1)),
-      );
-      const fgAlpha = Math.max(0, Math.min(1, f.floorForegroundAlpha ?? 0.5)) * 0.48;
-      floorBase = mixRgb(floorBase, floorFg, fgAlpha);
-    }
-    // Keep very bright official floor colors (e.g. #8EFF99) rich without washing out overlays
-    const lum = rgbLuminance(floorBase);
-    const dimFactor = lum > 0.55 ? 0.56 : lum > 0.35 ? 0.68 : 0.84;
-    plainRgb = mixRgb([24, 27, 34], scaleRgb(floorBase, dimFactor), 0.88);
+    const floorBgRgb = parseHexRgb(f.floorBackgroundColor, [85, 85, 85]);
+    const floorBrightness = Math.max(0, Math.min(2, f.floorBackgroundBrightness ?? 1));
+    plainRgb = calcDecorationTint(floorBgRgb, 0.50, 0.55 * floorBrightness);
 
-    const rawSwamp = parseHexRgb(f.swampColor, [74, 80, 30]);
-    const swampLum = rgbLuminance(rawSwamp);
-    swampRgb = scaleRgb(rawSwamp, swampLum > 0.5 ? 0.64 : 0.78);
-    if (f.swampStrokeColor && f.swampStrokeColor.toLowerCase() !== f.swampColor.toLowerCase()) {
-      swampStrokeHex = rgbToHex(scaleRgb(parseHexRgb(f.swampStrokeColor, rawSwamp), 0.82));
-    }
+    const rawSwampRgb = parseHexRgb(f.swampColor, [74, 80, 30]);
+    swampRgb = mixRgb(plainRgb, rawSwampRgb, 0.30);
   }
 
   let wallRgb: RgbTuple = [0, 0, 0];
-  let wallStrokeHex: string | null = null;
   if (skin.wall) {
     const w = skin.wall;
-    let wallBase = scaleRgb(
-      parseHexRgb(w.backgroundColor, [17, 17, 17]),
-      Math.max(0.2, Math.min(1.5, w.backgroundBrightness)),
-    );
-    if (w.foregroundColor) {
-      const wallFg = scaleRgb(
-        parseHexRgb(w.foregroundColor, wallBase),
-        Math.max(0.2, Math.min(1.6, w.foregroundBrightness ?? 1)),
-      );
-      const fgWeight = Math.max(0, Math.min(1, w.foregroundAlpha ?? 0.4)) * 0.42;
-      wallBase = mixRgb(wallBase, wallFg, fgWeight);
-    }
-    const wallLum = rgbLuminance(wallBase);
-    wallRgb = scaleRgb(wallBase, wallLum > 0.42 ? 0.58 : 0.82);
-
-    if (w.strokeColor) {
-      const rawStroke = parseHexRgb(w.strokeColor, wallBase);
-      const brightnessFactor = Math.max(0.45, Math.min(1.5, w.strokeBrightness ?? 1));
-      const lightBoost = 1 + Math.max(0, Math.min(1.5, w.strokeLighting ?? 0)) * 0.35;
-      const strokeScaled = scaleRgb(rawStroke, brightnessFactor * lightBoost * 0.85);
-      wallStrokeHex = rgbToHex(mixRgb(wallRgb, strokeScaled, 0.8));
-    }
+    const wallBgRgb = parseHexRgb(w.backgroundColor, [17, 17, 17]);
+    const wallBrightness = Math.max(0, Math.min(2, w.backgroundBrightness ?? 1));
+    wallRgb = calcDecorationTint(wallBgRgb, 0.48, wallBrightness);
   }
 
-  const overviewSeed = skin.wall
-    ? mixRgb(wallRgb, parseHexRgb(skin.wall.strokeColor ?? skin.wall.foregroundColor, wallRgb), 0.45)
-    : plainRgb;
+  const overviewSeed =
+    skin.floor && skin.wall
+      ? mixRgb(plainRgb, wallRgb, 0.45)
+      : skin.wall
+        ? wallRgb
+        : plainRgb;
 
   return {
     plain: rgbToHex(plainRgb),
     swamp: rgbToHex(swampRgb),
-    swampStroke: swampStrokeHex,
+    swampStroke: null,
     wall: rgbToHex(wallRgb),
-    wallStroke: wallStrokeHex,
-    overviewTint: `rgba(${overviewSeed[0]}, ${overviewSeed[1]}, ${overviewSeed[2]}, 0.42)`,
+    wallStroke: null,
+    overviewTint: `rgba(${overviewSeed[0]}, ${overviewSeed[1]}, ${overviewSeed[2]}, 0.28)`,
   };
 }
 
@@ -736,10 +897,43 @@ function hasRoomMap2Content(map2: RoomMap2Data, showPlayerUnits = true): boolean
   return false;
 }
 
+function buildWallMaskCanvas(encoded: string): HTMLCanvasElement | null {
+  if (typeof encoded !== 'string' || encoded.length !== 2500) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 50;
+  canvas.height = 50;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 50, 50);
+  ctx.fillStyle = '#FFFFFF';
+  for (let y = 0; y < 50; y++) {
+    const rowOff = y * 50;
+    let x = 0;
+    while (x < 50) {
+      const ch = encoded[rowOff + x];
+      if (ch !== '1' && ch !== '3') {
+        x++;
+        continue;
+      }
+      const startX = x;
+      while (x < 50) {
+        const nextCh = encoded[rowOff + x];
+        if (nextCh !== '1' && nextCh !== '3') break;
+        x++;
+      }
+      ctx.fillRect(startX, y, x - startX, 1);
+    }
+  }
+  return canvas;
+}
+
 function buildRoomMap2Canvas(
   map2: RoomMap2Data,
   currentUserId: string | null,
   showPlayerUnits = true,
+  unitsColorMode: WorldMapUnitsColorMode = 'badge',
+  users?: ReadonlyMap<string, SeamlessWorldUserData> | Record<string, SeamlessWorldUserData>,
 ): HTMLCanvasElement | null {
   if (!hasRoomMap2Content(map2, showPlayerUnits)) return null;
   const canvas = document.createElement('canvas');
@@ -772,13 +966,16 @@ function buildRoomMap2Canvas(
   if (showPlayerUnits && map2.users && typeof map2.users === 'object') {
     for (const [uid, points] of Object.entries(map2.users)) {
       if (!points || points.length === 0) continue;
-      const isSelf = Boolean(currentUserId && uid === currentUserId);
-      const isNpc = uid === '2' || uid === '3';
-      const color = isSelf
-        ? ROOM_MAP2_COLORS.own
-        : isNpc
-          ? ROOM_MAP2_COLORS.npc
-          : ROOM_MAP2_COLORS.other;
+      const user = users
+        ? users instanceof Map
+          ? users.get(uid)
+          : (users as Record<string, SeamlessWorldUserData | undefined>)[uid]
+        : undefined;
+      const color = resolveUnitPixelColor(uid, {
+        mode: unitsColorMode,
+        currentUserId,
+        user,
+      });
       drawPixels(points, color);
     }
   }
@@ -831,8 +1028,10 @@ export class WorldMapRenderer {
   public selectedRoomName: string | null = null;
   public showDecorations = true;
   public showPlayerUnits = true;
+  public unitsColorMode: WorldMapUnitsColorMode = 'badge';
   public showMapVisuals = true;
-  public highlightClaimableRooms = false;
+  public showZones = true;
+  public highlightMode: WorldMapHighlightMode = 'none';
   private shardClock?: SeamlessUpdateWorldDataPayload['shardClock'];
   private compactStyle?: import('../core/format.ts').CompactNumberStyle;
 
@@ -852,10 +1051,13 @@ export class WorldMapRenderer {
     string,
     {encoded: string; skinKey: string; canvas: HTMLCanvasElement}
   >();
+  private wallMaskCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
   private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
   private badgeImageCache = new Map<string, CachedBadgeEntry>();
   private graffitiImageCache = new Map<string, CachedGraffitiEntry>();
   private inFlightGraffitiUrls = new Set<string>();
+  private graffitiScratchCanvas: HTMLCanvasElement | null = null;
+  private graffitiTintCanvas: HTMLCanvasElement | null = null;
 
   private tileCacheBaseMax: number;
   private terrainCanvasCacheBaseMax: number;
@@ -879,6 +1081,7 @@ export class WorldMapRenderer {
 
   private activeTileKeys: Set<string> | null = null;
   private activeTerrainKeys: Set<string> | null = null;
+  private activeWallMaskKeys: Set<string> | null = null;
   private activeRoomMap2Keys: Set<string> | null = null;
   private activeBadgeKeys: Set<string> | null = null;
   private activeGraffitiKeys: Set<string> | null = null;
@@ -975,7 +1178,7 @@ export class WorldMapRenderer {
       this.authMode = payload.authMode;
     }
     this.currentUserId = payload.currentUserId ?? null;
-    this.displayMode = payload.displayMode || 'owner0';
+    this.displayMode = normalizeWorldMapDisplayMode(payload.displayMode);
     if (payload.tileBaseUrl !== undefined && payload.tileBaseUrl !== this.tileBaseUrl) {
       this.tileBaseUrl = payload.tileBaseUrl;
       this.injectedTileUris.clear();
@@ -994,11 +1197,23 @@ export class WorldMapRenderer {
     if (payload.showPlayerUnits !== undefined) {
       this.showPlayerUnits = Boolean(payload.showPlayerUnits);
     }
+    if (payload.unitsColorMode === 'badge' || payload.unitsColorMode === 'classic') {
+      this.unitsColorMode = payload.unitsColorMode;
+    }
     if (payload.showMapVisuals !== undefined) {
       this.showMapVisuals = Boolean(payload.showMapVisuals);
     }
-    if (payload.highlightClaimableRooms !== undefined) {
-      this.highlightClaimableRooms = Boolean(payload.highlightClaimableRooms);
+    if (payload.showZones !== undefined) {
+      this.showZones = Boolean(payload.showZones);
+    }
+    if (
+      payload.highlightMode === 'none' ||
+      payload.highlightMode === 'claimable' ||
+      payload.highlightMode === 'power'
+    ) {
+      this.highlightMode = payload.highlightMode;
+    } else if (payload.highlightClaimableRooms !== undefined) {
+      this.highlightMode = payload.highlightClaimableRooms ? 'claimable' : 'none';
     }
     if (payload.mapVisual !== undefined) {
       this.updateMapVisualRaw(payload.mapVisual);
@@ -1015,6 +1230,7 @@ export class WorldMapRenderer {
     this.rawMapVisual = null;
     this.parsedMapVisual = [];
     this.terrainCanvasCache.clear();
+    this.wallMaskCanvasCache.clear();
     this.roomMap2CanvasCache.clear();
     this.injectedTileUris.clear();
     this.tileImageCache.clear();
@@ -1051,7 +1267,7 @@ export class WorldMapRenderer {
     if (payload.shardClock !== undefined) this.shardClock = payload.shardClock;
     if (payload.compactStyle) this.compactStyle = payload.compactStyle;
     if (payload.displayMode !== undefined) {
-      this.displayMode = payload.displayMode;
+      this.displayMode = normalizeWorldMapDisplayMode(payload.displayMode);
     }
     if (payload.currentUserId !== undefined) {
       this.currentUserId = payload.currentUserId;
@@ -1087,11 +1303,23 @@ export class WorldMapRenderer {
     if (payload.showPlayerUnits !== undefined) {
       this.showPlayerUnits = Boolean(payload.showPlayerUnits);
     }
+    if (payload.unitsColorMode === 'badge' || payload.unitsColorMode === 'classic') {
+      this.unitsColorMode = payload.unitsColorMode;
+    }
     if (payload.showMapVisuals !== undefined) {
       this.showMapVisuals = Boolean(payload.showMapVisuals);
     }
-    if (payload.highlightClaimableRooms !== undefined) {
-      this.highlightClaimableRooms = Boolean(payload.highlightClaimableRooms);
+    if (payload.showZones !== undefined) {
+      this.showZones = Boolean(payload.showZones);
+    }
+    if (
+      payload.highlightMode === 'none' ||
+      payload.highlightMode === 'claimable' ||
+      payload.highlightMode === 'power'
+    ) {
+      this.highlightMode = payload.highlightMode;
+    } else if (payload.highlightClaimableRooms !== undefined) {
+      this.highlightMode = payload.highlightClaimableRooms ? 'claimable' : 'none';
     }
     if (payload.mapVisual !== undefined) {
       this.updateMapVisualRaw(payload.mapVisual);
@@ -1481,9 +1709,49 @@ export class WorldMapRenderer {
     return built;
   }
 
+  private ensureScratchCanvas(
+    slot: 'graffitiScratchCanvas' | 'graffitiTintCanvas',
+    width: number,
+    height: number,
+  ): HTMLCanvasElement | null {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    const targetW = Math.max(1, Math.round(width));
+    const targetH = Math.max(1, Math.round(height));
+    let canvas = this[slot];
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      if (!canvas || typeof canvas.getContext !== 'function') return null;
+      this[slot] = canvas;
+    }
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    return canvas;
+  }
+
+  private getOrBuildWallMaskCanvas(roomName: string): HTMLCanvasElement | null {
+    const encoded = this.terrains.get(roomName);
+    if (!encoded) return null;
+    const cached = lruTouch(this.wallMaskCanvasCache, roomName);
+    if (cached && cached.encoded === encoded) {
+      this.activeWallMaskKeys?.add(roomName);
+      return cached.canvas;
+    }
+    const built = buildWallMaskCanvas(encoded);
+    if (!built) return null;
+    lruPutNoEvict(this.wallMaskCanvasCache, roomName, {encoded, canvas: built});
+    this.activeWallMaskKeys?.add(roomName);
+    return built;
+  }
+
   private getOrLoadGraffitiImage(url: string): HTMLImageElement | null {
     const cleanUrl = url.trim();
-    if (!cleanUrl || !cleanUrl.startsWith('https://')) return null;
+    if (!cleanUrl || (!cleanUrl.startsWith('https://') && !cleanUrl.startsWith('data:image/'))) {
+      return null;
+    }
 
     const cached = lruTouch(this.graffitiImageCache, cleanUrl);
     if (cached) {
@@ -1521,12 +1789,34 @@ export class WorldMapRenderer {
   }
 
   private getOrBuildRoomMap2Canvas(roomName: string, map2: RoomMap2Data): HTMLCanvasElement | null {
+    const userColorSig = computeRoomMap2UserColorSignature(
+      map2,
+      this.users,
+      this.currentUserId,
+      this.unitsColorMode,
+      this.showPlayerUnits,
+    );
     const cached = lruTouch(this.roomMap2CanvasCache, roomName);
-    if (isRoomMap2CacheEntryValid(cached, map2, this.currentUserId, this.showPlayerUnits)) {
+    if (
+      isRoomMap2CacheEntryValid(
+        cached,
+        map2,
+        this.currentUserId,
+        this.showPlayerUnits,
+        this.unitsColorMode,
+        userColorSig,
+      )
+    ) {
       this.activeRoomMap2Keys?.add(roomName);
       return cached!.canvas;
     }
-    const built = buildRoomMap2Canvas(map2, this.currentUserId, this.showPlayerUnits);
+    const built = buildRoomMap2Canvas(
+      map2,
+      this.currentUserId,
+      this.showPlayerUnits,
+      this.unitsColorMode,
+      this.users,
+    );
     if (!built) {
       this.roomMap2CanvasCache.delete(roomName);
       return null;
@@ -1535,6 +1825,8 @@ export class WorldMapRenderer {
       data: map2,
       currentUserId: this.currentUserId,
       showPlayerUnits: this.showPlayerUnits,
+      unitsColorMode: this.unitsColorMode,
+      userColorSignature: userColorSig,
       canvas: built,
     });
     this.activeRoomMap2Keys?.add(roomName);
@@ -1679,24 +1971,24 @@ export class WorldMapRenderer {
 
     const activeTileKeys = new Set<string>();
     const activeTerrainKeys = new Set<string>();
+    const activeWallMaskKeys = new Set<string>();
     const activeRoomMap2Keys = new Set<string>();
     const activeBadgeKeys = new Set<string>();
     const activeGraffitiKeys = new Set<string>();
     const nextVisibleTileCandidates = new Map<string, PendingTileRequest>();
     const desiredTileCandidates: PendingTileRequest[] = [];
-    const isClaimMaskActive = showClaimMask(this.displayMode, this.highlightClaimableRooms);
 
     this.activeTileKeys = activeTileKeys;
     this.activeTerrainKeys = activeTerrainKeys;
+    this.activeWallMaskKeys = activeWallMaskKeys;
     this.activeRoomMap2Keys = activeRoomMap2Keys;
     this.activeBadgeKeys = activeBadgeKeys;
     this.activeGraffitiKeys = activeGraffitiKeys;
 
     try {
-      // 2. Render each visible room cell (no mid-frame LRU eviction)
+      // Layer 1: RoomsLayer (base terrain tiles / sector base fills)
       for (let i = 0; i < visibleCells.length; i++) {
         const {cell, rx, ry, distanceSq} = visibleCells[i];
-
         const stat = this.rooms.get(cell.roomName);
         this.drawRoomTerrain(
           ctx,
@@ -1713,8 +2005,29 @@ export class WorldMapRenderer {
           nextVisibleTileCandidates,
           desiredTileCandidates,
         );
+      }
 
-        if (showRoomMap2) {
+      // Layer 2: DecorationsLayer (HSL-softened room skins + wall-masked graffiti)
+      if (this.showDecorations) {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          this.drawRoomDecorations(
+            ctx,
+            cell.roomName,
+            stat,
+            rx,
+            ry,
+            cellPx,
+            lodDecision,
+          );
+        }
+      }
+
+      // Layer 3: UnitsLayer (RoomMap2 structure + player unit pixels)
+      if (showRoomMap2) {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
           const map2 = this.roomMap2.get(cell.roomName);
           if (map2) {
             const map2Canvas = this.getOrBuildRoomMap2Canvas(cell.roomName, map2);
@@ -1724,26 +2037,97 @@ export class WorldMapRenderer {
             }
           }
         }
+      }
 
-        const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
-        if (isClaimMaskActive) {
-          const claimableMaskFill = resolveOfficialClaimableMaskFill(
+      // Layer 4: PowerLayer (highlightMode === 'power')
+      if (showPowerMask(this.highlightMode)) {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          const powerFill = resolvePowerHighlightFill(stat);
+          if (powerFill) {
+            ctx.fillStyle = powerFill;
+            ctx.fillRect(rx, ry, cellPx, cellPx);
+          }
+        }
+      }
+
+      // Layer 5: ClaimableLayer (highlightMode === 'claimable')
+      if (showClaimMask(this.highlightMode)) {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          const claimableFill = resolveOfficialClaimableMaskFill(
             cell.sectorKind,
             stat,
             nowMs,
           );
-          if (claimableMaskFill) {
-            ctx.fillStyle = claimableMaskFill;
-            ctx.fillRect(rx, ry, cellPx, cellPx);
-          }
-        } else if (!isClosedRoom) {
-          const zoneFill = resolveWorldZoneOverlayFill(resolveRoomZoneKind(stat, nowMs));
-          if (zoneFill) {
-            ctx.fillStyle = zoneFill;
+          if (claimableFill) {
+            ctx.fillStyle = claimableFill;
             ctx.fillRect(rx, ry, cellPx, cellPx);
           }
         }
+      }
 
+      // Layer 6: AvailableLayer (closed / out of borders / future openTime && !safeMode)
+      for (let i = 0; i < visibleCells.length; i++) {
+        const {cell, rx, ry} = visibleCells[i];
+        const stat = this.rooms.get(cell.roomName);
+        const unavailableFill = resolveAvailableMaskFill(stat, nowMs);
+        if (unavailableFill) {
+          ctx.fillStyle = unavailableFill;
+          ctx.fillRect(rx, ry, cellPx, cellPx);
+        }
+      }
+
+      // Layer 7: UsersLayer (owner0 player badges & overview tint)
+      if (this.displayMode === 'owner0') {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          this.drawUsersLayerCell(ctx, cell.sectorKind, stat, rx, ry, cellPx, isOverview);
+        }
+      }
+
+      // Layer 8: StatsLayer (8 heat stat modes, scaled circular badges without full-cell fill)
+      if (statConfig) {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          this.drawStatsLayerCell(ctx, stat, rx, ry, cellPx, statConfig, statsMax);
+        }
+      }
+
+      // Layer 9: MineralsLayer (minerals0 density-scaled centered badges without full-cell fill)
+      if (this.displayMode === 'minerals0') {
+        for (let i = 0; i < visibleCells.length; i++) {
+          const {cell, rx, ry} = visibleCells[i];
+          const stat = this.rooms.get(cell.roomName);
+          this.drawMineralsLayerCell(ctx, stat, rx, ry, cellPx);
+        }
+      }
+
+      // Layer 10: TerminalLayer (terminal0 hexagon nodes, 20-seg rings, and links)
+      if (this.displayMode === 'terminal0') {
+        this.drawTerminalNodesLayer(ctx, visibleWindow, camera);
+      }
+
+      // Layer 11: VisualLayer (Game.map.visual continuous cross-room vector overlay)
+      if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
+        this.drawMapVisualLayer(ctx, camera, width, height);
+      }
+
+      // Layer 12 & 13: NoviceLayer & RespawnLayer (outer-edge inward gradient borders)
+      if (this.showZones) {
+        this.drawZoneLayer(ctx, visibleCells, cellPx, 'novice', nowMs);
+        this.drawZoneLayer(ctx, visibleCells, cellPx, 'respawn', nowMs);
+      }
+
+      // Layer 14: SafeModeLayer (yellow border frame)
+      for (let i = 0; i < visibleCells.length; i++) {
+        const {cell, rx, ry} = visibleCells[i];
+        const stat = this.rooms.get(cell.roomName);
+        const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
         if (!isClosedRoom && stat && isSafeModeActive(stat, nowMs, this.shardClock)) {
           const safeFrame = resolveSafeModeFrameGeometry(cellPx);
           if (safeFrame) {
@@ -1757,28 +2141,6 @@ export class WorldMapRenderer {
             );
           }
         }
-
-        this.drawDisplayModeOverlay(
-          ctx,
-          cell.sectorKind,
-          stat,
-          rx,
-          ry,
-          cellPx,
-          isOverview,
-          statConfig,
-          statsMax,
-        );
-
-        this.drawRoomLabel(
-          ctx,
-          cell.roomName,
-          stat,
-          rx,
-          ry,
-          cellPx,
-          focusedRoom,
-        );
       }
 
       if (lodDecision.isOverview || !lodDecision.allowRemotePngTiles) {
@@ -1797,6 +2159,7 @@ export class WorldMapRenderer {
     } finally {
       this.activeTileKeys = null;
       this.activeTerrainKeys = null;
+      this.activeWallMaskKeys = null;
       this.activeRoomMap2Keys = null;
       this.activeBadgeKeys = null;
       this.activeGraffitiKeys = null;
@@ -1809,6 +2172,11 @@ export class WorldMapRenderer {
         this.terrainCanvasCache,
         computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
         activeTerrainKeys,
+      );
+      pruneLruCache(
+        this.wallMaskCanvasCache,
+        computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
+        activeWallMaskKeys,
       );
       pruneLruCache(
         this.roomMap2CanvasCache,
@@ -1827,7 +2195,7 @@ export class WorldMapRenderer {
       );
     }
 
-    // 3. Subtle grid lines and world border frame
+    // Top HUD overlays: Subtle grid lines, room labels, world border, and selection frames
     if (cellPx >= WORLD_GRID_LINE_MIN_CELL_PX) {
       ctx.strokeStyle = WORLD_GRID_LINE_COLOR;
       ctx.lineWidth = 1;
@@ -1845,22 +2213,26 @@ export class WorldMapRenderer {
       ctx.stroke();
     }
 
+    for (let i = 0; i < visibleCells.length; i++) {
+      const {cell, rx, ry} = visibleCells[i];
+      const stat = this.rooms.get(cell.roomName);
+      this.drawRoomLabel(
+        ctx,
+        cell.roomName,
+        stat,
+        rx,
+        ry,
+        cellPx,
+        focusedRoom,
+      );
+    }
+
     // World outer border
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(worldX0, worldY0, worldW, worldH);
 
-    // 3.5 Terminal Nodes network topology overlay
-    if (this.displayMode === 'terminal0') {
-      this.drawTerminalNodesLayer(ctx, visibleWindow, camera);
-    }
-
-    // 3.8 Game.map.visual continuous cross-room vector overlay
-    if (this.showMapVisuals && this.parsedMapVisual.length > 0) {
-      this.drawMapVisualLayer(ctx, camera, width, height);
-    }
-
-    // 4. Selected room highlight & live focus frame on top so borders never get clipped
+    // Selected room highlight & live focus frame on top
     if (this.selectedRoomName) {
       this.drawSpecialRoomFrame(ctx, this.selectedRoomName, camera, '#38BDF8', 2.4, false);
     }
@@ -1901,13 +2273,15 @@ export class WorldMapRenderer {
     }
 
     const skin = stat?.skin ?? null;
-    const useSkin = this.showDecorations && hasLandscapeSkin(skin);
-    const skinPalette = useSkin && skin ? resolveRoomSkinPalette(skin) : null;
+    const willDrawSkinnedCanvasInDecoLayer =
+      this.showDecorations &&
+      hasLandscapeSkin(skin) &&
+      !lod.isOverview &&
+      lod.allowTerrainCanvas &&
+      this.terrains.has(roomName);
 
     // Base fallback color by sector kind so there is never an unstyled black hole
-    if (skinPalette) {
-      ctx.fillStyle = skinPalette.plain;
-    } else if (sectorKind === 'highway') {
+    if (sectorKind === 'highway') {
       ctx.fillStyle = '#22262E';
     } else if (sectorKind === 'center') {
       ctx.fillStyle = '#2C2436';
@@ -1918,27 +2292,11 @@ export class WorldMapRenderer {
     }
     ctx.fillRect(rx, ry, cellPx, cellPx);
 
-    if (lod.isOverview) {
-      if (skinPalette) {
-        ctx.fillStyle = skinPalette.overviewTint;
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      }
+    if (lod.isOverview || willDrawSkinnedCanvasInDecoLayer) {
       return;
     }
 
-    // When room skin is active & enabled, prioritize local terrain + skin offscreen coloring
-    // because official CloudFront static PNG tiles do not include player room skins.
-    if (useSkin && lod.allowTerrainCanvas) {
-      const skinnedCanvas = this.getOrBuildTerrainCanvas(roomName, skin);
-      if (skinnedCanvas) {
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(skinnedCanvas, rx, ry, cellPx, cellPx);
-        this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
-        return;
-      }
-    }
-
-    // Priority 1: Official static PNG tile (queued & concurrency-limited by viewport center proximity)
+    // Priority 1: Static PNG tile (queued & concurrency-limited by viewport center proximity)
     const tileImg = this.lookupOrCollectTileImage(
       roomName,
       lod.allowRemotePngTiles,
@@ -1950,33 +2308,90 @@ export class WorldMapRenderer {
     if (tileImg) {
       ctx.imageSmoothingEnabled = shouldSmoothWorldRoomTile(cellPx, effectiveDpr);
       ctx.drawImage(tileImg, rx, ry, cellPx, cellPx);
-      if (skinPalette) {
-        // Subtle transitional theme tint while local skinned terrain finishes loading
-        ctx.fillStyle = skinPalette.overviewTint;
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      }
-      if (this.showDecorations) {
-        this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
-      }
       return;
     }
 
     // Priority 2: Cached 50x50 offscreen terrain canvas from 2500-char terrainEncoded
     if (lod.allowTerrainCanvas) {
-      const terrainCanvas = this.getOrBuildTerrainCanvas(roomName, useSkin ? skin : null);
+      const terrainCanvas = this.getOrBuildTerrainCanvas(roomName, null);
       if (terrainCanvas) {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(terrainCanvas, rx, ry, cellPx, cellPx);
       }
     }
+  }
 
-    if (this.showDecorations) {
-      this.drawRoomGraffiti(ctx, skin?.graffiti, rx, ry, cellPx);
+  private drawRoomDecorations(
+    ctx: CanvasRenderingContext2D,
+    roomName: string,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    lod: WorldMapLodDecision,
+  ): void {
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') {
+      return;
     }
+    const skin = stat?.skin ?? null;
+    if (!skin) return;
+
+    if (hasLandscapeSkin(skin)) {
+      const palette = resolveRoomSkinPalette(skin);
+      if (lod.isOverview) {
+        ctx.fillStyle = palette.overviewTint;
+        ctx.fillRect(rx, ry, cellPx, cellPx);
+      } else {
+        const skinnedCanvas = lod.allowTerrainCanvas
+          ? this.getOrBuildTerrainCanvas(roomName, skin)
+          : null;
+        if (skinnedCanvas) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(skinnedCanvas, rx, ry, cellPx, cellPx);
+        } else {
+          ctx.fillStyle = palette.overviewTint;
+          ctx.fillRect(rx, ry, cellPx, cellPx);
+        }
+      }
+    }
+
+    if (!lod.isOverview && skin.graffiti && skin.graffiti.length > 0) {
+      this.drawRoomGraffiti(ctx, roomName, skin.graffiti, rx, ry, cellPx);
+    }
+  }
+
+  private prepareTintedGraffitiSource(
+    img: HTMLImageElement,
+    g: MapRoomWallGraffiti,
+  ): HTMLCanvasElement | HTMLImageElement {
+    const style = resolveGraffitiTintStyle(g);
+    if (!style.multiplyHex) {
+      return img;
+    }
+    const w = Math.max(1, Math.min(256, Math.round(Number(img.naturalWidth || img.width) || 64)));
+    const h = Math.max(1, Math.min(256, Math.round(Number(img.naturalHeight || img.height) || 64)));
+    const tintCanvas = this.ensureScratchCanvas('graffitiTintCanvas', w, h);
+    const tintCtx = tintCanvas?.getContext('2d');
+    if (!tintCanvas || !tintCtx) {
+      return img;
+    }
+    tintCtx.save();
+    tintCtx.globalCompositeOperation = 'source-over';
+    tintCtx.globalAlpha = 1;
+    tintCtx.clearRect(0, 0, w, h);
+    tintCtx.drawImage(img, 0, 0, w, h);
+    tintCtx.globalCompositeOperation = 'multiply';
+    tintCtx.fillStyle = style.multiplyHex;
+    tintCtx.fillRect(0, 0, w, h);
+    tintCtx.globalCompositeOperation = 'destination-in';
+    tintCtx.drawImage(img, 0, 0, w, h);
+    tintCtx.restore();
+    return tintCanvas;
   }
 
   private drawRoomGraffiti(
     ctx: CanvasRenderingContext2D,
+    roomName: string,
     graffitiList: readonly MapRoomWallGraffiti[] | undefined,
     rx: number,
     ry: number,
@@ -1985,24 +2400,86 @@ export class WorldMapRenderer {
     if (!graffitiList || graffitiList.length === 0 || cellPx < WORLD_GRAFFITI_MIN_CELL_PX) {
       return;
     }
+
+    const readyEntries: Array<{item: MapRoomWallGraffiti; img: HTMLImageElement}> = [];
+    for (let i = 0; i < graffitiList.length; i++) {
+      const g = graffitiList[i];
+      const img = this.getOrLoadGraffitiImage(g.url);
+      if (img) {
+        readyEntries.push({item: g, img});
+      }
+    }
+    if (readyEntries.length === 0) return;
+
+    const wallMask = this.getOrBuildWallMaskCanvas(roomName);
+    const scratchSize = Math.max(50, Math.min(256, Math.round(cellPx)));
+    const scratchCanvas = wallMask
+      ? this.ensureScratchCanvas('graffitiScratchCanvas', scratchSize, scratchSize)
+      : null;
+    const scratchCtx = scratchCanvas?.getContext('2d');
+
+    if (scratchCanvas && scratchCtx && wallMask) {
+      const tilePx = scratchSize / 50;
+      scratchCtx.save();
+      scratchCtx.clearRect(0, 0, scratchSize, scratchSize);
+      for (let i = 0; i < readyEntries.length; i++) {
+        const {item: g, img} = readyEntries[i];
+        const gx = g.x * tilePx;
+        const gy = g.y * tilePx;
+        const gw = g.width * tilePx;
+        const gh = g.height * tilePx;
+        if (gw <= 0 || gh <= 0) continue;
+
+        const tintStyle = resolveGraffitiTintStyle(g);
+        const source = this.prepareTintedGraffitiSource(img, g);
+
+        scratchCtx.save();
+        scratchCtx.globalCompositeOperation = 'source-over';
+        scratchCtx.globalAlpha = tintStyle.effectiveAlpha;
+        scratchCtx.translate(gx + gw / 2, gy + gh / 2);
+        if (g.rotation) {
+          scratchCtx.rotate((g.rotation * Math.PI) / 180);
+        }
+        if (g.flip) {
+          scratchCtx.scale(-1, 1);
+        }
+        scratchCtx.imageSmoothingEnabled = true;
+        scratchCtx.drawImage(source, -gw / 2, -gh / 2, gw, gh);
+        scratchCtx.restore();
+      }
+      scratchCtx.globalCompositeOperation = 'destination-in';
+      scratchCtx.globalAlpha = 1;
+      scratchCtx.imageSmoothingEnabled = false;
+      scratchCtx.drawImage(wallMask, 0, 0, scratchSize, scratchSize);
+      scratchCtx.restore();
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(scratchCanvas, rx, ry, cellPx, cellPx);
+      ctx.restore();
+      return;
+    }
+
+    // Fallback when terrain encoding is absent (unmasked cell clip)
     const tilePx = cellPx / 50;
     ctx.save();
     ctx.beginPath();
     ctx.rect(rx, ry, cellPx, cellPx);
     ctx.clip();
 
-    for (let i = 0; i < graffitiList.length; i++) {
-      const g = graffitiList[i];
-      const img = this.getOrLoadGraffitiImage(g.url);
-      if (!img) continue;
+    for (let i = 0; i < readyEntries.length; i++) {
+      const {item: g, img} = readyEntries[i];
       const gx = rx + g.x * tilePx;
       const gy = ry + g.y * tilePx;
       const gw = g.width * tilePx;
       const gh = g.height * tilePx;
       if (gw <= 0 || gh <= 0) continue;
 
+      const tintStyle = resolveGraffitiTintStyle(g);
+      const source = this.prepareTintedGraffitiSource(img, g);
+
       ctx.save();
-      ctx.globalAlpha = Math.max(0, Math.min(1, g.alpha));
+      ctx.globalAlpha = tintStyle.effectiveAlpha;
       ctx.translate(gx + gw / 2, gy + gh / 2);
       if (g.rotation) {
         ctx.rotate((g.rotation * Math.PI) / 180);
@@ -2011,7 +2488,7 @@ export class WorldMapRenderer {
         ctx.scale(-1, 1);
       }
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(img, -gw / 2, -gh / 2, gw, gh);
+      ctx.drawImage(source, -gw / 2, -gh / 2, gw, gh);
       ctx.restore();
     }
 
@@ -2204,7 +2681,7 @@ export class WorldMapRenderer {
     ctx.restore();
   }
 
-  private drawDisplayModeOverlay(
+  private drawUsersLayerCell(
     ctx: CanvasRenderingContext2D,
     sectorKind: RoomSectorKind,
     stat: SeamlessWorldRoomData | undefined,
@@ -2212,16 +2689,10 @@ export class WorldMapRenderer {
     ry: number,
     cellPx: number,
     isOverview: boolean,
-    statConfig: string | null,
-    statsMax: number,
   ): void {
-    const mode = this.displayMode;
-    if (mode === 'none' || mode === 'claim0' || mode === 'terminal0') return;
-
     if (stat?.status === 'closed' || stat?.status === 'out of borders') {
       return;
     }
-
     const isMe = Boolean(
       stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
     );
@@ -2229,134 +2700,258 @@ export class WorldMapRenderer {
     const isReserved = Boolean(stat?.isReserved || (stat?.ownerUserId && !isClaimed));
     const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
     const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
+
+    const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe);
+    if (overviewTint) {
+      ctx.fillStyle = overviewTint;
+      ctx.fillRect(rx, ry, cellPx, cellPx);
+    }
+
+    if (ownerUsername && (isClaimed || isReserved)) {
+      const cx = rx + cellPx / 2;
+      const cy = ry + cellPx / 2;
+      const radius = computeOfficialBadgeRadius(cellPx, stat?.ownerLevel ?? 0, isReserved);
+      this.drawPlayerBadge(
+        ctx,
+        cx,
+        cy,
+        radius,
+        ownerUsername,
+        stat?.ownerUserId ?? ownerUsername,
+        isMe,
+        resolveOwnerBadgeAlpha(isReserved),
+        null,
+      );
+    }
+  }
+
+  private drawStatsLayerCell(
+    ctx: CanvasRenderingContext2D,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+    statConfig: string,
+    statsMax: number,
+  ): void {
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') {
+      return;
+    }
+    const val = this.resolveRoomMetricValue(stat, this.displayMode);
+    if (val <= 0) {
+      return;
+    }
+
+    const denom = Math.max(1, statsMax);
+    const ratio = Math.max(
+      0.15,
+      Math.min(1, Math.log10(val + 1) / Math.log10(denom + 1)),
+    );
+
+    const cx = rx + cellPx / 2;
+    const cy = ry + cellPx / 2;
+    const showLabel = cellPx >= 42;
+    const badgeCy = showLabel ? cy - Math.min(cellPx * 0.08, 6) : cy;
+    const radius = Math.max(4, Math.min(cellPx * 0.24, cellPx * (0.09 + 0.15 * ratio)));
+
+    const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
+    const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
+    const isMe = Boolean(
+      stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
+    );
+
+    // Circular badge with #000000 outer border and #444444 circular disc (no full-cell heat fill)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, badgeCy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = '#444444';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, radius * 0.16);
+    ctx.strokeStyle = '#000000';
+    ctx.stroke();
+
+    if (ownerUsername) {
+      const badgeImg =
+        this.getOrLoadBadgeImage(ownerUsername) ??
+        this.getOrLoadBadgeImage(stat?.ownerUserId ?? ownerUsername);
+      if (badgeImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, badgeCy, Math.max(1, radius - ctx.lineWidth * 0.5), 0, Math.PI * 2);
+        ctx.clip();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(badgeImg, cx - radius, badgeCy - radius, radius * 2, radius * 2);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(cx, badgeCy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
+        ctx.fillStyle = getPlayerColor(stat?.ownerUserId ?? ownerUsername, isMe);
+        ctx.fill();
+        if (radius >= 6) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 ${Math.max(8, Math.round(radius * 0.95))}px ${FONT_SANS}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ownerUsername.slice(0, 1).toUpperCase(), cx, badgeCy + 0.5);
+        }
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, badgeCy, Math.max(1.5, radius * 0.62), 0, Math.PI * 2);
+      ctx.fillStyle = statConfig;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (showLabel) {
+      ctx.font = `700 ${Math.max(9, Math.min(11, Math.round(cellPx * 0.14)))}px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const labelY = Math.min(ry + cellPx - 7, badgeCy + radius + Math.max(8, cellPx * 0.11));
+      drawOutlinedText(
+        ctx,
+        formatNumber(val, 'compact', undefined, this.compactStyle),
+        cx,
+        labelY,
+        statConfig,
+        2.6,
+        cellPx - 6,
+      );
+    }
+  }
+
+  private drawMineralsLayerCell(
+    ctx: CanvasRenderingContext2D,
+    stat: SeamlessWorldRoomData | undefined,
+    rx: number,
+    ry: number,
+    cellPx: number,
+  ): void {
+    if (stat?.status === 'closed' || stat?.status === 'out of borders') {
+      return;
+    }
+    const mineralType = stat?.mineral?.type;
+    if (!mineralType) return;
+
+    const mColor = getMineralColor(mineralType);
+    const scale = resolveMineralIconScale(stat?.mineral?.density);
+    const baseRadius = Math.max(5, Math.min(20, cellPx * 0.22));
+    const radius = Math.max(3, baseRadius * scale);
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
 
-    if (mode === 'owner0') {
-      const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe);
-      if (overviewTint) {
-        ctx.fillStyle = overviewTint;
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      }
+    // Soft drop shadow (no full-cell colored backdrop)
+    ctx.beginPath();
+    ctx.arc(
+      cx + Math.max(0.8, radius * 0.1),
+      cy + Math.max(1.2, radius * 0.16),
+      radius * 1.05,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+    ctx.fill();
 
-      if (ownerUsername && (isClaimed || isReserved)) {
-        const radius = computeOfficialBadgeRadius(cellPx, stat?.ownerLevel ?? 0, isReserved);
-        this.drawPlayerBadge(
-          ctx,
-          cx,
-          cy,
-          radius,
-          ownerUsername,
-          stat?.ownerUserId ?? ownerUsername,
-          isMe,
-          resolveOwnerBadgeAlpha(isReserved),
-          null,
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(13, 16, 23, 0.90)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, radius * 0.18);
+    ctx.strokeStyle = mColor;
+    ctx.stroke();
+
+    if (cellPx >= 16) {
+      ctx.fillStyle = mColor;
+      ctx.font = `700 ${Math.max(8, Math.round(radius * 1.15))}px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mineralType, cx, cy + 0.5);
+    }
+  }
+
+  private drawZoneLayer(
+    ctx: CanvasRenderingContext2D,
+    visibleCells: ReadonlyArray<{
+      cell: SeamlessVisibleWindow['cells'][number];
+      rx: number;
+      ry: number;
+    }>,
+    cellPx: number,
+    zoneKind: Exclude<RoomZoneKind, null>,
+    nowMs: number,
+  ): void {
+    const [r, g, b] = WORLD_ZONE_BORDER_RGB[zoneKind];
+    const edgeDepth = Math.max(1.5, cellPx * 0.22);
+    const lookupZone = (name: string): RoomZoneKind => {
+      const neighbor = this.rooms.get(name);
+      if (!neighbor || neighbor.status === 'closed' || neighbor.status === 'out of borders') {
+        return null;
+      }
+      return resolveRoomZoneKind(neighbor, nowMs);
+    };
+
+    const drawGradientStrip = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      bx: number,
+      by: number,
+      bw: number,
+      bh: number,
+    ) => {
+      if (typeof ctx.createLinearGradient === 'function') {
+        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.24)`;
+      }
+      ctx.fillRect(bx, by, bw, bh);
+    };
+
+    for (let i = 0; i < visibleCells.length; i++) {
+      const {cell, rx, ry} = visibleCells[i];
+      const stat = this.rooms.get(cell.roomName);
+      if (
+        !stat ||
+        stat.status === 'closed' ||
+        stat.status === 'out of borders' ||
+        resolveRoomZoneKind(stat, nowMs) !== zoneKind
+      ) {
+        continue;
+      }
+      const edges = resolveZoneBorderEdges(cell.wx, cell.wy, zoneKind, lookupZone);
+      if (edges.top) {
+        drawGradientStrip(rx, ry, rx, ry + edgeDepth, rx, ry, cellPx, edgeDepth);
+      }
+      if (edges.bottom) {
+        drawGradientStrip(
+          rx,
+          ry + cellPx,
+          rx,
+          ry + cellPx - edgeDepth,
+          rx,
+          ry + cellPx - edgeDepth,
+          cellPx,
+          edgeDepth,
         );
       }
-      return;
-    }
-
-    if (mode === 'minerals0') {
-      if (sectorKind === 'highway') {
-        ctx.fillStyle = 'rgba(20, 24, 30, 0.34)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-        return;
+      if (edges.left) {
+        drawGradientStrip(rx, ry, rx + edgeDepth, ry, rx, ry, edgeDepth, cellPx);
       }
-      const mineralType = stat?.mineral?.type;
-      if (!mineralType) return;
-      const mColor = getMineralColor(mineralType);
-      ctx.fillStyle = `${mColor}${isOverview ? '59' : '2A'}`;
-      ctx.fillRect(rx, ry, cellPx, cellPx);
-
-      const radius = Math.max(5, Math.min(18, cellPx * 0.2));
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(13, 16, 23, 0.88)';
-      ctx.fill();
-      ctx.lineWidth = Math.max(1.2, radius * 0.18);
-      ctx.strokeStyle = mColor;
-      ctx.stroke();
-      if (cellPx >= 18) {
-        ctx.fillStyle = mColor;
-        ctx.font = `700 ${Math.max(8, Math.round(radius * 1.15))}px ${FONT_MONO}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(mineralType, cx, cy + 0.5);
-      }
-      return;
-    }
-
-    if (mode === 'power0') {
-      const powerVal = this.resolveRoomMetricValue(stat, 'power0');
-      const isPowerEnabled = Boolean(stat?.isPowerEnabled || powerVal > 0);
-      if (sectorKind === 'highway') {
-        ctx.fillStyle = powerVal > 10 ? 'rgba(255, 55, 95, 0.32)' : 'rgba(255, 69, 58, 0.16)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (sectorKind === 'center') {
-        ctx.fillStyle = 'rgba(191, 90, 242, 0.24)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      } else if (sectorKind === 'sk') {
-        ctx.fillStyle = 'rgba(255, 159, 10, 0.16)';
-        ctx.fillRect(rx, ry, cellPx, cellPx);
-      }
-
-      if (isPowerEnabled && cellPx >= 22) {
-        const radius = Math.max(5, Math.min(16, cellPx * 0.2));
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(127, 29, 29, 0.9)';
-        ctx.fill();
-        ctx.lineWidth = Math.max(1.4, radius * 0.2);
-        ctx.strokeStyle = '#FF375F';
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius * 0.42, 0, Math.PI * 2);
-        ctx.fillStyle = '#FCA5A5';
-        ctx.fill();
-      }
-      return;
-    }
-
-    // Stat heatmap modes (energyControl*, energyHarvested*, energyConstruction*, energyCreeps*, creepsProduced*, creepsLost*, powerProcessed*)
-    if (statConfig) {
-      const val = this.resolveRoomMetricValue(stat, mode);
-      if (val <= 0) {
-        if (sectorKind === 'highway') {
-          ctx.fillStyle = 'rgba(20, 24, 30, 0.28)';
-          ctx.fillRect(rx, ry, cellPx, cellPx);
-        }
-        return;
-      }
-
-      const denom = Math.max(1, statsMax);
-      const ratio = Math.max(
-        0.15,
-        Math.min(1, Math.log10(val + 1) / Math.log10(denom + 1)),
-      );
-      ctx.fillStyle = heatFill(statConfig, ratio, isOverview);
-      ctx.fillRect(rx, ry, cellPx, cellPx);
-
-      if (ownerUsername && cellPx >= 28) {
-        const radius = Math.max(5, Math.min(cellPx * 0.22, cellPx * (0.1 + 0.11 * ratio)));
-        this.drawPlayerBadge(
-          ctx,
-          cx,
-          cy - (cellPx >= 46 ? 5 : 0),
-          radius,
-          ownerUsername,
-          stat?.ownerUserId ?? ownerUsername,
-          isMe,
-          0.95,
-          statConfig,
+      if (edges.right) {
+        drawGradientStrip(
+          rx + cellPx,
+          ry,
+          rx + cellPx - edgeDepth,
+          ry,
+          rx + cellPx - edgeDepth,
+          ry,
+          edgeDepth,
+          cellPx,
         );
-      }
-
-      if (cellPx >= 36) {
-        ctx.font = `700 ${Math.max(8, Math.min(12, Math.round(cellPx * 0.16)))}px ${FONT_MONO}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const labelY = Math.min(ry + cellPx - 8, cy + Math.min(cellPx * 0.26, 22));
-        drawOutlinedText(ctx, formatNumber(val, 'compact', undefined, this.compactStyle), cx, labelY, statConfig, 2.8, cellPx - 6);
       }
     }
   }

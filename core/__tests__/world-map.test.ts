@@ -28,36 +28,35 @@ import {
   getMineralColor,
   getPlayerColor,
   getWorldMapDisplayModes,
-  isAdvancedWorldMapDisplayMode,
   isRoomClaimable,
   mergeMapRoomStat,
   normalizeMapStatsResponse,
+  normalizeWorldMapDisplayMode,
   normalizeWorldMapPreferences,
   partitionWorldMapDisplayModes,
 } from '../world-map.ts';
-import {heatPeriods, parseHeatMode} from '../world-map-stats.ts';
+import {heatMetrics, heatPeriods, parseHeatMode} from '../world-map-stats.ts';
 
 test('map layer groups cover every mode once and preserve input order', () => {
   const modes = getWorldMapDisplayModes();
-  const {primary, extraBase, heat} = partitionWorldMapDisplayModes(modes);
-  assert.deepEqual(primary.map(item => item.id), ['none', 'owner0', 'minerals0']);
-  assert.deepEqual(extraBase.map(item => item.id), ['claim0', 'power0', 'terminal0']);
+  const {base, heat} = partitionWorldMapDisplayModes(modes);
+  assert.deepEqual(base.map(item => item.id), ['none', 'owner0', 'minerals0', 'terminal0']);
   assert.equal(heat.length, 24);
-  const ids = [...primary, ...extraBase, ...heat].map(item => item.id);
-  assert.equal(new Set(ids).size, 30);
+  assert.equal(Object.keys(heatMetrics)[0], 'pvpDamage');
+  assert.equal(heat[0]?.id, 'pvpDamage8');
+  const ids = [...base, ...heat].map(item => item.id);
+  assert.equal(new Set(ids).size, 28);
+  assert.equal(ids.includes('claim0' as never), false);
+  assert.equal(ids.includes('power0' as never), false);
   assert.deepEqual(ids.sort(), modes.map(item => item.id).sort());
 
-  for (const {id} of modes) {
-    assert.equal(isAdvancedWorldMapDisplayMode(id), !['none', 'owner0', 'minerals0'].includes(id));
-  }
   assert.deepEqual(partitionWorldMapDisplayModes([...modes].reverse()), {
-    primary: primary.reverse(),
-    extraBase: extraBase.reverse(),
+    base: base.reverse(),
     heat: heat.reverse(),
   });
 });
 
-test('each map period keeps both base groups and seven distinct heat metrics', () => {
+test('each map period keeps base group and eight distinct heat metrics with pvpDamage first', () => {
   const modes = getWorldMapDisplayModes();
   const all = partitionWorldMapDisplayModes(modes);
   for (const period of heatPeriods) {
@@ -65,10 +64,10 @@ test('each map period keeps both base groups and seven distinct heat metrics', (
       const stat = parseHeatMode(id);
       return !stat || stat.period === period;
     });
-    const {primary, extraBase, heat} = partitionWorldMapDisplayModes(filtered);
-    assert.deepEqual(primary, all.primary);
-    assert.deepEqual(extraBase, all.extraBase);
+    const {base, heat} = partitionWorldMapDisplayModes(filtered);
+    assert.deepEqual(base, all.base);
     assert.equal(heat.length, 8);
+    assert.equal(parseHeatMode(heat[0]?.id ?? '')?.metric, 'pvpDamage');
     assert.ok(heat.every(({id}) => parseHeatMode(id)?.period === period));
     assert.equal(new Set(heat.map(({id}) => parseHeatMode(id)?.metric)).size, 8);
   }
@@ -428,7 +427,7 @@ test('mergeMapRoomStat clears stale ownership, sign, zone, mineral, and metric f
   assert.deepEqual(refreshedUnowned.mineral, {type: 'X', density: 4});
   assert.equal(refreshedUnowned.metrics.energyHarvested8, 420_000);
 
-  // Refreshing claim0 also clears stale reservation, sign, and zone fields
+  // Refreshing owner0 clears stale reservation, sign, and zone fields
   const initialReserved = normalizeMapStatsResponse(
     {
       ok: 1,
@@ -444,14 +443,14 @@ test('mergeMapRoomStat clears stale ownership, sign, zone, mineral, and metric f
       },
     },
     'shard0',
-    'claim0',
+    'owner0',
   ).rooms.W14N22;
   const refreshedClaimCleared = mergeMapRoomStat(
     initialReserved,
     normalizeMapStatsResponse(
       {ok: 1, stats: {W14N22: {status: 'normal'}}},
       'shard0',
-      'claim0',
+      'owner0',
     ).rooms.W14N22,
   );
   assert.equal(refreshedClaimCleared.ownerUserId, null);
@@ -652,6 +651,7 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
           width: {default: 8},
           height: {default: 6},
           alpha: {default: '0.85'},
+          lighting: {default: true},
           rotation: {default: '15'},
           flip: {default: false},
         },
@@ -697,6 +697,21 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
           },
         ],
       },
+      W13N29: {
+        status: 'normal',
+        decorations: [
+          {
+            _id: 'inst5',
+            decoration: 'decoFloor',
+            active: {world: true, floorBackgroundColor: '#442233'},
+          },
+          {
+            _id: 'inst6',
+            decoration: 'decoWall',
+            active: {world: true, backgroundColor: '#322932'},
+          },
+        ],
+      },
     },
   };
 
@@ -705,10 +720,17 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
   assert.ok(roomA.skin?.floor);
   assert.ok(roomA.skin?.wall);
   assert.equal(roomA.skin.floor.floorBackgroundColor, '#77ee88');
+  assert.equal(roomA.skin.floor.floorForegroundColor, '#50a672');
   assert.equal(roomA.skin.floor.swampColor, '#cda418');
   assert.equal(roomA.skin.wall.backgroundColor, '#158542');
+  assert.equal(roomA.skin.wall.foregroundColor, '#5bbb87');
   assert.equal(roomA.skin.wall.strokeColor, '#318b64');
   assert.equal(roomA.skin.wall.strokeLighting, 0.3);
+
+  // Missing foreground colors must remain undefined instead of injecting #ffffff
+  const roomC = normalized.rooms.W13N29;
+  assert.equal(roomC.skin?.floor?.floorForegroundColor, undefined);
+  assert.equal(roomC.skin?.wall?.foregroundColor, undefined);
 
   const roomB = normalized.rooms.W12N29;
   assert.ok(roomB.skin?.wall);
@@ -717,12 +739,13 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
   assert.equal(roomB.skin.wall.backgroundColor, '#37170f');
   assert.equal(roomB.skin.wall.foregroundAlpha, 0.5);
   assert.equal(roomB.skin.wall.strokeBrightness, 0.83);
-  // Only https graffiti graphic is kept
+  // Only https graffiti graphic is kept and lighting is coerced
   assert.equal(roomB.skin.graffiti?.length, 1);
   assert.equal(roomB.skin.graffiti?.[0].url, 'https://static.screeps.com/decorations/g1.png');
   assert.equal(roomB.skin.graffiti?.[0].x, 20);
   assert.equal(roomB.skin.graffiti?.[0].y, 18);
   assert.equal(roomB.skin.graffiti?.[0].alpha, 0.85);
+  assert.equal(roomB.skin.graffiti?.[0].lighting, true);
   assert.equal(roomB.skin.graffiti?.[0].rotation, 15);
   assert.equal(roomB.skin.graffiti?.[0].flip, true);
 
@@ -797,21 +820,44 @@ test('isRoomClaimable enforces official controller, ownership, status, openTime,
   assert.equal(isRoomClaimable('W14N23', {...baseNormal, respawnUntil: now - 10_000}, now), true);
 });
 
-test('normalizeWorldMapPreferences falls back cleanly and preserves boolean overrides', () => {
+test('normalizeWorldMapPreferences migrates legacy fields and falls back cleanly', () => {
   assert.deepEqual(normalizeWorldMapPreferences(null), DEFAULT_WORLD_MAP_PREFERENCES);
   assert.deepEqual(normalizeWorldMapPreferences([]), DEFAULT_WORLD_MAP_PREFERENCES);
   assert.deepEqual(
     normalizeWorldMapPreferences({
       showPlayerUnits: false,
+      unitsColorMode: 'classic',
       showMapVisuals: 'invalid',
-      highlightClaimableRooms: false,
+      showZones: false,
+      highlightClaimableRooms: true,
     }),
     {
       showPlayerUnits: false,
+      unitsColorMode: 'classic',
       showMapVisuals: true,
-      highlightClaimableRooms: false,
+      showZones: false,
+      highlightMode: 'claimable',
     },
   );
+  assert.deepEqual(
+    normalizeWorldMapPreferences({
+      highlightMode: 'power',
+      highlightClaimableRooms: true,
+    }),
+    {
+      ...DEFAULT_WORLD_MAP_PREFERENCES,
+      highlightMode: 'power',
+    },
+  );
+});
+
+test('normalizeWorldMapDisplayMode migrates legacy modes and unknown fallbacks', () => {
+  assert.equal(normalizeWorldMapDisplayMode('none0'), 'none');
+  assert.equal(normalizeWorldMapDisplayMode('claim0'), 'owner0');
+  assert.equal(normalizeWorldMapDisplayMode('power0'), 'owner0');
+  assert.equal(normalizeWorldMapDisplayMode('unknown_mode'), 'owner0');
+  assert.equal(normalizeWorldMapDisplayMode('terminal0'), 'terminal0');
+  assert.equal(normalizeWorldMapDisplayMode('pvpDamage8'), 'pvpDamage8');
 });
 
 test('formatWorldRoomTerminalNodeStatus handles visibility, null, full active, damaged, and regrowing states', () => {

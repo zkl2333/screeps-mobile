@@ -12,20 +12,25 @@ import {
   buildRoomSkinCacheKey,
   canScheduleTileEntry,
   computeDynamicCacheLimit,
+  computeRoomMap2UserColorSignature,
   evaluateTileFailureTransition,
   hasLandscapeSkin,
   isRoomMap2CacheEntryValid,
   planTileLoadQueue,
   pruneLruCache,
+  resolveAvailableMaskFill,
+  resolveMineralIconScale,
   resolveOfficialClaimableMaskFill,
   resolveOwnerModeCellTint,
+  resolvePowerHighlightFill,
   resolveRoomSkinPalette,
   resolveRoomZoneKind,
   resolveSafeModeFrameGeometry,
   resolveWorldMapDpr,
   resolveWorldMapLod,
-  resolveWorldZoneOverlayFill,
+  resolveZoneBorderEdges,
   WORLD_CACHE_VISIBLE_HEADROOM,
+  WORLD_ZONE_BORDER_RGB,
   WORLD_GRAFFITI_MIN_CELL_PX,
   WORLD_GRID_LINE_COLOR,
   WORLD_GRID_LINE_MIN_CELL_PX,
@@ -1072,42 +1077,42 @@ test('resolveSafeModeFrameGeometry scales lineWidth smoothly in [1, 3] px and re
 
   // Far zoom (cellPx <= 50): 1px stroke inset by 1px to avoid grid line overlap
   assert.deepEqual(resolveSafeModeFrameGeometry(20), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 1,
     inset: 1,
   });
   assert.deepEqual(resolveSafeModeFrameGeometry(50), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 1,
     inset: 1,
   });
 
   // Mid zoom (50 < cellPx < 150): continuous transition
   assert.deepEqual(resolveSafeModeFrameGeometry(100), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 2,
     inset: 1,
   });
   assert.deepEqual(resolveSafeModeFrameGeometry(125), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 2.5,
     inset: 1.25,
   });
 
   // Close zoom (cellPx >= 150): capped at 3px stroke inset by 1.5px (flush to room edges)
   assert.deepEqual(resolveSafeModeFrameGeometry(150), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 3,
     inset: 1.5,
   });
   assert.deepEqual(resolveSafeModeFrameGeometry(300), {
-    strokeStyle: 'rgba(255, 232, 0, 0.22)',
+    strokeStyle: 'rgba(255, 232, 0, 0.31)',
     lineWidth: 3,
     inset: 1.5,
   });
 });
 
-test('resolveRoomZoneKind and resolveWorldZoneOverlayFill resolve full-cell translucent zone fills', () => {
+test('resolveRoomZoneKind and resolveZoneBorderEdges omit internal seams between matching zone neighbors', () => {
   const nowMs = 1_700_000_000_000;
   const future = nowMs + 86_400_000;
   const past = nowMs - 1000;
@@ -1117,9 +1122,26 @@ test('resolveRoomZoneKind and resolveWorldZoneOverlayFill resolve full-cell tran
   assert.equal(resolveRoomZoneKind({noviceUntil: past, respawnUntil: past}, nowMs), null);
   assert.equal(resolveRoomZoneKind(undefined, nowMs), null);
 
-  assert.equal(resolveWorldZoneOverlayFill('novice'), 'rgba(87, 255, 89, 0.10)');
-  assert.equal(resolveWorldZoneOverlayFill('respawn'), 'rgba(0, 110, 255, 0.15)');
-  assert.equal(resolveWorldZoneOverlayFill(null), null);
+  assert.deepEqual(WORLD_ZONE_BORDER_RGB.novice, [87, 255, 89]);
+  assert.deepEqual(WORLD_ZONE_BORDER_RGB.respawn, [0, 110, 255]);
+
+  const rooms = new Map<string, {noviceUntil?: number; respawnUntil?: number}>([
+    ['E1S1', {noviceUntil: future}],
+    ['E2S1', {noviceUntil: future}],
+    ['E1S2', {noviceUntil: future}],
+    ['E2S2', {respawnUntil: future}],
+  ]);
+  const lookupZone = (name: string) => resolveRoomZoneKind(rooms.get(name), nowMs);
+  // E1S1 (wx=1, wy=1) has novice neighbor on right (E2S1) and bottom (E1S2) -> only top & left outer borders drawn
+  assert.deepEqual(
+    resolveZoneBorderEdges(1, 1, 'novice', lookupZone),
+    {top: true, right: false, bottom: false, left: true},
+  );
+  // E2S2 (wx=2, wy=2) is isolated respawn neighbor (neighbors are novice or empty) -> all 4 outer borders drawn
+  assert.deepEqual(
+    resolveZoneBorderEdges(2, 2, 'respawn', lookupZone),
+    {top: true, right: true, bottom: true, left: true},
+  );
 });
 
 test('resolveOwnerModeCellTint keeps terrain-visible owner0 clean and applies soft tint only in macro overview', () => {
@@ -1288,7 +1310,25 @@ test('WorldMapRenderer renders skinned terrain locally when showDecorations is O
   const palette = resolveRoomSkinPalette(sampleSkin);
   assert.notEqual(palette.plain, '#2B2B2B');
   assert.notEqual(palette.wall, '#000000');
-  assert.ok(palette.wallStroke);
+  // HSL softening removes wallStroke/swampStroke and mutes bright backgrounds without foreground flood
+  assert.equal(palette.wallStroke, null);
+  assert.equal(palette.swampStroke, null);
+  const parseHexAvg = (hex: string) => {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+    assert.ok(m, `Expected #rrggbb color, got ${hex}`);
+    return (parseInt(m[1], 16) + parseInt(m[2], 16) + parseInt(m[3], 16)) / 3;
+  };
+  const plainAvg = parseHexAvg(palette.plain);
+  assert.ok(plainAvg < 130, `Softened plain color should stay darker than raw lime #77ee88 (avg=${plainAvg})`);
+
+  // Missing foregroundColor does not inject pure white and 7:3 swamp stays soft
+  const darkWallPalette = resolveRoomSkinPalette({
+    floor: {floorBackgroundColor: '#8eff99', floorBackgroundBrightness: 1, swampColor: '#cda418'},
+    wall: {backgroundColor: '#322932', backgroundBrightness: 0.7},
+  });
+  const wallAvg = parseHexAvg(darkWallPalette.wall);
+  assert.ok(wallAvg < 45, `Softened dark purple wall should stay dark (avg=${wallAvg})`);
+  assert.equal(darkWallPalette.wallStroke, null);
 
   const terrainEncoded = '1'.repeat(100) + '0'.repeat(2300) + '2'.repeat(100);
   renderer.applyWorldData({
@@ -1351,7 +1391,7 @@ test('WorldMapRenderer renders skinned terrain locally when showDecorations is O
   );
 });
 
-test('resolveOfficialClaimableMaskFill applies claimable reverse-mask rules', () => {
+test('resolveOfficialClaimableMaskFill, resolvePowerHighlightFill, resolveAvailableMaskFill, and resolveMineralIconScale work cleanly', () => {
   const now = 1_750_000_000_000;
   const normalUnowned = {
     status: 'normal',
@@ -1364,116 +1404,59 @@ test('resolveOfficialClaimableMaskFill applies claimable reverse-mask rules', ()
     respawnUntil: null,
   };
 
-  // Unloaded room stat must stay unmasked
+  // Unloaded room stat stays unmasked across all highlight layers
   assert.equal(resolveOfficialClaimableMaskFill('normal', undefined, now), null);
   assert.equal(resolveOfficialClaimableMaskFill('highway', null, now), null);
+  assert.equal(resolvePowerHighlightFill(undefined), null);
+  assert.equal(resolveAvailableMaskFill(undefined, now), null);
 
-  // Normal unowned claimable room stays completely transparent (no mask, border, or ring)
+  // Normal unowned claimable room stays completely transparent (even inside Novice/Respawn)
   assert.equal(resolveOfficialClaimableMaskFill('normal', normalUnowned, now), null);
-
-  // Closed, out-of-borders, non-normal without safeMode, or future openTime -> #4D0F0F @ 0.50
   assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'closed'}, now),
-    'rgba(77, 15, 15, 0.50)',
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, noviceUntil: now + 60_000}, now),
+    null,
   );
   assert.equal(
-    resolveOfficialClaimableMaskFill('highway', {...normalUnowned, status: 'out of borders'}, now),
-    'rgba(77, 15, 15, 0.50)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'locked'}, now),
-    'rgba(77, 15, 15, 0.50)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, openTime: now + 60_000}, now),
-    'rgba(77, 15, 15, 0.50)',
-  );
-  // Past openTime is already open -> claimable (null)
-  assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, openTime: now - 1_000}, now),
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, respawnUntil: now + 60_000}, now),
     null,
   );
 
-  // Claimed, reserved, highway, SK, and center rooms -> #FF3232 @ 0.20
+  // AvailableLayer covers closed / out of borders / future openTime with rgba(0,0,0,0.50) unless safeMode
+  assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'closed'}, now), 'rgba(0, 0, 0, 0.50)');
+  assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'out of borders'}, now), 'rgba(0, 0, 0, 0.50)');
+  assert.equal(resolveAvailableMaskFill({...normalUnowned, openTime: now + 60_000}, now), 'rgba(0, 0, 0, 0.50)');
+  assert.equal(resolveAvailableMaskFill({...normalUnowned, openTime: now - 1_000}, now), null);
+  assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'restricted', safeMode: true}, now), null);
+
+  // ClaimableLayer marks all non-claimable rooms red @ 0.20
   assert.equal(
-    resolveOfficialClaimableMaskFill(
-      'normal',
-      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 8, isClaimed: true},
-      now,
-    ),
-    'rgba(255, 50, 50, 0.20)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill(
-      'normal',
-      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 0, isReserved: true},
-      now,
-    ),
+    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, ownerUserId: 'u1', ownerLevel: 8, isClaimed: true}, now),
     'rgba(255, 50, 50, 0.20)',
   );
   assert.equal(
     resolveOfficialClaimableMaskFill('normal', {...normalUnowned, isReserved: true}, now),
     'rgba(255, 50, 50, 0.20)',
   );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('highway', normalUnowned, now),
-    'rgba(255, 50, 50, 0.20)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('sk', normalUnowned, now),
-    'rgba(255, 50, 50, 0.20)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('center', normalUnowned, now),
-    'rgba(255, 50, 50, 0.20)',
-  );
-  // Non-normal status with safeMode falls into unclaimable red mask
-  assert.equal(
-    resolveOfficialClaimableMaskFill(
-      'normal',
-      {...normalUnowned, status: 'restricted', safeMode: true},
-      now,
-    ),
-    'rgba(255, 50, 50, 0.20)',
-  );
+  assert.equal(resolveOfficialClaimableMaskFill('highway', normalUnowned, now), 'rgba(255, 50, 50, 0.20)');
+  assert.equal(resolveOfficialClaimableMaskFill('sk', normalUnowned, now), 'rgba(255, 50, 50, 0.20)');
+  assert.equal(resolveOfficialClaimableMaskFill('center', normalUnowned, now), 'rgba(255, 50, 50, 0.20)');
+  assert.equal(resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'closed'}, now), 'rgba(255, 50, 50, 0.20)');
 
-  // Active Novice area claimable room -> #57FF59 @ 0.10
-  assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, noviceUntil: now + 60_000}, now),
-    'rgba(87, 255, 89, 0.10)',
-  );
-  // Owned or highway room inside Novice area still takes unclaimable red priority
-  assert.equal(
-    resolveOfficialClaimableMaskFill(
-      'normal',
-      {...normalUnowned, ownerUserId: 'u1', ownerLevel: 3, isClaimed: true, noviceUntil: now + 60_000},
-      now,
-    ),
-    'rgba(255, 50, 50, 0.20)',
-  );
-  assert.equal(
-    resolveOfficialClaimableMaskFill('highway', {...normalUnowned, noviceUntil: now + 60_000}, now),
-    'rgba(255, 50, 50, 0.20)',
-  );
+  // PowerLayer marks enabled red @ 0.20 and disabled loaded normal rooms blue @ 0.16
+  assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: true}), 'rgba(255, 50, 50, 0.20)');
+  assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: false}), 'rgba(0, 110, 255, 0.16)');
+  assert.equal(resolvePowerHighlightFill({status: 'closed', isPowerEnabled: false}), null);
+  assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: undefined}), null);
 
-  // Active Respawn area claimable room -> #006EFF @ 0.15
-  assert.equal(
-    resolveOfficialClaimableMaskFill('normal', {...normalUnowned, respawnUntil: now + 60_000}, now),
-    'rgba(0, 110, 255, 0.15)',
-  );
-
-  // Expired Novice / Respawn timestamps revert to plain claimable (null)
-  assert.equal(
-    resolveOfficialClaimableMaskFill(
-      'normal',
-      {...normalUnowned, noviceUntil: now - 10_000, respawnUntil: now - 5_000},
-      now,
-    ),
-    null,
-  );
+  // Mineral density scale (1..4)
+  assert.ok(Math.abs(resolveMineralIconScale(1) - 0.4) < 1e-9);
+  assert.ok(Math.abs(resolveMineralIconScale(2) - 0.6) < 1e-9);
+  assert.ok(Math.abs(resolveMineralIconScale(3) - 0.8) < 1e-9);
+  assert.equal(resolveMineralIconScale(4), 1);
+  assert.equal(resolveMineralIconScale(9), 1);
 });
 
-test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClaimableRooms preferences', t => {
+test('WorldMapRenderer honors showPlayerUnits, unitsColorMode, showMapVisuals, showZones, and highlightMode preferences', t => {
   installFakeDom(t);
 
   const drawnTexts: string[] = [];
@@ -1517,6 +1500,7 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
       actualBoundingBoxAscent: 8,
       actualBoundingBoxDescent: 2,
     }),
+    createLinearGradient: () => ({addColorStop: () => {}}),
     setLineDash: () => {},
     fillStyle: '',
     strokeStyle: '',
@@ -1556,10 +1540,21 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
     users: {u1: [[25, 25]]},
   };
 
-  // Cache validity must respect showPlayerUnits flag
-  const cacheStub = {data: map2UsersOnly, currentUserId: 'u1', showPlayerUnits: true};
-  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', true), true);
-  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', false), false);
+  // Cache validity must respect showPlayerUnits, unitsColorMode, and userColorSignature
+  const usersMap = new Map([['u1', {id: 'u1', username: 'Me', badge: {type: 1, color1: '#22aa44'}}]]);
+  const sigBadge = computeRoomMap2UserColorSignature(map2UsersOnly, usersMap, 'u1', 'badge', true);
+  const sigClassic = computeRoomMap2UserColorSignature(map2UsersOnly, usersMap, 'u1', 'classic', true);
+  const cacheStub = {
+    data: map2UsersOnly,
+    currentUserId: 'u1',
+    showPlayerUnits: true,
+    unitsColorMode: 'badge' as const,
+    userColorSignature: sigBadge,
+  };
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', true, 'badge', sigBadge), true);
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', false, 'badge', sigBadge), false);
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', true, 'classic', sigClassic), false);
+  assert.equal(isRoomMap2CacheEntryValid(cacheStub, map2UsersOnly, 'u1', true, 'badge', 'u1:#ff0000'), false);
 
   const visualSample = [
     JSON.stringify({
@@ -1599,18 +1594,20 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
     currentUserId: 'u1',
     displayMode: 'none',
     showPlayerUnits: true,
+    unitsColorMode: 'badge',
     showMapVisuals: true,
-    highlightClaimableRooms: true,
+    showZones: true,
+    highlightMode: 'claimable',
     mapVisual: visualSample,
   });
 
   renderer.applyWorldData({
     rooms: {
       // Unowned normal room -> claimable (stays transparent)
-      E1S1: {roomName: 'E1S1', status: 'normal', ownerUserId: null, ownerLevel: 0},
-      // Owned room -> unclaimable (#FF3232 @ 0.20)
-      E2S1: {roomName: 'E2S1', status: 'normal', ownerUserId: 'u1', ownerLevel: 8, isClaimed: true},
-      // Closed room -> closed/out-of-borders dark red (#4D0F0F @ 0.50)
+      E1S1: {roomName: 'E1S1', status: 'normal', ownerUserId: null, ownerLevel: 0, isPowerEnabled: false},
+      // Owned room with power -> unclaimable (#FF3232 @ 0.20)
+      E2S1: {roomName: 'E2S1', status: 'normal', ownerUserId: 'u1', ownerLevel: 8, isClaimed: true, isPowerEnabled: true},
+      // Closed room -> independent AvailableLayer (#000000 @ 0.50) + claimable mask
       E3S1: {roomName: 'E3S1', status: 'closed', ownerUserId: null, ownerLevel: 0},
     },
     roomMap2: {
@@ -1620,7 +1617,7 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
 
   assert.equal(renderer.getMapVisualCount(), 3);
 
-  // Frame 1: all three preferences ON
+  // Frame 1: preferences ON with highlightMode='claimable'
   drawnTexts.length = 0;
   strokeColors.length = 0;
   fillColors.length = 0;
@@ -1640,30 +1637,21 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   assert.equal(
     fillColors.includes('rgba(255, 50, 50, 0.20)'),
     true,
-    'unclaimable owned room should receive official reverse red mask',
+    'unclaimable owned room should receive red mask when highlightMode=claimable',
   );
   assert.equal(
-    fillColors.includes('rgba(77, 15, 15, 0.50)'),
+    fillColors.includes('rgba(0, 0, 0, 0.50)'),
     true,
-    'closed room should receive official dark red mask when highlightClaimableRooms is ON',
+    'closed room should receive independent AvailableLayer black mask',
   );
-  assert.equal(
-    fillColors.some(c => c.includes('52, 211, 153')),
-    false,
-    'claimable room must not draw legacy green fill',
-  );
-  assert.equal(
-    strokeColors.some(c => c.includes('52, 211, 153') || c.includes('110, 231, 183')),
-    false,
-    'claimable room must not draw legacy green border or corner ring',
-  );
-  assert.equal(arcCalls, 0, 'official reverse mask must not draw any corner circles');
+  assert.equal(fillColors.includes('rgba(0, 110, 255, 0.16)'), false);
+  assert.equal(arcCalls, 0);
 
-  // Frame 2: turn OFF showPlayerUnits, showMapVisuals, and highlightClaimableRooms
+  // Frame 2: turn OFF showPlayerUnits, showMapVisuals, and highlightMode='none'
   renderer.applyWorldData({
     showPlayerUnits: false,
     showMapVisuals: false,
-    highlightClaimableRooms: false,
+    highlightMode: 'none',
   });
   drawnTexts.length = 0;
   strokeColors.length = 0;
@@ -1682,12 +1670,12 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   assert.equal(drawnTexts.includes('TARGET_ALPHA'), false);
   assert.equal(strokeColors.includes('#FF00AA'), false);
   assert.equal(fillColors.includes('rgba(255, 50, 50, 0.20)'), false);
-  assert.equal(fillColors.includes('rgba(77, 15, 15, 0.50)'), false);
+  // AvailableLayer stays independent of highlightMode
+  assert.equal(fillColors.includes('rgba(0, 0, 0, 0.50)'), true);
 
-  // Frame 3: switch displayMode to claim0 with highlightClaimableRooms OFF -> uses same official reverse mask with zero circles
+  // Frame 3: switch highlightMode to 'power' -> PowerLayer draws red (enabled) and blue (disabled)
   renderer.applyWorldData({
-    displayMode: 'claim0',
-    highlightClaimableRooms: false,
+    highlightMode: 'power',
   });
   fillColors.length = 0;
   strokeColors.length = 0;
@@ -1701,8 +1689,8 @@ test('WorldMapRenderer honors showPlayerUnits, showMapVisuals, and highlightClai
   });
 
   assert.equal(fillColors.includes('rgba(255, 50, 50, 0.20)'), true);
-  assert.equal(fillColors.includes('rgba(77, 15, 15, 0.50)'), true);
-  assert.equal(arcCalls, 0, 'claim0 display mode must not draw center circles');
+  assert.equal(fillColors.includes('rgba(0, 110, 255, 0.16)'), true);
+  assert.equal(arcCalls, 0);
 });
 
 test('WorldMapRenderer managedTileCache uses RN-injected data URIs without remote S3 requests and clears on resetTileCache', t => {

@@ -206,9 +206,7 @@ export function WorldMapRoomCard({
     ? modeMeta.label + ' · ' + (stat?.loadedModes[displayMode]
       ? formatNumber(stat.metrics[displayMode] ?? 0, 'compact', locale, compactNumberStylePreference)
       : '…')
-    : displayMode === 'power0' && (stat?.metrics.power0 ?? 0) > 0
-      ? t('components.worldRoomSheet.metricPower', {value: formatNumber(stat?.metrics.power0, 'compact', locale, compactNumberStylePreference)})
-      : null;
+    : null;
 
   const terminalNodeInfo = formatWorldRoomTerminalNodeStatus(stat, displayMode, locale);
 

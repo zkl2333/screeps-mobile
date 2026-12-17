@@ -1,12 +1,12 @@
 export const heatMetrics = {
-  energyHarvested: '#F59E0B',
+  pvpDamage: '#EC4899',
   energyControl: '#38BDF8',
+  energyHarvested: '#F59E0B',
   energyConstruction: '#4ADE80',
   energyCreeps: '#FB923C',
   creepsProduced: '#A78BFA',
   creepsLost: '#F43F5E',
   powerProcessed: '#EF4444',
-  pvpDamage: '#EC4899',
 } as const;
 export const heatPeriods = [8, 180, 1440] as const;
 export type HeatPeriod = typeof heatPeriods[number];
@@ -29,8 +29,12 @@ export function heatFill(accent: string, ratio: number, overview = false) {
   return `rgba(${rgb >> 16}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${alpha.toFixed(2)})`;
 }
 
-export function showClaimMask(mode: string, highlight: boolean) {
-  return mode === 'claim0' || highlight;
+export function showClaimMask(highlightMode: string): boolean {
+  return highlightMode === 'claimable';
+}
+
+export function showPowerMask(highlightMode: string): boolean {
+  return highlightMode === 'power';
 }
 
 export interface ShardClock {

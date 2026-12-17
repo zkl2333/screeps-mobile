@@ -706,8 +706,10 @@ test('computeWorldDataDelta tracks world map preferences, showDecorations, and m
   const base = makeBaseState({
     showDecorations: true,
     showPlayerUnits: true,
+    unitsColorMode: 'badge',
     showMapVisuals: true,
-    highlightClaimableRooms: true,
+    showZones: true,
+    highlightMode: 'claimable',
     mapVisual: visualA,
   });
 
@@ -715,8 +717,10 @@ test('computeWorldDataDelta tracks world map preferences, showDecorations, and m
   assert.ok(initialDelta);
   assert.equal(initialDelta.showDecorations, true);
   assert.equal(initialDelta.showPlayerUnits, true);
+  assert.equal(initialDelta.unitsColorMode, 'badge');
   assert.equal(initialDelta.showMapVisuals, true);
-  assert.equal(initialDelta.highlightClaimableRooms, true);
+  assert.equal(initialDelta.showZones, true);
+  assert.equal(initialDelta.highlightMode, 'claimable');
   assert.equal(initialDelta.mapVisual, visualA);
 
   // Unchanged snapshot emits null
@@ -727,16 +731,20 @@ test('computeWorldDataDelta tracks world map preferences, showDecorations, and m
     ...base,
     showDecorations: false,
     showPlayerUnits: false,
+    unitsColorMode: 'classic',
     showMapVisuals: false,
-    highlightClaimableRooms: false,
+    showZones: false,
+    highlightMode: 'power',
     mapVisual: null,
   };
   const toggleDelta = computeWorldDataDelta(base, toggled);
   assert.deepEqual(toggleDelta, {
     showDecorations: false,
     showPlayerUnits: false,
+    unitsColorMode: 'classic',
     showMapVisuals: false,
-    highlightClaimableRooms: false,
+    showZones: false,
+    highlightMode: 'power',
     mapVisual: null,
   });
 });

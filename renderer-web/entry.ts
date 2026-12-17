@@ -488,8 +488,10 @@ class OfficialRoomHost {
       worldPreferences: {
         showDecorations: this.worldRenderer.showDecorations,
         showPlayerUnits: this.worldRenderer.showPlayerUnits,
+        unitsColorMode: this.worldRenderer.unitsColorMode,
         showMapVisuals: this.worldRenderer.showMapVisuals,
-        highlightClaimableRooms: this.worldRenderer.highlightClaimableRooms,
+        showZones: this.worldRenderer.showZones,
+        highlightMode: this.worldRenderer.highlightMode,
       },
       worldMapVisualCount: this.worldRenderer.getMapVisualCount(),
       decorationsCount: this.activeDecorations.length,

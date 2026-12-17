@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {computeWorldDataDelta, type SeamlessWorldSyncState} from '../seamless-world-sync.ts';
-import {composeHeatMode, parseHeatMode, showClaimMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../world-map-stats.ts';
+import {composeHeatMode, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../world-map-stats.ts';
 import {
   createDemoWorldMapState, formatZoneRemainingDuration, getDisplayModeMeta, mergeMapRoomStat,
   normalizeMapStatsResponse, normalizeWorldMapPreferences, parseWorldSearch, pickRandomWorldRoom,
@@ -10,11 +10,11 @@ import {
 test('status survives partial stats and explicit deactivation wins', () => {
   const read = (fields: object) => normalizeMapStatsResponse({stats: {W1N1: fields}}, 'shard0').rooms.W1N1;
   for (const safeMode of [true, 45678, 1900000000000]) {
-    const room = mergeMapRoomStat(read({safeMode, powerEnabled: true}), read({power0: 45}));
+    const room = mergeMapRoomStat(read({safeMode, powerEnabled: true}), read({energyHarvested8: [{value: 45}]}));
     assert.equal(room.safeMode, true);
     assert.equal(room.safeModeUntil, safeMode === true ? null : safeMode);
     assert.equal(room.isPowerEnabled, true);
-    assert.equal(room.metrics.power0, 45);
+    assert.equal(room.metrics.energyHarvested8, 45);
     assert.equal(isSafeModeActive(room, 1900000000001), safeMode !== 1900000000000);
     const off = mergeMapRoomStat(room, read({safeMode: false, isPowerEnabled: false}));
     assert.equal(off.safeMode, false);
@@ -54,12 +54,14 @@ test('zone labels drop expired values and retain sub-hour precision', () => {
   assert.equal(formatZoneRemainingDuration(86400000, 0, 'zh-Hans'), '剩 1 天');
 });
 
-test('claim view forces the mask while terrain and ownership opt in', () => {
+test('showClaimMask and showPowerMask distinguish mutual-exclusive highlight modes', () => {
   const defaults = normalizeWorldMapPreferences({});
-  for (const mode of ['none', 'owner0', 'claim0']) {
-    assert.equal(showClaimMask(mode, defaults.highlightClaimableRooms), mode === 'claim0');
-    assert.equal(showClaimMask(mode, true), true);
-  }
+  assert.equal(showClaimMask(defaults.highlightMode), false);
+  assert.equal(showPowerMask(defaults.highlightMode), false);
+  assert.equal(showClaimMask('claimable'), true);
+  assert.equal(showPowerMask('claimable'), false);
+  assert.equal(showClaimMask('power'), false);
+  assert.equal(showPowerMask('power'), true);
 });
 
 test('search preserves player case and random jumps avoid current and inaccessible rooms', () => {
