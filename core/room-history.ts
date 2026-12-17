@@ -1,5 +1,6 @@
 import {t, type SupportedLocale} from './i18n/index.ts';
-import {buildDemoLiveTerrainEncoded, DEMO_USER_ID, DEMO_USERNAME} from './live-room-demo.ts';
+import {DEMO_USER_ID, DEMO_USERNAME} from './live-room-demo.ts';
+import {generateMockTerrainEncoded} from './terrain.ts';
 import type {
   LiveRoomCreepBodyPart,
   LiveRoomObject,
@@ -1216,7 +1217,7 @@ export function createDemoHistorySession(
   return {
     roomName,
     shard,
-    terrainEncoded: buildDemoLiveTerrainEncoded(),
+    terrainEncoded: generateMockTerrainEncoded(roomName),
     firstTick: DEMO_HISTORY_START_TICK,
     latestTick: DEMO_HISTORY_START_TICK + DEMO_HISTORY_TOTAL_TICKS - 1,
     chunkSize: HISTORY_CHUNK_SIZE,

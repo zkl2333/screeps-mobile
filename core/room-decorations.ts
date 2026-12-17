@@ -1653,6 +1653,339 @@ export function resolveRoomDecorationFetchPlan(
   };
 }
 
+function encodeDemoSvgDataUri(rawSvg: string): string {
+  const normalized = normalizeDecorationSvgXml(rawSvg) ?? rawSvg;
+  const encoded = encodeDecorationImageDataUri(stringToUtf8Bytes(normalized), 'image/svg+xml');
+  if (!encoded) {
+    throw new Error('Failed to encode demo SVG decoration data URI');
+  }
+  return encoded;
+}
+
+export const DEMO_FLOOR_TEXTURE_DATA_URI = encodeDemoSvgDataUri(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">' +
+    '<defs><pattern id="demoGrid" width="32" height="32" patternUnits="userSpaceOnUse">' +
+    '<path d="M32 0H0v32" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>' +
+    '<circle cx="16" cy="16" r="1.4" fill="rgba(255,255,255,0.34)"/>' +
+    '</pattern></defs>' +
+    '<rect width="256" height="256" fill="url(#demoGrid)"/>' +
+    '<path d="M0 128H256M128 0V256" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>' +
+    '</svg>',
+);
+
+export const DEMO_WALL_TEXTURE_DATA_URI = encodeDemoSvgDataUri(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">' +
+    '<defs><pattern id="demoFacet" width="64" height="64" patternUnits="userSpaceOnUse">' +
+    '<polygon points="32,4 60,20 60,44 32,60 4,44 4,20" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.42)" stroke-width="1.5"/>' +
+    '<path d="M32 4V60M4 20L60 44M60 20L4 44" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>' +
+    '</pattern></defs>' +
+    '<rect width="256" height="256" fill="url(#demoFacet)"/>' +
+    '</svg>',
+);
+
+export const DEMO_GRAFFITI_DIAMOND_DATA_URI = encodeDemoSvgDataUri(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">' +
+    '<polygon points="32,4 60,32 32,60 4,32" fill="white"/>' +
+    '</svg>',
+);
+
+interface DemoRoomSkinSpec {
+  idSuffix: string;
+  floor: {
+    floorBackgroundColor: string;
+    floorBackgroundBrightness: number;
+    floorForegroundUrl: string;
+    floorForegroundColor: string;
+    floorForegroundBrightness: number;
+    floorForegroundAlpha: number;
+    swampColor: string;
+    swampStrokeColor: string;
+    swampStrokeWidth: number;
+    roadsColor: string;
+    roadsBrightness: number;
+  };
+  wall: {
+    backgroundColor: string;
+    backgroundBrightness: number;
+    foregroundUrl: string;
+    foregroundColor: string;
+    foregroundBrightness: number;
+    foregroundAlpha: number;
+    strokeColor: string;
+    strokeBrightness: number;
+    strokeWidth: number;
+    strokeLighting: number;
+  };
+  graffiti: Array<{
+    id: string;
+    url: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    alpha: number;
+    brightness: number;
+    rotation: number;
+    flip: boolean;
+    lighting: boolean;
+    color: string;
+  }>;
+}
+
+const DEMO_ROOM_SKIN_PRESETS: Record<string, DemoRoomSkinSpec> = {
+  'shard0:W14N23': {
+    idSuffix: 'w14n23',
+    floor: {
+      floorBackgroundColor: '#362747',
+      floorBackgroundBrightness: 1,
+      floorForegroundUrl: DEMO_FLOOR_TEXTURE_DATA_URI,
+      floorForegroundColor: '#6B4E9B',
+      floorForegroundBrightness: 1,
+      floorForegroundAlpha: 0.45,
+      swampColor: '#2E5957',
+      swampStrokeColor: '#48A999',
+      swampStrokeWidth: 42,
+      roadsColor: '#9E8CC2',
+      roadsBrightness: 1,
+    },
+    wall: {
+      backgroundColor: '#1E142B',
+      backgroundBrightness: 1,
+      foregroundUrl: DEMO_WALL_TEXTURE_DATA_URI,
+      foregroundColor: '#8B5CF6',
+      foregroundBrightness: 1,
+      foregroundAlpha: 0.55,
+      strokeColor: '#C084FC',
+      strokeBrightness: 1,
+      strokeWidth: 24,
+      strokeLighting: 0.35,
+    },
+    graffiti: [
+      {
+        id: 'demo-graffiti-w14n23',
+        url: DEMO_GRAFFITI_DIAMOND_DATA_URI,
+        x: 2,
+        y: 2,
+        width: 14,
+        height: 14,
+        alpha: 0.85,
+        brightness: 1,
+        rotation: 0,
+        flip: false,
+        lighting: false,
+        color: '#a855f7',
+      },
+    ],
+  },
+  'shard0:W15N22': {
+    idSuffix: 'w15n22',
+    floor: {
+      floorBackgroundColor: '#5B232B',
+      floorBackgroundBrightness: 0.9,
+      floorForegroundUrl: DEMO_FLOOR_TEXTURE_DATA_URI,
+      floorForegroundColor: '#9D3B46',
+      floorForegroundBrightness: 1,
+      floorForegroundAlpha: 0.4,
+      swampColor: '#69411E',
+      swampStrokeColor: '#B5742E',
+      swampStrokeWidth: 40,
+      roadsColor: '#C48A8A',
+      roadsBrightness: 1,
+    },
+    wall: {
+      backgroundColor: '#260E14',
+      backgroundBrightness: 1,
+      foregroundUrl: DEMO_WALL_TEXTURE_DATA_URI,
+      foregroundColor: '#D94862',
+      foregroundBrightness: 1,
+      foregroundAlpha: 0.45,
+      strokeColor: '#F472B6',
+      strokeBrightness: 0.9,
+      strokeWidth: 20,
+      strokeLighting: 0.25,
+    },
+    graffiti: [
+      {
+        id: 'demo-graffiti-w15n22',
+        url: DEMO_GRAFFITI_DIAMOND_DATA_URI,
+        x: 4,
+        y: 4,
+        width: 12,
+        height: 12,
+        alpha: 0.9,
+        brightness: 1,
+        rotation: 0,
+        flip: false,
+        lighting: true,
+        color: '#f43f5e',
+      },
+    ],
+  },
+};
+
+function resolveDemoRoomSkinPreset(shard: string, roomName: string): DemoRoomSkinSpec | null {
+  const cleanShard = typeof shard === 'string' ? shard.trim() : '';
+  const cleanRoom = typeof roomName === 'string' ? roomName.trim().toUpperCase() : '';
+  if (!cleanShard || !isValidRoomName(cleanRoom)) return null;
+  return DEMO_ROOM_SKIN_PRESETS[`${cleanShard}:${cleanRoom}`] ?? null;
+}
+
+/**
+ * Shared offline world-map skin preset for Demo mode rooms. Keeps world-map
+ * colors, foreground textures, and graffiti aligned with live-room decorations.
+ */
+export function getDemoWorldMapRoomSkin(shard: string, roomName: string): {
+  floor: {
+    floorBackgroundColor: string;
+    floorBackgroundBrightness: number;
+    floorForegroundUrl: string;
+    floorForegroundColor: string;
+    floorForegroundBrightness: number;
+    floorForegroundAlpha: number;
+    swampColor: string;
+    swampStrokeColor: string;
+    roadsColor: string;
+    roadsBrightness: number;
+  };
+  wall: {
+    backgroundColor: string;
+    backgroundBrightness: number;
+    foregroundUrl: string;
+    foregroundColor: string;
+    foregroundBrightness: number;
+    foregroundAlpha: number;
+    strokeColor: string;
+    strokeBrightness: number;
+    strokeWidth: number;
+    strokeLighting: number;
+  };
+  graffiti: Array<{
+    id: string;
+    url: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    alpha: number;
+    brightness: number;
+    rotation: number;
+    flip: boolean;
+    lighting: boolean;
+    color: string;
+  }>;
+} | null {
+  const preset = resolveDemoRoomSkinPreset(shard, roomName);
+  if (!preset) return null;
+  return {
+    floor: {
+      floorBackgroundColor: preset.floor.floorBackgroundColor,
+      floorBackgroundBrightness: preset.floor.floorBackgroundBrightness,
+      floorForegroundUrl: preset.floor.floorForegroundUrl,
+      floorForegroundColor: preset.floor.floorForegroundColor,
+      floorForegroundBrightness: preset.floor.floorForegroundBrightness,
+      floorForegroundAlpha: preset.floor.floorForegroundAlpha,
+      swampColor: preset.floor.swampColor,
+      swampStrokeColor: preset.floor.swampStrokeColor,
+      roadsColor: preset.floor.roadsColor,
+      roadsBrightness: preset.floor.roadsBrightness,
+    },
+    wall: {
+      backgroundColor: preset.wall.backgroundColor,
+      backgroundBrightness: preset.wall.backgroundBrightness,
+      foregroundUrl: preset.wall.foregroundUrl,
+      foregroundColor: preset.wall.foregroundColor,
+      foregroundBrightness: preset.wall.foregroundBrightness,
+      foregroundAlpha: preset.wall.foregroundAlpha,
+      strokeColor: preset.wall.strokeColor,
+      strokeBrightness: preset.wall.strokeBrightness,
+      strokeWidth: preset.wall.strokeWidth,
+      strokeLighting: preset.wall.strokeLighting,
+    },
+    graffiti: preset.graffiti.map(item => ({...item})),
+  };
+}
+
+/**
+ * Generates normalized offline room decorations for Demo mode rooms using the
+ * shared skin preset so live rooms match their World Map appearance without network I/O.
+ */
+export function createDemoRoomDecorations(
+  shard: string,
+  roomName: string,
+): NormalizedRoomDecorationItem[] {
+  const preset = resolveDemoRoomSkinPreset(shard, roomName);
+  if (!preset) return [];
+
+  const items: NormalizedRoomDecorationItem[] = [
+    {
+      _id: `demo-deco-floor-${preset.idSuffix}`,
+      decoration: {
+        _id: `demo-spec-floor-${preset.idSuffix}`,
+        type: 'floorLandscape',
+        floorForegroundUrl: preset.floor.floorForegroundUrl,
+        tileScale: 1,
+      },
+      roadsColor: preset.floor.roadsColor,
+      roadsBrightness: preset.floor.roadsBrightness,
+      swampColor: preset.floor.swampColor,
+      swampStrokeColor: preset.floor.swampStrokeColor,
+      swampStrokeWidth: preset.floor.swampStrokeWidth,
+      floorBackgroundColor: preset.floor.floorBackgroundColor,
+      floorBackgroundBrightness: preset.floor.floorBackgroundBrightness,
+      floorForegroundColor: preset.floor.floorForegroundColor,
+      floorForegroundBrightness: preset.floor.floorForegroundBrightness,
+      floorForegroundAlpha: preset.floor.floorForegroundAlpha,
+    },
+    {
+      _id: `demo-deco-wall-${preset.idSuffix}`,
+      decoration: {
+        _id: `demo-spec-wall-${preset.idSuffix}`,
+        type: 'wallLandscape',
+        foregroundUrl: preset.wall.foregroundUrl,
+      },
+      backgroundColor: preset.wall.backgroundColor,
+      backgroundBrightness: preset.wall.backgroundBrightness,
+      strokeColor: preset.wall.strokeColor,
+      strokeBrightness: preset.wall.strokeBrightness,
+      strokeWidth: preset.wall.strokeWidth,
+      strokeLighting: preset.wall.strokeLighting,
+      foregroundColor: preset.wall.foregroundColor,
+      foregroundBrightness: preset.wall.foregroundBrightness,
+      foregroundAlpha: preset.wall.foregroundAlpha,
+    },
+  ];
+
+  preset.graffiti.forEach((entry, index) => {
+    items.push({
+      _id: entry.id || `demo-deco-graffiti-${preset.idSuffix}-${index}`,
+      decoration: {
+        _id: `demo-spec-graffiti-${preset.idSuffix}-${index}`,
+        type: 'wallGraffiti',
+        tiling: false,
+        graphics: [
+          {
+            url: entry.url,
+            color: 'color',
+          },
+        ],
+      },
+      x: entry.x,
+      y: entry.y,
+      width: entry.width,
+      height: entry.height,
+      tileScale: 1,
+      alpha: entry.alpha,
+      brightness: entry.brightness,
+      flip: entry.flip,
+      rotation: entry.rotation,
+      lighting: entry.lighting,
+      color: entry.color,
+    });
+  });
+
+  return items;
+}
+
 /**
  * Race-safe coordinator for room decoration loads: switching rooms or turning off decorations
  * immediately invalidates any in-flight async response so stale rooms never overwrite the active room.

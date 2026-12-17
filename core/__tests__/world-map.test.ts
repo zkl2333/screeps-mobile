@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
+import {createDemoLiveRoomSession} from '../live-room-demo.ts';
 
 import {
   BASE_TILE_PX,
@@ -935,4 +936,34 @@ test('formatWorldRoomTerminalNodeStatus handles visibility, null, full active, d
   assert.equal(regrowing?.tone, 'warning');
   assert.ok(regrowing?.summary.startsWith('Regrowing'));
   assert.ok(regrowing?.summary.includes('1,900'));
+});
+
+test('Demo safeMode is assigned to unskinned W15N23 so W14N23 purple skin stays unobstructed', () => {
+  const demo = createDemoWorldMapState(
+    'shard0',
+    ['W14N23', 'W15N22', 'W15N23'],
+    1_700_000_000_000,
+  );
+
+  assert.equal(demo.rooms.W14N23.ownerUserId, 'demo_user_001');
+  assert.ok(demo.rooms.W14N23.skin, 'W14N23 should retain purple showcase skin');
+  assert.equal(Boolean(demo.rooms.W14N23.safeMode), false);
+
+  assert.ok(demo.rooms.W15N22.skin, 'W15N22 should retain crimson showcase skin');
+  assert.equal(Boolean(demo.rooms.W15N22.safeMode), false);
+
+  assert.equal(demo.rooms.W15N23.ownerUserId, 'demo_user_001');
+  assert.equal(demo.rooms.W15N23.skin, null);
+  assert.equal(demo.rooms.W15N23.safeMode, true);
+
+  const w15Session = createDemoLiveRoomSession('W15N23', 'shard0');
+  const w15Ctrl = Object.values(w15Session.state.objects).find(obj => obj.type === 'controller');
+  assert.ok(
+    typeof w15Ctrl?.safeMode === 'number' && w15Ctrl.safeMode > (w15Session.state.gameTime ?? 0),
+    'W15N23 live demo controller should have active safeMode countdown',
+  );
+
+  const w14Session = createDemoLiveRoomSession('W14N23', 'shard0');
+  const w14Ctrl = Object.values(w14Session.state.objects).find(obj => obj.type === 'controller');
+  assert.equal(w14Ctrl?.safeMode, undefined);
 });

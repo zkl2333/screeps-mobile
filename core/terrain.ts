@@ -121,8 +121,122 @@ function createPrng(seed: number): () => number {
   };
 }
 
+const DEMO_LIVE_LAYOUT_ROOMS = new Set<string>([
+  'W14N23',
+  'W15N22',
+  'W15N23',
+  'E23S11',
+  'E24S12',
+  'W8S4',
+]);
+
+export function isDemoLiveLayoutRoom(roomName: string): boolean {
+  return DEMO_LIVE_LAYOUT_ROOMS.has((roomName || '').trim().toUpperCase());
+}
+
+/**
+ * Generates deterministic 2500-char room terrain aligned with Demo live-room
+ * layouts (clear central bunker, sources, mineral, controller, skirmish paths,
+ * corner rock pockets, swamps, and wide border exits).
+ */
+export function buildDemoLiveTerrainEncoded(rawRoomName = 'W14N23'): string {
+  const roomName = (rawRoomName || 'W14N23').trim().toUpperCase();
+  const isPrimaryShowcase = roomName === 'W14N23';
+  const seed = isPrimaryShowcase ? 0 : hashSeed(`demo-live-terrain:${roomName}`);
+  const rand = createPrng(seed || 1);
+
+  const exitSpan = isPrimaryShowcase ? 0 : Math.floor(rand() * 5) - 2;
+  const topMin = 21 + exitSpan;
+  const topMax = 28 + exitSpan;
+  const botMin = 20 - exitSpan;
+  const botMax = 27 - exitSpan;
+  const leftMin = 20 + exitSpan;
+  const leftMax = 27 + exitSpan;
+  const rightMin = 21 - exitSpan;
+  const rightMax = 28 - exitSpan;
+
+  const rockShift = (limit: number) => (isPrimaryShowcase ? 0 : (rand() - 0.5) * limit);
+  const nwX = 5 + rockShift(1.4);
+  const nwY = 5 + rockShift(1.4);
+  const neX = 44 + rockShift(1.2);
+  const neY = 6 + rockShift(1.4);
+  const swX = 6 + rockShift(1.4);
+  const swY = 43 + rockShift(1.2);
+  const seX = 44 + rockShift(1.2);
+  const seY = 43 + rockShift(1.2);
+  const nX = 14 + rockShift(4.0);
+  const nY = 6 + rockShift(1.0);
+  const sX = 32 + rockShift(4.0);
+  const sY = 44 + rockShift(1.0);
+
+  const swWX = 7 + rockShift(1.2);
+  const swWY = 30 + rockShift(3.0);
+  const swEX = 41 + rockShift(1.2);
+  const swEY = 29 + rockShift(3.0);
+  const swNX = 34 + rockShift(3.0);
+  const swNY = 7 + rockShift(1.0);
+  const swSX = 18 + rockShift(3.0);
+  const swSY = 43 + rockShift(1.0);
+
+  const chars = new Array<string>(TERRAIN_STRING_LENGTH).fill('0');
+
+  for (let y = 0; y < GRID_SIZE; y++) {
+    for (let x = 0; x < GRID_SIZE; x++) {
+      const idx = y * GRID_SIZE + x;
+      if (y === 0) {
+        chars[idx] = x >= topMin && x <= topMax ? '0' : '1';
+        continue;
+      }
+      if (y === GRID_SIZE - 1) {
+        chars[idx] = x >= botMin && x <= botMax ? '0' : '1';
+        continue;
+      }
+      if (x === 0) {
+        chars[idx] = y >= leftMin && y <= leftMax ? '0' : '1';
+        continue;
+      }
+      if (x === GRID_SIZE - 1) {
+        chars[idx] = y >= rightMin && y <= rightMax ? '0' : '1';
+        continue;
+      }
+
+      // Keep core demo colony coordinates, routes, and skirmish zone clear of natural rock walls.
+      const inProtectedColonyZone = x >= 10 && x <= 40 && y >= 10 && y <= 38;
+      if (!inProtectedColonyZone) {
+        const inNwRock = Math.hypot((x - nwX) / 3.8, (y - nwY) / 3.6) < 1;
+        const inNeRock = Math.hypot((x - neX) / 3.5, (y - neY) / 3.4) < 1;
+        const inSwRock = Math.hypot((x - swX) / 3.6, (y - swY) / 3.5) < 1;
+        const inSeRock = Math.hypot((x - seX) / 3.6, (y - seY) / 3.4) < 1;
+        const inNorthRock = Math.hypot((x - nX) / 2.6, (y - nY) / 2.4) < 1;
+        const inSouthRock = Math.hypot((x - sX) / 3.2, (y - sY) / 2.6) < 1;
+
+        if (inNwRock || inNeRock || inSwRock || inSeRock || inNorthRock || inSouthRock) {
+          chars[idx] = '1';
+          continue;
+        }
+      }
+
+      // Organic swamp patches outside central bunker structures
+      const inSwampW = Math.hypot((x - swWX) / 3.2, (y - swWY) / 3.8) < 1;
+      const inSwampE = Math.hypot((x - swEX) / 3.5, (y - swEY) / 3.2) < 1;
+      const inSwampN = Math.hypot((x - swNX) / 3.0, (y - swNY) / 2.4) < 1;
+      const inSwampS = Math.hypot((x - swSX) / 3.4, (y - swSY) / 2.6) < 1;
+
+      if (inSwampW || inSwampE || inSwampN || inSwampS) {
+        chars[idx] = '2';
+      }
+    }
+  }
+
+  return chars.join('');
+}
+
 export function generateMockTerrainEncoded(roomName: string): string {
-  const seed = hashSeed(roomName || 'W0N0');
+  const normalizedRoomName = (roomName || 'W0N0').trim().toUpperCase();
+  if (isDemoLiveLayoutRoom(normalizedRoomName)) {
+    return buildDemoLiveTerrainEncoded(normalizedRoomName);
+  }
+  const seed = hashSeed(normalizedRoomName);
   const rand = createPrng(seed);
 
   // Create organic wall blobs and swamp patches

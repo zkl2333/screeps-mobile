@@ -4,10 +4,14 @@ import assert from 'node:assert/strict';
 import {extractRoomMiniMap} from '../overview.ts';
 import {isValidTerrainString} from '../screeps-routing.ts';
 import {
+  buildDemoLiveTerrainEncoded,
   buildMiniMapPointPath,
   decodeTerrainRuns,
   generateMockTerrainEncoded,
 } from '../terrain.ts';
+import {createDemoLiveRoomSession} from '../live-room-demo.ts';
+import {createDemoHistorySession} from '../room-history.ts';
+import {createDemoWorldMapState} from '../world-map.ts';
 
 test('decodeTerrainRuns merges contiguous row runs into compact SVG paths', () => {
   // Construct 50x50 grid: row 0 has 3 walls at x=0..2 and 2 swamps at x=5..6; row 1 has 1 wall+swamp ('3') at x=10
@@ -108,4 +112,22 @@ test('extractRoomMiniMap classifies real objects, filters out-of-bounds, and bui
   // Two rooms with distinct object layouts yield distinct miniMaps
   const roomB = extractRoomMiniMap([{type: 'source', x: 33, y: 11}], 'u1');
   assert.notDeepEqual(mini.sources, roomB.sources);
+});
+
+test('Demo terrain stays identical across world map, live room, and history sessions', () => {
+  const showcaseRooms = ['W14N23', 'W15N22', 'W15N23', 'E23S11', 'W8S4'];
+  const demoWorld = createDemoWorldMapState('shard0', showcaseRooms, 1_700_000_000_000);
+
+  for (const roomName of showcaseRooms) {
+    const canonical = buildDemoLiveTerrainEncoded(roomName);
+    assert.equal(isValidTerrainString(canonical), true, `${roomName} canonical terrain should be valid`);
+    assert.equal(generateMockTerrainEncoded(roomName), canonical, `${roomName} generateMockTerrainEncoded mismatch`);
+    assert.equal(demoWorld.terrains[roomName], canonical, `${roomName} world map terrain mismatch`);
+
+    const liveSession = createDemoLiveRoomSession(roomName, 'shard0');
+    assert.equal(liveSession.terrainEncoded, canonical, `${roomName} live room terrain mismatch`);
+
+    const historySession = createDemoHistorySession(roomName, 'shard0');
+    assert.equal(historySession.terrainEncoded, canonical, `${roomName} history terrain mismatch`);
+  }
 });

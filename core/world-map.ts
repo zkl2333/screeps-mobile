@@ -1,6 +1,7 @@
 import type {OfficialBadgeParams} from './badge.ts';
 import {formatPercent, formatTicks} from './format.ts';
 import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
+import {getDemoWorldMapRoomSkin} from './room-decorations.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
 import {heatFill, heatMetrics, heatModes, parseHeatMode, type HeatMode} from './world-map-stats.ts';
@@ -1183,6 +1184,7 @@ const DEMO_WORLD_FACTIONS: readonly DemoFactionSeed[] = [
       shard0: [
         {name: 'W14N23', level: 8, mineral: 'X'},
         {name: 'W15N22', level: 7, mineral: 'L'},
+        {name: 'W15N23', level: 6, mineral: 'O'},
         {name: 'W14N22', level: 0, mineral: 'O'},
         {name: 'W13N23', level: 0, mineral: 'H'},
       ],
@@ -1460,12 +1462,6 @@ export function createDemoWorldMapState(
       statsMax[id] = Math.max(statsMax[id], value);
     }
 
-    const demoGraffitiDiamondUri =
-      'data:image/svg+xml;charset=utf-8,' +
-      encodeURIComponent(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><polygon points="32,4 60,32 32,60 4,32" fill="white"/></svg>',
-      );
-
     outRooms[roomName] = {
       roomName,
       shard,
@@ -1487,91 +1483,8 @@ export function createDemoWorldMapState(
           : null,
       mineral,
       terminalNode: demoTerminalNode,
-      skin:
-        shard === 'shard0' && roomName === 'W14N23'
-          ? {
-              floor: {
-                floorBackgroundColor: '#362747',
-                floorBackgroundBrightness: 1,
-                floorForegroundColor: '#6B4E9B',
-                floorForegroundBrightness: 1,
-                floorForegroundAlpha: 0.45,
-                swampColor: '#2E5957',
-                swampStrokeColor: '#48A999',
-                roadsColor: '#9E8CC2',
-                roadsBrightness: 1,
-              },
-              wall: {
-                backgroundColor: '#1E142B',
-                backgroundBrightness: 1,
-                foregroundColor: '#8B5CF6',
-                foregroundBrightness: 1,
-                foregroundAlpha: 0.55,
-                strokeColor: '#C084FC',
-                strokeBrightness: 1,
-                strokeWidth: 24,
-                strokeLighting: 0.35,
-              },
-              graffiti: [
-                {
-                  id: 'demo-graffiti-w14n23',
-                  url: demoGraffitiDiamondUri,
-                  x: 2,
-                  y: 2,
-                  width: 14,
-                  height: 14,
-                  alpha: 0.85,
-                  brightness: 1,
-                  rotation: 0,
-                  flip: false,
-                  lighting: false,
-                  color: '#a855f7',
-                },
-              ],
-            }
-          : shard === 'shard0' && roomName === 'W15N22'
-            ? {
-                floor: {
-                  floorBackgroundColor: '#5B232B',
-                  floorBackgroundBrightness: 0.9,
-                  floorForegroundColor: '#9D3B46',
-                  floorForegroundBrightness: 1,
-                  floorForegroundAlpha: 0.4,
-                  swampColor: '#69411E',
-                  swampStrokeColor: '#B5742E',
-                  roadsColor: '#C48A8A',
-                  roadsBrightness: 1,
-                },
-                wall: {
-                  backgroundColor: '#260E14',
-                  backgroundBrightness: 1,
-                  foregroundColor: '#D94862',
-                  foregroundBrightness: 1,
-                  foregroundAlpha: 0.45,
-                  strokeColor: '#F472B6',
-                  strokeBrightness: 0.9,
-                  strokeWidth: 20,
-                  strokeLighting: 0.25,
-                },
-                graffiti: [
-                  {
-                    id: 'demo-graffiti-w15n22',
-                    url: demoGraffitiDiamondUri,
-                    x: 4,
-                    y: 4,
-                    width: 12,
-                    height: 12,
-                    alpha: 0.9,
-                    brightness: 1,
-                    rotation: 0,
-                    flip: false,
-                    lighting: true,
-                    color: '#f43f5e',
-                  },
-                ],
-              }
-            : null,
-      safeMode: ownerUserId === 'demo_user_001' && ownerLevel === 8,
+      skin: getDemoWorldMapRoomSkin(shard, roomName),
+      safeMode: shard === 'shard0' && roomName === 'W15N23',
       isPowerEnabled: ownerLevel === 8 || (sectorKind === 'normal' && !ownerUserId && seed % 9 === 0),
       metrics,
       loadedModes,

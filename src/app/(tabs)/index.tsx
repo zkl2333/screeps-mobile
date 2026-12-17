@@ -516,7 +516,7 @@ export default function OverviewScreen() {
       {mode === 'demo' ? (
         <View style={[styles.demoStrip, {backgroundColor: palette.bgCard}]}>
           <View style={[styles.demoDot, {backgroundColor: palette.accent}]} />
-          <Text style={[styles.demoText, {color: palette.textSecondary}]} numberOfLines={1}>
+          <Text style={[styles.demoText, {color: palette.textSecondary}]}>
             {t('screens.overview.demoBanner')}
           </Text>
           <Pressable
@@ -689,7 +689,11 @@ export default function OverviewScreen() {
               {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
             ]}>
             <View style={styles.kpiTopRow}>
-              <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+              <Text
+                style={[styles.kpiLabel, {color: palette.textSecondary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}>
                 {t('screens.overview.controlledRooms')}
               </Text>
               <View style={[styles.kpiTagPill, {backgroundColor: palette.bgMuted}]}>
@@ -1215,6 +1219,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: 44,
+    paddingVertical: 8,
     paddingLeft: SPACING.md,
     paddingRight: SPACING.xs,
     borderRadius: RADIUS.md,
@@ -1225,10 +1230,12 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
+    flexShrink: 0,
   },
   demoText: {
     flex: 1,
     fontSize: 13,
+    lineHeight: 18,
     fontWeight: '500',
   },
   demoActionBtn: {

@@ -27,6 +27,7 @@ import {
   type OfficialRendererInboundMessage,
 } from '@core/official-renderer-bridge';
 import {
+  createDemoRoomDecorations,
   resolveRoomDecorationFetchPlan,
   RoomDecorationRequestGuard,
   type NormalizedRoomDecorationItem,
@@ -352,8 +353,13 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         lastSentBadgeMapRef.current = {...ownerBadgeMap};
       },
       decorations: () => {
+        if (!layers.showDecorations) return undefined;
+        if (authMode === 'demo') {
+          const demoItems = createDemoRoomDecorations(resolvedShard, resolvedRoomName);
+          return demoItems.length > 0 ? demoItems : undefined;
+        }
         const loaded = loadedDecorationsRef.current;
-        return layers.showDecorations && loaded?.roomKey === `${resolvedShard}:${resolvedRoomName}`
+        return loaded?.roomKey === `${resolvedShard}:${resolvedRoomName}`
           ? loaded.items : undefined;
       },
     });
@@ -439,6 +445,29 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       });
 
       const guard = decorationGuardRef.current;
+
+      if (authMode === 'demo') {
+        guard.invalidate();
+        const demoItems =
+          layers.showDecorations && plan.roomKey
+            ? createDemoRoomDecorations(plan.shard, plan.roomName)
+            : [];
+        loadedDecorationsRef.current =
+          layers.showDecorations && plan.roomKey && demoItems.length > 0
+            ? {roomKey: plan.roomKey, items: demoItems}
+            : null;
+        if (webViewReady && hasSentInitialRoomRef.current && plan.roomName) {
+          injectMessage({
+            type: 'setDecorations',
+            payload: {
+              roomName: plan.roomName,
+              shard: plan.shard,
+              decorations: demoItems,
+            },
+          });
+        }
+        return;
+      }
 
       if (!plan.shouldFetch || !plan.roomKey || !serverUrl) {
         guard.invalidate();

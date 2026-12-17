@@ -31,6 +31,7 @@ import {
   formatCompactOrExactCreditPrice,
   formatCreditPrice,
   formatCreditsDelta,
+  formatOrdersCountLabel,
   getMarketResourceInfo,
   getResourceVisualBadge,
   isNpcMarketRoom,
@@ -1392,4 +1393,17 @@ test('normalizeMoneyHistory extracts shard across top-level, market, and order f
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('formatOrdersCountLabel handles English singular/plural and keeps Chinese count uniform', () => {
+  assert.equal(formatOrdersCountLabel(0, 'en'), '0 orders');
+  assert.equal(formatOrdersCountLabel(1, 'en'), '1 order');
+  assert.equal(formatOrdersCountLabel(2, 'en'), '2 orders');
+  assert.equal(formatOrdersCountLabel(12, 'en'), '12 orders');
+  assert.equal(formatOrdersCountLabel(-1, 'en'), '0 orders');
+  assert.equal(formatOrdersCountLabel(Number.NaN, 'en'), '0 orders');
+
+  assert.equal(formatOrdersCountLabel(0, 'zh-Hans'), '0 笔挂单');
+  assert.equal(formatOrdersCountLabel(1, 'zh-Hans'), '1 笔挂单');
+  assert.equal(formatOrdersCountLabel(5, 'zh-Hans'), '5 笔挂单');
 });

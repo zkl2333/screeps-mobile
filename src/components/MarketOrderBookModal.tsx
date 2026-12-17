@@ -520,7 +520,7 @@ export function MarketOrderBookModal({
                 </View>
               </View>
               <View style={styles.subtitleRow}>
-                <Text style={[styles.subtitle, {color: palette.textSecondary}]} numberOfLines={1}>
+                <Text style={[styles.subtitle, {color: palette.textSecondary}]}>
                   {info.name} · {badge.tierLabel}
                 </Text>
                 <Pressable
@@ -762,7 +762,9 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    flexWrap: 'wrap',
+    columnGap: 6,
+    rowGap: 4,
   },
   subtitle: {
     ...TYPOGRAPHY.footnote,

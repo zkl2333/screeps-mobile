@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Shortened the Demo Mode banner copy (`Demo · Local multi-shard simulation`) with multi-line wrapping instead of trailing ellipsis, and simplified the 4th Account Summary KPI title from `Controlled Rooms` to `Rooms` with auto-scaling fit so it never clips beside the `creeps` pill on narrow and large phones alike.
 - Fixed `SegmentedControl` `fitContent` buttons clamping to equal widths by explicitly setting `flexBasis: 'auto'`, preventing narrow-screen label truncation on the Overview interval stats selector (`1h / 24h / 7d`).
 - Fixed narrow-screen truncation on the Overview interval stats selector (`1h / 24h / 7d`) by letting the interval segmented control size to its label widths.
 - Localized Overview chart interval pills (`1h / 24h / 7d`), Shard tick-speed units, power metric units, and SPP Custom Panel demo/settings labels across Simplified Chinese and English.
@@ -16,6 +17,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Changed the Market category tab bar to content-sized horizontal scrolling so `Commodities` and neighbor tabs render without truncation across locales, enabled clean wrapping for the Order Book sheet subtitle row beside the `Guide >` pill, and fixed English singular/plural formatting in My Orders group counts (`1 order` vs `N orders`).
 - Updated market room-distance and energy-freight estimates to use flat planar room distance without world-edge wraparound, and added dedicated bilingual error messages when a trade fails due to a broken Terminal Node relay chain (`ERR_NO_PATH`).
 - Upgraded the Resource Detail page (`/resource/[type]`) with an interactive top-down vertical recipe tree featuring in-card production badges (`Lab · cooldown` and tiered `Lv.0–5 · cooldown`), branch expand/collapse toggles, tap-icon detail navigation, `×1 / ×10 / ×100` batch scaling, and an aggregated raw base-materials summary grid.
 - Refined Market catalog rows (removing redundant category prefixes when filtered, shortening category labels, and improving layout balance) and surfaced the associated `Shard` badge directly on Credits ledger entries.
@@ -33,6 +35,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Unified Demo Mode terrain generation across World Map tiles, Live Room zoom-in, and Room History replay for seamless terrain continuity, and added offline SVG-based Demo Mode room decorations (`floorLandscape`, `wallLandscape`, `wallGraffiti`) driven by the active **Decorations** toggle without remote network requests.
 - Added damaged-progress percentages and estimated full-repair / activation countdowns (at `400 hits/tick`) for `StructureTerminalNode` objects in the Live Room Inspector.
 - Localized Live Room Inspector titles, detail sections (Lab compounds, Minerals, Deposits, dropped resources, Nuker Ghodium, Power Bank reserves, Power Creep classes, and Spawn fallback labels), TTL subtitles, and Safe Mode duration readouts.
 - Unified the Room History jump-to-Tick input with live thousands separators, unit-aware paste cleanup, and a quick clear button.
@@ -49,6 +52,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Aligned Demo Mode `roomMap2` layouts (`W14N23` and other showcase colonies) with live-room terrain and key anchors, enriched road arteries, core structures, and perimeter ramparts on high-RCL colonies, synchronized shared World Map room skins with Live Room decorations, and relocated the Demo Mode safe-mode highlight to `W15N23` so the purple `W14N23` skin stays clear.
 - Reorganized World Map layer controls into **Base Views** (`None`, `Owner`, `Minerals`, `Terminal Network`) and 3-period **Stat Views**, decoupling **Highlight** (`None / Claimable / Power`), **Units Coloring** (`Badge / Hostile`), **Novice & Respawn Zones**, **Map Visuals**, and **Decorations & Room Skins** into independent preference toggles.
 - Upgraded World Map rendering quality across all layers: added 512×512 baked room skin compositing with foreground floor textures, wall graffiti tiling/rotation, `#232513` swamp tinting, and high-quality bilinear smoothing for terrain and skins while keeping `roomMap2` unit/structure pixels crisp; removed inter-room grid lines and permanent label clutter; switched **Minerals** to density-scaled dual-layer translucent crystal icons, **Terminal Network** to `terminalNode` SVG icons with damage-only arcs and perimeter-trimmed cyan links, **Novice / Respawn Zones** to 3-stop feathered inner gradients without internal seams, **Stats** badges to linear area-proportional scaling, and **Owner / Reserved** badges to sleeker proportions.
 - Added the **Terminal Nodes** network topology layer (`terminal0`) showing active/regrowing hexagon node icons, 20-segment durability rings, orthogonal active-to-active relay links, per-room node status/countdown rows in the room detail card, graceful fallback to basic map view on older private servers, and Demo Mode topology examples; also added 3-period **PvP Damage** heatmaps (`1h / 24h / 7d`) and updated `statsMax` parsing to support keyed object responses alongside legacy numeric values.
@@ -94,6 +98,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 精简演示模式顶部提示条文案并改为自然折行以消除末尾省略号，同时优化英文账号总览第 4 张 KPI 卡片标题为 `Rooms` 并补齐自动微缩适配，避免右侧 `creeps` 胶囊在窄屏与大屏下挤压标题产生截断。
 - 修复 `SegmentedControl` 在 `fitContent` 模式下未显式设置 `flexBasis: 'auto'` 导致窄屏按钮被强行均分截断的问题，确保总览「分时段统计」（`1小时 / 24小时 / 7天`）等控件按文案完整展示。
 - 修复总览「分时段统计」在窄屏下 `1小时 / 24小时 / 7天` 三档切换按钮被截断成省略号的问题，改为按文案宽度自然撑开。
 - 补齐总览统计图时段切换（`1小时 / 24小时 / 7天`）、Shard 耗时单位（`秒/t`）、Power 统计单位及 SPP 自定义面板设置与演示数据的简体中文表达（统一「仓库 / 存储段 / 信用点 / 终端队列」）。
@@ -102,6 +107,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 将市场分类标签栏改为自适应内容宽度的横向滚动排版，确保中英文下 5 项分类完整展示无截断；为盘口抽屉副标题行补充自然折行排版以防被右侧 `Guide >` 胶囊挤占；并修正英文「我的挂单」分组数量的单复数显示（`1 order` 与 `N orders`）。
 - 将市场房距与能量运费估算改为平面直线距离（移除世界边界绕边折算），并在交易因终端节点链路中断失败（`ERR_NO_PATH`）时展示清晰的中英双语断链提示。
 - 升级资源详情页（`/resource/[type]`）为交互式纵向连线配方树：在节点卡片内嵌 Lab 与分色 Factory 等级/单次冷却角标（`Lab · 冷却` / `Lv.0–5 · 冷却`），支持子树展开收起、点图标跳转对应资源详情、`×1 / ×10 / ×100` 批次倍率缩放，并在下方汇总底层基础原料总需求。
 - 优化市场行情目录行排版（精简分类短标并在已筛选分类下省去重复前缀）并在资金流水账单卡中补充展示所属 `Shard` 标签。
@@ -119,6 +125,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 拉齐演示模式下世界大地图、缩放入实时房间与房间历史回放的地形真源以消除进房地形跳变，并补齐纯离线 SVG 演示房间装饰数据流（支持地面纹理、墙面纹理与涂鸦），随 **装饰层** 开关即时注入或清空且不发起外网请求。
 - 在实时房间检查器中为终端节点（`StructureTerminalNode`）补齐受损比例与按 `400/tick` 估算的预计回满/激活倒计时。
 - 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank Power 储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
 - 统一房间历史回放「跳转至 Tick」输入框，接入实时千分位分隔、粘贴单位清洗与一键清空按钮。
@@ -135,6 +142,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 将演示模式大地图 `roomMap2`（含 `W14N23` 等核心控制房）与实时房间可通行地形及核心坐标锚点对齐，增强高控制等级房间的路网、核心建筑群与 Rampart 分布密度，统一大地图皮肤与实时房间装饰数据源，并将安全模式黄框高亮错开至 `W15N23` 以免遮挡主房 `W14N23` 的紫色皮肤。
 - 重整大地图显示模式面板，收口为基础视图（「无 / 势力归属 / 矿物分布 / Terminal 节点网络」）与 3 时段统计视图，并将**高亮**（「无 / 可占领 / Power」）、**单位着色**（「玩家徽章 / 敌我区分」）、**新手与重生区**、**地图可视化**及**装饰层与房间皮肤**拆分为独立偏好开关。
 - 全面升级大地图各图层渲染质感：支持 512×512 房间皮肤前景纹理、墙面涂鸦平铺与旋转合成、`#232513` 沼泽着色，以及地形与皮肤的双线性平滑插值（同时保持 `roomMap2` 建筑与单位点阵锐利）；移除跨房网格线与常驻文字遮挡，将**矿物分布**重绘为按储量缩放的双层半透明多面体晶石、**Terminal 节点网络**升级为内置节点图标（满血去外环、受损画进度弧、细青连线止于节点边缘）、**新手/重生区**改为无内缝的三段式羽化边界渐变、**统计徽章**调整为纯线性面积开方缩放，并收敛势力归属与预订徽章比例。
 - 新增大地图**终端节点（Terminal Nodes）**拓扑图层（`terminal0`），支持活跃/再生六边形节点图标、20 格耐久进度环、四邻格双活跃正交链路连线、房间详情状态与预计倒计时行、旧版私服自动降级提示及演示模式断链示例；同步新增 3 档 **PvP 伤害**热图（`1小时 / 24小时 / 7天`）并兼容解析对象与数字双格式的 `statsMax`。

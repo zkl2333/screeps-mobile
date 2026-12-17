@@ -35,6 +35,7 @@ import {formatNumber} from '@core/format';
 import {
   formatCompactCredits,
   formatExactCreditPrice,
+  formatOrdersCountLabel,
   isIntershardOrderGroup,
   isAccountMarketResource,
   OFFICIAL_ACCOUNT_CATALOG,
@@ -995,7 +996,12 @@ function AccountMarket() {
               ) : null}
             </View>
 
-            <View style={[styles.categoryBar, {borderBottomColor: palette.separator}]}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={[styles.categoryBarScroll, {borderBottomColor: palette.separator}]}
+              contentContainerStyle={styles.categoryBarContent}>
               {visibleCategoryOptions.map(cat => {
                 const active = selectedCategory === cat.value;
                 return (
@@ -1028,7 +1034,7 @@ function AccountMarket() {
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </View>
         ) : null}
       </View>
@@ -1213,7 +1219,7 @@ function AccountMarket() {
               <GroupedSection
                 key={group.shard}
                 title={isIntershardOrderGroup(group.shard) ? t('components.marketTrade.globalOrders') : group.shard}
-                rightTitle={t('screens.market.ordersCountRight', {count: group.orders.length})}>
+                rightTitle={formatOrdersCountLabel(group.orders.length, locale)}>
                 {group.orders.map((order, idx) =>
                   renderMyOrderRow(order, idx === group.orders.length - 1),
                 )}
@@ -1526,17 +1532,23 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     paddingVertical: 6,
   },
-  categoryBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  categoryBarScroll: {
+    flexGrow: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  categoryBarContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    gap: 6,
+  },
   categoryTab: {
-    flex: 1,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: 5,
+    paddingHorizontal: 6,
+    paddingTop: 6,
     gap: 5,
   },
   categoryTabText: {

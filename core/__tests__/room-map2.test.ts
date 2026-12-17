@@ -10,6 +10,7 @@ import {
   resolveUnitPixelColor,
   ROOM_MAP2_COLORS,
 } from '../room-map2.ts';
+import {createDemoLiveRoomSession} from '../live-room-demo.ts';
 import {createDemoWorldMapState} from '../world-map.ts';
 
 test('formatRoomMap2Channel formats multi-shard and shardless private server channels', () => {
@@ -180,4 +181,49 @@ test('resolveUnitPixelColor handles badge lightness floor, classic 63-red hashin
   const hostileColorB = resolveUnitPixelColor('enemy_alpha', {mode: 'classic', currentUserId: 'me'});
   assert.equal(hostileColorA, hostileColorB);
   assert.equal(redPalette.has(hostileColorA), true);
+});
+
+test('createDemoRoomMap2 anchors live-layout coords on walkable terrain and scales density with RCL', () => {
+  const demo = createDemoWorldMapState('shard0', ['W14N23', 'W15N23'], 1_700_000_000_000);
+  const w14Terrain = demo.terrains.W14N23;
+  const rcl8Map2 = createDemoRoomMap2('W14N23', demo.rooms.W14N23, w14Terrain);
+  const rcl6Map2 = createDemoRoomMap2('W15N23', demo.rooms.W15N23, demo.terrains.W15N23);
+  const rcl4Map2 = createDemoRoomMap2(
+    'W14N23',
+    {...demo.rooms.W14N23, ownerLevel: 4},
+    w14Terrain,
+  );
+
+  const assertWalkablePoints = (points: ReadonlyArray<readonly [number, number]>, label: string) => {
+    for (const [x, y] of points) {
+      const ch = w14Terrain[y * 50 + x];
+      assert.ok(ch !== '1' && ch !== '3', `${label} (${x},${y}) placed on wall tile '${ch}'`);
+    }
+  };
+
+  assertWalkablePoints(rcl8Map2.r, 'road');
+  assertWalkablePoints(rcl8Map2.w, 'wall');
+  assertWalkablePoints(rcl8Map2.users.demo_user_001 ?? [], 'owner');
+  assertWalkablePoints(rcl8Map2.c, 'controller');
+
+  // RCL 8 flagship colonies get richer roads, ramparts/core clusters than RCL 6, and perimeter walls over RCL 4
+  assert.ok(rcl8Map2.r.length > rcl6Map2.r.length);
+  assert.ok(rcl8Map2.w.length > rcl4Map2.w.length);
+  assert.ok((rcl8Map2.users.demo_user_001?.length ?? 0) > (rcl6Map2.users.demo_user_001?.length ?? 0));
+
+  // Controller, sources, and mineral align with live-room showcase coordinates
+  const liveSession = createDemoLiveRoomSession('W14N23', 'shard0');
+  const controllerObj = Object.values(liveSession.state.objects).find(obj => obj.type === 'controller');
+  const mineralObj = Object.values(liveSession.state.objects).find(obj => obj.type === 'mineral');
+  const sourceCoords = Object.values(liveSession.state.objects)
+    .filter(obj => obj.type === 'source')
+    .map(obj => `${obj.x},${obj.y}`)
+    .sort();
+
+  assert.deepEqual(rcl8Map2.c[0], [controllerObj!.x, controllerObj!.y]);
+  assert.deepEqual(rcl8Map2.m[0], [mineralObj!.x, mineralObj!.y]);
+  assert.deepEqual(
+    rcl8Map2.s.map(([x, y]) => `${x},${y}`).sort(),
+    sourceCoords,
+  );
 });

@@ -6,6 +6,9 @@ import {
   type LiveRoomObject,
   type LiveRoomState,
 } from './live-room-state.ts';
+import {buildDemoLiveTerrainEncoded, generateMockTerrainEncoded} from './terrain.ts';
+
+export {buildDemoLiveTerrainEncoded};
 
 export const DEMO_USER_ID = 'demo_user_001';
 export const DEMO_USERNAME = 'DemoCommander';
@@ -295,57 +298,6 @@ function makeBody(spec: Array<[string, number, string?]>): LiveRoomCreepBodyPart
   return out;
 }
 
-export function buildDemoLiveTerrainEncoded(): string {
-  const chars = new Array<string>(2500).fill('0');
-
-  for (let y = 0; y < 50; y++) {
-    for (let x = 0; x < 50; x++) {
-      const idx = y * 50 + x;
-      if (y === 0) {
-        chars[idx] = x >= 21 && x <= 28 ? '0' : '1';
-        continue;
-      }
-      if (y === 49) {
-        chars[idx] = x >= 20 && x <= 27 ? '0' : '1';
-        continue;
-      }
-      if (x === 0) {
-        chars[idx] = y >= 20 && y <= 27 ? '0' : '1';
-        continue;
-      }
-      if (x === 49) {
-        chars[idx] = y >= 21 && y <= 28 ? '0' : '1';
-        continue;
-      }
-
-      // Natural rock wall pockets around corners (strictly clear of bunker, sources, mineral, controller, skirmish zone)
-      const inNwRock = Math.hypot((x - 5) / 3.8, (y - 5) / 3.6) < 1;
-      const inNeRock = Math.hypot((x - 44) / 3.5, (y - 6) / 3.4) < 1;
-      const inSwRock = Math.hypot((x - 6) / 3.6, (y - 43) / 3.5) < 1;
-      const inSeRock = Math.hypot((x - 44) / 3.6, (y - 43) / 3.4) < 1;
-      const inNorthRock = Math.hypot((x - 14) / 2.6, (y - 6) / 2.4) < 1;
-      const inSouthRock = Math.hypot((x - 32) / 3.2, (y - 44) / 2.6) < 1;
-
-      if (inNwRock || inNeRock || inSwRock || inSeRock || inNorthRock || inSouthRock) {
-        chars[idx] = '1';
-        continue;
-      }
-
-      // Organic swamp patches
-      const inSwampW = Math.hypot((x - 7) / 3.2, (y - 30) / 3.8) < 1;
-      const inSwampE = Math.hypot((x - 41) / 3.5, (y - 29) / 3.2) < 1;
-      const inSwampN = Math.hypot((x - 34) / 3.0, (y - 7) / 2.4) < 1;
-      const inSwampS = Math.hypot((x - 18) / 3.4, (y - 43) / 2.6) < 1;
-
-      if (inSwampW || inSwampE || inSwampN || inSwampS) {
-        chars[idx] = '2';
-      }
-    }
-  }
-
-  return chars.join('');
-}
-
 function buildDemoVisualString(
   roomName: string,
   tick: number,
@@ -458,7 +410,7 @@ export function createDemoLiveRoomSession(
     progress: 0,
     progressTotal: 0,
     downgradeTime: baseTick + 198_400,
-    ...(shard === 'shard0' && roomName === 'W14N23' ? {safeMode: baseTick + 18_200} : {}),
+    ...(shard === 'shard0' && roomName === 'W15N23' ? {safeMode: baseTick + 18_200} : {}),
     safeModeAvailable: 4,
     safeModeCooldown: baseTick - 10,
     sign: {
@@ -1192,7 +1144,7 @@ export function createDemoLiveRoomSession(
   return {
     roomName,
     shard,
-    terrainEncoded: buildDemoLiveTerrainEncoded(),
+    terrainEncoded: generateMockTerrainEncoded(roomName),
     state: initialState,
   };
 }

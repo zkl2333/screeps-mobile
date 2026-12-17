@@ -4,11 +4,13 @@ import test from 'node:test';
 import type {PersistentCacheStorage} from '../persistent-cache.ts';
 import {
   bytesToBase64,
+  createDemoRoomDecorations,
   DECORATION_TEXTURE_CACHE_SCHEMA_VERSION,
   DecorationTextureCacheStore,
   deserializeDecorationTextureCachePayload,
   encodeDecorationImageDataUri,
   extractDecorationTextureUrls,
+  getDemoWorldMapRoomSkin,
   isAllowedDecorationTextureUrl,
   normalizeDecorationSvgXml,
   normalizeRoomDecorations,
@@ -670,4 +672,66 @@ test('deserializeDecorationTextureCachePayload discards schema v1 payloads and a
   const refetched = await store.ensureTexture(floorUrl);
   assert.equal(refetched, validDataUri);
   assert.equal(fetches, 1);
+});
+
+test('createDemoRoomDecorations aligns offline Pixi items with world-map skins without remote fetches', () => {
+  for (const roomName of ['W14N23', 'W15N22']) {
+    const items = createDemoRoomDecorations('shard0', roomName);
+    const skin = getDemoWorldMapRoomSkin('shard0', roomName);
+    assert.ok(skin, `${roomName} should expose a world-map skin`);
+    assert.ok(items.length >= 3, `${roomName} should produce floorLandscape, wallLandscape, and wallGraffiti`);
+
+    const floorItem = items.find(item => item.decoration.type === 'floorLandscape');
+    const wallItem = items.find(item => item.decoration.type === 'wallLandscape');
+    const graffitiItem = items.find(item => item.decoration.type === 'wallGraffiti');
+
+    assert.ok(floorItem && floorItem.decoration.floorForegroundUrl);
+    assert.ok(wallItem && wallItem.decoration.foregroundUrl);
+    assert.ok(graffitiItem && graffitiItem.decoration.graphics && graffitiItem.decoration.graphics.length > 0);
+
+    // Every embedded texture must be an offline SVG data URI with explicit width/height for Pixi loader
+    const uris = [
+      floorItem.decoration.floorForegroundUrl!,
+      wallItem.decoration.foregroundUrl!,
+      ...graffitiItem.decoration.graphics!.map(g => g.url),
+    ];
+    for (const uri of uris) {
+      assert.equal(uri.startsWith('data:image/svg+xml;base64,'), true);
+      const xml = Buffer.from(uri.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+      assert.match(xml, /<svg[^>]*\bwidth="\d+"/);
+      assert.match(xml, /<svg[^>]*\bheight="\d+"/);
+    }
+
+    // Color/graffiti alignment between live-room decoration items and world-map skin
+    assert.equal(floorItem.floorBackgroundColor, skin.floor.floorBackgroundColor);
+    assert.equal(floorItem.floorForegroundColor, skin.floor.floorForegroundColor);
+    assert.equal(floorItem.roadsColor, skin.floor.roadsColor);
+    assert.equal(floorItem.decoration.floorForegroundUrl, skin.floor.floorForegroundUrl);
+
+    assert.equal(wallItem.backgroundColor, skin.wall.backgroundColor);
+    assert.equal(wallItem.foregroundColor, skin.wall.foregroundColor);
+    assert.equal(wallItem.strokeColor, skin.wall.strokeColor);
+    assert.equal(wallItem.decoration.foregroundUrl, skin.wall.foregroundUrl);
+
+    const firstGraffiti = skin.graffiti[0];
+    assert.equal(graffitiItem.decoration.graphics![0].color, 'color');
+    assert.equal(graffitiItem.decoration.graphics![0].url, firstGraffiti.url);
+    assert.equal(graffitiItem.color, firstGraffiti.color);
+    assert.equal(graffitiItem.x, firstGraffiti.x);
+    assert.equal(graffitiItem.y, firstGraffiti.y);
+  }
+
+  // Non-skinned room returns empty decorations and demo mode still avoids network fetch plan
+  assert.deepEqual(createDemoRoomDecorations('shard0', 'W15N23'), []);
+  assert.equal(getDemoWorldMapRoomSkin('shard0', 'W15N23'), null);
+  assert.equal(
+    resolveRoomDecorationFetchPlan({
+      authMode: 'demo',
+      serverUrl: 'https://screeps.com',
+      shard: 'shard0',
+      roomName: 'W14N23',
+      showDecorations: true,
+    }).shouldFetch,
+    false,
+  );
 });

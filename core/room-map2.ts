@@ -1,4 +1,5 @@
 import {resolveOfficialBadgeColorHex} from './badge.ts';
+import {isDemoLiveLayoutRoom} from './terrain.ts';
 import {classifyRoomSector, parseRoomName} from './world-coords.ts';
 import type {MapRoomStat, WorldMapUnitsColorMode} from './world-map.ts';
 
@@ -425,6 +426,60 @@ function pushRoadLine(
   }
 }
 
+function findExitAnchor(
+  encodedTerrain: string | null | undefined,
+  edge: 'top' | 'bottom' | 'left' | 'right',
+): RoomMap2Coord | null {
+  if (!encodedTerrain || encodedTerrain.length !== 2500) return null;
+  const openOffsets: number[] = [];
+  for (let i = 2; i <= 47; i++) {
+    const x = edge === 'top' || edge === 'bottom' ? i : edge === 'left' ? 0 : 49;
+    const y = edge === 'left' || edge === 'right' ? i : edge === 'top' ? 0 : 49;
+    if (isWalkableTerrain(encodedTerrain, x, y)) {
+      openOffsets.push(i);
+    }
+  }
+  if (openOffsets.length === 0) return null;
+  const mid = openOffsets[Math.floor(openOffsets.length / 2)];
+  if (edge === 'top') return [mid, 2];
+  if (edge === 'bottom') return [mid, 47];
+  if (edge === 'left') return [2, mid];
+  return [47, mid];
+}
+
+function pushOwnerCoord(
+  ownerPoints: RoomMap2Coord[],
+  ownerSeen: Set<number>,
+  encodedTerrain: string | null | undefined,
+  x: number,
+  y: number,
+): void {
+  const rx = Math.max(0, Math.min(49, Math.round(x)));
+  const ry = Math.max(0, Math.min(49, Math.round(y)));
+  if (!isWalkableTerrain(encodedTerrain, rx, ry)) return;
+  const key = ry * 50 + rx;
+  if (ownerSeen.has(key)) return;
+  ownerSeen.add(key);
+  ownerPoints.push([rx, ry]);
+}
+
+function pushWallCoord(
+  walls: RoomMap2Coord[],
+  wallSeen: Set<number>,
+  ownerSeen: Set<number>,
+  encodedTerrain: string | null | undefined,
+  x: number,
+  y: number,
+): void {
+  const rx = Math.max(1, Math.min(48, Math.round(x)));
+  const ry = Math.max(1, Math.min(48, Math.round(y)));
+  if (!isWalkableTerrain(encodedTerrain, rx, ry)) return;
+  const key = ry * 50 + rx;
+  if (wallSeen.has(key) || ownerSeen.has(key)) return;
+  wallSeen.add(key);
+  walls.push([rx, ry]);
+}
+
 /**
  * Deterministic official-lookalike demo roomMap2 generator for offline / demo mode.
  */
@@ -433,9 +488,10 @@ export function createDemoRoomMap2(
   stat?: MapRoomStat | null,
   encodedTerrain?: string | null,
 ): RoomMap2Data {
-  const parsed = parseRoomName(roomName);
+  const normalizedRoom = roomName.trim().toUpperCase();
+  const parsed = parseRoomName(normalizedRoom);
   const sectorKind = parsed ? classifyRoomSector(parsed.wx, parsed.wy) : 'normal';
-  const seed = hashSeed(`map2:${stat?.shard ?? 'shard0'}:${roomName.trim().toUpperCase()}`);
+  const seed = hashSeed(`map2:${stat?.shard ?? 'shard0'}:${normalizedRoom}`);
   const rand = createPrng(seed);
 
   const r: RoomMap2Coord[] = [];
@@ -497,18 +553,27 @@ export function createDemoRoomMap2(
     return {r, w, s, m, k, p, pb, c, users};
   }
 
-  // Normal controller room: 1-2 sources, 1 controller, 1 mineral
-  const src1 = findNearestPassable(encodedTerrain, 10 + rand() * 8, 12 + rand() * 10);
-  const src2 = findNearestPassable(encodedTerrain, 32 + rand() * 8, 28 + rand() * 10);
+  // Normal controller room: showcase rooms align anchors with the live-room colony layout
+  const isShowcaseColony = isDemoLiveLayoutRoom(normalizedRoom);
+  const src1 = isShowcaseColony
+    ? findNearestPassable(encodedTerrain, 10, 14)
+    : findNearestPassable(encodedTerrain, 10 + rand() * 8, 12 + rand() * 10);
+  const src2 = isShowcaseColony
+    ? findNearestPassable(encodedTerrain, 38, 36)
+    : findNearestPassable(encodedTerrain, 32 + rand() * 8, 28 + rand() * 10);
   s.push(src1);
-  if (seed % 5 !== 0) {
+  if (isShowcaseColony || seed % 5 !== 0) {
     s.push(src2);
   }
 
-  const ctrl = findNearestPassable(encodedTerrain, 12 + rand() * 24, 34 + rand() * 8);
+  const ctrl = isShowcaseColony
+    ? findNearestPassable(encodedTerrain, 14, 37)
+    : findNearestPassable(encodedTerrain, 12 + rand() * 24, 34 + rand() * 8);
   c.push(ctrl);
 
-  const minPos = findNearestPassable(encodedTerrain, 35 + rand() * 7, 10 + rand() * 8);
+  const minPos = isShowcaseColony
+    ? findNearestPassable(encodedTerrain, 39, 13)
+    : findNearestPassable(encodedTerrain, 35 + rand() * 7, 10 + rand() * 8);
   m.push(minPos);
 
   const ownerUid = stat?.ownerUserId;
@@ -517,24 +582,34 @@ export function createDemoRoomMap2(
   }
 
   const ownerPoints: RoomMap2Coord[] = [];
+  const ownerSeen = new Set<number>();
+  const wallSeen = new Set<number>();
   const roadSeen = new Set<number>();
-  const hub = findNearestPassable(encodedTerrain, 25, 24);
+  const hub = isShowcaseColony
+    ? findNearestPassable(encodedTerrain, 25, 24)
+    : findNearestPassable(encodedTerrain, 25, 24);
 
   if (stat?.isClaimed) {
     const level = Math.max(1, Math.min(8, stat.ownerLevel || 1));
     const bunkerRadius = level >= 7 ? 5 : level >= 4 ? 4 : 3;
 
-    // Dense base structures around hub (spawn / extension / storage / terminal / tower feel)
+    // Rich bunker matrix: tight central core (spawns/storage/terminal/labs/powerSpawn) + extension wings + grid roads
     for (let dy = -bunkerRadius; dy <= bunkerRadius; dy++) {
       for (let dx = -bunkerRadius; dx <= bunkerRadius; dx++) {
         const bx = hub[0] + dx;
         const by = hub[1] + dy;
         if (bx < 4 || bx > 45 || by < 4 || by > 45) continue;
         if (!isWalkableTerrain(encodedTerrain, bx, by)) continue;
+        const chebyshev = Math.max(Math.abs(dx), Math.abs(dy));
         const manhattan = Math.abs(dx) + Math.abs(dy);
-        if (manhattan === 0 || (manhattan <= bunkerRadius + 1 && (dx + dy) % 2 === 0)) {
-          ownerPoints.push([bx, by]);
-        } else if (manhattan <= bunkerRadius + 2 && (Math.abs(dx) === Math.abs(dy) || dx === 0 || dy === 0)) {
+        const isInnerCore = chebyshev <= (level >= 7 ? 2 : 1) && !(dx === 0 && Math.abs(dy) === 2) && !(dy === 0 && Math.abs(dx) === 2);
+        const isExtensionCluster = manhattan <= bunkerRadius + 2 && (dx + dy) % 2 === 0;
+        if (manhattan === 0 || isInnerCore || isExtensionCluster) {
+          pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, bx, by);
+        } else if (
+          manhattan <= bunkerRadius + 3 &&
+          (Math.abs(dx) === Math.abs(dy) || dx === 0 || dy === 0 || chebyshev === bunkerRadius)
+        ) {
           const key = by * 50 + bx;
           if (!roadSeen.has(key)) {
             roadSeen.add(key);
@@ -544,37 +619,72 @@ export function createDemoRoomMap2(
       }
     }
 
-    // Perimeter constructedWall / rampart defense ring for higher RCL
+    // Lab/extension annex near south-west of hub at high RCL
+    if (level >= 7) {
+      const annexOffsets: RoomMap2Coord[] = [
+        [-4, 5], [-3, 6], [-2, 6], [4, -5], [5, -4], [5, -3],
+      ];
+      for (const [ax, ay] of annexOffsets) {
+        pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, hub[0] + ax, hub[1] + ay);
+      }
+    }
+
+    // Perimeter rampart/constructedWall fortifications + choke shields for mid/high RCL rooms
     if (level >= 5) {
       const ring = bunkerRadius + 3;
+      const pushRingTile = (wx: number, wy: number, denseRampart: boolean) => {
+        if (wx < 3 || wx > 46 || wy < 3 || wy > 46) return;
+        if (!isWalkableTerrain(encodedTerrain, wx, wy)) return;
+        const isCardinalGate = wx === hub[0] || wy === hub[1];
+        if (isCardinalGate || (denseRampart ? (wx + wy) % 2 === 0 : (wx + wy) % 3 === 0)) {
+          pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, wx, wy);
+        } else {
+          pushWallCoord(w, wallSeen, ownerSeen, encodedTerrain, wx, wy);
+        }
+      };
+
       for (let i = -ring; i <= ring; i++) {
-        const ringCoords: RoomMap2Coord[] = [
-          [hub[0] + i, hub[1] - ring],
-          [hub[0] + i, hub[1] + ring],
-          [hub[0] - ring, hub[1] + i],
-          [hub[0] + ring, hub[1] + i],
-        ];
-        for (const [wx, wy] of ringCoords) {
-          if (wx < 3 || wx > 46 || wy < 3 || wy > 46) continue;
-          if (!isWalkableTerrain(encodedTerrain, wx, wy)) continue;
-          if ((wx + wy) % 3 === 0) {
-            ownerPoints.push([wx, wy]); // rampart
-          } else {
-            w.push([wx, wy]); // constructedWall
-          }
+        pushRingTile(hub[0] + i, hub[1] - ring, level >= 7);
+        pushRingTile(hub[0] + i, hub[1] + ring, level >= 7);
+        pushRingTile(hub[0] - ring, hub[1] + i, level >= 7);
+        pushRingTile(hub[0] + ring, hub[1] + i, level >= 7);
+      }
+
+      // Secondary corner bastions & skirmish rampart shield at RCL 7-8
+      if (level >= 7) {
+        const outer = ring + 2;
+        for (let i = -3; i <= 3; i++) {
+          pushWallCoord(w, wallSeen, ownerSeen, encodedTerrain, hub[0] + outer, hub[1] + i);
+          pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, hub[0] + outer - 1, hub[1] + i);
         }
       }
     }
 
-    // Road arteries connecting hub to sources, controller, mineral, and exits
+    // Source containers / links & controller link/upgrader pad
+    pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, src1[0] + 1, src1[1]);
+    if (s.length > 1) pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, src2[0] - 1, src2[1] - 1);
+    pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, ctrl[0] + 1, ctrl[1] - 1);
+    if (level >= 6) {
+      pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, minPos[0], minPos[1]);
+    }
+
+    // Road arteries connecting hub to sources, controller, mineral, and border exits
     pushRoadLine(r, roadSeen, hub, src1, encodedTerrain);
     if (s.length > 1) pushRoadLine(r, roadSeen, hub, src2, encodedTerrain);
     pushRoadLine(r, roadSeen, hub, ctrl, encodedTerrain);
     if (level >= 6) {
       pushRoadLine(r, roadSeen, hub, minPos, encodedTerrain);
+      const exitEdges: ReadonlyArray<'top' | 'bottom' | 'left' | 'right'> =
+        level >= 7 ? ['top', 'bottom', 'left', 'right'] : ['top', 'right'];
+      for (const edge of exitEdges) {
+        const exitAnchor = findExitAnchor(encodedTerrain, edge);
+        if (exitAnchor) {
+          pushRoadLine(r, roadSeen, hub, exitAnchor, encodedTerrain);
+        }
+      }
     }
 
-    // Active worker/hauler/upgrader creeps along work sites
+    // Active worker/hauler/upgrader/mineral creeps along work sites & routes
     const creepSpots: RoomMap2Coord[] = [
       [Math.max(2, src1[0] - 1), src1[1]],
       [Math.min(47, ctrl[0] + 1), ctrl[1]],
@@ -583,18 +693,22 @@ export function createDemoRoomMap2(
     ];
     if (s.length > 1) {
       creepSpots.push([Math.max(2, src2[0] - 1), src2[1]]);
+      creepSpots.push([Math.round((hub[0] + src2[0]) / 2), Math.round((hub[1] + src2[1]) / 2)]);
     }
-    for (const spot of creepSpots) {
-      ownerPoints.push(spot);
+    if (level >= 6) {
+      creepSpots.push([Math.max(2, minPos[0] - 1), Math.min(47, minPos[1] + 1)]);
+    }
+    for (const [cx, cy] of creepSpots) {
+      pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, cx, cy);
     }
   } else if (stat?.isReserved) {
     // Remote mining room: roads to sources & controller + a few remote miners/reservers
     pushRoadLine(r, roadSeen, hub, src1, encodedTerrain);
     if (s.length > 1) pushRoadLine(r, roadSeen, hub, src2, encodedTerrain);
     pushRoadLine(r, roadSeen, hub, ctrl, encodedTerrain);
-    ownerPoints.push([Math.max(2, src1[0] - 1), src1[1]]);
-    ownerPoints.push([Math.min(47, ctrl[0] + 1), ctrl[1]]);
-    ownerPoints.push(hub);
+    pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, src1[0] - 1, src1[1]);
+    pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, ctrl[0] + 1, ctrl[1]);
+    pushOwnerCoord(ownerPoints, ownerSeen, encodedTerrain, hub[0], hub[1]);
   }
 
   if (ownerPoints.length > 0) {

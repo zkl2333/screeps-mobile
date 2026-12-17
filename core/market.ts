@@ -1708,6 +1708,15 @@ export function reconcileMarketDeals(
   return {pendingOrderActions, pendingDealBooks};
 }
 
+export function formatOrdersCountLabel(count: number, locale?: SupportedLocale): string {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  const activeLocale = locale ?? getActiveLocale();
+  return t(
+    normalized === 1 ? 'screens.market.ordersCountRightSingle' : 'screens.market.ordersCountRight',
+    {count: normalized, lng: activeLocale},
+  );
+}
+
 // Submission revisions distinguish consecutive operations of the same kind on one order.
 export function reconcileMyMarketOrders(
   state: PendingMarketOrders & {pendingOwnRevisions: Record<string, number>},
