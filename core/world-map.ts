@@ -279,6 +279,7 @@ export interface MapRoomSign {
 export interface MapRoomFloorSkin {
   floorBackgroundColor: string;
   floorBackgroundBrightness: number;
+  floorForegroundUrl?: string;
   floorForegroundColor?: string;
   floorForegroundBrightness?: number;
   floorForegroundAlpha?: number;
@@ -291,6 +292,7 @@ export interface MapRoomFloorSkin {
 export interface MapRoomWallSkin {
   backgroundColor: string;
   backgroundBrightness: number;
+  foregroundUrl?: string;
   foregroundColor?: string;
   foregroundBrightness?: number;
   foregroundAlpha?: number;
@@ -311,6 +313,8 @@ export interface MapRoomWallGraffiti {
   brightness: number;
   rotation: number;
   flip: boolean;
+  tiling?: boolean;
+  tileScale?: number;
   lighting?: boolean;
   color?: string;
 }
@@ -727,13 +731,18 @@ function extractRoomSkinFromMapStats(
 
     const decoType = typeof template.type === 'string' ? template.type.trim() : '';
     if (decoType === 'floorLandscape' || decoType === 'landscape') {
+      const floorForegroundUrl = isSafeHttpsUrl(template.floorForegroundUrl)
+        ? template.floorForegroundUrl.trim()
+        : undefined;
       const floorForegroundColor = parseSkinHexColor(merged.floorForegroundColor);
+      const hasFloorForeground = Boolean(floorForegroundUrl || floorForegroundColor);
       floor = {
         floorBackgroundColor: normalizeSkinHexColor(merged.floorBackgroundColor, '#555555'),
         floorBackgroundBrightness: Math.max(0, coerceSkinNumber(merged.floorBackgroundBrightness, 1)),
-        ...(floorForegroundColor
+        ...(floorForegroundUrl ? {floorForegroundUrl} : {}),
+        ...(hasFloorForeground
           ? {
-              floorForegroundColor,
+              floorForegroundColor: floorForegroundColor ?? '#ffffff',
               floorForegroundBrightness: Math.max(0, coerceSkinNumber(merged.floorForegroundBrightness, 1)),
               floorForegroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.floorForegroundAlpha, 1))),
             }
@@ -746,13 +755,18 @@ function extractRoomSkinFromMapStats(
     }
 
     if (decoType === 'wallLandscape' || decoType === 'landscape') {
+      const foregroundUrl = isSafeHttpsUrl(template.foregroundUrl)
+        ? template.foregroundUrl.trim()
+        : undefined;
       const foregroundColor = parseSkinHexColor(merged.foregroundColor);
+      const hasWallForeground = Boolean(foregroundUrl || foregroundColor);
       wall = {
         backgroundColor: normalizeSkinHexColor(merged.backgroundColor, '#111111'),
         backgroundBrightness: Math.max(0, coerceSkinNumber(merged.backgroundBrightness, 1)),
-        ...(foregroundColor
+        ...(foregroundUrl ? {foregroundUrl} : {}),
+        ...(hasWallForeground
           ? {
-              foregroundColor,
+              foregroundColor: foregroundColor ?? '#ffffff',
               foregroundBrightness: Math.max(0, coerceSkinNumber(merged.foregroundBrightness, 1)),
               foregroundAlpha: Math.max(0, Math.min(2, coerceSkinNumber(merged.foregroundAlpha, 1))),
             }
@@ -767,6 +781,17 @@ function extractRoomSkinFromMapStats(
     if (decoType === 'wallGraffiti') {
       const graphics = Array.isArray(template.graphics) ? template.graphics : [];
       const baseId = typeof rawEntry._id === 'string' && rawEntry._id.trim() ? rawEntry._id.trim() : undefined;
+      const tiling = coerceSkinBoolean(
+        merged.tiling !== undefined ? merged.tiling : template.tiling,
+        false,
+      );
+      const tileScale = Math.max(
+        0.01,
+        coerceSkinNumber(
+          merged.tileScale !== undefined ? merged.tileScale : template.tileScale,
+          100,
+        ),
+      );
       for (let gi = 0; gi < graphics.length; gi++) {
         const g = graphics[gi];
         if (!isPlainRecord(g) || !isSafeHttpsUrl(g.url)) continue;
@@ -793,6 +818,8 @@ function extractRoomSkinFromMapStats(
           brightness: Math.max(0, coerceSkinNumber(merged.brightness, 1)),
           rotation: coerceSkinNumber(merged.rotation, 0),
           flip: coerceSkinBoolean(merged.flip, false),
+          tiling,
+          tileScale,
           lighting: coerceSkinBoolean(merged.lighting, false),
           ...(color ? {color} : {}),
         });

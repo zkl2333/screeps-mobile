@@ -604,6 +604,8 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
       decoLandscape: {
         _id: 'decoLandscape',
         type: 'landscape',
+        floorForegroundUrl: 'https://static.screeps.com/decorations/floor.png',
+        foregroundUrl: 'https://static.screeps.com/decorations/wall.png',
         props: {
           world: {default: true},
           floorBackgroundColor: {default: '#8EFF99'},
@@ -618,6 +620,17 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
           foregroundAlpha: {default: 0.7},
           strokeColor: {default: '#318B64'},
           strokeLighting: {default: 0.3},
+        },
+      },
+      decoForegroundUrlDefaults: {
+        _id: 'decoForegroundUrlDefaults',
+        type: 'landscape',
+        floorForegroundUrl: 'https://static.screeps.com/decorations/floor-default.png',
+        foregroundUrl: 'http://insecure.example.com/wall.png',
+        props: {
+          world: {default: true},
+          floorBackgroundColor: {default: '#334455'},
+          backgroundColor: {default: '#112233'},
         },
       },
       decoWall: {
@@ -652,8 +665,10 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
           height: {default: 6},
           alpha: {default: '0.85'},
           lighting: {default: true},
-          rotation: {default: '15'},
+          rotation: {default: '0.5'},
           flip: {default: false},
+          tiling: {default: true},
+          tileScale: {default: 50},
         },
       },
     },
@@ -712,6 +727,16 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
           },
         ],
       },
+      W14N29: {
+        status: 'normal',
+        decorations: [
+          {
+            _id: 'inst7',
+            decoration: 'decoForegroundUrlDefaults',
+            active: {world: true},
+          },
+        ],
+      },
     },
   };
 
@@ -720,12 +745,23 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
   assert.ok(roomA.skin?.floor);
   assert.ok(roomA.skin?.wall);
   assert.equal(roomA.skin.floor.floorBackgroundColor, '#77ee88');
+  assert.equal(roomA.skin.floor.floorForegroundUrl, 'https://static.screeps.com/decorations/floor.png');
   assert.equal(roomA.skin.floor.floorForegroundColor, '#50a672');
   assert.equal(roomA.skin.floor.swampColor, '#cda418');
   assert.equal(roomA.skin.wall.backgroundColor, '#158542');
+  assert.equal(roomA.skin.wall.foregroundUrl, 'https://static.screeps.com/decorations/wall.png');
   assert.equal(roomA.skin.wall.foregroundColor, '#5bbb87');
   assert.equal(roomA.skin.wall.strokeColor, '#318b64');
   assert.equal(roomA.skin.wall.strokeLighting, 0.3);
+
+  // Foreground URL without explicit floorForegroundColor populates defaults; insecure http URL is rejected
+  const roomD = normalized.rooms.W14N29;
+  assert.equal(roomD.skin?.floor?.floorForegroundUrl, 'https://static.screeps.com/decorations/floor-default.png');
+  assert.equal(roomD.skin?.floor?.floorForegroundColor, '#ffffff');
+  assert.equal(roomD.skin?.floor?.floorForegroundBrightness, 1);
+  assert.equal(roomD.skin?.floor?.floorForegroundAlpha, 1);
+  assert.equal(roomD.skin?.wall?.foregroundUrl, undefined);
+  assert.equal(roomD.skin?.wall?.foregroundColor, undefined);
 
   // Missing foreground colors must remain undefined instead of injecting #ffffff
   const roomC = normalized.rooms.W13N29;
@@ -746,8 +782,10 @@ test('normalizeMapStatsResponse parses top-level and per-room decorations into w
   assert.equal(roomB.skin.graffiti?.[0].y, 18);
   assert.equal(roomB.skin.graffiti?.[0].alpha, 0.85);
   assert.equal(roomB.skin.graffiti?.[0].lighting, true);
-  assert.equal(roomB.skin.graffiti?.[0].rotation, 15);
+  assert.equal(roomB.skin.graffiti?.[0].rotation, 0.5);
   assert.equal(roomB.skin.graffiti?.[0].flip, true);
+  assert.equal(roomB.skin.graffiti?.[0].tiling, true);
+  assert.equal(roomB.skin.graffiti?.[0].tileScale, 50);
 
   // Switching to minerals0 (without decorations in payload) preserves existing skin
   const mineralOnly = normalizeMapStatsResponse(

@@ -1,11 +1,10 @@
-import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop} from '../core/world-map-stats.ts';
+import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop, type ShardClock} from '../core/world-map-stats.ts';
 import {
   clampRoomDpr,
   DEFAULT_ROOM_DPR_CAP,
   shouldSmoothWorldRoomTile,
   type RoomDprCap,
 } from '../core/room-render-policy.ts';
-import {formatNumber} from '../core/format.ts';
 import {
   parseMapVisualData,
   type MapVisualLineStyle,
@@ -67,13 +66,10 @@ export const WORLD_TILE_MAX_RETRIES = 2;
 export const WORLD_TILE_RETRY_DELAYS_MS = [1500, 4000] as const;
 export const WORLD_TILE_FAILURE_COOLDOWN_MS = 60_000;
 
-export const WORLD_ROOM_LABEL_MIN_CELL_PX = 68;
-export const WORLD_ROOM_RCL_MIN_CELL_PX = 88;
-export const WORLD_GRID_LINE_MIN_CELL_PX = 28;
-export const WORLD_GRID_LINE_COLOR = 'rgba(255, 255, 255, 0.045)';
 export const WORLD_GRAFFITI_MIN_CELL_PX = 48;
-export const WORLD_GRAFFITI_CACHE_MAX = 64;
+export const WORLD_GRAFFITI_CACHE_MAX = 96;
 export const WORLD_GRAFFITI_MAX_CONCURRENT_LOADS = 6;
+export const WORLD_SKIN_BAKED_SIZE = 256;
 
 const ROOM_MAP2_MIN_CELL_PX = 28;
 const FONT_SANS =
@@ -81,7 +77,8 @@ const FONT_SANS =
 const FONT_MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 const TERRAIN_PLAIN_COLOR = '#2B2B2B';
-const TERRAIN_SWAMP_COLOR = '#232917';
+const TERRAIN_EDGE_PLAIN_COLOR = '#323232';
+const TERRAIN_SWAMP_COLOR = '#232513';
 const TERRAIN_WALL_COLOR = '#000000';
 
 export type TileLoadStatus = 'loading' | 'ready' | 'retry_wait' | 'failed';
@@ -117,11 +114,7 @@ export interface TileFailureTransition {
 
 export type RoomZoneKind = 'novice' | 'respawn' | null;
 
-export interface SafeModeFrameGeometry {
-  strokeStyle: string;
-  lineWidth: number;
-  inset: number;
-}
+export const WORLD_SAFE_MODE_FILL_COLOR = 'rgba(255, 232, 0, 0.3137254901960784)';
 
 interface CachedBadgeEntry {
   status: 'loading' | 'ready' | 'error';
@@ -344,28 +337,32 @@ export function resolveRoomZoneKind(
 }
 
 /**
- * Resolves the standard translucent edge-aligned yellow frame geometry for a safe-mode room cell.
- * Line width scales smoothly in `[1, 3]` px as `cellPx` moves across `[50, 150]` px with no glow.
+ * Resolves the full-cell yellow tint fill for active safe-mode rooms.
  */
-export function resolveSafeModeFrameGeometry(cellPx: number): SafeModeFrameGeometry | null {
-  if (!Number.isFinite(cellPx)) {
+export function resolveSafeModeOverlayFill(
+  stat: Pick<SeamlessWorldRoomData, 'safeMode' | 'safeModeUntil'> | undefined,
+  nowMs: number,
+  shardClock?: ShardClock | null,
+): string | null {
+  if (!stat || !isSafeModeActive(stat, nowMs, shardClock)) {
     return null;
   }
-  const lineWidth = Math.max(1, Math.min(3, cellPx / 50));
-  const inset = Math.max(1, lineWidth / 2);
-  if (cellPx <= inset * 2) {
-    return null;
-  }
-  return {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth,
-    inset,
-  };
+  return WORLD_SAFE_MODE_FILL_COLOR;
 }
 
 export const WORLD_ZONE_BORDER_RGB: Record<Exclude<RoomZoneKind, null>, RgbTuple> = {
   novice: [87, 255, 89],
   respawn: [0, 110, 255],
+};
+
+export const WORLD_ZONE_SOLID_COLOR: Record<Exclude<RoomZoneKind, null>, string> = {
+  novice: '#57FF59',
+  respawn: '#006EFF',
+};
+
+export const WORLD_ZONE_FILL_COLOR: Record<Exclude<RoomZoneKind, null>, string> = {
+  novice: `rgba(87, 255, 89, ${25 / 255})`,
+  respawn: `rgba(0, 110, 255, ${40 / 255})`,
 };
 
 export interface ZoneBorderEdges {
@@ -537,41 +534,105 @@ export function resolveOwnerModeCellTint(
   return null;
 }
 
-function drawOutlinedText(
+const MINERAL_CRYSTAL_SHAPES: Record<string, ReadonlyArray<readonly [number, number]>> = {
+  H: [
+    [0, -1],
+    [0.68, -0.22],
+    [0.58, 0.56],
+    [0, 1],
+    [-0.58, 0.56],
+    [-0.68, -0.22],
+  ],
+  O: [
+    [-0.44, -0.92],
+    [0.44, -0.92],
+    [0.92, -0.44],
+    [0.92, 0.44],
+    [0.44, 0.92],
+    [-0.44, 0.92],
+    [-0.92, 0.44],
+    [-0.92, -0.44],
+  ],
+  U: [
+    [0, -1],
+    [0.76, -0.52],
+    [0.76, 0.52],
+    [0, 1],
+    [-0.76, 0.52],
+    [-0.76, -0.52],
+  ],
+  L: [
+    [0.12, -1],
+    [0.84, -0.18],
+    [0.42, 0.88],
+    [-0.12, 1],
+    [-0.84, 0.18],
+    [-0.42, -0.88],
+  ],
+  K: [
+    [-0.46, -0.94],
+    [0.46, -0.94],
+    [0.94, 0.08],
+    [0.48, 0.94],
+    [-0.48, 0.94],
+    [-0.94, 0.08],
+  ],
+  Z: [
+    [0, -1],
+    [0.94, -0.1],
+    [0.54, 0.92],
+    [-0.54, 0.92],
+    [-0.94, -0.1],
+  ],
+  X: [
+    [0, -1],
+    [0.34, -0.34],
+    [1, 0],
+    [0.34, 0.34],
+    [0, 1],
+    [-0.34, 0.34],
+    [-1, 0],
+    [-0.34, -0.34],
+  ],
+};
+
+function traceNormalizedPolygon(
   ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  fillColor: string,
-  strokeWidth = 3,
-  maxWidth?: number,
-  strokeColor = 'rgba(8, 11, 17, 0.85)',
+  cx: number,
+  cy: number,
+  radius: number,
+  points: ReadonlyArray<readonly [number, number]>,
 ): void {
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = strokeWidth;
-  ctx.strokeStyle = strokeColor;
-  if (maxWidth !== undefined) {
-    ctx.strokeText(text, x, y, maxWidth);
-    ctx.fillStyle = fillColor;
-    ctx.fillText(text, x, y, maxWidth);
-  } else {
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = fillColor;
-    ctx.fillText(text, x, y);
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i++) {
+    const px = cx + points[i][0] * radius;
+    const py = cy + points[i][1] * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
   }
+  ctx.closePath();
 }
 
-function computeOfficialBadgeRadius(cellPx: number, level: number, isReserved: boolean): number {
+export function computeOfficialBadgeRadius(
+  cellPx: number,
+  level: number,
+  isReserved: boolean,
+): number {
   if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
-  const smallScale = cellPx < 24 ? 0.86 : 1;
   if (isReserved || level <= 0) {
-    const diameter = Math.max(4.5, cellPx * 0.18 * smallScale);
-    return Math.min(cellPx * 0.16, diameter / 2);
+    const diameter = Math.max(4, cellPx * 0.2);
+    return Math.min(cellPx * 0.45, diameter / 2);
   }
   const clampedLevel = Math.max(1, Math.min(8, Math.round(level)));
-  const diameterRatio = 0.28 + ((clampedLevel - 1) / 7) * 0.18;
-  const diameter = Math.max(6, cellPx * diameterRatio * smallScale);
-  return Math.min(cellPx * 0.29, diameter / 2);
+  const diameter = Math.max(5, (0.05 * clampedLevel + 0.2) * cellPx);
+  return Math.min(cellPx * 0.45, diameter / 2);
+}
+
+export function computeStatsBadgeRadius(cellPx: number, ratio: number): number {
+  if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
+  const clampedRatio = Math.max(0.15, Math.min(1, Number.isFinite(ratio) ? ratio : 0.15));
+  const diameter = (Math.sqrt((clampedRatio * 4071) / Math.PI) * 2 + 8) * (cellPx / 150);
+  return Math.min(cellPx * 0.46, Math.max(1.5, diameter / 2));
 }
 
 type RgbTuple = [number, number, number];
@@ -738,10 +799,10 @@ export function buildRoomSkinCacheKey(skin: MapRoomSkin | null | undefined): str
   const w = skin.wall;
   return [
     f
-      ? `f:${f.floorBackgroundColor}:${f.floorBackgroundBrightness}:${f.swampColor}`
+      ? `f:${f.floorBackgroundColor}:${f.floorBackgroundBrightness}:${f.swampColor}:${f.floorForegroundUrl ?? ''}:${f.floorForegroundColor ?? ''}:${f.floorForegroundBrightness ?? ''}:${f.floorForegroundAlpha ?? ''}`
       : 'f:0',
     w
-      ? `w:${w.backgroundColor}:${w.backgroundBrightness}`
+      ? `w:${w.backgroundColor}:${w.backgroundBrightness}:${w.foregroundUrl ?? ''}:${w.foregroundColor ?? ''}:${w.foregroundBrightness ?? ''}:${w.foregroundAlpha ?? ''}`
       : 'w:0',
   ].join('|');
 }
@@ -752,7 +813,7 @@ export function buildRoomSkinCacheKey(skin: MapRoomSkin | null | undefined): str
  */
 export function resolveRoomSkinPalette(skin: MapRoomSkin): SkinnedTerrainPalette {
   let plainRgb: RgbTuple = [43, 43, 43];
-  let swampRgb: RgbTuple = [35, 41, 23];
+  let swampRgb: RgbTuple = [35, 37, 19];
 
   if (skin.floor) {
     const f = skin.floor;
@@ -844,6 +905,18 @@ function buildTerrainCanvas(
         ctx.fillRect(startX, y, x - startX, 1);
       }
     }
+    if (!palette) {
+      ctx.fillStyle = TERRAIN_EDGE_PLAIN_COLOR;
+      for (let x = 0; x < 50; x++) {
+        if (encoded[x] === '0') ctx.fillRect(x, 0, 1, 1);
+        if (encoded[49 * 50 + x] === '0') ctx.fillRect(x, 49, 1, 1);
+      }
+      for (let y = 1; y < 49; y++) {
+        const rowOff = y * 50;
+        if (encoded[rowOff] === '0') ctx.fillRect(0, y, 1, 1);
+        if (encoded[rowOff + 49] === '0') ctx.fillRect(49, y, 1, 1);
+      }
+    }
     return canvas;
   }
 
@@ -897,7 +970,7 @@ function hasRoomMap2Content(map2: RoomMap2Data, showPlayerUnits = true): boolean
   return false;
 }
 
-function buildWallMaskCanvas(encoded: string): HTMLCanvasElement | null {
+function buildTerrainMaskCanvas(encoded: string, matchWalls: boolean): HTMLCanvasElement | null {
   if (typeof encoded !== 'string' || encoded.length !== 2500) return null;
   const canvas = document.createElement('canvas');
   canvas.width = 50;
@@ -907,19 +980,18 @@ function buildWallMaskCanvas(encoded: string): HTMLCanvasElement | null {
 
   ctx.clearRect(0, 0, 50, 50);
   ctx.fillStyle = '#FFFFFF';
+  const matches = (ch: string) =>
+    matchWalls ? ch === '1' || ch === '3' : ch !== '1' && ch !== '3';
   for (let y = 0; y < 50; y++) {
     const rowOff = y * 50;
     let x = 0;
     while (x < 50) {
-      const ch = encoded[rowOff + x];
-      if (ch !== '1' && ch !== '3') {
+      if (!matches(encoded[rowOff + x])) {
         x++;
         continue;
       }
       const startX = x;
-      while (x < 50) {
-        const nextCh = encoded[rowOff + x];
-        if (nextCh !== '1' && nextCh !== '3') break;
+      while (x < 50 && matches(encoded[rowOff + x])) {
         x++;
       }
       ctx.fillRect(startX, y, x - startX, 1);
@@ -1051,13 +1123,25 @@ export class WorldMapRenderer {
     string,
     {encoded: string; skinKey: string; canvas: HTMLCanvasElement}
   >();
+  private skinBakedCanvasCache = new Map<
+    string,
+    {
+      encoded: string;
+      skinKey: string;
+      floorTexUrl: string;
+      wallTexUrl: string;
+      canvas: HTMLCanvasElement;
+    }
+  >();
   private wallMaskCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
+  private floorMaskCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
   private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
   private badgeImageCache = new Map<string, CachedBadgeEntry>();
   private graffitiImageCache = new Map<string, CachedGraffitiEntry>();
   private inFlightGraffitiUrls = new Set<string>();
   private graffitiScratchCanvas: HTMLCanvasElement | null = null;
   private graffitiTintCanvas: HTMLCanvasElement | null = null;
+  private skinScratchCanvas: HTMLCanvasElement | null = null;
 
   private tileCacheBaseMax: number;
   private terrainCanvasCacheBaseMax: number;
@@ -1081,7 +1165,9 @@ export class WorldMapRenderer {
 
   private activeTileKeys: Set<string> | null = null;
   private activeTerrainKeys: Set<string> | null = null;
+  private activeBakedSkinKeys: Set<string> | null = null;
   private activeWallMaskKeys: Set<string> | null = null;
+  private activeFloorMaskKeys: Set<string> | null = null;
   private activeRoomMap2Keys: Set<string> | null = null;
   private activeBadgeKeys: Set<string> | null = null;
   private activeGraffitiKeys: Set<string> | null = null;
@@ -1230,7 +1316,9 @@ export class WorldMapRenderer {
     this.rawMapVisual = null;
     this.parsedMapVisual = [];
     this.terrainCanvasCache.clear();
+    this.skinBakedCanvasCache.clear();
     this.wallMaskCanvasCache.clear();
+    this.floorMaskCanvasCache.clear();
     this.roomMap2CanvasCache.clear();
     this.injectedTileUris.clear();
     this.tileImageCache.clear();
@@ -1710,7 +1798,7 @@ export class WorldMapRenderer {
   }
 
   private ensureScratchCanvas(
-    slot: 'graffitiScratchCanvas' | 'graffitiTintCanvas',
+    slot: 'graffitiScratchCanvas' | 'graffitiTintCanvas' | 'skinScratchCanvas',
     width: number,
     height: number,
   ): HTMLCanvasElement | null {
@@ -1732,19 +1820,164 @@ export class WorldMapRenderer {
     return canvas;
   }
 
-  private getOrBuildWallMaskCanvas(roomName: string): HTMLCanvasElement | null {
+  private getOrBuildTerrainMaskCanvas(
+    roomName: string,
+    matchWalls: boolean,
+  ): HTMLCanvasElement | null {
     const encoded = this.terrains.get(roomName);
     if (!encoded) return null;
-    const cached = lruTouch(this.wallMaskCanvasCache, roomName);
+    const cache = matchWalls ? this.wallMaskCanvasCache : this.floorMaskCanvasCache;
+    const activeSet = matchWalls ? this.activeWallMaskKeys : this.activeFloorMaskKeys;
+    const cached = lruTouch(cache, roomName);
     if (cached && cached.encoded === encoded) {
-      this.activeWallMaskKeys?.add(roomName);
+      activeSet?.add(roomName);
       return cached.canvas;
     }
-    const built = buildWallMaskCanvas(encoded);
+    const built = buildTerrainMaskCanvas(encoded, matchWalls);
     if (!built) return null;
-    lruPutNoEvict(this.wallMaskCanvasCache, roomName, {encoded, canvas: built});
-    this.activeWallMaskKeys?.add(roomName);
+    lruPutNoEvict(cache, roomName, {encoded, canvas: built});
+    activeSet?.add(roomName);
     return built;
+  }
+
+  private getOrBuildWallMaskCanvas(roomName: string): HTMLCanvasElement | null {
+    return this.getOrBuildTerrainMaskCanvas(roomName, true);
+  }
+
+  private getOrBuildFloorMaskCanvas(roomName: string): HTMLCanvasElement | null {
+    return this.getOrBuildTerrainMaskCanvas(roomName, false);
+  }
+
+  private compositeForegroundLayer(
+    bakedCtx: CanvasRenderingContext2D,
+    size: number,
+    img: HTMLImageElement,
+    maskCanvas: HTMLCanvasElement | null,
+    colorHex: string | undefined,
+    fallbackRgb: RgbTuple,
+    satScale: number,
+    brightness: number | undefined,
+    alpha: number | undefined,
+  ): void {
+    const effectiveAlpha = clampUnit(alpha ?? 1);
+    if (effectiveAlpha <= 0) return;
+
+    const scratch = this.ensureScratchCanvas('skinScratchCanvas', size, size);
+    const scratchCtx = scratch?.getContext('2d');
+    if (!scratch || !scratchCtx) return;
+
+    const bright = Math.max(0, Math.min(2, Number.isFinite(brightness) ? (brightness ?? 1) : 1));
+    const tintRgb = calcDecorationTint(
+      parseHexRgb(colorHex, fallbackRgb),
+      satScale,
+      0.5 * bright,
+    );
+
+    scratchCtx.save();
+    scratchCtx.globalCompositeOperation = 'source-over';
+    scratchCtx.globalAlpha = 1;
+    scratchCtx.clearRect(0, 0, size, size);
+    scratchCtx.imageSmoothingEnabled = true;
+    scratchCtx.drawImage(img, 0, 0, size, size);
+    scratchCtx.globalCompositeOperation = 'multiply';
+    scratchCtx.fillStyle = rgbToHex(tintRgb);
+    scratchCtx.fillRect(0, 0, size, size);
+    scratchCtx.globalCompositeOperation = 'destination-in';
+    scratchCtx.drawImage(img, 0, 0, size, size);
+    if (maskCanvas) {
+      scratchCtx.imageSmoothingEnabled = false;
+      scratchCtx.drawImage(maskCanvas, 0, 0, size, size);
+    }
+    scratchCtx.restore();
+
+    bakedCtx.save();
+    bakedCtx.globalCompositeOperation = 'source-over';
+    bakedCtx.globalAlpha = effectiveAlpha;
+    bakedCtx.imageSmoothingEnabled = true;
+    bakedCtx.drawImage(scratch, 0, 0, size, size);
+    bakedCtx.restore();
+  }
+
+  private getOrBuildBakedSkinCanvas(
+    roomName: string,
+    skin: MapRoomSkin,
+    baseTerrainCanvas: HTMLCanvasElement,
+    floorImg: HTMLImageElement | null,
+    wallImg: HTMLImageElement | null,
+  ): HTMLCanvasElement {
+    if (!floorImg && !wallImg) {
+      return baseTerrainCanvas;
+    }
+    const encoded = this.terrains.get(roomName) ?? '';
+    const skinKey = buildRoomSkinCacheKey(skin);
+    const floorTexUrl = floorImg && skin.floor?.floorForegroundUrl ? skin.floor.floorForegroundUrl : '';
+    const wallTexUrl = wallImg && skin.wall?.foregroundUrl ? skin.wall.foregroundUrl : '';
+
+    const cached = lruTouch(this.skinBakedCanvasCache, roomName);
+    if (
+      cached &&
+      cached.encoded === encoded &&
+      cached.skinKey === skinKey &&
+      cached.floorTexUrl === floorTexUrl &&
+      cached.wallTexUrl === wallTexUrl
+    ) {
+      this.activeBakedSkinKeys?.add(roomName);
+      return cached.canvas;
+    }
+
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return baseTerrainCanvas;
+    }
+    const baked = document.createElement('canvas');
+    baked.width = WORLD_SKIN_BAKED_SIZE;
+    baked.height = WORLD_SKIN_BAKED_SIZE;
+    const bakedCtx = baked.getContext('2d');
+    if (!bakedCtx) {
+      return baseTerrainCanvas;
+    }
+
+    bakedCtx.imageSmoothingEnabled = false;
+    bakedCtx.drawImage(baseTerrainCanvas, 0, 0, WORLD_SKIN_BAKED_SIZE, WORLD_SKIN_BAKED_SIZE);
+
+    if (floorImg && skin.floor?.floorForegroundUrl) {
+      const floorMask = this.getOrBuildFloorMaskCanvas(roomName);
+      this.compositeForegroundLayer(
+        bakedCtx,
+        WORLD_SKIN_BAKED_SIZE,
+        floorImg,
+        floorMask,
+        skin.floor.floorForegroundColor,
+        [255, 255, 255],
+        0.35,
+        skin.floor.floorForegroundBrightness,
+        skin.floor.floorForegroundAlpha,
+      );
+    }
+
+    if (wallImg && skin.wall?.foregroundUrl) {
+      const wallMask = this.getOrBuildWallMaskCanvas(roomName);
+      this.compositeForegroundLayer(
+        bakedCtx,
+        WORLD_SKIN_BAKED_SIZE,
+        wallImg,
+        wallMask,
+        skin.wall.foregroundColor,
+        [255, 255, 255],
+        0.75,
+        skin.wall.foregroundBrightness,
+        skin.wall.foregroundAlpha,
+      );
+    }
+
+    lruPutNoEvict(this.skinBakedCanvasCache, roomName, {
+      encoded,
+      skinKey,
+      floorTexUrl,
+      wallTexUrl,
+      canvas: baked,
+    });
+    this.activeBakedSkinKeys?.add(roomName);
+    return baked;
   }
 
   private getOrLoadGraffitiImage(url: string): HTMLImageElement | null {
@@ -1971,7 +2204,9 @@ export class WorldMapRenderer {
 
     const activeTileKeys = new Set<string>();
     const activeTerrainKeys = new Set<string>();
+    const activeBakedSkinKeys = new Set<string>();
     const activeWallMaskKeys = new Set<string>();
+    const activeFloorMaskKeys = new Set<string>();
     const activeRoomMap2Keys = new Set<string>();
     const activeBadgeKeys = new Set<string>();
     const activeGraffitiKeys = new Set<string>();
@@ -1980,7 +2215,9 @@ export class WorldMapRenderer {
 
     this.activeTileKeys = activeTileKeys;
     this.activeTerrainKeys = activeTerrainKeys;
+    this.activeBakedSkinKeys = activeBakedSkinKeys;
     this.activeWallMaskKeys = activeWallMaskKeys;
+    this.activeFloorMaskKeys = activeFloorMaskKeys;
     this.activeRoomMap2Keys = activeRoomMap2Keys;
     this.activeBadgeKeys = activeBadgeKeys;
     this.activeGraffitiKeys = activeGraffitiKeys;
@@ -2123,23 +2360,17 @@ export class WorldMapRenderer {
         this.drawZoneLayer(ctx, visibleCells, cellPx, 'respawn', nowMs);
       }
 
-      // Layer 14: SafeModeLayer (yellow border frame)
+      // Layer 14: SafeModeLayer (translucent yellow full-cell tint)
       for (let i = 0; i < visibleCells.length; i++) {
         const {cell, rx, ry} = visibleCells[i];
         const stat = this.rooms.get(cell.roomName);
         const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
-        if (!isClosedRoom && stat && isSafeModeActive(stat, nowMs, this.shardClock)) {
-          const safeFrame = resolveSafeModeFrameGeometry(cellPx);
-          if (safeFrame) {
-            ctx.strokeStyle = safeFrame.strokeStyle;
-            ctx.lineWidth = safeFrame.lineWidth;
-            ctx.strokeRect(
-              rx + safeFrame.inset,
-              ry + safeFrame.inset,
-              cellPx - safeFrame.inset * 2,
-              cellPx - safeFrame.inset * 2,
-            );
-          }
+        const safeModeFill = !isClosedRoom
+          ? resolveSafeModeOverlayFill(stat, nowMs, this.shardClock)
+          : null;
+        if (safeModeFill) {
+          ctx.fillStyle = safeModeFill;
+          ctx.fillRect(rx, ry, cellPx, cellPx);
         }
       }
 
@@ -2159,7 +2390,9 @@ export class WorldMapRenderer {
     } finally {
       this.activeTileKeys = null;
       this.activeTerrainKeys = null;
+      this.activeBakedSkinKeys = null;
       this.activeWallMaskKeys = null;
+      this.activeFloorMaskKeys = null;
       this.activeRoomMap2Keys = null;
       this.activeBadgeKeys = null;
       this.activeGraffitiKeys = null;
@@ -2174,9 +2407,19 @@ export class WorldMapRenderer {
         activeTerrainKeys,
       );
       pruneLruCache(
+        this.skinBakedCanvasCache,
+        computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
+        activeBakedSkinKeys,
+      );
+      pruneLruCache(
         this.wallMaskCanvasCache,
         computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
         activeWallMaskKeys,
+      );
+      pruneLruCache(
+        this.floorMaskCanvasCache,
+        computeDynamicCacheLimit(this.terrainCanvasCacheBaseMax, visibleCount),
+        activeFloorMaskKeys,
       );
       pruneLruCache(
         this.roomMap2CanvasCache,
@@ -2195,38 +2438,7 @@ export class WorldMapRenderer {
       );
     }
 
-    // Top HUD overlays: Subtle grid lines, room labels, world border, and selection frames
-    if (cellPx >= WORLD_GRID_LINE_MIN_CELL_PX) {
-      ctx.strokeStyle = WORLD_GRID_LINE_COLOR;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let wx = visibleWindow.startWx; wx <= visibleWindow.endWx + 1; wx++) {
-        const x = Math.round(camera.offsetX + wx * cellPx) + 0.5;
-        ctx.moveTo(x, Math.max(0, worldY0));
-        ctx.lineTo(x, Math.min(height, worldY0 + worldH));
-      }
-      for (let wy = visibleWindow.startWy; wy <= visibleWindow.endWy + 1; wy++) {
-        const y = Math.round(camera.offsetY + wy * cellPx) + 0.5;
-        ctx.moveTo(Math.max(0, worldX0), y);
-        ctx.lineTo(Math.min(width, worldX0 + worldW), y);
-      }
-      ctx.stroke();
-    }
-
-    for (let i = 0; i < visibleCells.length; i++) {
-      const {cell, rx, ry} = visibleCells[i];
-      const stat = this.rooms.get(cell.roomName);
-      this.drawRoomLabel(
-        ctx,
-        cell.roomName,
-        stat,
-        rx,
-        ry,
-        cellPx,
-        focusedRoom,
-      );
-    }
-
+    // Top HUD overlays: world border and selection/focus frames
     // World outer border
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1.5;
@@ -2342,12 +2554,22 @@ export class WorldMapRenderer {
         ctx.fillStyle = palette.overviewTint;
         ctx.fillRect(rx, ry, cellPx, cellPx);
       } else {
+        const floorImg = skin.floor?.floorForegroundUrl
+          ? this.getOrLoadGraffitiImage(skin.floor.floorForegroundUrl)
+          : null;
+        const wallImg = skin.wall?.foregroundUrl
+          ? this.getOrLoadGraffitiImage(skin.wall.foregroundUrl)
+          : null;
         const skinnedCanvas = lod.allowTerrainCanvas
           ? this.getOrBuildTerrainCanvas(roomName, skin)
           : null;
         if (skinnedCanvas) {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(skinnedCanvas, rx, ry, cellPx, cellPx);
+          const composited =
+            floorImg || wallImg
+              ? this.getOrBuildBakedSkinCanvas(roomName, skin, skinnedCanvas, floorImg, wallImg)
+              : skinnedCanvas;
+          ctx.imageSmoothingEnabled = composited !== skinnedCanvas;
+          ctx.drawImage(composited, rx, ry, cellPx, cellPx);
         } else {
           ctx.fillStyle = palette.overviewTint;
           ctx.fillRect(rx, ry, cellPx, cellPx);
@@ -2389,6 +2611,58 @@ export class WorldMapRenderer {
     return tintCanvas;
   }
 
+  private drawSingleGraffiti(
+    targetCtx: CanvasRenderingContext2D,
+    g: MapRoomWallGraffiti,
+    img: HTMLImageElement,
+    originX: number,
+    originY: number,
+    tilePx: number,
+  ): void {
+    const gx = originX + g.x * tilePx;
+    const gy = originY + g.y * tilePx;
+    const gw = g.width * tilePx;
+    const gh = g.height * tilePx;
+    if (gw <= 0 || gh <= 0) return;
+
+    const tintStyle = resolveGraffitiTintStyle(g);
+    const source = this.prepareTintedGraffitiSource(img, g);
+
+    targetCtx.save();
+    targetCtx.globalCompositeOperation = 'source-over';
+    targetCtx.globalAlpha = tintStyle.effectiveAlpha;
+    targetCtx.translate(gx + gw / 2, gy + gh / 2);
+    if (g.rotation) {
+      targetCtx.rotate(g.rotation);
+    }
+    if (g.flip) {
+      targetCtx.scale(-1, 1);
+    }
+    targetCtx.imageSmoothingEnabled = true;
+
+    if (g.tiling) {
+      targetCtx.beginPath();
+      targetCtx.rect(-gw / 2, -gh / 2, gw, gh);
+      targetCtx.clip();
+
+      const natW = Math.max(1, Number(img.naturalWidth || img.width) || 64);
+      const natH = Math.max(1, Number(img.naturalHeight || img.height) || 64);
+      const scaleFactor = Math.max(0.05, (g.tileScale ?? 100) / 100);
+      const stepX = Math.max(2, (natW / 100) * tilePx * scaleFactor, gw / 40);
+      const stepY = Math.max(2, (natH / 100) * tilePx * scaleFactor, gh / 40);
+
+      for (let ty = -gh / 2; ty < gh / 2; ty += stepY) {
+        for (let tx = -gw / 2; tx < gw / 2; tx += stepX) {
+          targetCtx.drawImage(source, tx, ty, stepX, stepY);
+        }
+      }
+    } else {
+      targetCtx.drawImage(source, -gw / 2, -gh / 2, gw, gh);
+    }
+
+    targetCtx.restore();
+  }
+
   private drawRoomGraffiti(
     ctx: CanvasRenderingContext2D,
     roomName: string,
@@ -2423,29 +2697,7 @@ export class WorldMapRenderer {
       scratchCtx.save();
       scratchCtx.clearRect(0, 0, scratchSize, scratchSize);
       for (let i = 0; i < readyEntries.length; i++) {
-        const {item: g, img} = readyEntries[i];
-        const gx = g.x * tilePx;
-        const gy = g.y * tilePx;
-        const gw = g.width * tilePx;
-        const gh = g.height * tilePx;
-        if (gw <= 0 || gh <= 0) continue;
-
-        const tintStyle = resolveGraffitiTintStyle(g);
-        const source = this.prepareTintedGraffitiSource(img, g);
-
-        scratchCtx.save();
-        scratchCtx.globalCompositeOperation = 'source-over';
-        scratchCtx.globalAlpha = tintStyle.effectiveAlpha;
-        scratchCtx.translate(gx + gw / 2, gy + gh / 2);
-        if (g.rotation) {
-          scratchCtx.rotate((g.rotation * Math.PI) / 180);
-        }
-        if (g.flip) {
-          scratchCtx.scale(-1, 1);
-        }
-        scratchCtx.imageSmoothingEnabled = true;
-        scratchCtx.drawImage(source, -gw / 2, -gh / 2, gw, gh);
-        scratchCtx.restore();
+        this.drawSingleGraffiti(scratchCtx, readyEntries[i].item, readyEntries[i].img, 0, 0, tilePx);
       }
       scratchCtx.globalCompositeOperation = 'destination-in';
       scratchCtx.globalAlpha = 1;
@@ -2468,28 +2720,7 @@ export class WorldMapRenderer {
     ctx.clip();
 
     for (let i = 0; i < readyEntries.length; i++) {
-      const {item: g, img} = readyEntries[i];
-      const gx = rx + g.x * tilePx;
-      const gy = ry + g.y * tilePx;
-      const gw = g.width * tilePx;
-      const gh = g.height * tilePx;
-      if (gw <= 0 || gh <= 0) continue;
-
-      const tintStyle = resolveGraffitiTintStyle(g);
-      const source = this.prepareTintedGraffitiSource(img, g);
-
-      ctx.save();
-      ctx.globalAlpha = tintStyle.effectiveAlpha;
-      ctx.translate(gx + gw / 2, gy + gh / 2);
-      if (g.rotation) {
-        ctx.rotate((g.rotation * Math.PI) / 180);
-      }
-      if (g.flip) {
-        ctx.scale(-1, 1);
-      }
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(source, -gw / 2, -gh / 2, gw, gh);
-      ctx.restore();
+      this.drawSingleGraffiti(ctx, readyEntries[i].item, readyEntries[i].img, rx, ry, tilePx);
     }
 
     ctx.restore();
@@ -2750,9 +2981,7 @@ export class WorldMapRenderer {
 
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
-    const showLabel = cellPx >= 42;
-    const badgeCy = showLabel ? cy - Math.min(cellPx * 0.08, 6) : cy;
-    const radius = Math.max(4, Math.min(cellPx * 0.24, cellPx * (0.09 + 0.15 * ratio)));
+    const radius = computeStatsBadgeRadius(cellPx, ratio);
 
     const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
     const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
@@ -2760,10 +2989,10 @@ export class WorldMapRenderer {
       stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
     );
 
-    // Circular badge with #000000 outer border and #444444 circular disc (no full-cell heat fill)
+    // Circular badge with #000000 outer border and #444444 circular disc (no bottom label)
     ctx.save();
     ctx.beginPath();
-    ctx.arc(cx, badgeCy, radius, 0, Math.PI * 2);
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fillStyle = '#444444';
     ctx.fill();
     ctx.lineWidth = Math.max(1.2, radius * 0.16);
@@ -2777,14 +3006,14 @@ export class WorldMapRenderer {
       if (badgeImg) {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, badgeCy, Math.max(1, radius - ctx.lineWidth * 0.5), 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(1, radius - ctx.lineWidth * 0.5), 0, Math.PI * 2);
         ctx.clip();
         ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(badgeImg, cx - radius, badgeCy - radius, radius * 2, radius * 2);
+        ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
         ctx.restore();
       } else {
         ctx.beginPath();
-        ctx.arc(cx, badgeCy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
         ctx.fillStyle = getPlayerColor(stat?.ownerUserId ?? ownerUsername, isMe);
         ctx.fill();
         if (radius >= 6) {
@@ -2792,32 +3021,16 @@ export class WorldMapRenderer {
           ctx.font = `700 ${Math.max(8, Math.round(radius * 0.95))}px ${FONT_SANS}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(ownerUsername.slice(0, 1).toUpperCase(), cx, badgeCy + 0.5);
+          ctx.fillText(ownerUsername.slice(0, 1).toUpperCase(), cx, cy + 0.5);
         }
       }
     } else {
       ctx.beginPath();
-      ctx.arc(cx, badgeCy, Math.max(1.5, radius * 0.62), 0, Math.PI * 2);
+      ctx.arc(cx, cy, Math.max(1.5, radius * 0.62), 0, Math.PI * 2);
       ctx.fillStyle = statConfig;
       ctx.fill();
     }
     ctx.restore();
-
-    if (showLabel) {
-      ctx.font = `700 ${Math.max(9, Math.min(11, Math.round(cellPx * 0.14)))}px ${FONT_MONO}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const labelY = Math.min(ry + cellPx - 7, badgeCy + radius + Math.max(8, cellPx * 0.11));
-      drawOutlinedText(
-        ctx,
-        formatNumber(val, 'compact', undefined, this.compactStyle),
-        cx,
-        labelY,
-        statConfig,
-        2.6,
-        cellPx - 6,
-      );
-    }
   }
 
   private drawMineralsLayerCell(
@@ -2834,39 +3047,82 @@ export class WorldMapRenderer {
     if (!mineralType) return;
 
     const mColor = getMineralColor(mineralType);
-    const scale = resolveMineralIconScale(stat?.mineral?.density);
-    const baseRadius = Math.max(5, Math.min(20, cellPx * 0.22));
-    const radius = Math.max(3, baseRadius * scale);
+    const [mr, mg, mb] = parseHexRgb(mColor, [200, 220, 240]);
+    const scale = 1.5 * resolveMineralIconScale(stat?.mineral?.density);
+    const baseRadius = cellPx * 0.21;
+    const radius = Math.min(cellPx * 0.42, Math.max(3, baseRadius * scale));
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
+    const shape = MINERAL_CRYSTAL_SHAPES[mineralType] ?? MINERAL_CRYSTAL_SHAPES.U;
 
-    // Soft drop shadow (no full-cell colored backdrop)
-    ctx.beginPath();
-    ctx.arc(
-      cx + Math.max(0.8, radius * 0.1),
-      cy + Math.max(1.2, radius * 0.16),
-      radius * 1.05,
-      0,
-      Math.PI * 2,
+    ctx.save();
+
+    // Soft drop shadow beneath polygonal crystal silhouette
+    traceNormalizedPolygon(
+      ctx,
+      cx + Math.max(0.8, radius * 0.08),
+      cy + Math.max(1.2, radius * 0.14),
+      radius * 1.03,
+      shape,
     );
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.fill();
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(13, 16, 23, 0.90)';
+    // Dark translucent crystal backing + colored facet body
+    traceNormalizedPolygon(ctx, cx, cy, radius, shape);
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.45)';
     ctx.fill();
-    ctx.lineWidth = Math.max(1.2, radius * 0.18);
+    ctx.fillStyle = `rgba(${mr}, ${mg}, ${mb}, 0.45)`;
+    ctx.fill();
+
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1.2, radius * 0.14);
     ctx.strokeStyle = mColor;
     ctx.stroke();
 
+    // Upper facet highlight plane & crown glint
+    if (radius >= 7 && shape.length >= 4) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + shape[shape.length - 1][0] * radius * 0.86, cy + shape[shape.length - 1][1] * radius * 0.86);
+      ctx.lineTo(cx + shape[0][0] * radius * 0.86, cy + shape[0][1] * radius * 0.86);
+      ctx.lineTo(cx + shape[1][0] * radius * 0.86, cy + shape[1][1] * radius * 0.86);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(cx + shape[0][0] * radius * 0.72, cy + shape[0][1] * radius * 0.72);
+      ctx.lineTo(cx + shape[1][0] * radius * 0.62, cy + shape[1][1] * radius * 0.62);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = Math.max(1, radius * 0.08);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(
+        cx + shape[0][0] * radius * 0.72,
+        cy + shape[0][1] * radius * 0.72,
+        Math.max(1, radius * 0.07),
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.fill();
+    }
+
     if (cellPx >= 16) {
-      ctx.fillStyle = mColor;
-      ctx.font = `700 ${Math.max(8, Math.round(radius * 1.15))}px ${FONT_MONO}`;
+      ctx.font = `700 ${Math.max(8, Math.round(radius * 0.92))}px ${FONT_MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(2, radius * 0.2);
+      ctx.strokeStyle = 'rgba(8, 11, 17, 0.82)';
+      ctx.strokeText(mineralType, cx, cy + 0.5);
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillText(mineralType, cx, cy + 0.5);
     }
+
+    ctx.restore();
   }
 
   private drawZoneLayer(
@@ -2881,7 +3137,7 @@ export class WorldMapRenderer {
     nowMs: number,
   ): void {
     const [r, g, b] = WORLD_ZONE_BORDER_RGB[zoneKind];
-    const edgeDepth = Math.max(1.5, cellPx * 0.22);
+    const edgeDepth = Math.min(cellPx * 0.46, Math.max(2, cellPx * 0.22));
     const lookupZone = (name: string): RoomZoneKind => {
       const neighbor = this.rooms.get(name);
       if (!neighbor || neighbor.status === 'closed' || neighbor.status === 'out of borders') {
@@ -2890,27 +3146,13 @@ export class WorldMapRenderer {
       return resolveRoomZoneKind(neighbor, nowMs);
     };
 
-    const drawGradientStrip = (
-      x0: number,
-      y0: number,
-      x1: number,
-      y1: number,
-      bx: number,
-      by: number,
-      bw: number,
-      bh: number,
-    ) => {
-      if (typeof ctx.createLinearGradient === 'function') {
-        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
-        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-        ctx.fillStyle = grad;
-      } else {
-        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.24)`;
-      }
-      ctx.fillRect(bx, by, bw, bh);
-    };
-
+    const zoneCells: Array<{
+      wx: number;
+      wy: number;
+      rx: number;
+      ry: number;
+      edges: ZoneBorderEdges;
+    }> = [];
     for (let i = 0; i < visibleCells.length; i++) {
       const {cell, rx, ry} = visibleCells[i];
       const stat = this.rooms.get(cell.roomName);
@@ -2922,38 +3164,136 @@ export class WorldMapRenderer {
       ) {
         continue;
       }
-      const edges = resolveZoneBorderEdges(cell.wx, cell.wy, zoneKind, lookupZone);
+      zoneCells.push({
+        wx: cell.wx,
+        wy: cell.wy,
+        rx,
+        ry,
+        edges: resolveZoneBorderEdges(cell.wx, cell.wy, zoneKind, lookupZone),
+      });
+    }
+    if (zoneCells.length === 0) return;
+
+    const fillMiterStrip = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      pts: ReadonlyArray<readonly [number, number]>,
+    ) => {
+      if (typeof ctx.createLinearGradient === 'function') {
+        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.24)`;
+      }
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i][0], pts[i][1]);
+      }
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const fillConcaveCornerGlow = (vx: number, vy: number, qx: number, qy: number) => {
+      if (typeof ctx.createRadialGradient === 'function') {
+        const grad = ctx.createRadialGradient(vx, vy, 0, vx, vy, edgeDepth);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.20)`;
+      }
+      ctx.fillRect(qx, qy, edgeDepth, edgeDepth);
+    };
+
+    ctx.save();
+
+    // Pass 1: subtle translucent full-cell fill + mitered inward glow
+    for (let i = 0; i < zoneCells.length; i++) {
+      const {wx, wy, rx, ry, edges} = zoneCells[i];
+      ctx.fillStyle = WORLD_ZONE_FILL_COLOR[zoneKind];
+      ctx.fillRect(rx, ry, cellPx, cellPx);
+
       if (edges.top) {
-        drawGradientStrip(rx, ry, rx, ry + edgeDepth, rx, ry, cellPx, edgeDepth);
+        fillMiterStrip(rx, ry, rx, ry + edgeDepth, [
+          [rx, ry],
+          [rx + cellPx, ry],
+          [edges.right ? rx + cellPx - edgeDepth : rx + cellPx, ry + edgeDepth],
+          [edges.left ? rx + edgeDepth : rx, ry + edgeDepth],
+        ]);
       }
       if (edges.bottom) {
-        drawGradientStrip(
-          rx,
-          ry + cellPx,
-          rx,
-          ry + cellPx - edgeDepth,
-          rx,
-          ry + cellPx - edgeDepth,
-          cellPx,
-          edgeDepth,
-        );
+        fillMiterStrip(rx, ry + cellPx, rx, ry + cellPx - edgeDepth, [
+          [rx, ry + cellPx],
+          [rx + cellPx, ry + cellPx],
+          [edges.right ? rx + cellPx - edgeDepth : rx + cellPx, ry + cellPx - edgeDepth],
+          [edges.left ? rx + edgeDepth : rx, ry + cellPx - edgeDepth],
+        ]);
       }
       if (edges.left) {
-        drawGradientStrip(rx, ry, rx + edgeDepth, ry, rx, ry, edgeDepth, cellPx);
+        fillMiterStrip(rx, ry, rx + edgeDepth, ry, [
+          [rx, ry],
+          [rx, ry + cellPx],
+          [rx + edgeDepth, edges.bottom ? ry + cellPx - edgeDepth : ry + cellPx],
+          [rx + edgeDepth, edges.top ? ry + edgeDepth : ry],
+        ]);
       }
       if (edges.right) {
-        drawGradientStrip(
-          rx + cellPx,
-          ry,
-          rx + cellPx - edgeDepth,
-          ry,
-          rx + cellPx - edgeDepth,
-          ry,
-          edgeDepth,
-          cellPx,
-        );
+        fillMiterStrip(rx + cellPx, ry, rx + cellPx - edgeDepth, ry, [
+          [rx + cellPx, ry],
+          [rx + cellPx, ry + cellPx],
+          [rx + cellPx - edgeDepth, edges.bottom ? ry + cellPx - edgeDepth : ry + cellPx],
+          [rx + cellPx - edgeDepth, edges.top ? ry + edgeDepth : ry],
+        ]);
+      }
+
+      // Concave inner corner radial transitions when diagonal neighbor is outside the zone
+      if (!edges.top && !edges.left && lookupZone(formatRoomName(wx - 1, wy - 1)) !== zoneKind) {
+        fillConcaveCornerGlow(rx, ry, rx, ry);
+      }
+      if (!edges.top && !edges.right && lookupZone(formatRoomName(wx + 1, wy - 1)) !== zoneKind) {
+        fillConcaveCornerGlow(rx + cellPx, ry, rx + cellPx - edgeDepth, ry);
+      }
+      if (!edges.bottom && !edges.right && lookupZone(formatRoomName(wx + 1, wy + 1)) !== zoneKind) {
+        fillConcaveCornerGlow(rx + cellPx, ry + cellPx, rx + cellPx - edgeDepth, ry + cellPx - edgeDepth);
+      }
+      if (!edges.bottom && !edges.left && lookupZone(formatRoomName(wx - 1, wy + 1)) !== zoneKind) {
+        fillConcaveCornerGlow(rx, ry + cellPx, rx, ry + cellPx - edgeDepth);
       }
     }
+
+    // Pass 2: crisp solid outer perimeter stroke with zero internal seams
+    ctx.strokeStyle = WORLD_ZONE_SOLID_COLOR[zoneKind];
+    ctx.lineWidth = Math.max(1.5, cellPx * 0.045);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    for (let i = 0; i < zoneCells.length; i++) {
+      const {rx, ry, edges} = zoneCells[i];
+      if (edges.top) {
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + cellPx, ry);
+      }
+      if (edges.right) {
+        ctx.moveTo(rx + cellPx, ry);
+        ctx.lineTo(rx + cellPx, ry + cellPx);
+      }
+      if (edges.bottom) {
+        ctx.moveTo(rx, ry + cellPx);
+        ctx.lineTo(rx + cellPx, ry + cellPx);
+      }
+      if (edges.left) {
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx, ry + cellPx);
+      }
+    }
+    ctx.stroke();
+
+    ctx.restore();
   }
 
   private drawPlayerBadge(
@@ -3021,15 +3361,18 @@ export class WorldMapRenderer {
     ctx.restore();
   }
 
-  private traceHexagon(
+  private traceRegularPolygon(
     ctx: CanvasRenderingContext2D,
     cx: number,
     cy: number,
     radius: number,
+    sides: number,
+    rotationRad: number,
   ): void {
     ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const angle = (Math.PI / 3) * i - Math.PI / 2;
+    const step = (Math.PI * 2) / sides;
+    for (let i = 0; i < sides; i++) {
+      const angle = step * i + rotationRad;
       const px = cx + Math.cos(angle) * radius;
       const py = cy + Math.sin(angle) * radius;
       if (i === 0) ctx.moveTo(px, py);
@@ -3052,14 +3395,14 @@ export class WorldMapRenderer {
       [0, 1],
       [0, -1],
     ];
-    const hexRadius = Math.max(2, cellPx * 0.19);
-    const TOTAL_SEGMENTS = 20;
+    const bodyRadius = Math.max(2, cellPx * (12 / 64));
+    const ringRadius = cellPx * (15 / 64);
 
     ctx.save();
 
     // Pass 1: orthogonal active-to-active relay links across room edges
     ctx.strokeStyle = 'rgba(79, 216, 255, 0.7)';
-    ctx.lineWidth = Math.max(1.5, cellPx * 0.06);
+    ctx.lineWidth = Math.max(1, cellPx * (3 / 64));
     ctx.lineCap = 'butt';
     ctx.beginPath();
     for (const cell of visibleWindow.cells) {
@@ -3090,7 +3433,12 @@ export class WorldMapRenderer {
     }
     ctx.stroke();
 
-    // Pass 2: hexagon node icons and 20-segment durability rings
+    // Pass 2: solid orbital tracks & octagonal 4-wing terminal nodes
+    const ringLineWidth = Math.max(1, cellPx * (2.5 / 64));
+    const wingLineWidth = Math.max(1, cellPx * (2.2 / 64));
+    const wingRadius = bodyRadius * 0.72;
+    const wingHalfSweep = 0.34;
+
     for (const cell of visibleWindow.cells) {
       const stat = this.rooms.get(cell.roomName);
       const node = stat?.terminalNode;
@@ -3105,102 +3453,53 @@ export class WorldMapRenderer {
 
       const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
       const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
-      const nodeColor = node.active ? '#4FD8FF' : '#9A9A9A';
 
-      if (cellPx >= 10) {
-        this.traceHexagon(ctx, cx, cy, hexRadius + 1.2);
-        ctx.fillStyle = 'rgba(8, 12, 20, 0.85)';
-        ctx.fill();
+      // Solid translucent white outer orbit ring (no dashed segments)
+      if (ringRadius >= 1.5) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.lineWidth = ringLineWidth;
+        ctx.stroke();
       }
 
-      this.traceHexagon(ctx, cx, cy, hexRadius);
-      ctx.fillStyle = nodeColor;
+      // Dark charcoal octagonal body chassis
+      this.traceRegularPolygon(ctx, cx, cy, bodyRadius, 8, Math.PI / 8);
+      ctx.fillStyle = node.active ? '#171E28' : '#181A1F';
       ctx.fill();
+      ctx.lineWidth = Math.max(1, cellPx * (1.2 / 64));
+      ctx.strokeStyle = node.active ? 'rgba(79, 216, 255, 0.45)' : 'rgba(255, 255, 255, 0.14)';
+      ctx.stroke();
 
-      if (cellPx >= 16) {
-        this.traceHexagon(ctx, cx, cy, hexRadius * 0.52);
-        ctx.fillStyle = 'rgba(8, 12, 20, 0.9)';
-        ctx.fill();
-        this.traceHexagon(ctx, cx, cy, hexRadius * 0.26);
-        ctx.fillStyle = nodeColor;
-        ctx.fill();
-      }
-
-      if (node.hitsMax > 0 && node.hits < node.hitsMax && cellPx >= 10) {
-        const filledSegments = Math.max(
-          0,
-          Math.min(TOTAL_SEGMENTS - 1, Math.floor((node.hits / node.hitsMax) * TOTAL_SEGMENTS)),
-        );
-        const ringRadius = Math.max(hexRadius + 2.2, cellPx * 0.29);
-        const ringWidth = Math.max(1.2, Math.min(3.5, cellPx * 0.036));
-        const step = (Math.PI * 2) / TOTAL_SEGMENTS;
-        const gap = Math.min(0.08, step * 0.28);
-        const startBase = -Math.PI / 2;
-
-        ctx.lineCap = 'butt';
-        ctx.lineWidth = ringWidth;
-        for (let seg = 0; seg < TOTAL_SEGMENTS; seg++) {
-          const a0 = startBase + seg * step + gap * 0.5;
-          const a1 = startBase + (seg + 1) * step - gap * 0.5;
+      // Four-way curved white bracket wings around center
+      if (cellPx >= 12) {
+        ctx.strokeStyle = node.active ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.42)';
+        ctx.lineWidth = wingLineWidth;
+        ctx.lineCap = 'round';
+        for (let dirIdx = 0; dirIdx < 4; dirIdx++) {
+          const baseAngle = (Math.PI / 2) * dirIdx;
           ctx.beginPath();
-          ctx.arc(cx, cy, ringRadius, a0, a1);
-          ctx.strokeStyle =
-            seg < filledSegments ? nodeColor : 'rgba(255, 255, 255, 0.22)';
+          ctx.arc(cx, cy, wingRadius, baseAngle - wingHalfSweep, baseAngle + wingHalfSweep);
           ctx.stroke();
         }
+      }
+
+      // Central octagonal core indicator (dim alpha 0.2 when inactive)
+      const coreRadius = Math.max(1.2, bodyRadius * 0.3);
+      this.traceRegularPolygon(ctx, cx, cy, coreRadius, 8, Math.PI / 8);
+      if (node.active) {
+        ctx.fillStyle = '#4FD8FF';
+        ctx.fill();
+        this.traceRegularPolygon(ctx, cx, cy, coreRadius * 0.58, 8, Math.PI / 8);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.fill();
       }
     }
 
     ctx.restore();
-  }
-
-  private drawRoomLabel(
-    ctx: CanvasRenderingContext2D,
-    roomName: string,
-    stat: SeamlessWorldRoomData | undefined,
-    rx: number,
-    ry: number,
-    cellPx: number,
-    focusedRoom: string | null,
-  ): void {
-    // Room name label (avoid cluttering mid/far zoom cells or the active live room)
-    if (cellPx >= WORLD_ROOM_LABEL_MIN_CELL_PX && roomName !== focusedRoom) {
-      const fontSize = Math.max(9, Math.min(12, Math.round(cellPx * 0.125)));
-      ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      const pad = Math.max(3.5, Math.min(6, cellPx * 0.05));
-      drawOutlinedText(
-        ctx,
-        roomName,
-        rx + pad,
-        ry + pad,
-        'rgba(241, 245, 249, 0.86)',
-        1.8,
-        undefined,
-        'rgba(8, 11, 17, 0.62)',
-      );
-
-      if (
-        this.displayMode === 'owner0' &&
-        stat?.ownerLevel &&
-        stat.ownerLevel > 0 &&
-        cellPx >= WORLD_ROOM_RCL_MIN_CELL_PX
-      ) {
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'bottom';
-        drawOutlinedText(
-          ctx,
-          `RCL ${stat.ownerLevel}`,
-          rx + cellPx - pad,
-          ry + cellPx - pad,
-          'rgba(226, 232, 240, 0.80)',
-          1.8,
-          undefined,
-          'rgba(8, 11, 17, 0.62)',
-        );
-      }
-    }
   }
 
   private drawSpecialRoomFrame(

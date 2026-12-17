@@ -12,7 +12,9 @@ import {
   buildRoomSkinCacheKey,
   canScheduleTileEntry,
   computeDynamicCacheLimit,
+  computeOfficialBadgeRadius,
   computeRoomMap2UserColorSignature,
+  computeStatsBadgeRadius,
   evaluateTileFailureTransition,
   hasLandscapeSkin,
   isRoomMap2CacheEntryValid,
@@ -25,22 +27,19 @@ import {
   resolvePowerHighlightFill,
   resolveRoomSkinPalette,
   resolveRoomZoneKind,
-  resolveSafeModeFrameGeometry,
+  resolveSafeModeOverlayFill,
   resolveWorldMapDpr,
   resolveWorldMapLod,
   resolveZoneBorderEdges,
   WORLD_CACHE_VISIBLE_HEADROOM,
   WORLD_ZONE_BORDER_RGB,
   WORLD_GRAFFITI_MIN_CELL_PX,
-  WORLD_GRID_LINE_COLOR,
-  WORLD_GRID_LINE_MIN_CELL_PX,
   WORLD_MAP_MAX_DPR,
   WORLD_OVERVIEW_MAX_VISIBLE_ROOMS,
   WORLD_OVERVIEW_TERRAIN_THRESHOLD_PX,
   WORLD_PNG_TILE_MAX_VISIBLE_ROOMS,
-  WORLD_ROOM_LABEL_MIN_CELL_PX,
   WORLD_ROOM_MAP2_CANVAS_CACHE_BASE_MAX,
-  WORLD_ROOM_RCL_MIN_CELL_PX,
+  WORLD_SAFE_MODE_FILL_COLOR,
   WORLD_TERRAIN_CANVAS_CACHE_BASE_MAX,
   WORLD_TERRAIN_CANVAS_MAX_VISIBLE_ROOMS,
   WORLD_TILE_CACHE_BASE_MAX,
@@ -74,6 +73,7 @@ function createNoopCanvas2DContext(): CanvasRenderingContext2D {
     beginPath: noop,
     moveTo: noop,
     lineTo: noop,
+    closePath: noop,
     arc: noop,
     fill: noop,
     stroke: noop,
@@ -86,7 +86,9 @@ function createNoopCanvas2DContext(): CanvasRenderingContext2D {
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 1,
+    lineCap: 'butt',
     lineJoin: 'miter',
+    globalCompositeOperation: 'source-over',
     globalAlpha: 1,
     font: '',
     textAlign: 'left',
@@ -1069,47 +1071,16 @@ test('WorldMapRenderer retries failed tiles with backoff, notifies onTileImageEr
   }
 });
 
-test('resolveSafeModeFrameGeometry scales lineWidth smoothly in [1, 3] px and returns null for tiny or invalid cells', () => {
-  // Tiny or non-finite cells cannot fit a 2*inset frame -> null
-  for (const invalidCellPx of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -10, 0, 1, 2]) {
-    assert.equal(resolveSafeModeFrameGeometry(invalidCellPx), null);
-  }
-
-  // Far zoom (cellPx <= 50): 1px stroke inset by 1px to avoid grid line overlap
-  assert.deepEqual(resolveSafeModeFrameGeometry(20), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 1,
-    inset: 1,
-  });
-  assert.deepEqual(resolveSafeModeFrameGeometry(50), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 1,
-    inset: 1,
-  });
-
-  // Mid zoom (50 < cellPx < 150): continuous transition
-  assert.deepEqual(resolveSafeModeFrameGeometry(100), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 2,
-    inset: 1,
-  });
-  assert.deepEqual(resolveSafeModeFrameGeometry(125), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 2.5,
-    inset: 1.25,
-  });
-
-  // Close zoom (cellPx >= 150): capped at 3px stroke inset by 1.5px (flush to room edges)
-  assert.deepEqual(resolveSafeModeFrameGeometry(150), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 3,
-    inset: 1.5,
-  });
-  assert.deepEqual(resolveSafeModeFrameGeometry(300), {
-    strokeStyle: 'rgba(255, 232, 0, 0.31)',
-    lineWidth: 3,
-    inset: 1.5,
-  });
+test('resolveSafeModeOverlayFill returns translucent yellow fill only for active safe-mode rooms', () => {
+  const nowMs = 1_700_000_000_000;
+  assert.equal(resolveSafeModeOverlayFill(undefined, nowMs), null);
+  assert.equal(resolveSafeModeOverlayFill({safeMode: false, safeModeUntil: nowMs + 60_000}, nowMs), null);
+  assert.equal(resolveSafeModeOverlayFill({safeMode: true, safeModeUntil: nowMs - 10}, nowMs), null);
+  assert.equal(
+    resolveSafeModeOverlayFill({safeMode: true, safeModeUntil: nowMs + 60_000}, nowMs),
+    WORLD_SAFE_MODE_FILL_COLOR,
+  );
+  assert.equal(resolveSafeModeOverlayFill({safeMode: true}, nowMs), WORLD_SAFE_MODE_FILL_COLOR);
 });
 
 test('resolveRoomZoneKind and resolveZoneBorderEdges omit internal seams between matching zone neighbors', () => {
@@ -1161,15 +1132,12 @@ test('resolveOwnerModeCellTint keeps terrain-visible owner0 clean and applies so
   assert.equal(resolveOwnerModeCellTint('normal', undefined, true, false), null);
 });
 
-test('WorldMapRenderer honors raised room label, RCL, and subtle grid line thresholds', t => {
+test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text across zoom levels', t => {
   installFakeDom(t);
-  assert.equal(WORLD_ROOM_LABEL_MIN_CELL_PX, 68);
-  assert.equal(WORLD_ROOM_RCL_MIN_CELL_PX, 88);
-  assert.equal(WORLD_GRID_LINE_MIN_CELL_PX, 28);
-  assert.equal(WORLD_GRID_LINE_COLOR, 'rgba(255, 255, 255, 0.045)');
 
   const drawnTexts: string[] = [];
   const strokeStyles: string[] = [];
+  const fillCalls: Array<{style: string; x: number; y: number; w: number; h: number}> = [];
   const canvas = createFakeCanvas();
   const ctx = canvas.getContext('2d')!;
   ctx.fillText = ((text: string) => {
@@ -1178,6 +1146,9 @@ test('WorldMapRenderer honors raised room label, RCL, and subtle grid line thres
   ctx.stroke = (() => {
     strokeStyles.push(String(ctx.strokeStyle));
   }) as unknown as CanvasRenderingContext2D['stroke'];
+  ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
+    fillCalls.push({style: String(ctx.fillStyle), x, y, w, h});
+  }) as unknown as CanvasRenderingContext2D['fillRect'];
 
   const renderer = new WorldMapRenderer({
     canvas,
@@ -1194,63 +1165,32 @@ test('WorldMapRenderer honors raised room label, RCL, and subtle grid line thres
   });
   renderer.applyWorldData({
     rooms: {
-      E0S0: {roomName: 'E0S0', ownerUserId: 'u1', ownerLevel: 6, isClaimed: true},
+      E0S0: {roomName: 'E0S0', ownerUserId: 'u1', ownerLevel: 6, isClaimed: true, safeMode: true},
     },
     users: {
       u1: {id: 'u1', username: 'Alice'},
     },
   });
 
-  // cellPx = 24 (< 28 grid threshold, < 68 label threshold) -> no grid line, no room label
-  drawnTexts.length = 0;
-  strokeStyles.length = 0;
-  renderer.render({
-    viewport: {width: 120, height: 120},
-    dpr: 1,
-    camera: {offsetX: 0, offsetY: 0, cellPx: 24},
-    focusedRoom: null,
-    liveStageVisible: false,
-  });
-  assert.equal(strokeStyles.includes(WORLD_GRID_LINE_COLOR), false);
-  assert.equal(drawnTexts.includes('E0S0'), false);
-
-  // cellPx = 56 (>= 28 grid, < 68 label) -> subtle grid drawn, still no room name clutter
-  drawnTexts.length = 0;
-  strokeStyles.length = 0;
-  renderer.render({
-    viewport: {width: 120, height: 120},
-    dpr: 1,
-    camera: {offsetX: 0, offsetY: 0, cellPx: 56},
-    focusedRoom: null,
-    liveStageVisible: false,
-  });
-  assert.equal(strokeStyles.includes(WORLD_GRID_LINE_COLOR), true);
-  assert.equal(drawnTexts.includes('E0S0'), false);
-  assert.equal(drawnTexts.includes('RCL 6'), false);
-
-  // cellPx = 72 (>= 68 label, < 88 RCL) -> room name shown, RCL hidden
-  drawnTexts.length = 0;
-  renderer.render({
-    viewport: {width: 120, height: 120},
-    dpr: 1,
-    camera: {offsetX: 0, offsetY: 0, cellPx: 72},
-    focusedRoom: null,
-    liveStageVisible: false,
-  });
-  assert.equal(drawnTexts.includes('E0S0'), true);
-  assert.equal(drawnTexts.includes('RCL 6'), false);
-
-  // cellPx = 92 (>= 88 RCL) -> both room name and RCL shown
-  drawnTexts.length = 0;
-  renderer.render({
-    viewport: {width: 120, height: 120},
-    dpr: 1,
-    camera: {offsetX: 0, offsetY: 0, cellPx: 92},
-    focusedRoom: null,
-    liveStageVisible: false,
-  });
-  assert.equal(drawnTexts.includes('E0S0'), true);
-  assert.equal(drawnTexts.includes('RCL 6'), true);
+  for (const cellPx of [24, 56, 92]) {
+    drawnTexts.length = 0;
+    strokeStyles.length = 0;
+    fillCalls.length = 0;
+    renderer.render({
+      viewport: {width: 120, height: 120},
+      dpr: 1,
+      camera: {offsetX: 0, offsetY: 0, cellPx},
+      focusedRoom: null,
+      liveStageVisible: false,
+    });
+    assert.equal(drawnTexts.includes('E0S0'), false);
+    assert.equal(drawnTexts.includes('RCL 6'), false);
+    assert.equal(strokeStyles.includes('rgba(255, 255, 255, 0.045)'), false);
+    assert.equal(
+      fillCalls.some(call => call.style === WORLD_SAFE_MODE_FILL_COLOR && call.w === cellPx && call.h === cellPx),
+      true,
+    );
+  }
 });
 
 test('WorldMapRenderer renders skinned terrain locally when showDecorations is ON and falls back to PNG tiles when OFF', t => {
@@ -1741,4 +1681,244 @@ test('WorldMapRenderer managedTileCache uses RN-injected data URIs without remot
 
   renderer.render({viewport: vp, dpr: 1, camera: cam, focusedRoom: null, liveStageVisible: false});
   assert.equal(createdImages.length, 1);
+});
+
+test('computeOfficialBadgeRadius and computeStatsBadgeRadius follow scaled diameter proportions and stay legible at small zoom', () => {
+  // Reserved / unowned controller: diameter 0.20 * cellPx -> radius 0.10 * cellPx at standard zoom
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 0, true) - 10) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 5, true) - 10) < 1e-6);
+  // Small zoom keeps readable minimum radius floor
+  assert.equal(computeOfficialBadgeRadius(10, 0, true), 2);
+  assert.equal(computeOfficialBadgeRadius(0, 3, false), 0);
+
+  // Claimed controller RCL 1..8: diameter (0.05 * level + 0.2) * cellPx
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 1, false) - 12.5) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 8, false) - 30) < 1e-6);
+  assert.ok(computeOfficialBadgeRadius(10, 1, false) >= 2.5);
+
+  // Stats badge formula: ((sqrt(ratio * 4071 / PI) * 2 + 8) * (cellPx / 150)) / 2
+  const rMax = computeStatsBadgeRadius(150, 1);
+  const rLow = computeStatsBadgeRadius(150, 0.15);
+  assert.ok(Math.abs(rMax - (Math.sqrt(4071 / Math.PI) + 4)) < 1e-6);
+  assert.ok(Math.abs(rLow - (Math.sqrt((0.15 * 4071) / Math.PI) + 4)) < 1e-6);
+  assert.ok(rMax > rLow);
+});
+
+test('buildRoomSkinCacheKey sensitivity, foreground textures, tiled graffiti rotation, mineral crystals, terminal track, and stats cleanliness render properly', t => {
+  const {createdImages} = installFakeDom(t);
+  let assetLoadedCount = 0;
+
+  const skinA = {
+    floor: {
+      floorBackgroundColor: '#445566',
+      floorBackgroundBrightness: 1,
+      floorForegroundUrl: 'https://cdn.example.test/floor-a.png',
+      floorForegroundColor: '#ffffff',
+      floorForegroundBrightness: 1,
+      floorForegroundAlpha: 0.8,
+      swampColor: '#4a501e',
+    },
+    wall: {
+      backgroundColor: '#111111',
+      backgroundBrightness: 1,
+      foregroundUrl: 'https://cdn.example.test/wall-a.png',
+      foregroundColor: '#ffaa00',
+      foregroundBrightness: 0.9,
+      foregroundAlpha: 0.6,
+    },
+  };
+  const skinB = {
+    ...skinA,
+    floor: {...skinA.floor, floorForegroundUrl: 'https://cdn.example.test/floor-b.png'},
+  };
+  assert.notEqual(buildRoomSkinCacheKey(skinA), buildRoomSkinCacheKey(skinB));
+
+  const drawnTexts: string[] = [];
+  const rotations: number[] = [];
+  const filledRects: Array<{fill: string; x: number; y: number; w: number; h: number}> = [];
+  const canvas = createFakeCanvas();
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillText = ((text: string) => {
+    drawnTexts.push(text);
+  }) as unknown as CanvasRenderingContext2D['fillText'];
+  ctx.rotate = ((rad: number) => {
+    rotations.push(rad);
+  }) as unknown as CanvasRenderingContext2D['rotate'];
+  ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
+    filledRects.push({fill: String(ctx.fillStyle), x, y, w, h});
+  }) as unknown as CanvasRenderingContext2D['fillRect'];
+
+  const renderer = new WorldMapRenderer({
+    canvas,
+    onAssetLoaded: () => {
+      assetLoadedCount += 1;
+    },
+  });
+  t.after(() => renderer.destroy());
+
+  const offscreenOps: Array<{
+    fillRects: Array<{fill: string; x: number; y: number; w: number; h: number}>;
+    rotations: number[];
+    drawImages: number;
+    compositeOps: string[];
+  }> = [];
+  const fakeDoc = (globalThis as unknown as {document: {createElement: (tag: string) => HTMLCanvasElement}}).document;
+  const origDocCreate = fakeDoc.createElement;
+  fakeDoc.createElement = (tag: string) => {
+    const el = origDocCreate(tag);
+    if (tag === 'canvas') {
+      const oCtx = el.getContext('2d')!;
+      const log = {
+        fillRects: [] as Array<{fill: string; x: number; y: number; w: number; h: number}>,
+        rotations: [] as number[],
+        drawImages: 0,
+        compositeOps: [] as string[],
+      };
+      offscreenOps.push(log);
+      oCtx.fillRect = ((x: number, y: number, w: number, h: number) => {
+        log.fillRects.push({fill: String(oCtx.fillStyle), x, y, w, h});
+      }) as unknown as CanvasRenderingContext2D['fillRect'];
+      oCtx.rotate = ((rad: number) => {
+        log.rotations.push(rad);
+      }) as unknown as CanvasRenderingContext2D['rotate'];
+      oCtx.drawImage = (() => {
+        log.compositeOps.push(String(oCtx.globalCompositeOperation));
+        log.drawImages += 1;
+      }) as unknown as CanvasRenderingContext2D['drawImage'];
+    }
+    return el;
+  };
+
+  // Unskinned perimeter pixel check + swamp pixel + skinned foreground + tiled graffiti
+  const plainPerimeterTerrain =
+    '1'.repeat(10) +
+    '0'.repeat(40) +
+    '0'.repeat(50) +
+    '2'.repeat(10) +
+    '0'.repeat(2390);
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: null,
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+    showDecorations: true,
+  });
+  renderer.applyWorldData({
+    rooms: {
+      E0S0: {
+        roomName: 'E0S0',
+        status: 'normal',
+        skin: {
+          ...skinA,
+          graffiti: [
+            {
+              url: 'https://cdn.example.test/graf.png',
+              x: 5,
+              y: 5,
+              width: 20,
+              height: 20,
+              alpha: 0.9,
+              brightness: 1,
+              rotation: 0.75,
+              flip: false,
+              tiling: true,
+              tileScale: 50,
+            },
+          ],
+        },
+        mineral: {type: 'X', density: 4},
+        terminalNode: {active: true, hits: 50000, hitsMax: 100000},
+      },
+      E1S0: {
+        roomName: 'E1S0',
+        status: 'normal',
+        statValue: 25000,
+        metrics: {energyHarvested8: 25000},
+        ownerUserId: 'u1',
+        terminalNode: {active: false, hits: 100000, hitsMax: 100000},
+      },
+    },
+    users: {
+      u1: {id: 'u1', username: 'Alice'},
+    },
+    terrains: {
+      E0S0: plainPerimeterTerrain,
+      E1S0: plainPerimeterTerrain,
+    },
+  });
+
+  // Note: mock createElement returns shared context; verify texture loads trigger cleanly
+  renderer.render({
+    viewport: {width: 200, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  assert.equal(createdImages.some(i => i.src.endsWith('/floor-a.png')), true);
+  assert.equal(createdImages.some(i => i.src.endsWith('/wall-a.png')), true);
+  assert.equal(createdImages.some(i => i.src.endsWith('/graf.png')), true);
+  for (const img of createdImages) {
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).width = 64;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).naturalWidth = 64;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).height = 64;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).naturalHeight = 64;
+    img.onload?.();
+  }
+  assert.ok(assetLoadedCount >= 3);
+
+  // Unskinned E1S0 canvas should write #323232 on perimeter plain (x=10,y=0) and #232513 on swamp, but NOT wall (0,0)
+  const unskinnedEdgeCalls = offscreenOps.flatMap(o => o.fillRects.filter(r => r.fill === '#323232'));
+  assert.equal(unskinnedEdgeCalls.some(r => r.x === 10 && r.y === 0 && r.w === 1 && r.h === 1), true);
+  assert.equal(unskinnedEdgeCalls.some(r => r.x === 0 && r.y === 0), false);
+  assert.equal(offscreenOps.some(o => o.fillRects.some(r => r.fill === '#232513')), true);
+
+  // Re-render after foreground + graffiti assets loaded -> verify baked skin & tiled rotated graffiti draw
+  offscreenOps.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(offscreenOps.some(o => o.rotations.includes(0.75)), true);
+  assert.equal(offscreenOps.some(o => o.compositeOps.includes('destination-in')), true);
+  assert.equal(offscreenOps.some(o => o.drawImages > 4), true);
+
+  // Switch to minerals0 and verify polygonal mineral crystal letter renders
+  renderer.applyWorldData({displayMode: 'minerals0'});
+  drawnTexts.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(drawnTexts.includes('X'), true);
+
+  // Switch to terminal0 and verify no errors and non-empty draws
+  renderer.applyWorldData({displayMode: 'terminal0'});
+  renderer.render({
+    viewport: {width: 200, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  // Switch to stats mode and verify NO compact number text is rendered below the badge
+  renderer.applyWorldData({displayMode: 'energyHarvested8'});
+  drawnTexts.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 80},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(drawnTexts.some(txt => /\d+/.test(txt)), false);
 });

@@ -8,7 +8,7 @@ export type RoomThumbAuthMode = 'live' | 'demo' | 'unauthenticated';
  */
 export const ROOM_THUMB_TERRAIN_COLORS = {
   plain: '#2B2B2B',
-  swamp: '#232917',
+  swamp: '#232513',
   wall: '#000000',
 } as const;
 
