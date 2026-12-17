@@ -1684,24 +1684,28 @@ test('WorldMapRenderer managedTileCache uses RN-injected data URIs without remot
 });
 
 test('computeOfficialBadgeRadius and computeStatsBadgeRadius follow scaled diameter proportions and stay legible at small zoom', () => {
-  // Reserved / unowned controller: diameter 0.20 * cellPx -> radius 0.10 * cellPx at standard zoom
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 0, true) - 10) < 1e-6);
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 5, true) - 10) < 1e-6);
+  // Reserved / unowned controller: diameter 0.18 * cellPx -> radius 0.09 * cellPx at standard zoom
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 0, true) - 9) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 5, true) - 9) < 1e-6);
   // Small zoom keeps readable minimum radius floor
   assert.equal(computeOfficialBadgeRadius(10, 0, true), 2);
   assert.equal(computeOfficialBadgeRadius(0, 3, false), 0);
 
-  // Claimed controller RCL 1..8: diameter (0.05 * level + 0.2) * cellPx
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 1, false) - 12.5) < 1e-6);
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 8, false) - 30) < 1e-6);
+  // Claimed controller RCL 1..8: diameter (0.042 * level + 0.184) * cellPx
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 1, false) - 11.3) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 8, false) - 26) < 1e-6);
   assert.ok(computeOfficialBadgeRadius(10, 1, false) >= 2.5);
 
-  // Stats badge formula: ((sqrt(ratio * 4071 / PI) * 2 + 8) * (cellPx / 150)) / 2
+  // Stats badge formula: linear ratio clamped [0.01, 1] without 0.15 floor
   const rMax = computeStatsBadgeRadius(150, 1);
-  const rLow = computeStatsBadgeRadius(150, 0.15);
+  const rMid = computeStatsBadgeRadius(150, 0.15);
+  const rTiny = computeStatsBadgeRadius(150, 0.01);
   assert.ok(Math.abs(rMax - (Math.sqrt(4071 / Math.PI) + 4)) < 1e-6);
-  assert.ok(Math.abs(rLow - (Math.sqrt((0.15 * 4071) / Math.PI) + 4)) < 1e-6);
-  assert.ok(rMax > rLow);
+  assert.ok(Math.abs(rMid - (Math.sqrt((0.15 * 4071) / Math.PI) + 4)) < 1e-6);
+  assert.ok(Math.abs(rTiny - (Math.sqrt((0.01 * 4071) / Math.PI) + 4)) < 1e-6);
+  assert.ok(rMax > rMid && rMid > rTiny);
+  // Negative / zero ratio clamps to 0.01 floor
+  assert.equal(computeStatsBadgeRadius(150, 0), rTiny);
 });
 
 test('buildRoomSkinCacheKey sensitivity, foreground textures, tiled graffiti rotation, mineral crystals, terminal track, and stats cleanliness render properly', t => {
@@ -1921,4 +1925,312 @@ test('buildRoomSkinCacheKey sensitivity, foreground textures, tiled graffiti rot
     liveStageVisible: false,
   });
   assert.equal(drawnTexts.some(txt => /\d+/.test(txt)), false);
+});
+
+test('WorldMapRenderer renders terminal SVG icons, damaged-only health arcs, perimeter-stopped links, multi-layer minerals, 1px zone borders, linear stats badges, and selective terrain smoothing', t => {
+  const {createdImages} = installFakeDom(t);
+  let assetLoadedCount = 0;
+
+  const arcCalls: Array<{
+    cx: number;
+    cy: number;
+    r: number;
+    startAngle: number;
+    endAngle: number;
+    strokeStyle: string;
+    lineWidth: number;
+  }> = [];
+  const moveTos: Array<{x: number; y: number}> = [];
+  const lineTos: Array<{x: number; y: number}> = [];
+  const strokeCalls: Array<{strokeStyle: string; lineWidth: number}> = [];
+  const fillCalls: Array<{fillStyle: string}> = [];
+  const drawImageCalls: Array<{
+    smoothing: boolean;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    src?: string;
+    canvasW?: number;
+  }> = [];
+  const fillTextCalls: string[] = [];
+  const strokeTextCalls: string[] = [];
+
+  const mainCanvas = createFakeCanvas();
+  const ctx = mainCanvas.getContext('2d')!;
+  const stateStack: Array<{smoothing: boolean}> = [];
+  ctx.save = (() => {
+    stateStack.push({smoothing: ctx.imageSmoothingEnabled});
+  }) as unknown as CanvasRenderingContext2D['save'];
+  ctx.restore = (() => {
+    const prev = stateStack.pop();
+    if (prev) ctx.imageSmoothingEnabled = prev.smoothing;
+  }) as unknown as CanvasRenderingContext2D['restore'];
+  ctx.arc = ((cx: number, cy: number, r: number, startAngle: number, endAngle: number) => {
+    arcCalls.push({
+      cx,
+      cy,
+      r,
+      startAngle,
+      endAngle,
+      strokeStyle: String(ctx.strokeStyle),
+      lineWidth: ctx.lineWidth,
+    });
+  }) as unknown as CanvasRenderingContext2D['arc'];
+  ctx.moveTo = ((x: number, y: number) => {
+    moveTos.push({x, y});
+  }) as unknown as CanvasRenderingContext2D['moveTo'];
+  ctx.lineTo = ((x: number, y: number) => {
+    lineTos.push({x, y});
+  }) as unknown as CanvasRenderingContext2D['lineTo'];
+  ctx.stroke = (() => {
+    strokeCalls.push({strokeStyle: String(ctx.strokeStyle), lineWidth: ctx.lineWidth});
+  }) as unknown as CanvasRenderingContext2D['stroke'];
+  ctx.fill = (() => {
+    fillCalls.push({fillStyle: String(ctx.fillStyle)});
+  }) as unknown as CanvasRenderingContext2D['fill'];
+  ctx.drawImage = ((img: unknown, x: number, y: number, w: number, h: number) => {
+    const imgObj = img as {src?: string; width?: number};
+    drawImageCalls.push({
+      smoothing: ctx.imageSmoothingEnabled,
+      x,
+      y,
+      w,
+      h,
+      src: imgObj?.src,
+      canvasW: imgObj?.width,
+    });
+  }) as unknown as CanvasRenderingContext2D['drawImage'];
+  ctx.fillText = ((text: string) => {
+    fillTextCalls.push(text);
+  }) as unknown as CanvasRenderingContext2D['fillText'];
+  ctx.strokeText = ((text: string) => {
+    strokeTextCalls.push(text);
+  }) as unknown as CanvasRenderingContext2D['strokeText'];
+
+  const fakeDoc = (globalThis as unknown as {document: {createElement: (tag: string) => HTMLCanvasElement}}).document;
+  const origCreateElement = fakeDoc.createElement;
+  const offscreenCanvases: Array<{
+    el: HTMLCanvasElement;
+    drawImages: Array<{smoothing: boolean; targetW: number}>;
+  }> = [];
+  fakeDoc.createElement = (tag: string) => {
+    const el = origCreateElement(tag);
+    if (tag === 'canvas') {
+      const oCtx = el.getContext('2d')!;
+      const log = {el, drawImages: [] as Array<{smoothing: boolean; targetW: number}>};
+      offscreenCanvases.push(log);
+      oCtx.drawImage = ((_img: unknown, _x: number, _y: number, w: number) => {
+        log.drawImages.push({smoothing: oCtx.imageSmoothingEnabled, targetW: w});
+      }) as unknown as CanvasRenderingContext2D['drawImage'];
+    }
+    return el;
+  };
+
+  const terminalActiveUri = 'data:image/svg+xml;base64,ACTIVE_SVG';
+  const terminalInactiveUri = 'data:image/svg+xml;base64,INACTIVE_SVG';
+  const renderer = new WorldMapRenderer({
+    canvas: mainCanvas,
+    resourceMap: {
+      'terminalNode-active': terminalActiveUri,
+      terminalNode: terminalInactiveUri,
+    },
+    onAssetLoaded: () => {
+      assetLoadedCount += 1;
+    },
+    now: () => 1_750_000_000_000,
+  });
+  t.after(() => renderer.destroy());
+
+  const terrain2500 = '1'.repeat(100) + '0'.repeat(2400);
+  renderer.initWorld({
+    shard: 'shardSeason',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: 'u1',
+    displayMode: 'terminal0',
+    tileBaseUrl: null,
+    showDecorations: true,
+    showZones: true,
+  });
+  renderer.applyWorldData({
+    rooms: {
+      E0S0: {
+        roomName: 'E0S0',
+        status: 'normal',
+        terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000},
+        noviceUntil: 1_750_086_400_000,
+        mineral: {type: 'X', density: 4},
+        skin: {
+          floor: {
+            floorBackgroundColor: '#445566',
+            floorBackgroundBrightness: 1,
+            floorForegroundUrl: 'https://cdn.example.test/skin-floor.png',
+            swampColor: '#334422',
+          },
+        },
+        metrics: {energyHarvested8: 100},
+      },
+      E1S0: {
+        roomName: 'E1S0',
+        status: 'normal',
+        terminalNode: {active: true, hits: 1_100_000, hitsMax: 2_000_000},
+        noviceUntil: 1_750_086_400_000,
+        mineral: {type: 'H', density: 1},
+        metrics: {energyHarvested8: 10000},
+      },
+      E2S0: {
+        roomName: 'E2S0',
+        status: 'normal',
+        terminalNode: {active: false, hits: 2_000_000, hitsMax: 2_000_000},
+      },
+    },
+    terrains: {
+      E0S0: terrain2500,
+      E1S0: terrain2500,
+    },
+    roomMap2: {
+      E1S0: {w: [[25, 25]], r: [], pb: [], p: [], s: [], c: [], m: [], k: [], users: {}},
+    },
+  });
+
+  // 1) Initial terminal0 render triggers inline SVG decode + renders fallback cleanly without full-health arcs
+  renderer.render({
+    viewport: {width: 320, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  const activeSvgImg = createdImages.find(img => img.src === terminalActiveUri);
+  const inactiveSvgImg = createdImages.find(img => img.src === terminalInactiveUri);
+  assert.ok(activeSvgImg && inactiveSvgImg, 'should lazily load both terminal SVG data URIs');
+  // Also triggers skin foreground download for E0S0
+  const floorImg = createdImages.find(img => img.src.endsWith('/skin-floor.png'));
+  assert.ok(floorImg);
+
+  for (const img of createdImages) {
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).width = 200;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).naturalWidth = 200;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).height = 200;
+    (img as unknown as {width: number; naturalWidth: number; height: number; naturalHeight: number}).naturalHeight = 200;
+    img.onload?.();
+  }
+  assert.ok(assetLoadedCount >= 3);
+
+  // 2) Re-render terminal0 after SVGs & skin load
+  arcCalls.length = 0;
+  moveTos.length = 0;
+  lineTos.length = 0;
+  strokeCalls.length = 0;
+  drawImageCalls.length = 0;
+  offscreenCanvases.length = 0;
+
+  renderer.render({
+    viewport: {width: 320, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  // Terminal SVG icons drawn at iconSize = 100 * 0.28 = 28 with smoothing ON
+  const terminalDraws = drawImageCalls.filter(
+    d => d.src === terminalActiveUri || d.src === terminalInactiveUri,
+  );
+  assert.equal(terminalDraws.length, 3);
+  assert.ok(terminalDraws.every(d => d.smoothing === true && Math.abs(d.w - 28) < 1e-6));
+
+  // Only damaged E1S0 (55%) gets progress ring (bg circle + clockwise arc from -PI/2); full-health E0S0 & E2S0 get none
+  assert.equal(arcCalls.length, 2);
+  assert.ok(Math.abs(arcCalls[0].cx - 150) < 1e-6 && Math.abs(arcCalls[0].cy - 50) < 1e-6);
+  assert.ok(Math.abs(arcCalls[0].r - 14 * 1.14) < 1e-6);
+  assert.ok(Math.abs(arcCalls[1].startAngle - -Math.PI / 2) < 1e-6);
+  const expectedRatio = Math.floor((1_100_000 / 2_000_000) * 20) / 20;
+  assert.ok(Math.abs(arcCalls[1].endAngle - (-Math.PI / 2 + Math.PI * 2 * expectedRatio)) < 1e-6);
+
+  // Relay link between E0S0 (cx=50) and E1S0 (cx=150) stops at node outer rim (gap = 14 * 1.02 = 14.28)
+  const expectedGap = 14 * 1.02;
+  assert.ok(
+    moveTos.some(p => Math.abs(p.x - (50 + expectedGap)) < 1e-6 && Math.abs(p.y - 50) < 1e-6),
+    'relay link from E0S0 should start at perimeter gap, not center',
+  );
+  assert.ok(
+    lineTos.some(p => Math.abs(p.x - 100) < 1e-6 && Math.abs(p.y - 50) < 1e-6),
+    'relay link from E0S0 should meet midpoint edge at x=100',
+  );
+  assert.ok(
+    !moveTos.some(p => Math.abs(p.x - 50) < 1e-6 && Math.abs(p.y - 50) < 1e-6),
+    'relay link must not start inside icon center',
+  );
+
+  // Baked skin canvas upgraded to 512x512 with smoothing enabled for terrain & masks
+  const bakedCanvasEntry = offscreenCanvases.find(c => c.el.width === 512 && c.el.height === 512);
+  assert.ok(bakedCanvasEntry, 'skinned room should bake onto 512x512 offscreen canvas');
+  assert.ok(
+    bakedCanvasEntry.drawImages.every(d => d.smoothing === true),
+    'baked skin base terrain & foreground layers should enable smoothing',
+  );
+  // Mask destination-in compositing on scratch canvas also enables smoothing
+  assert.ok(
+    offscreenCanvases.some(c => c.drawImages.some(d => d.smoothing === true && d.targetW === 512)),
+  );
+
+  // Unskinned 50x50 terrain (E1S0) draws with smoothing ON, while roomMap2 units stay crisp (smoothing OFF)
+  const terrainFallbackDraw = drawImageCalls.find(d => d.x === 100 && d.y === 0 && d.w === 100 && !d.src && d.canvasW === 50);
+  assert.ok(terrainFallbackDraw, 'E1S0 fallback terrain should be drawn');
+  // In render loop, terrainCanvas is drawn with smoothing=true and roomMap2 canvas with smoothing=false
+  const smoothingValuesFor50pxCanvases = drawImageCalls
+    .filter(d => d.x === 100 && d.y === 0 && d.w === 100 && !d.src)
+    .map(d => d.smoothing);
+  assert.ok(smoothingValuesFor50pxCanvases.includes(true), '50x50 terrain fallback should use smoothing=true');
+  assert.ok(smoothingValuesFor50pxCanvases.includes(false), '50x50 roomMap2 units must keep smoothing=false');
+
+  // Zone Pass 2 uses subtle 1px translucent outer stroke (never thick solid border)
+  assert.ok(
+    strokeCalls.some(s => s.strokeStyle === 'rgba(87, 255, 89, 0.50)' && s.lineWidth === 1),
+    'novice zone should stroke 1px rgba(87, 255, 89, 0.50) perimeter',
+  );
+  assert.equal(strokeCalls.some(s => s.strokeStyle === '#57FF59'), false);
+
+  // 3) Minerals mode: multi-layer polygons + no strokeText
+  renderer.applyWorldData({displayMode: 'minerals0'});
+  fillCalls.length = 0;
+  fillTextCalls.length = 0;
+  strokeTextCalls.length = 0;
+  renderer.render({
+    viewport: {width: 320, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(strokeTextCalls.length, 0, 'minerals must not use heavy strokeText outline');
+  assert.equal(fillTextCalls.includes('X'), true);
+  assert.equal(fillTextCalls.includes('H'), true);
+  assert.equal(
+    fillCalls.some(f => f.fillStyle === 'rgba(10, 14, 20, 0.45)'),
+    false,
+    'minerals must not draw dark backing fill',
+  );
+
+  // 4) Stats mode: linear scaling distinguishes 1% (val=100) vs 100% (val=10000) without log10/0.15 floor
+  renderer.applyWorldData({displayMode: 'energyHarvested8'});
+  arcCalls.length = 0;
+  renderer.render({
+    viewport: {width: 320, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  const e0BadgeArc = arcCalls.find(a => Math.abs(a.cx - 50) < 1e-6);
+  const e1BadgeArc = arcCalls
+    .filter(a => Math.abs(a.cx - 150) < 1e-6 && a.strokeStyle === '#000000')
+    .at(-1);
+  assert.ok(e0BadgeArc && e1BadgeArc);
+  assert.ok(Math.abs(e0BadgeArc.r - computeStatsBadgeRadius(100, 0.01)) < 1e-6);
+  assert.ok(Math.abs(e1BadgeArc.r - computeStatsBadgeRadius(100, 1)) < 1e-6);
+  assert.ok(e1BadgeArc.r > e0BadgeArc.r * 3, 'linear scaling should separate 1% and 100% clearly');
+  assert.ok(Math.abs(e1BadgeArc.lineWidth - Math.max(1, e1BadgeArc.r * 0.1)) < 1e-6);
 });

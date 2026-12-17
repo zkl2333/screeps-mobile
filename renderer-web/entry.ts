@@ -318,6 +318,7 @@ class OfficialRoomHost {
 
     this.worldRenderer = new WorldMapRenderer({
       canvas: this.worldCanvasEl,
+      resourceMap: window.__SCREEPS_INLINE_RESOURCES__,
       onAssetLoaded: () => this.scheduleSeamlessRender(),
       onTileImageError: (roomName, shard) => {
         postToRN({type: 'tileImageError', roomName, shard});

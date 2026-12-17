@@ -69,7 +69,7 @@ export const WORLD_TILE_FAILURE_COOLDOWN_MS = 60_000;
 export const WORLD_GRAFFITI_MIN_CELL_PX = 48;
 export const WORLD_GRAFFITI_CACHE_MAX = 96;
 export const WORLD_GRAFFITI_MAX_CONCURRENT_LOADS = 6;
-export const WORLD_SKIN_BAKED_SIZE = 256;
+export const WORLD_SKIN_BAKED_SIZE = 512;
 
 const ROOM_MAP2_MIN_CELL_PX = 28;
 const FONT_SANS =
@@ -125,6 +125,12 @@ interface CachedBadgeEntry {
 interface CachedGraffitiEntry {
   status: 'loading' | 'ready' | 'error';
   url: string;
+  img: HTMLImageElement | null;
+}
+
+interface CachedInlineResourceEntry {
+  status: 'loading' | 'ready' | 'error';
+  uri: string;
   img: HTMLImageElement | null;
 }
 
@@ -355,11 +361,6 @@ export const WORLD_ZONE_BORDER_RGB: Record<Exclude<RoomZoneKind, null>, RgbTuple
   respawn: [0, 110, 255],
 };
 
-export const WORLD_ZONE_SOLID_COLOR: Record<Exclude<RoomZoneKind, null>, string> = {
-  novice: '#57FF59',
-  respawn: '#006EFF',
-};
-
 export const WORLD_ZONE_FILL_COLOR: Record<Exclude<RoomZoneKind, null>, string> = {
   novice: `rgba(87, 255, 89, ${25 / 255})`,
   respawn: `rgba(0, 110, 255, ${40 / 255})`,
@@ -534,65 +535,40 @@ export function resolveOwnerModeCellTint(
   return null;
 }
 
-const MINERAL_CRYSTAL_SHAPES: Record<string, ReadonlyArray<readonly [number, number]>> = {
+interface MineralCrystalLayer {
+  pts: ReadonlyArray<readonly [number, number]>;
+  alpha: number;
+  stroke: number;
+}
+
+const MINERAL_CRYSTAL_LAYERS: Record<string, ReadonlyArray<MineralCrystalLayer>> = {
   H: [
-    [0, -1],
-    [0.68, -0.22],
-    [0.58, 0.56],
-    [0, 1],
-    [-0.58, 0.56],
-    [-0.68, -0.22],
+    {pts: [[0, -0.96], [0.84, -0.2], [0.56, 0.84], [-0.56, 0.84], [-0.84, -0.2]], alpha: 0.3, stroke: 0.72},
+    {pts: [[0, -0.74], [0.62, 0.12], [0.18, 0.92], [-0.68, 0.28], [-0.42, -0.56]], alpha: 0.28, stroke: 0.55},
   ],
   O: [
-    [-0.44, -0.92],
-    [0.44, -0.92],
-    [0.92, -0.44],
-    [0.92, 0.44],
-    [0.44, 0.92],
-    [-0.44, 0.92],
-    [-0.92, 0.44],
-    [-0.92, -0.44],
+    {pts: [[-0.42, -0.92], [0.42, -0.92], [0.92, -0.42], [0.92, 0.42], [0.42, 0.92], [-0.42, 0.92], [-0.92, 0.42], [-0.92, -0.42]], alpha: 0.26, stroke: 0.72},
+    {pts: [[0, -0.88], [0.76, -0.44], [0.76, 0.44], [0, 0.88], [-0.76, 0.44], [-0.76, -0.44]], alpha: 0.26, stroke: 0.52},
   ],
   U: [
-    [0, -1],
-    [0.76, -0.52],
-    [0.76, 0.52],
-    [0, 1],
-    [-0.76, 0.52],
-    [-0.76, -0.52],
+    {pts: [[0, -1], [0.74, -0.46], [0.74, 0.46], [0, 1], [-0.74, 0.46], [-0.74, -0.46]], alpha: 0.3, stroke: 0.76},
+    {pts: [[-0.14, -0.84], [0.82, -0.18], [0.44, 0.78], [-0.58, 0.62], [-0.82, -0.22]], alpha: 0.25, stroke: 0.5},
   ],
   L: [
-    [0.12, -1],
-    [0.84, -0.18],
-    [0.42, 0.88],
-    [-0.12, 1],
-    [-0.84, 0.18],
-    [-0.42, -0.88],
+    {pts: [[0.18, -0.98], [0.88, -0.12], [0.44, 0.92], [-0.26, 0.96], [-0.86, 0.16], [-0.46, -0.78]], alpha: 0.3, stroke: 0.76},
+    {pts: [[-0.24, -0.92], [0.68, -0.48], [0.76, 0.46], [-0.08, 0.84], [-0.78, 0.32]], alpha: 0.24, stroke: 0.48},
   ],
   K: [
-    [-0.46, -0.94],
-    [0.46, -0.94],
-    [0.94, 0.08],
-    [0.48, 0.94],
-    [-0.48, 0.94],
-    [-0.94, 0.08],
+    {pts: [[-0.48, -0.92], [0.48, -0.92], [0.96, 0.02], [0.48, 0.92], [-0.48, 0.92], [-0.96, 0.02]], alpha: 0.3, stroke: 0.76},
+    {pts: [[0, -0.94], [0.78, -0.22], [0.52, 0.82], [-0.52, 0.82], [-0.78, -0.22]], alpha: 0.26, stroke: 0.52},
   ],
   Z: [
-    [0, -1],
-    [0.94, -0.1],
-    [0.54, 0.92],
-    [-0.54, 0.92],
-    [-0.94, -0.1],
+    {pts: [[0, -0.98], [0.94, -0.12], [0.56, 0.9], [-0.56, 0.9], [-0.94, -0.12]], alpha: 0.3, stroke: 0.76},
+    {pts: [[0.34, -0.86], [0.86, 0.34], [-0.12, 0.96], [-0.88, 0.22], [-0.46, -0.72]], alpha: 0.25, stroke: 0.5},
   ],
   X: [
-    [0, -1],
-    [0.34, -0.34],
-    [1, 0],
-    [0.34, 0.34],
-    [0, 1],
-    [-0.34, 0.34],
-    [-1, 0],
-    [-0.34, -0.34],
+    {pts: [[0, -1], [0.38, -0.38], [1, 0], [0.38, 0.38], [0, 1], [-0.38, 0.38], [-1, 0], [-0.38, -0.38]], alpha: 0.32, stroke: 0.8},
+    {pts: [[-0.64, -0.64], [0.64, -0.64], [0.64, 0.64], [-0.64, 0.64]], alpha: 0.24, stroke: 0.52},
   ],
 };
 
@@ -620,17 +596,17 @@ export function computeOfficialBadgeRadius(
 ): number {
   if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
   if (isReserved || level <= 0) {
-    const diameter = Math.max(4, cellPx * 0.2);
+    const diameter = Math.max(4, cellPx * 0.18);
     return Math.min(cellPx * 0.45, diameter / 2);
   }
   const clampedLevel = Math.max(1, Math.min(8, Math.round(level)));
-  const diameter = Math.max(5, (0.05 * clampedLevel + 0.2) * cellPx);
+  const diameter = Math.max(5, (0.042 * clampedLevel + 0.184) * cellPx);
   return Math.min(cellPx * 0.45, diameter / 2);
 }
 
 export function computeStatsBadgeRadius(cellPx: number, ratio: number): number {
   if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
-  const clampedRatio = Math.max(0.15, Math.min(1, Number.isFinite(ratio) ? ratio : 0.15));
+  const clampedRatio = Math.max(0.01, Math.min(1, Number.isFinite(ratio) ? ratio : 0.01));
   const diameter = (Math.sqrt((clampedRatio * 4071) / Math.PI) * 2 + 8) * (cellPx / 150);
   return Math.min(cellPx * 0.46, Math.max(1.5, diameter / 2));
 }
@@ -1059,6 +1035,7 @@ export interface WorldMapRendererOptions {
   canvas: HTMLCanvasElement;
   onAssetLoaded: () => void;
   onTileImageError?: (roomName: string, shard: string) => void;
+  resourceMap?: Record<string, string>;
   tileCacheBaseMax?: number;
   terrainCanvasCacheBaseMax?: number;
   roomMap2CanvasCacheBaseMax?: number;
@@ -1086,6 +1063,7 @@ export class WorldMapRenderer {
   private ctx: CanvasRenderingContext2D | null;
   private onAssetLoaded: () => void;
   private onTileImageError?: (roomName: string, shard: string) => void;
+  private resourceMap?: Record<string, string>;
   private now: () => number;
 
   public shard = 'shard0';
@@ -1138,6 +1116,7 @@ export class WorldMapRenderer {
   private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
   private badgeImageCache = new Map<string, CachedBadgeEntry>();
   private graffitiImageCache = new Map<string, CachedGraffitiEntry>();
+  private inlineResourceImageCache = new Map<string, CachedInlineResourceEntry>();
   private inFlightGraffitiUrls = new Set<string>();
   private graffitiScratchCanvas: HTMLCanvasElement | null = null;
   private graffitiTintCanvas: HTMLCanvasElement | null = null;
@@ -1178,6 +1157,7 @@ export class WorldMapRenderer {
     this.ctx = options.canvas.getContext('2d');
     this.onAssetLoaded = options.onAssetLoaded;
     this.onTileImageError = options.onTileImageError;
+    this.resourceMap = options.resourceMap;
     this.now = options.now ?? (() => Date.now());
     this.tileCacheBaseMax = options.tileCacheBaseMax ?? WORLD_TILE_CACHE_BASE_MAX;
     this.terrainCanvasCacheBaseMax =
@@ -1885,7 +1865,8 @@ export class WorldMapRenderer {
     scratchCtx.globalCompositeOperation = 'destination-in';
     scratchCtx.drawImage(img, 0, 0, size, size);
     if (maskCanvas) {
-      scratchCtx.imageSmoothingEnabled = false;
+      scratchCtx.imageSmoothingEnabled = true;
+      scratchCtx.imageSmoothingQuality = 'high';
       scratchCtx.drawImage(maskCanvas, 0, 0, size, size);
     }
     scratchCtx.restore();
@@ -1894,6 +1875,7 @@ export class WorldMapRenderer {
     bakedCtx.globalCompositeOperation = 'source-over';
     bakedCtx.globalAlpha = effectiveAlpha;
     bakedCtx.imageSmoothingEnabled = true;
+    bakedCtx.imageSmoothingQuality = 'high';
     bakedCtx.drawImage(scratch, 0, 0, size, size);
     bakedCtx.restore();
   }
@@ -1936,7 +1918,8 @@ export class WorldMapRenderer {
       return baseTerrainCanvas;
     }
 
-    bakedCtx.imageSmoothingEnabled = false;
+    bakedCtx.imageSmoothingEnabled = true;
+    bakedCtx.imageSmoothingQuality = 'high';
     bakedCtx.drawImage(baseTerrainCanvas, 0, 0, WORLD_SKIN_BAKED_SIZE, WORLD_SKIN_BAKED_SIZE);
 
     if (floorImg && skin.floor?.floorForegroundUrl) {
@@ -2527,8 +2510,11 @@ export class WorldMapRenderer {
     if (lod.allowTerrainCanvas) {
       const terrainCanvas = this.getOrBuildTerrainCanvas(roomName, null);
       if (terrainCanvas) {
-        ctx.imageSmoothingEnabled = false;
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(terrainCanvas, rx, ry, cellPx, cellPx);
+        ctx.restore();
       }
     }
   }
@@ -2568,8 +2554,11 @@ export class WorldMapRenderer {
             floorImg || wallImg
               ? this.getOrBuildBakedSkinCanvas(roomName, skin, skinnedCanvas, floorImg, wallImg)
               : skinnedCanvas;
-          ctx.imageSmoothingEnabled = composited !== skinnedCanvas;
+          ctx.save();
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(composited, rx, ry, cellPx, cellPx);
+          ctx.restore();
         } else {
           ctx.fillStyle = palette.overviewTint;
           ctx.fillRect(rx, ry, cellPx, cellPx);
@@ -2974,10 +2963,7 @@ export class WorldMapRenderer {
     }
 
     const denom = Math.max(1, statsMax);
-    const ratio = Math.max(
-      0.15,
-      Math.min(1, Math.log10(val + 1) / Math.log10(denom + 1)),
-    );
+    const ratio = Math.max(0.01, Math.min(1, val / denom));
 
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
@@ -2989,15 +2975,20 @@ export class WorldMapRenderer {
       stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
     );
 
-    // Circular badge with #000000 outer border and #444444 circular disc (no bottom label)
+    const borderWidth = Math.max(1, radius * 0.1);
+
+    // Circular badge with #000000 outer border, soft drop shadow, and #252932 disc (no bottom label)
     ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = Math.max(2, radius * 0.25);
+    ctx.shadowOffsetY = 1;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = '#444444';
+    ctx.fillStyle = '#252932';
     ctx.fill();
-    ctx.lineWidth = Math.max(1.2, radius * 0.16);
-    ctx.strokeStyle = '#000000';
-    ctx.stroke();
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
 
     if (ownerUsername) {
       const badgeImg =
@@ -3006,14 +2997,14 @@ export class WorldMapRenderer {
       if (badgeImg) {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(1, radius - ctx.lineWidth * 0.5), 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(1, radius - borderWidth * 0.5), 0, Math.PI * 2);
         ctx.clip();
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
         ctx.restore();
       } else {
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(1.5, radius * 0.72), 0, Math.PI * 2);
         ctx.fillStyle = getPlayerColor(stat?.ownerUserId ?? ownerUsername, isMe);
         ctx.fill();
         if (radius >= 6) {
@@ -3026,10 +3017,16 @@ export class WorldMapRenderer {
       }
     } else {
       ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.5, radius * 0.62), 0, Math.PI * 2);
+      ctx.arc(cx, cy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
       ctx.fillStyle = statConfig;
       ctx.fill();
     }
+
+    ctx.lineWidth = borderWidth;
+    ctx.strokeStyle = '#000000';
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -3048,77 +3045,50 @@ export class WorldMapRenderer {
 
     const mColor = getMineralColor(mineralType);
     const [mr, mg, mb] = parseHexRgb(mColor, [200, 220, 240]);
-    const scale = 1.5 * resolveMineralIconScale(stat?.mineral?.density);
-    const baseRadius = cellPx * 0.21;
-    const radius = Math.min(cellPx * 0.42, Math.max(3, baseRadius * scale));
+    const densityScale = resolveMineralIconScale(stat?.mineral?.density);
+    const radius = Math.min(cellPx * 0.36, Math.max(4, cellPx * 0.29 * densityScale));
     const cx = rx + cellPx / 2;
     const cy = ry + cellPx / 2;
-    const shape = MINERAL_CRYSTAL_SHAPES[mineralType] ?? MINERAL_CRYSTAL_SHAPES.U;
+    const layers = MINERAL_CRYSTAL_LAYERS[mineralType] ?? MINERAL_CRYSTAL_LAYERS.U;
+    const br = Math.min(255, mr + 55);
+    const bg = Math.min(255, mg + 55);
+    const bb = Math.min(255, mb + 55);
 
     ctx.save();
-
-    // Soft drop shadow beneath polygonal crystal silhouette
-    traceNormalizedPolygon(
-      ctx,
-      cx + Math.max(0.8, radius * 0.08),
-      cy + Math.max(1.2, radius * 0.14),
-      radius * 1.03,
-      shape,
-    );
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    ctx.fill();
-
-    // Dark translucent crystal backing + colored facet body
-    traceNormalizedPolygon(ctx, cx, cy, radius, shape);
-    ctx.fillStyle = 'rgba(10, 14, 20, 0.45)';
-    ctx.fill();
-    ctx.fillStyle = `rgba(${mr}, ${mg}, ${mb}, 0.45)`;
-    ctx.fill();
-
     ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(1.2, radius * 0.14);
-    ctx.strokeStyle = mColor;
-    ctx.stroke();
 
-    // Upper facet highlight plane & crown glint
-    if (radius >= 7 && shape.length >= 4) {
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + shape[shape.length - 1][0] * radius * 0.86, cy + shape[shape.length - 1][1] * radius * 0.86);
-      ctx.lineTo(cx + shape[0][0] * radius * 0.86, cy + shape[0][1] * radius * 0.86);
-      ctx.lineTo(cx + shape[1][0] * radius * 0.86, cy + shape[1][1] * radius * 0.86);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    // Two overlapping translucent facet polyhedra with bright hairline strokes
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i];
+      traceNormalizedPolygon(ctx, cx, cy, radius, layer.pts);
+      ctx.fillStyle = `rgba(${mr}, ${mg}, ${mb}, ${layer.alpha})`;
       ctx.fill();
-
-      ctx.beginPath();
-      ctx.moveTo(cx + shape[0][0] * radius * 0.72, cy + shape[0][1] * radius * 0.72);
-      ctx.lineTo(cx + shape[1][0] * radius * 0.62, cy + shape[1][1] * radius * 0.62);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-      ctx.lineWidth = Math.max(1, radius * 0.08);
+      ctx.lineWidth = Math.max(0.8, radius * (i === 0 ? 0.048 : 0.032));
+      ctx.strokeStyle = `rgba(${br}, ${bg}, ${bb}, ${layer.stroke})`;
       ctx.stroke();
+    }
 
+    // Subtle internal crystal facet crease
+    if (layers[0]?.pts.length >= 3) {
+      const p0 = layers[0].pts[0];
+      const p2 = layers[0].pts[Math.floor(layers[0].pts.length / 2)];
       ctx.beginPath();
-      ctx.arc(
-        cx + shape[0][0] * radius * 0.72,
-        cy + shape[0][1] * radius * 0.72,
-        Math.max(1, radius * 0.07),
-        0,
-        Math.PI * 2,
-      );
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-      ctx.fill();
+      ctx.moveTo(cx + p0[0] * radius * 0.82, cy + p0[1] * radius * 0.82);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + p2[0] * radius * 0.82, cy + p2[1] * radius * 0.82);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = Math.max(0.6, radius * 0.028);
+      ctx.stroke();
     }
 
     if (cellPx >= 16) {
-      ctx.font = `700 ${Math.max(8, Math.round(radius * 0.92))}px ${FONT_MONO}`;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+      ctx.shadowBlur = Math.max(2, radius * 0.18);
+      ctx.shadowOffsetY = 1;
+      ctx.font = `700 ${Math.max(9, Math.round(radius * 0.88))}px ${FONT_SANS}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(2, radius * 0.2);
-      ctx.strokeStyle = 'rgba(8, 11, 17, 0.82)';
-      ctx.strokeText(mineralType, cx, cy + 0.5);
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
       ctx.fillText(mineralType, cx, cy + 0.5);
     }
 
@@ -3137,7 +3107,7 @@ export class WorldMapRenderer {
     nowMs: number,
   ): void {
     const [r, g, b] = WORLD_ZONE_BORDER_RGB[zoneKind];
-    const edgeDepth = Math.min(cellPx * 0.46, Math.max(2, cellPx * 0.22));
+    const edgeDepth = Math.min(cellPx * 0.46, Math.max(2, cellPx * 0.26));
     const lookupZone = (name: string): RoomZoneKind => {
       const neighbor = this.rooms.get(name);
       if (!neighbor || neighbor.status === 'closed' || neighbor.status === 'out of borders') {
@@ -3183,7 +3153,8 @@ export class WorldMapRenderer {
     ) => {
       if (typeof ctx.createLinearGradient === 'function') {
         const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.54)`);
+        grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.15)`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
         ctx.fillStyle = grad;
       } else {
@@ -3201,7 +3172,8 @@ export class WorldMapRenderer {
     const fillConcaveCornerGlow = (vx: number, vy: number, qx: number, qy: number) => {
       if (typeof ctx.createRadialGradient === 'function') {
         const grad = ctx.createRadialGradient(vx, vy, 0, vx, vy, edgeDepth);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.48)`);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.54)`);
+        grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.15)`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
         ctx.fillStyle = grad;
       } else {
@@ -3266,9 +3238,9 @@ export class WorldMapRenderer {
       }
     }
 
-    // Pass 2: crisp solid outer perimeter stroke with zero internal seams
-    ctx.strokeStyle = WORLD_ZONE_SOLID_COLOR[zoneKind];
-    ctx.lineWidth = Math.max(1.5, cellPx * 0.045);
+    // Pass 2: subtle 1px translucent outer perimeter stroke with zero internal seams
+    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.50)`;
+    ctx.lineWidth = 1;
     ctx.lineCap = 'square';
     ctx.lineJoin = 'miter';
     ctx.beginPath();
@@ -3315,13 +3287,18 @@ export class WorldMapRenderer {
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    const ringWidth = Math.max(1.4, Math.min(3, radius * 0.16));
+    const ringWidth = Math.max(1, Math.min(2.2, radius * 0.1));
     const drawBackdrop = shouldDrawBadgeBackdrop(alpha, Boolean(badgeImg));
     if (drawBackdrop) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = Math.max(2, radius * 0.25);
+      ctx.shadowOffsetY = 1;
       ctx.beginPath();
       ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
       ctx.fillStyle = haloColor || 'rgba(0, 0, 0, 0.88)';
       ctx.fill();
+      ctx.restore();
     }
 
     if (badgeImg) {
@@ -3354,7 +3331,7 @@ export class WorldMapRenderer {
       ctx.beginPath();
       ctx.arc(cx, cy, radius + ringWidth * 0.35, 0, Math.PI * 2);
       ctx.strokeStyle = haloColor;
-      ctx.lineWidth = Math.max(1.4, ringWidth * 0.85);
+      ctx.lineWidth = Math.max(1, ringWidth * 0.85);
       ctx.stroke();
     }
 
@@ -3381,6 +3358,40 @@ export class WorldMapRenderer {
     ctx.closePath();
   }
 
+  private getOrLoadInlineResourceImage(key: string): HTMLImageElement | null {
+    const fallbackResources = (
+      globalThis as {__SCREEPS_INLINE_RESOURCES__?: Record<string, string>}
+    ).__SCREEPS_INLINE_RESOURCES__;
+    const uri = this.resourceMap?.[key] ?? fallbackResources?.[key];
+    if (typeof uri !== 'string' || !uri || typeof Image === 'undefined') {
+      return null;
+    }
+
+    const cached = this.inlineResourceImageCache.get(key);
+    if (cached && cached.uri === uri) {
+      return cached.status === 'ready' ? cached.img : null;
+    }
+
+    const entry: CachedInlineResourceEntry = {status: 'loading', uri, img: null};
+    this.inlineResourceImageCache.set(key, entry);
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      entry.status = 'ready';
+      entry.img = img;
+      if (this.inlineResourceImageCache.get(key) === entry) {
+        this.onAssetLoaded();
+      }
+    };
+    img.onerror = () => {
+      entry.status = 'error';
+      entry.img = null;
+    };
+    img.src = uri;
+    return entry.status === 'ready' ? entry.img : null;
+  }
+
   private drawTerminalNodesLayer(
     ctx: CanvasRenderingContext2D,
     visibleWindow: SeamlessVisibleWindow,
@@ -3395,49 +3406,53 @@ export class WorldMapRenderer {
       [0, 1],
       [0, -1],
     ];
-    const bodyRadius = Math.max(2, cellPx * (12 / 64));
-    const ringRadius = cellPx * (15 / 64);
+    const iconSize = cellPx * 0.28;
+    const iconRadius = iconSize * 0.5;
+    const arcRadius = iconRadius * 1.14;
+    const linkGap = iconRadius * 1.02;
+    const halfCell = cellPx * 0.5;
 
     ctx.save();
 
-    // Pass 1: orthogonal active-to-active relay links across room edges
-    ctx.strokeStyle = 'rgba(79, 216, 255, 0.7)';
-    ctx.lineWidth = Math.max(1, cellPx * (3 / 64));
-    ctx.lineCap = 'butt';
-    ctx.beginPath();
-    for (const cell of visibleWindow.cells) {
-      const stat = this.rooms.get(cell.roomName);
-      if (
-        !stat ||
-        stat.status === 'closed' ||
-        stat.status === 'out of borders' ||
-        !stat.terminalNode?.active
-      ) {
-        continue;
-      }
-      const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
-      const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
-      for (const [dx, dy] of orthogonalDirs) {
-        const neighbor = this.rooms.get(formatRoomName(cell.wx + dx, cell.wy + dy));
+    // Pass 1: orthogonal active-to-active relay links stopping at node perimeter
+    if (linkGap < halfCell) {
+      ctx.strokeStyle = 'rgba(79, 216, 255, 0.52)';
+      ctx.lineWidth = Math.max(1.2, cellPx * 0.018);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (const cell of visibleWindow.cells) {
+        const stat = this.rooms.get(cell.roomName);
         if (
-          !neighbor ||
-          neighbor.status === 'closed' ||
-          neighbor.status === 'out of borders' ||
-          !neighbor.terminalNode?.active
+          !stat ||
+          stat.status === 'closed' ||
+          stat.status === 'out of borders' ||
+          !stat.terminalNode?.active
         ) {
           continue;
         }
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + dx * (cellPx * 0.5), cy + dy * (cellPx * 0.5));
+        const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
+        const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
+        for (const [dx, dy] of orthogonalDirs) {
+          const neighbor = this.rooms.get(formatRoomName(cell.wx + dx, cell.wy + dy));
+          if (
+            !neighbor ||
+            neighbor.status === 'closed' ||
+            neighbor.status === 'out of borders' ||
+            !neighbor.terminalNode?.active
+          ) {
+            continue;
+          }
+          ctx.moveTo(cx + dx * linkGap, cy + dy * linkGap);
+          ctx.lineTo(cx + dx * halfCell, cy + dy * halfCell);
+        }
       }
+      ctx.stroke();
     }
-    ctx.stroke();
 
-    // Pass 2: solid orbital tracks & octagonal 4-wing terminal nodes
-    const ringLineWidth = Math.max(1, cellPx * (2.5 / 64));
-    const wingLineWidth = Math.max(1, cellPx * (2.2 / 64));
-    const wingRadius = bodyRadius * 0.72;
-    const wingHalfSweep = 0.34;
+    // Pass 2: damaged-only outer progress arcs + terminal SVG icons (with clean vector fallback)
+    const activeImg = this.getOrLoadInlineResourceImage('terminalNode-active');
+    const inactiveImg = this.getOrLoadInlineResourceImage('terminalNode');
+    const ringLineWidth = Math.max(1.2, cellPx * 0.018);
 
     for (const cell of visibleWindow.cells) {
       const stat = this.rooms.get(cell.roomName);
@@ -3454,47 +3469,51 @@ export class WorldMapRenderer {
       const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
       const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
 
-      // Solid translucent white outer orbit ring (no dashed segments)
-      if (ringRadius >= 1.5) {
+      const hits =
+        typeof node.hits === 'number' && Number.isFinite(node.hits) ? Math.max(0, node.hits) : null;
+      const hitsMax =
+        typeof node.hitsMax === 'number' && Number.isFinite(node.hitsMax) ? node.hitsMax : 0;
+      const bucket =
+        hits !== null && hitsMax > 0
+          ? Math.max(0, Math.min(20, Math.floor((hits / hitsMax) * 20)))
+          : 20;
+
+      if (hitsMax > 0 && bucket < 20) {
         ctx.beginPath();
-        ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.arc(cx, cy, arcRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
         ctx.lineWidth = ringLineWidth;
+        ctx.stroke();
+
+        const ratio = Math.max(0.05, bucket / 20);
+        ctx.beginPath();
+        ctx.arc(cx, cy, arcRadius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = ringLineWidth;
+        ctx.lineCap = 'round';
         ctx.stroke();
       }
 
-      // Dark charcoal octagonal body chassis
-      this.traceRegularPolygon(ctx, cx, cy, bodyRadius, 8, Math.PI / 8);
-      ctx.fillStyle = node.active ? '#171E28' : '#181A1F';
-      ctx.fill();
-      ctx.lineWidth = Math.max(1, cellPx * (1.2 / 64));
-      ctx.strokeStyle = node.active ? 'rgba(79, 216, 255, 0.45)' : 'rgba(255, 255, 255, 0.14)';
-      ctx.stroke();
-
-      // Four-way curved white bracket wings around center
-      if (cellPx >= 12) {
-        ctx.strokeStyle = node.active ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.42)';
-        ctx.lineWidth = wingLineWidth;
-        ctx.lineCap = 'round';
-        for (let dirIdx = 0; dirIdx < 4; dirIdx++) {
-          const baseAngle = (Math.PI / 2) * dirIdx;
-          ctx.beginPath();
-          ctx.arc(cx, cy, wingRadius, baseAngle - wingHalfSweep, baseAngle + wingHalfSweep);
-          ctx.stroke();
-        }
-      }
-
-      // Central octagonal core indicator (dim alpha 0.2 when inactive)
-      const coreRadius = Math.max(1.2, bodyRadius * 0.3);
-      this.traceRegularPolygon(ctx, cx, cy, coreRadius, 8, Math.PI / 8);
-      if (node.active) {
-        ctx.fillStyle = '#4FD8FF';
-        ctx.fill();
-        this.traceRegularPolygon(ctx, cx, cy, coreRadius * 0.58, 8, Math.PI / 8);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fill();
+      const svgImg = node.active ? activeImg : inactiveImg;
+      if (svgImg) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(svgImg, cx - iconRadius, cy - iconRadius, iconSize, iconSize);
+        ctx.restore();
       } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        // Lightweight vector fallback when inline SVG resources are unavailable or still decoding
+        const bodyRadius = Math.max(2, iconRadius);
+        this.traceRegularPolygon(ctx, cx, cy, bodyRadius, 8, Math.PI / 8);
+        ctx.fillStyle = node.active ? '#171E28' : '#181A1F';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, iconSize * 0.06);
+        ctx.strokeStyle = node.active ? 'rgba(79, 216, 255, 0.45)' : 'rgba(255, 255, 255, 0.18)';
+        ctx.stroke();
+
+        const coreRadius = Math.max(1.2, bodyRadius * 0.34);
+        this.traceRegularPolygon(ctx, cx, cy, coreRadius, 8, Math.PI / 8);
+        ctx.fillStyle = node.active ? '#FFFFFF' : 'rgba(255, 255, 255, 0.28)';
         ctx.fill();
       }
     }
