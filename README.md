@@ -64,6 +64,10 @@ npm run android
 npm run ios
 ```
 
+## Feedback & Issues
+
+Bug reports, compatibility notes, and feature ideas are welcome on **[GitHub Issues](https://github.com/zkl2333/screeps-mobile/issues)** ([Report a Bug](https://github.com/zkl2333/screeps-mobile/issues/new?template=bug_report.yml) · [Request a Feature](https://github.com/zkl2333/screeps-mobile/issues/new?template=feature_request.yml)).
+
 ## License
 
 Licensed under [AGPL-3.0](./LICENSE). See [NOTICE](./NOTICE) for Apple TestFlight / App Store distribution permissions, non-affiliation disclaimer, and third-party notices for `@screeps/renderer` (ISC).
