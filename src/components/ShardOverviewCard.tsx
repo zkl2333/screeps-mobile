@@ -3,7 +3,7 @@ import React, {useMemo} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {formatNumber} from '@core/format';
-import {formatCompactTick} from '@core/overview-metrics';
+import {formatCompactTick, formatShardOverviewSubText} from '@core/overview-metrics';
 import {getShardColor, getShardSoftColor} from '@core/shard-palette';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING} from '@/theme/tokens';
@@ -153,23 +153,13 @@ export function ShardOverviewCard({
           const sharePct =
             cpuDenominator > 0 ? Math.round((item.cpuAllocated / cpuDenominator) * 100) : null;
 
-          const subText =
-            item.roomCount > 0
-              ? item.users !== null
-                ? t('components.shardOverview.rowRoomsCreepsPlayers', {
-                    rooms: item.roomCount,
-                    creeps: item.creepCount,
-                    players: formatNumber(item.users, 'full', locale),
-                  })
-                : t('components.shardOverview.rowRoomsCreeps', {
-                    rooms: item.roomCount,
-                    creeps: item.creepCount,
-                  })
-              : item.users !== null
-                ? t('components.shardOverview.rowNoRoomsPlayers', {
-                    players: formatNumber(item.users, 'full', locale),
-                  })
-                : t('screens.overview.noRooms');
+          const subText = formatShardOverviewSubText({
+            roomCount: item.roomCount,
+            creepCount: item.creepCount,
+            users: item.users,
+            locale,
+            translate: t,
+          });
 
           const hasLiveCpu = item.liveCpu !== null;
           const cpuPrimaryText = hasLiveCpu

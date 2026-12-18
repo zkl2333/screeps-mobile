@@ -1,6 +1,6 @@
 import {getDemoWorldRooms} from './world-map.ts';
 import type {OfficialBadgeParams} from './badge.ts';
-import type {ConsoleLogEntry, ShardLiveState} from './console-buffer.ts';
+import type {ConsoleLogEntry} from './console-buffer.ts';
 import {t} from './i18n/index.ts';
 import {
   TERMINAL_DEFAULT_CAPACITY,
@@ -175,12 +175,16 @@ function demoTerminal(name: string, resources: Record<string, number>, energy: n
   };
 }
 
-export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): OverviewSnapshot {
-  const shardTimes = {
+export function createDemoShardTimes(): Record<string, number> {
+  return {
     shard0: 68_421_904,
     shard1: 54_118_320,
     shard2: 49_803_110,
   };
+}
+
+export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): OverviewSnapshot {
+  const shardTimes = createDemoShardTimes();
 
   const rooms: OverviewSnapshot['rooms'] = ([
       {
@@ -505,42 +509,32 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
   };
 }
 
-export function createDemoShardLiveStates(nowIso = new Date().toISOString()): ShardLiveState[] {
-  return [
-    {
-      shard: 'shard0',
-      cpu: 58.4,
-      cpuLimit: 90,
-      bucket: 9_842,
-      memory: 428_120,
-      memoryLimit: 2_097_152,
-      gameTick: 68_421_904,
-      lastWsAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      shard: 'shard1',
-      cpu: 36.2,
-      cpuLimit: 60,
-      bucket: 9_610,
-      memory: 295_400,
-      memoryLimit: 2_097_152,
-      gameTick: 54_118_320,
-      lastWsAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      shard: 'shard2',
-      cpu: 14.8,
-      cpuLimit: 30,
-      bucket: 10_000,
-      memory: 112_880,
-      memoryLimit: 2_097_152,
-      gameTick: 49_803_110,
-      lastWsAt: nowIso,
-      updatedAt: nowIso,
-    },
-  ];
+export interface DemoAccountTelemetryFrame {
+  shard: null;
+  cpu: number;
+  cpuLimit: null;
+  bucket: null;
+  memory: number;
+  memoryLimit: number;
+  receivedAt: string;
+}
+
+/**
+ * Generates account-level Demo CPU/Memory telemetry matching official multi-shard
+ * `user:<id>/cpu` WebSocket payloads (no per-shard split or bucket).
+ */
+export function createDemoAccountTelemetry(
+  nowIso = new Date().toISOString(),
+): DemoAccountTelemetryFrame {
+  return {
+    shard: null,
+    cpu: 109.4,
+    cpuLimit: null,
+    bucket: null,
+    memory: 836_400,
+    memoryLimit: 2_097_152,
+    receivedAt: nowIso,
+  };
 }
 
 export function createDemoInitialLogs(nowMs = Date.now()): Array<Omit<ConsoleLogEntry, 'id'>> {

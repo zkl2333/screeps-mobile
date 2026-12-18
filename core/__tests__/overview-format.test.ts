@@ -9,11 +9,13 @@ import {
   formatNumber,
   formatStructureLabel,
 } from '../format.ts';
+import {ConsoleStreamBuffer} from '../console-buffer.ts';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {
+  createDemoAccountTelemetry,
   createDemoInitialLogs,
   createDemoOverviewSnapshot,
-  createDemoShardLiveStates,
+  createDemoShardTimes,
   evaluateDemoCommand,
 } from '../mock-data.ts';
 import {collectOfficialOverview, summarizeRoom} from '../overview.ts';
@@ -173,10 +175,59 @@ test('collectOfficialOverview never mistakes shards/info.tick (ms duration) for 
 
 test('demo mock data provides coherent multi-shard snapshot, logs, and command eval', () => {
   const snap = createDemoOverviewSnapshot();
+  const shardTimes = createDemoShardTimes();
+  const telemetry = createDemoAccountTelemetry('2026-04-01T00:00:00.000Z');
   assert.ok(snap.rooms.length >= 4);
-  assert.ok(createDemoShardLiveStates().length >= 3);
+  assert.deepEqual(Object.keys(shardTimes), ['shard0', 'shard1', 'shard2']);
+  assert.equal(telemetry.shard, null);
+  assert.equal(telemetry.cpuLimit, null);
+  assert.equal(telemetry.bucket, null);
+  assert.equal(telemetry.cpu, 109.4);
+  assert.equal(telemetry.memory, 836_400);
+  assert.equal(telemetry.memoryLimit, 2_097_152);
   assert.ok(createDemoInitialLogs().length >= 5);
   assert.equal(evaluateDemoCommand('Game.time', 'shard0', 12345).result, '12345');
+});
+
+test('demo telemetry lands in ConsoleStreamBuffer accountTelemetry while keeping per-shard support', () => {
+  const nowIso = '2026-04-01T00:00:00.000Z';
+  const demoBuffer = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 50});
+  demoBuffer.recordShardTimes(createDemoShardTimes(), nowIso);
+  demoBuffer.ingestCpuFrame(createDemoAccountTelemetry(nowIso));
+
+  const demoSnap = demoBuffer.getLiveStatus();
+  assert.equal(demoSnap.accountTelemetry.cpu, 109.4);
+  assert.equal(demoSnap.accountTelemetry.cpuLimit, null);
+  assert.equal(demoSnap.accountTelemetry.bucket, null);
+  assert.equal(demoSnap.accountTelemetry.memory, 836_400);
+  assert.equal(demoSnap.accountTelemetry.memoryLimit, 2_097_152);
+  assert.equal(demoSnap.shards.length, 3);
+  for (const shard of demoSnap.shards) {
+    assert.equal(shard.cpu, null);
+    assert.equal(shard.cpuLimit, null);
+    assert.equal(shard.bucket, null);
+    assert.equal(shard.memory, null);
+    assert.equal(typeof shard.gameTick, 'number');
+  }
+
+  const privateBuffer = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 50});
+  privateBuffer.ingestCpuFrame({
+    shard: 'shard0',
+    cpu: 42.5,
+    cpuLimit: 100,
+    bucket: 9500,
+    memory: 512_000,
+    memoryLimit: 2_097_152,
+    gameTick: 1001,
+    receivedAt: nowIso,
+  });
+  const privateSnap = privateBuffer.getLiveStatus();
+  assert.equal(privateSnap.shards.length, 1);
+  assert.equal(privateSnap.shards[0].shard, 'shard0');
+  assert.equal(privateSnap.shards[0].cpu, 42.5);
+  assert.equal(privateSnap.shards[0].cpuLimit, 100);
+  assert.equal(privateSnap.shards[0].bucket, 9500);
+  assert.equal(privateSnap.shards[0].gameTick, 1001);
 });
 
 test('formatNumber formats compact Chinese units deterministically without Intl compact notation', () => {

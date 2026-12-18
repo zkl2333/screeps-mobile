@@ -1,4 +1,61 @@
+import {formatNumber} from './format.ts';
+import {
+  t,
+  type SupportedLocale,
+  type TranslateOptions,
+  type TranslationKey,
+} from './i18n/index.ts';
 import type {RoomSummary} from './overview.ts';
+
+export interface ShardOverviewSubTextInput {
+  roomCount: number;
+  creepCount: number;
+  users: number | null;
+  locale?: SupportedLocale;
+  translate?: (key: TranslationKey, options?: TranslateOptions) => string;
+}
+
+/** Format shard summary subtext with localized singular/plural nouns. */
+export function formatShardOverviewSubText({
+  roomCount,
+  creepCount,
+  users,
+  locale,
+  translate = t,
+}: ShardOverviewSubTextInput): string {
+  const players =
+    users !== null
+      ? translate(
+          users === 1
+            ? 'components.shardOverview.playerCountOne'
+            : 'components.shardOverview.playerCountOther',
+          {value: formatNumber(users, 'full', locale)},
+        )
+      : null;
+
+  if (roomCount <= 0) {
+    return players !== null
+      ? translate('components.shardOverview.rowNoRoomsPlayers', {players})
+      : translate('screens.overview.noRooms');
+  }
+
+  const rooms = translate(
+    roomCount === 1
+      ? 'components.shardOverview.roomCountOne'
+      : 'components.shardOverview.roomCountOther',
+    {count: roomCount},
+  );
+  const creeps = translate(
+    creepCount === 1
+      ? 'components.shardOverview.creepCountOne'
+      : 'components.shardOverview.creepCountOther',
+    {count: creepCount},
+  );
+
+  return players !== null
+    ? translate('components.shardOverview.rowRoomsCreepsPlayers', {rooms, creeps, players})
+    : translate('components.shardOverview.rowRoomsCreeps', {rooms, creeps});
+}
 
 export interface EmpireRoomMetrics {
   roomCount: number;

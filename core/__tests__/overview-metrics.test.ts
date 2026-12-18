@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import {createPlaceholderRoomSummary, type RoomSummary} from '../overview.ts';
 import {
   formatCompactTick,
+  formatShardOverviewSubText,
   hasRoomIncomingNuke,
   summarizeEmpireRooms,
 } from '../overview-metrics.ts';
@@ -119,4 +121,63 @@ test('shard palette produces stable, distinct, theme-aware colors across active 
     'shard10',
     'shardX',
   ]);
+});
+
+test('formatShardOverviewSubText formats 0, 1, and plural counts in English and Chinese', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('en');
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 1, creepCount: 1, users: 1, locale: 'en'}),
+      '1 room · 1 creep · 1 player',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 1, creepCount: 10, users: 389, locale: 'en'}),
+      '1 room · 10 creeps · 389 players',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 2, creepCount: 32, users: 1248, locale: 'en'}),
+      '2 rooms · 32 creeps · 1,248 players',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 1, creepCount: 0, users: null, locale: 'en'}),
+      '1 room · 0 creeps',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 0, creepCount: 0, users: 1, locale: 'en'}),
+      'No rooms · 1 player',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 0, creepCount: 0, users: 305, locale: 'en'}),
+      'No rooms · 305 players',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 0, creepCount: 0, users: null, locale: 'en'}),
+      'No rooms',
+    );
+
+    setActiveLocale('zh-Hans');
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 1, creepCount: 1, users: 1, locale: 'zh-Hans'}),
+      '1 房 · 1 creep · 1 玩家',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 1, creepCount: 10, users: 389, locale: 'zh-Hans'}),
+      '1 房 · 10 creep · 389 玩家',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 2, creepCount: 32, users: null, locale: 'zh-Hans'}),
+      '2 房 · 32 creep',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 0, creepCount: 0, users: 305, locale: 'zh-Hans'}),
+      '暂无房间 · 305 玩家',
+    );
+    assert.equal(
+      formatShardOverviewSubText({roomCount: 0, creepCount: 0, users: null, locale: 'zh-Hans'}),
+      '暂无房间',
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

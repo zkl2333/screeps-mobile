@@ -12,8 +12,9 @@ import {
   DEFAULT_CONSOLE_COALESCE_WINDOW_MS,
 } from '@core/console-frame-coalescer';
 import {
+  createDemoAccountTelemetry,
   createDemoInitialLogs,
-  createDemoShardLiveStates,
+  createDemoShardTimes,
   evaluateDemoCommand,
 } from '@core/mock-data';
 import {ScreepsApiClient} from '@core/screeps-api';
@@ -230,10 +231,9 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
     stopWsClient();
 
     bufferInstance = new ConsoleStreamBuffer({defaultShard: 'shard0', maxLogs: 500});
-    const demoShards = createDemoShardLiveStates();
-    for (const s of demoShards) {
-      bufferInstance.ingestCpuFrame(s);
-    }
+    const startedAt = new Date().toISOString();
+    bufferInstance.recordShardTimes(createDemoShardTimes(), startedAt);
+    bufferInstance.ingestCpuFrame(createDemoAccountTelemetry(startedAt));
     for (const entry of createDemoInitialLogs()) {
       bufferInstance.appendEntry(entry);
     }
@@ -246,8 +246,8 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
         connected: true,
         authenticated: true,
         userId: 'demo_user_001',
-        lastConnectedAt: new Date().toISOString(),
-        lastMessageAt: new Date().toISOString(),
+        lastConnectedAt: startedAt,
+        lastMessageAt: startedAt,
       },
       lastServerTime: Date.now(),
       targetShard: 'shard0',
@@ -261,25 +261,20 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       const nowIso = new Date().toISOString();
       const jitter = (base: number, amp: number) =>
         Math.round((base + (Math.random() - 0.5) * amp) * 10) / 10;
+      const baseTelemetry = createDemoAccountTelemetry(nowIso);
 
+      bufferInstance.recordShardTimes(
+        {
+          shard0: demoTickCounter,
+          shard1: demoTickCounter - 14_303_584,
+          shard2: demoTickCounter - 18_618_794,
+        },
+        nowIso,
+      );
       bufferInstance.ingestCpuFrame({
-        shard: 'shard0',
-        cpu: jitter(58.4, 7.2),
-        cpuLimit: 90,
-        bucket: 9842,
-        memory: 428_120,
-        memoryLimit: 2_097_152,
-        gameTick: demoTickCounter,
-        receivedAt: nowIso,
-      });
-      bufferInstance.ingestCpuFrame({
-        shard: 'shard1',
-        cpu: jitter(36.2, 5.4),
-        cpuLimit: 60,
-        bucket: 9610,
-        memory: 295_400,
-        memoryLimit: 2_097_152,
-        gameTick: demoTickCounter - 14_303_584,
+        ...baseTelemetry,
+        cpu: jitter(baseTelemetry.cpu, 12.6),
+        memory: Math.round(baseTelemetry.memory + (Math.random() - 0.5) * 24_000),
         receivedAt: nowIso,
       });
 
