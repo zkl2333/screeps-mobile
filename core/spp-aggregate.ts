@@ -11,6 +11,7 @@ import {compareShardName} from './shard-palette.ts';
 import {
   computeSppStaleness,
   formatSppValue,
+  planSppStatGrid,
   type SppAgg,
   type SppAlert,
   type SppBarBlock,
@@ -24,6 +25,7 @@ import {
   type SppScope,
   type SppStaleness,
   type SppStatBlock,
+  type SppStatGridPlan,
   type SppStatItem,
   type SppTableBlock,
   type SppTableCell,
@@ -204,10 +206,52 @@ export type SppAggregatedListItem =
       entries: SppAggregatedListEntry[];
     }
   | {
+      mode: 'identical';
+      label: string;
+      shards: string[];
+      shard: string;
+      value: string | number;
+      formattedValue: string;
+      tone?: SppTone;
+      room?: string;
+      entries: SppAggregatedListEntry[];
+    }
+  | {
       mode: 'per-shard';
       label: string;
       entries: SppAggregatedListEntry[];
     };
+
+/**
+ * Plans a uniform stat grid for cross-Shard All view:
+ * - Returns `{columns: 1, rows: []}` when empty.
+ * - Delegates to `planSppStatGrid(items.length)` (1-3 columns) when all items
+ *   display a single value (`account`, `identical`, or single-entry `per-shard`).
+ * - Caps columns at 2 when any item renders multi-Shard breakdown entries,
+ *   padding an odd final row with `null` so cell widths stay uniform.
+ */
+export function planSppAllStatGrid(
+  items: readonly SppAggregatedStatItem[],
+): SppStatGridPlan {
+  if (items.length === 0) return {columns: 1, rows: []};
+  const hasMultiShardDetail = items.some(
+    item => (item.mode === 'per-shard' || item.mode === 'aggregated') && item.entries.length > 1,
+  );
+  if (!hasMultiShardDetail) {
+    return planSppStatGrid(items.length);
+  }
+  const columns = items.length === 1 ? 1 : 2;
+  const rows: Array<Array<number | null>> = [];
+  for (let start = 0; start < items.length; start += columns) {
+    const row: Array<number | null> = [];
+    for (let col = 0; col < columns; col += 1) {
+      const index = start + col;
+      row.push(index < items.length ? index : null);
+    }
+    rows.push(row);
+  }
+  return {columns, rows};
+}
 
 export interface SppAggregatedListBlock {
   type: 'list';
@@ -739,6 +783,31 @@ function mergeListBlocks(
         entries,
       });
       continue;
+    }
+
+    if (group.length >= 2) {
+      const first = group[0].item;
+      const strictlyIdentical = group.every(
+        g =>
+          Object.is(g.item.value, first.value) &&
+          g.item.room === first.room &&
+          g.item.tone === first.tone &&
+          g.item.fmt === first.fmt,
+      );
+      if (strictlyIdentical) {
+        items.push({
+          mode: 'identical',
+          label: first.label,
+          shards: group.map(g => g.shard),
+          shard: group[0].shard,
+          value: first.value,
+          formattedValue: formatSppValue(first.value, first.fmt, locale, compactStyle),
+          ...(first.tone !== undefined ? {tone: first.tone} : {}),
+          ...(first.room !== undefined ? {room: first.room} : {}),
+          entries,
+        });
+        continue;
+      }
     }
 
     items.push({

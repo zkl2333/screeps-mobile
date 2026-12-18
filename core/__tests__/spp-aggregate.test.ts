@@ -5,7 +5,9 @@ import {
   aggregateSppShards,
   collectAvailableSppShards,
   formatSppShardTag,
+  planSppAllStatGrid,
   runSppShardBatchFetch,
+  type SppAggregatedStatItem,
   type SppShardSnapshotInput,
 } from '../spp-aggregate.ts';
 import {
@@ -568,5 +570,227 @@ test('runSppShardBatchFetch supports status-429 return values via isRateLimitedR
   assert.deepEqual(
     res.results.map(r => r.status),
     ['fulfilled', 'rate_limited', 'skipped', 'skipped'],
+  );
+});
+
+test('aggregateSppShards folds strictly identical list items and falls back on any field mismatch', () => {
+  const result = aggregateSppShards(
+    [
+      makeSnapshot('shard0', {
+        v: 1,
+        t: 100,
+        cards: [
+          {
+            id: 'cfg',
+            title: 'Config',
+            blocks: [
+              {
+                type: 'list',
+                items: [
+                  {label: 'Mode', value: 'Auto', tone: 'ok', room: 'W1N1'},
+                  {label: 'Ratio', value: 0.75, fmt: 'percent'},
+                  {label: 'ValueDiff', value: 'A', tone: 'ok', room: 'W1N1'},
+                  {label: 'ToneDiff', value: 'Same', tone: 'ok', room: 'W1N1'},
+                  {label: 'RoomDiff', value: 'Same', tone: 'ok', room: 'W1N1'},
+                  {label: 'FmtDiff', value: 100, fmt: 'number'},
+                  {label: 'PartialOnly', value: 'Standby', tone: 'info'},
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      makeSnapshot('shard1', {
+        v: 1,
+        t: 105,
+        cards: [
+          {
+            id: 'cfg',
+            title: 'Config',
+            blocks: [
+              {
+                type: 'list',
+                items: [
+                  {label: 'Mode', value: 'Auto', tone: 'ok', room: 'W1N1'},
+                  {label: 'Ratio', value: 0.75, fmt: 'percent'},
+                  {label: 'ValueDiff', value: 'B', tone: 'ok', room: 'W1N1'},
+                  {label: 'ToneDiff', value: 'Same', tone: 'warn', room: 'W1N1'},
+                  {label: 'RoomDiff', value: 'Same', tone: 'ok', room: 'E2S2'},
+                  {label: 'FmtDiff', value: 100, fmt: 'compact'},
+                  {label: 'PartialOnly', value: 'Standby', tone: 'info'},
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      makeSnapshot('shard2', {
+        v: 1,
+        t: 110,
+        cards: [
+          {
+            id: 'cfg',
+            title: 'Config',
+            blocks: [
+              {
+                type: 'list',
+                items: [
+                  {label: 'Mode', value: 'Auto', tone: 'ok', room: 'W1N1'},
+                  {label: 'Ratio', value: 0.75, fmt: 'percent'},
+                  {label: 'ValueDiff', value: 'A', tone: 'ok', room: 'W1N1'},
+                  {label: 'ToneDiff', value: 'Same', tone: 'ok', room: 'W1N1'},
+                  {label: 'RoomDiff', value: 'Same', tone: 'ok', room: 'W1N1'},
+                  {label: 'FmtDiff', value: 100, fmt: 'number'},
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ],
+    {locale: 'en'},
+  );
+
+  const list = result.cards[0].blocks[0];
+  assert.equal(list.type, 'list');
+  if (list.type !== 'list') return;
+
+  assert.equal(list.items[0].mode, 'identical');
+  if (list.items[0].mode === 'identical') {
+    assert.deepEqual(list.items[0].shards, ['shard0', 'shard1', 'shard2']);
+    assert.equal(list.items[0].shard, 'shard0');
+    assert.equal(list.items[0].value, 'Auto');
+    assert.equal(list.items[0].formattedValue, 'Auto');
+    assert.equal(list.items[0].tone, 'ok');
+    assert.equal(list.items[0].room, 'W1N1');
+    assert.equal(list.items[0].entries.length, 3);
+  }
+
+  assert.equal(list.items[1].mode, 'identical');
+  if (list.items[1].mode === 'identical') {
+    assert.equal(list.items[1].formattedValue, '0.75%');
+  }
+
+  // Any mismatch in value / tone / room / fmt falls back to per-shard.
+  assert.equal(list.items[2].mode, 'per-shard');
+  assert.equal(list.items[3].mode, 'per-shard');
+  assert.equal(list.items[4].mode, 'per-shard');
+  assert.equal(list.items[5].mode, 'per-shard');
+
+  // Identical across a subset of active shards preserves exact participating shards.
+  assert.equal(list.items[6].mode, 'identical');
+  if (list.items[6].mode === 'identical') {
+    assert.deepEqual(list.items[6].shards, ['shard0', 'shard1']);
+  }
+});
+
+test('planSppAllStatGrid preserves 1-3 cols for single-value items and caps at 2 cols when multi-shard details exist', () => {
+  assert.deepEqual(planSppAllStatGrid([]), {columns: 1, rows: []});
+
+  const makeAccount = (label: string): SppAggregatedStatItem => ({
+    mode: 'account',
+    label,
+    shard: 'shard0',
+    value: 1,
+    formattedValue: '1',
+    scope: 'account',
+  });
+  const makeIdentical = (label: string): SppAggregatedStatItem => ({
+    mode: 'identical',
+    label,
+    shards: ['shard0', 'shard1'],
+    shard: 'shard0',
+    value: 'OK',
+    formattedValue: 'OK',
+    entries: [
+      {shard: 'shard0', value: 'OK', formattedValue: 'OK'},
+      {shard: 'shard1', value: 'OK', formattedValue: 'OK'},
+    ],
+  });
+  const makeSinglePerShard = (label: string): SppAggregatedStatItem => ({
+    mode: 'per-shard',
+    label,
+    entries: [{shard: 'shard0', value: 10, formattedValue: '10'}],
+  });
+  const makeMultiPerShard = (label: string): SppAggregatedStatItem => ({
+    mode: 'per-shard',
+    label,
+    entries: [
+      {shard: 'shard0', value: 10, formattedValue: '10'},
+      {shard: 'shard1', value: 20, formattedValue: '20'},
+    ],
+  });
+  const makeMultiAggregated = (label: string): SppAggregatedStatItem => ({
+    mode: 'aggregated',
+    label,
+    agg: 'sum',
+    fmt: 'number',
+    value: 30,
+    formattedValue: '30',
+    entries: [
+      {shard: 'shard0', value: 10, formattedValue: '10'},
+      {shard: 'shard1', value: 20, formattedValue: '20'},
+    ],
+  });
+
+  // Single-value only: delegates to planSppStatGrid (1-3 columns).
+  assert.deepEqual(
+    planSppAllStatGrid([makeAccount('A'), makeIdentical('B'), makeSinglePerShard('C')]),
+    {columns: 3, rows: [[0, 1, 2]]},
+  );
+  assert.deepEqual(
+    planSppAllStatGrid([
+      makeAccount('A'),
+      makeIdentical('B'),
+      makeSinglePerShard('C'),
+      makeAccount('D'),
+      makeIdentical('E'),
+    ]),
+    {
+      columns: 3,
+      rows: [
+        [0, 1, 2],
+        [3, 4, null],
+      ],
+    },
+  );
+
+  // Multi-shard per-shard detail: 1 item stays 1 col; >= 2 items cap at 2 cols with null padding.
+  assert.deepEqual(planSppAllStatGrid([makeMultiPerShard('A')]), {
+    columns: 1,
+    rows: [[0]],
+  });
+  assert.deepEqual(
+    planSppAllStatGrid([makeMultiPerShard('A'), makeIdentical('B')]),
+    {columns: 2, rows: [[0, 1]]},
+  );
+  assert.deepEqual(
+    planSppAllStatGrid([makeIdentical('A'), makeMultiPerShard('B'), makeAccount('C')]),
+    {
+      columns: 2,
+      rows: [
+        [0, 1],
+        [2, null],
+      ],
+    },
+  );
+
+  // Multi-shard aggregated detail also caps at 2 cols.
+  assert.deepEqual(
+    planSppAllStatGrid([
+      makeMultiAggregated('A'),
+      makeIdentical('B'),
+      makeAccount('C'),
+      makeIdentical('D'),
+      makeAccount('E'),
+    ]),
+    {
+      columns: 2,
+      rows: [
+        [0, 1],
+        [2, 3],
+        [4, null],
+      ],
+    },
   );
 });

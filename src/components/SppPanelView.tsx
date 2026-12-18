@@ -34,6 +34,7 @@ import {
   aggregateSppShards,
   collectAvailableSppShards,
   formatSppShardTag,
+  planSppAllStatGrid,
   type SppAggregatedAlert,
   type SppAggregatedBlock,
   type SppAggregatedCard,
@@ -1486,33 +1487,50 @@ function AllSysSection({
             {entries.length > 0 ? (
               <View style={[styles.blockSeparator, {backgroundColor: palette.separator}]} />
             ) : null}
-            <View style={styles.sysShardStrip}>
+            <View style={styles.sysShardRows}>
               {perShardTelemetry.map(chip => {
-                const parts: string[] = [];
-                if (chip.cpu !== undefined || chip.limit !== undefined) {
-                  const cpuPart = chip.cpu !== undefined ? formatSysMetric(chip.cpu) : '—';
-                  const limitPart =
-                    chip.limit !== undefined ? `/${formatSysMetric(chip.limit)}` : '';
-                  parts.push(`${cpuPart}${limitPart}`);
-                }
-                if (chip.bucket !== undefined) {
-                  parts.push(`${t('spp.panel.sysBucket')} ${formatNumber(chip.bucket, 'full', locale)}`);
+                const hasCpuOrLimit =
+                  chip.cpu !== undefined || chip.limit !== undefined;
+                const cpuPart = chip.cpu !== undefined ? formatSysMetric(chip.cpu) : '—';
+                const limitPart =
+                  chip.limit !== undefined ? `/${formatSysMetric(chip.limit)}` : undefined;
+                let cpuColor = palette.textPrimary;
+                if (
+                  chip.cpu !== undefined &&
+                  chip.limit !== undefined &&
+                  chip.limit > 0
+                ) {
+                  const ratio = chip.cpu / chip.limit;
+                  if (ratio > 0.85) cpuColor = palette.danger;
+                  else if (ratio > 0.65) cpuColor = palette.warning;
                 }
                 return (
-                  <View
-                    key={chip.shard}
-                    style={[styles.sysShardChip, {backgroundColor: palette.bgMuted}]}>
-                    <ShardTagBadge
-                      shard={chip.shard}
-                      shardColorMap={shardColorMap}
-                      allShards={allShards}
-                      palette={palette}
-                    />
-                    <Text
-                      style={[styles.sysShardChipText, {color: palette.textSecondary}]}
-                      numberOfLines={1}>
-                      {parts.join(' · ')}
-                    </Text>
+                  <View key={chip.shard} style={styles.sysShardRow}>
+                    <View style={styles.sysShardBadgeSlot}>
+                      <ShardTagBadge
+                        shard={chip.shard}
+                        shardColorMap={shardColorMap}
+                        allShards={allShards}
+                        palette={palette}
+                      />
+                    </View>
+                    <View style={styles.sysShardCpuWrap}>
+                      {hasCpuOrLimit ? (
+                        <Text style={styles.sysShardCpuText} numberOfLines={1}>
+                          <Text style={{color: cpuColor}}>{cpuPart}</Text>
+                          {limitPart ? (
+                            <Text style={{color: palette.textSecondary}}>{limitPart}</Text>
+                          ) : null}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {chip.bucket !== undefined ? (
+                      <Text
+                        style={[styles.sysShardBucketText, {color: palette.textSecondary}]}
+                        numberOfLines={1}>
+                        {`${t('spp.panel.sysBucket')} ${formatNumber(chip.bucket, 'full', locale)}`}
+                      </Text>
+                    ) : null}
                   </View>
                 );
               })}
@@ -1627,6 +1645,7 @@ function AllAlertsSection({
 
 function AllStatCellContent({
   item,
+  activeShardCount,
   palette,
   t,
   shardColorMap,
@@ -1635,6 +1654,7 @@ function AllStatCellContent({
   onRoomPress,
 }: {
   item: SppAggregatedStatItem;
+  activeShardCount: number;
   palette: ThemePalette;
   t: TFunction;
   shardColorMap: Record<string, string>;
@@ -1646,28 +1666,15 @@ function AllStatCellContent({
     const targetShard = item.shard;
     const jump = canNavigateRoom(item.room);
     const deltaColor = item.tone ? toneColor(item.tone, palette) : palette.textMuted;
+    const showPartialIdenticalBadges =
+      item.mode === 'identical' &&
+      item.shards.length > 0 &&
+      item.shards.length < activeShardCount;
     const inner = (
       <View style={styles.statCellInner}>
-        <View style={styles.allStatLabelRow}>
-          <Text
-            style={[styles.statLabel, styles.allFlexLabel, {color: palette.textSecondary}]}
-            numberOfLines={1}>
-            {item.label}
-          </Text>
-          {item.mode === 'identical' && item.shards.length > 1 ? (
-            <View style={styles.allBadgeStrip}>
-              {item.shards.map(s => (
-                <ShardTagBadge
-                  key={s}
-                  shard={s}
-                  shardColorMap={shardColorMap}
-                  allShards={allShards}
-                  palette={palette}
-                />
-              ))}
-            </View>
-          ) : null}
-        </View>
+        <Text style={[styles.statLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+          {item.label}
+        </Text>
         <Text
           style={[styles.statValue, {color: statValueColor(item.tone, palette)}]}
           numberOfLines={1}
@@ -1675,10 +1682,25 @@ function AllStatCellContent({
           minimumFontScale={0.75}>
           {item.formattedValue}
         </Text>
+        {showPartialIdenticalBadges ? (
+          <View style={styles.allIdenticalBadgeRow}>
+            {item.shards.map(s => (
+              <ShardTagBadge
+                key={s}
+                shard={s}
+                shardColorMap={shardColorMap}
+                allShards={allShards}
+                palette={palette}
+              />
+            ))}
+          </View>
+        ) : null}
         {item.delta || item.room ? (
           <View style={styles.statFootRow}>
             {item.delta ? (
-              <Text style={[styles.statDelta, {color: deltaColor}]} numberOfLines={1}>
+              <Text
+                style={[styles.statDelta, styles.allStatFootDelta, {color: deltaColor}]}
+                numberOfLines={1}>
                 {item.delta}
               </Text>
             ) : (
@@ -1760,11 +1782,13 @@ function AllStatCellContent({
                 />
                 <Text
                   style={[styles.allStatEntryValueMuted, {color: palette.textSecondary}]}
-                  numberOfLines={1}>
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}>
                   {entry.formattedValue}
                 </Text>
                 {entry.room ? (
-                  <View style={styles.statRoomWrap}>
+                  <View style={styles.allStatEntryRoomWrap}>
                     <Text
                       style={[
                         styles.statRoom,
@@ -1814,42 +1838,31 @@ function AllStatCellContent({
       <View style={styles.allStatPerShardList}>
         {item.entries.map(entry => {
           const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+          const deltaColor = entry.tone ? toneColor(entry.tone, palette) : palette.textMuted;
           const row = (
-            <View style={styles.allStatPerShardRow}>
-              <View style={styles.allStatPerShardLeft}>
+            <View style={styles.allStatPerShardEntry}>
+              <View style={styles.allStatPerShardBadgeSlot}>
                 <ShardTagBadge
                   shard={entry.shard}
                   shardColorMap={shardColorMap}
                   allShards={allShards}
                   palette={palette}
                 />
-                <Text
-                  style={[
-                    styles.allStatPerShardValue,
-                    {color: statValueColor(entry.tone, palette)},
-                  ]}
-                  numberOfLines={1}>
-                  {entry.formattedValue}
-                </Text>
               </View>
-              {entry.delta || entry.room ? (
-                <View style={styles.allStatPerShardRight}>
-                  {entry.delta ? (
-                    <Text
-                      style={[
-                        styles.statDelta,
-                        {
-                          color: entry.tone
-                            ? toneColor(entry.tone, palette)
-                            : palette.textMuted,
-                        },
-                      ]}
-                      numberOfLines={1}>
-                      {entry.delta}
-                    </Text>
-                  ) : null}
+              <View style={styles.allStatPerShardBody}>
+                <View style={styles.allStatPerShardTopRow}>
+                  <Text
+                    style={[
+                      styles.allStatPerShardValue,
+                      {color: statValueColor(entry.tone, palette)},
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}>
+                    {entry.formattedValue}
+                  </Text>
                   {entry.room ? (
-                    <View style={styles.statRoomWrap}>
+                    <View style={styles.allStatEntryRoomWrap}>
                       <Text
                         style={[
                           styles.statRoom,
@@ -1870,7 +1883,14 @@ function AllStatCellContent({
                     </View>
                   ) : null}
                 </View>
-              ) : null}
+                {entry.delta ? (
+                  <Text
+                    style={[styles.allStatPerShardDelta, {color: deltaColor}]}
+                    numberOfLines={1}>
+                    {entry.delta}
+                  </Text>
+                ) : null}
+              </View>
             </View>
           );
           return jump ? (
@@ -1894,6 +1914,7 @@ function AllStatCellContent({
 
 function AllStatBlock({
   block,
+  activeShardCount,
   palette,
   t,
   shardColorMap,
@@ -1902,6 +1923,7 @@ function AllStatBlock({
   onRoomPress,
 }: {
   block: SppAggregatedStatBlock;
+  activeShardCount: number;
   palette: ThemePalette;
   t: TFunction;
   shardColorMap: Record<string, string>;
@@ -1909,7 +1931,7 @@ function AllStatBlock({
   canNavigateRoom: (room: unknown) => boolean;
   onRoomPress: (room: unknown, shard?: string) => void;
 }) {
-  const plan = planSppStatGrid(block.items.length);
+  const plan = planSppAllStatGrid(block.items);
   return (
     <View style={styles.statGrid}>
       {plan.rows.map((row, rowIndex) => (
@@ -1943,6 +1965,7 @@ function AllStatBlock({
               <View key={itemIndex} style={[styles.statGridCell, borderStyle]}>
                 <AllStatCellContent
                   item={item}
+                  activeShardCount={activeShardCount}
                   palette={palette}
                   t={t}
                   shardColorMap={shardColorMap}
@@ -1961,6 +1984,7 @@ function AllStatBlock({
 
 function AllListRowItem({
   item,
+  activeShardCount,
   palette,
   t,
   shardColorMap,
@@ -1969,6 +1993,7 @@ function AllListRowItem({
   onRoomPress,
 }: {
   item: SppAggregatedListItem;
+  activeShardCount: number;
   palette: ThemePalette;
   t: TFunction;
   shardColorMap: Record<string, string>;
@@ -1983,6 +2008,73 @@ function AllListRowItem({
         <Text style={[styles.listLabel, {color: palette.textPrimary}]} numberOfLines={1}>
           {item.label}
         </Text>
+        <View style={styles.listRightWrap}>
+          <Text
+            style={[styles.listValue, {color: listValueColor(item.tone, palette)}]}
+            numberOfLines={1}>
+            {item.formattedValue}
+          </Text>
+          {item.room ? (
+            <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+              <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                {item.room}
+              </Text>
+              {jump ? (
+                <AppIcon
+                  sf="chevron.right"
+                  size={9}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<ChevronRight size={10} color={palette.accent} />}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+    return jump ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('spp.panel.roomA11y', {room: item.room ?? ''})}
+        onPress={() => onRoomPress(item.room, item.shard)}
+        style={({pressed}) => [
+          styles.listRow,
+          pressed && {backgroundColor: palette.bgPressed},
+        ]}>
+        {rowContent}
+      </Pressable>
+    ) : (
+      <View style={styles.listRow}>{rowContent}</View>
+    );
+  }
+
+  if (item.mode === 'identical') {
+    const jump = Boolean(item.room) && canNavigateRoom(item.room);
+    const showPartialBadges =
+      item.shards.length > 0 && item.shards.length < activeShardCount;
+    const rowContent = (
+      <View style={styles.listRowInner}>
+        <View style={styles.allListLeftWrap}>
+          <Text
+            style={[styles.allListLeftLabel, {color: palette.textPrimary}]}
+            numberOfLines={1}>
+            {item.label}
+          </Text>
+          {showPartialBadges ? (
+            <View style={styles.allBadgeStrip}>
+              {item.shards.map(s => (
+                <ShardTagBadge
+                  key={s}
+                  shard={s}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  palette={palette}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
         <View style={styles.listRightWrap}>
           <Text
             style={[styles.listValue, {color: listValueColor(item.tone, palette)}]}
@@ -2159,39 +2251,39 @@ function AllListRowItem({
           const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
           const line = (
             <View style={styles.allListMultiRow}>
-              <View style={styles.allListMultiLeft}>
-                <ShardTagBadge
-                  shard={entry.shard}
-                  shardColorMap={shardColorMap}
-                  allShards={allShards}
-                  palette={palette}
-                />
+              <ShardTagBadge
+                shard={entry.shard}
+                shardColorMap={shardColorMap}
+                allShards={allShards}
+                palette={palette}
+              />
+              <View style={styles.allListMultiRight}>
                 <Text
                   style={[
                     styles.listValue,
-                    styles.allFlexValue,
+                    styles.allListMultiValue,
                     {color: listValueColor(entry.tone, palette)},
                   ]}
                   numberOfLines={1}>
                   {entry.formattedValue}
                 </Text>
+                {entry.room ? (
+                  <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+                    <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                      {entry.room}
+                    </Text>
+                    {jump ? (
+                      <AppIcon
+                        sf="chevron.right"
+                        size={9}
+                        weight="semibold"
+                        color={palette.accent}
+                        fallback={<ChevronRight size={10} color={palette.accent} />}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
               </View>
-              {entry.room ? (
-                <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
-                  <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
-                    {entry.room}
-                  </Text>
-                  {jump ? (
-                    <AppIcon
-                      sf="chevron.right"
-                      size={9}
-                      weight="semibold"
-                      color={palette.accent}
-                      fallback={<ChevronRight size={10} color={palette.accent} />}
-                    />
-                  ) : null}
-                </View>
-              ) : null}
             </View>
           );
           return jump ? (
@@ -2215,6 +2307,7 @@ function AllListRowItem({
 
 function AllListBlock({
   block,
+  activeShardCount,
   palette,
   t,
   shardColorMap,
@@ -2223,6 +2316,7 @@ function AllListBlock({
   onRoomPress,
 }: {
   block: SppAggregatedListBlock;
+  activeShardCount: number;
   palette: ThemePalette;
   t: TFunction;
   shardColorMap: Record<string, string>;
@@ -2245,6 +2339,7 @@ function AllListBlock({
           ) : null}
           <AllListRowItem
             item={item}
+            activeShardCount={activeShardCount}
             palette={palette}
             t={t}
             shardColorMap={shardColorMap}
@@ -2710,6 +2805,7 @@ function AllTextBlock({
 
 function AllBlockView({
   block,
+  activeShardCount,
   showTableSourceHeader,
   palette,
   locale,
@@ -2721,6 +2817,7 @@ function AllBlockView({
   onRoomPress,
 }: {
   block: SppAggregatedBlock;
+  activeShardCount: number;
   showTableSourceHeader: boolean;
   palette: ThemePalette;
   locale: SupportedLocale;
@@ -2736,6 +2833,7 @@ function AllBlockView({
       return (
         <AllStatBlock
           block={block}
+          activeShardCount={activeShardCount}
           palette={palette}
           t={t}
           shardColorMap={shardColorMap}
@@ -2748,6 +2846,7 @@ function AllBlockView({
       return (
         <AllListBlock
           block={block}
+          activeShardCount={activeShardCount}
           palette={palette}
           t={t}
           shardColorMap={shardColorMap}
@@ -2800,6 +2899,7 @@ function AllBlockView({
 
 function AllCardSection({
   card,
+  activeShardCount,
   palette,
   locale,
   t,
@@ -2811,6 +2911,7 @@ function AllCardSection({
   meta,
 }: {
   card: SppAggregatedCard;
+  activeShardCount: number;
   palette: ThemePalette;
   locale: SupportedLocale;
   t: TFunction;
@@ -2875,6 +2976,7 @@ function AllCardSection({
               ) : null}
               <AllBlockView
                 block={block}
+                activeShardCount={activeShardCount}
                 showTableSourceHeader={tableCount > 1}
                 palette={palette}
                 locale={locale}
@@ -3282,6 +3384,7 @@ export function SppPanelView() {
                 <AllCardSection
                   key={card.key}
                   card={card}
+                  activeShardCount={aggregated.activeShards.length}
                   palette={palette}
                   locale={locale}
                   t={t}
@@ -4044,6 +4147,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 1.5,
     borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   shardTagText: {
@@ -4051,6 +4156,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   allCardTrailingRow: {
     flexDirection: 'row',
@@ -4068,25 +4174,36 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
-  sysShardStrip: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    paddingHorizontal: 12,
+  sysShardRows: {
+    paddingHorizontal: SPACING.lg,
     paddingVertical: 10,
+    gap: 7,
   },
-  sysShardChip: {
+  sysShardRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: RADIUS.sm,
+    gap: 10,
   },
-  sysShardChipText: {
-    fontSize: 11,
+  sysShardBadgeSlot: {
+    minWidth: 34,
+    alignItems: 'flex-start',
+    flexShrink: 0,
+  },
+  sysShardCpuWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sysShardCpuText: {
+    fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  sysShardBucketText: {
+    fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    flexShrink: 0,
   },
   allStatLabelRow: {
     flexDirection: 'row',
@@ -4103,6 +4220,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 3,
     flexShrink: 0,
+  },
+  allIdenticalBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 2,
+  },
+  allStatFootDelta: {
+    flexShrink: 1,
   },
   aggOpTag: {
     paddingHorizontal: 5,
@@ -4127,39 +4254,66 @@ const styles = StyleSheet.create({
   allStatEntryValueMuted: {
     flex: 1,
     minWidth: 0,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
+  allStatEntryRoomWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
   allStatPerShardList: {
-    marginTop: 3,
-    gap: 5,
+    marginTop: 4,
+    gap: 6,
   },
-  allStatPerShardRow: {
+  allStatPerShardEntry: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 4,
+    alignItems: 'flex-start',
+    gap: 6,
   },
-  allStatPerShardLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
+  allStatPerShardBadgeSlot: {
+    height: 19,
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  allStatPerShardBody: {
     flex: 1,
     minWidth: 0,
+    gap: 1,
+  },
+  allStatPerShardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 19,
   },
   allStatPerShardValue: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13,
+    fontSize: 14,
+    lineHeight: 19,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-  allStatPerShardRight: {
+  allStatPerShardDelta: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  allListLeftWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    flexShrink: 0,
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  allListLeftLabel: {
+    fontSize: 14,
+    fontWeight: '500',
+    flexShrink: 1,
   },
   allListSubStrip: {
     flexDirection: 'row',
@@ -4199,12 +4353,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  allListMultiLeft: {
+  allListMultiRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 6,
     flex: 1,
     minWidth: 0,
+  },
+  allListMultiValue: {
+    flexShrink: 1,
+    textAlign: 'right',
   },
   allFlexValue: {
     flex: 1,

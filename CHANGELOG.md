@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Overhauled the **Custom Panel (SPP v1)** cross-Shard **All** view layout for readability: capped `stat` cards with per-Shard breakdowns to 2 columns (preventing badge and value clipping) and stacked `delta` captions on a second line, hid redundant Shard badges when all active Shards report identical values so titles span full width, added strict `identical` folding and right-aligned tabular numeric columns for `list` blocks, and aligned per-Shard telemetry breakdown rows into full-width left/center/right columns.
 - Upgraded the **Custom Panel (SPP v1)** with a generic cross-Shard **All** aggregation view (defaulting to All on multi-Shard accounts) and a cleaner single-row Overview header: automatically skips Shards without a valid SPP payload, aggregates numeric `stat` values (totals/averages) and `bar` progress entries, tags `alerts`, `list`, and `table` entries with color-coded Shard badges (`S0`, `S1`, ...) while preserving exact source-Shard navigation on duplicate room names, groups `text` notes by Shard, and fixes partial-failure count interpolation and initial-load HTTP 429 empty-state handling.
 - Aligned Demo Mode CPU and Memory telemetry to account-level live updates matching standard multi-Shard server payloads (while retaining private-server per-Shard extension compatibility), and fixed English singular/plural noun formatting (`1 room` / `1 creep` / `1 player`) in the Overview Shard breakdown card.
 - Shortened the Demo Mode banner copy (`Demo · Local multi-shard simulation`) with multi-line wrapping instead of trailing ellipsis, and simplified the 4th Account Summary KPI title from `Controlled Rooms` to `Rooms` with auto-scaling fit so it never clips beside the `creeps` pill on narrow and large phones alike.
@@ -102,6 +103,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 重构**自定义面板（SPP v1）**跨 Shard「全部」视图通用排版：含多 Shard 明细的 `stat` 网格封顶 2 列并加固 Shard 徽章防挤压、将 `delta` 副文分层排布以免挤断主值；全活跃 Shard 同值项隐藏冗余徽章串以释放标题整行；为 `list` 块补齐严格同值（`identical`）折叠回单行及差异行右对齐等宽数字列；并将多 Shard 遥测明细改为全宽左中右对齐行。
 - 升级**自定义面板（SPP v1）**，新增通用的跨 Shard **全部（All）**聚合视图（多 Shard 账号默认进入）并收束为单层顶栏：自动跳过未返回合法 SPP 数据的 Shard，按通用语义聚合 `stat` 数值（合计/均值）与 `bar` 进度条，为 `alerts`、`list` 与 `table` 条目补齐分色 Shard 标识（`S0`、`S1` 等）并保留跨 Shard 同名房间的精准来源跳转，按 Shard 折叠展示 `text` 说明；同时修复部分 Shard 加载失败时的计数插值与首轮 429 限流误判为空态的问题。
 - 对齐演示模式的 CPU 与内存遥测为账号级实时口径以贴合标准多 Shard 服务器响应（客户端解析层仍保留私服分 Shard 扩展兼容），并修正总览 Shard 分布卡片在英文下的单复数名词显示（`1 room` / `1 creep` / `1 player`）。
 - 精简演示模式顶部提示条文案并改为自然折行以消除末尾省略号，同时优化英文账号总览第 4 张 KPI 卡片标题为 `Rooms` 并补齐自动微缩适配，避免右侧 `creeps` 胶囊在窄屏与大屏下挤压标题产生截断。
