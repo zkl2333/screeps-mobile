@@ -3176,21 +3176,24 @@ export function SppPanelView() {
       (allBatchError || aggregated.failedShards.length > 0 || aggregated.cachedShards.length > 0) &&
       aggregated.activeShards.length > 0
     ) {
-      const firstErr =
-        allBatchError ??
-        aggregated.cachedShards[0]?.error ??
-        aggregated.failedShards[0]?.error ??
-        'Request failed';
+      const failedCount =
+        new Set([
+          ...aggregated.failedShards.map(s => s.shard),
+          ...aggregated.cachedShards.map(s => s.shard),
+        ]).size || 1;
       banner = (
         <View style={[styles.errorStrip, {backgroundColor: palette.warningSoft}]}>
           <Text style={[styles.errorStripText, {color: palette.warning}]}>
-            {t('spp.panel.allPartialErrorBanner', {message: firstErr})}
+            {t('spp.panel.allPartialErrorBanner', {count: failedCount})}
           </Text>
         </View>
       );
     }
 
     if (aggregated.activeShards.length === 0) {
+      const hasConfirmedInactive = aggregated.inactiveShards.some(
+        s => s.status !== 'pending',
+      );
       if (anyLoading || !anyProbed) {
         content = (
           <View style={[styles.loadingCard, {backgroundColor: palette.bgCard}]}>
@@ -3201,8 +3204,8 @@ export function SppPanelView() {
           </View>
         );
       } else if (
-        aggregated.failedShards.length > 0 &&
-        aggregated.inactiveShards.length === 0
+        (aggregated.failedShards.length > 0 || allBatchRateLimited) &&
+        !hasConfirmedInactive
       ) {
         const has429 =
           allBatchRateLimited ||
