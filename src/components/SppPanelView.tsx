@@ -22,7 +22,7 @@ import {
 } from 'react-native';
 
 import {resolveAccountBucketKey} from '@core/account-buckets';
-import {formatNumber} from '@core/format';
+import {formatNumber, type CompactNumberStylePreference} from '@core/format';
 import {isValidRoomName} from '@core/screeps-routing';
 import {
   buildShardColorMap,
@@ -31,10 +31,28 @@ import {
   getShardSoftColor,
 } from '@core/shard-palette';
 import {
+  aggregateSppShards,
+  collectAvailableSppShards,
+  formatSppShardTag,
+  type SppAggregatedAlert,
+  type SppAggregatedBlock,
+  type SppAggregatedCard,
+  type SppAggregatedListBlock,
+  type SppAggregatedListItem,
+  type SppAggregatedResult,
+  type SppAggregatedStatBlock,
+  type SppAggregatedStatItem,
+  type SppAggregatedSys,
+  type SppAggregatedTableBlock,
+  type SppShardSnapshotInput,
+} from '@core/spp-aggregate';
+import {
   computeSppBarRatio,
   computeSppStaleness,
+  formatSppValue,
   planSppStatGrid,
   SPP_HARD_LIMIT_CHARS,
+  type SppAgg,
   type SppAlert,
   type SppBarBlock,
   type SppBlock,
@@ -603,6 +621,7 @@ function StatBlock({
   block,
   palette,
   locale,
+  compactStyle,
   t,
   canNavigateRoom,
   onRoomPress,
@@ -610,6 +629,7 @@ function StatBlock({
   block: SppStatBlock;
   palette: ThemePalette;
   locale: SupportedLocale;
+  compactStyle: CompactNumberStylePreference;
   t: TFunction;
   canNavigateRoom: (room: unknown) => boolean;
   onRoomPress: (room: unknown) => void;
@@ -645,10 +665,12 @@ function StatBlock({
             }
             const item = block.items[itemIndex];
             const jump = canNavigateRoom(item.room);
-            const valueText =
-              typeof item.value === 'number'
-                ? formatNumber(item.value, 'full', locale)
-                : item.value;
+            const valueText = formatSppValue(
+              item.value,
+              item.fmt,
+              locale,
+              compactStyle,
+            );
             const deltaColor = item.tone
               ? toneColor(item.tone, palette)
               : palette.textMuted;
@@ -802,6 +824,7 @@ function ListBlock({
   block,
   palette,
   locale,
+  compactStyle,
   t,
   canNavigateRoom,
   onRoomPress,
@@ -809,6 +832,7 @@ function ListBlock({
   block: SppListBlock;
   palette: ThemePalette;
   locale: SupportedLocale;
+  compactStyle: CompactNumberStylePreference;
   t: TFunction;
   canNavigateRoom: (room: unknown) => boolean;
   onRoomPress: (room: unknown) => void;
@@ -817,10 +841,12 @@ function ListBlock({
     <View style={styles.listBlock}>
       {block.items.map((item, index) => {
         const jump = Boolean(item.room) && canNavigateRoom(item.room);
-        const valueText =
-          typeof item.value === 'number'
-            ? formatNumber(item.value, 'full', locale)
-            : item.value;
+        const valueText = formatSppValue(
+          item.value,
+          item.fmt,
+          locale,
+          compactStyle,
+        );
         const rowContent = (
           <View style={styles.listRowInner}>
             <Text
@@ -1098,6 +1124,7 @@ function BlockView({
   block,
   palette,
   locale,
+  compactStyle,
   t,
   availableWidth,
   canNavigateRoom,
@@ -1106,6 +1133,7 @@ function BlockView({
   block: SppBlock;
   palette: ThemePalette;
   locale: SupportedLocale;
+  compactStyle: CompactNumberStylePreference;
   t: TFunction;
   availableWidth: number;
   canNavigateRoom: (room: unknown) => boolean;
@@ -1118,6 +1146,7 @@ function BlockView({
           block={block}
           palette={palette}
           locale={locale}
+          compactStyle={compactStyle}
           t={t}
           canNavigateRoom={canNavigateRoom}
           onRoomPress={onRoomPress}
@@ -1139,6 +1168,7 @@ function BlockView({
           block={block}
           palette={palette}
           locale={locale}
+          compactStyle={compactStyle}
           t={t}
           canNavigateRoom={canNavigateRoom}
           onRoomPress={onRoomPress}
@@ -1175,6 +1205,7 @@ function CardSection({
   card,
   palette,
   locale,
+  compactStyle,
   t,
   availableWidth,
   canNavigateRoom,
@@ -1184,6 +1215,7 @@ function CardSection({
   card: SppCard;
   palette: ThemePalette;
   locale: SupportedLocale;
+  compactStyle: CompactNumberStylePreference;
   t: TFunction;
   availableWidth: number;
   canNavigateRoom: (room: unknown) => boolean;
@@ -1224,7 +1256,1631 @@ function CardSection({
                 block={block}
                 palette={palette}
                 locale={locale}
+                compactStyle={compactStyle}
                 t={t}
+                availableWidth={availableWidth}
+                canNavigateRoom={canNavigateRoom}
+                onRoomPress={onRoomPress}
+              />
+            </React.Fragment>
+          ))
+        )}
+      </View>
+    </View>
+  );
+}
+
+function aggOperatorLabel(agg: SppAgg, t: TFunction): string {
+  switch (agg) {
+    case 'sum':
+      return t('spp.panel.aggSumLabel');
+    case 'avg':
+      return t('spp.panel.aggAvgLabel');
+    case 'min':
+      return t('spp.panel.aggMinLabel');
+    case 'max':
+      return t('spp.panel.aggMaxLabel');
+  }
+}
+
+function ShardTagBadge({
+  shard,
+  shardColorMap,
+  allShards,
+  palette,
+}: {
+  shard: string;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  palette: ThemePalette;
+}) {
+  const color = getShardColor(shard, palette.appearance, shardColorMap);
+  const bg = getShardSoftColor(shard, palette.appearance, allShards);
+  return (
+    <View style={[styles.shardTagBadge, {backgroundColor: bg}]}>
+      <Text style={[styles.shardTagText, {color}]} numberOfLines={1}>
+        {formatSppShardTag(shard)}
+      </Text>
+    </View>
+  );
+}
+
+function AllPanelMeta({
+  aggregated,
+  totalShards,
+  palette,
+  t,
+}: {
+  aggregated: SppAggregatedResult;
+  totalShards: number;
+  palette: ThemePalette;
+  t: TFunction;
+}) {
+  const staleness = aggregated.staleness;
+  const statusColor = staleness?.stale ? palette.warning : palette.success;
+  return (
+    <View style={styles.metaInline}>
+      <Text style={[styles.metaText, {color: palette.textMuted}]} numberOfLines={1}>
+        {t('spp.panel.allShardSummary', {
+          active: aggregated.activeShards.length,
+          total: totalShards,
+        })}
+      </Text>
+      <Text style={[styles.metaSeparator, {color: palette.textMuted}]}>·</Text>
+      <Text style={[styles.metaText, {color: palette.textMuted}]} numberOfLines={1}>
+        {aggregated.latestTick !== null
+          ? t('spp.panel.tick', {tick: aggregated.latestTick})
+          : t('spp.panel.tickUnknown')}
+      </Text>
+      {staleness ? (
+        <>
+          <Text style={[styles.metaSeparator, {color: palette.textMuted}]}>·</Text>
+          <View style={styles.metaStatus}>
+            <View style={[styles.metaDot, {backgroundColor: statusColor}]} />
+            <Text style={[styles.metaStatusText, {color: statusColor}]} numberOfLines={1}>
+              {staleness.stale
+                ? t('spp.panel.stale', {age: staleness.ageTicks})
+                : staleness.ageTicks > 0
+                  ? t('spp.panel.ageTicks', {age: staleness.ageTicks})
+                  : t('spp.panel.fresh')}
+            </Text>
+          </View>
+        </>
+      ) : null}
+      {aggregated.cachedShards.length > 0 ? (
+        <>
+          <Text style={[styles.metaSeparator, {color: palette.textMuted}]}>·</Text>
+          <Text style={[styles.metaStatusText, {color: palette.warning}]} numberOfLines={1}>
+            {t('spp.panel.cached')}
+          </Text>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+function AllSysSection({
+  sys,
+  palette,
+  locale,
+  t,
+  shardColorMap,
+  allShards,
+  meta,
+}: {
+  sys: SppAggregatedSys;
+  palette: ThemePalette;
+  locale: SupportedLocale;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  meta?: React.ReactNode;
+}) {
+  const entries: Array<{
+    key: string;
+    label: string;
+    value: string;
+    unit?: string;
+    valueColor: string;
+  }> = [];
+
+  if (sys.cpu !== undefined || sys.limit !== undefined) {
+    const cpu = sys.cpu !== undefined ? formatSysMetric(sys.cpu) : '—';
+    const unit = sys.limit !== undefined ? `/${formatSysMetric(sys.limit)}` : undefined;
+    let valueColor = palette.textPrimary;
+    if (sys.cpu !== undefined && sys.limit !== undefined && sys.limit > 0) {
+      const ratio = sys.cpu / sys.limit;
+      if (ratio > 0.85) valueColor = palette.danger;
+      else if (ratio > 0.65) valueColor = palette.warning;
+    }
+    entries.push({key: 'cpu', label: t('spp.panel.sysCpu'), value: cpu, unit, valueColor});
+  }
+  if (sys.minBucket !== undefined) {
+    entries.push({
+      key: 'bucket',
+      label: t('spp.panel.sysBucket'),
+      value: formatNumber(sys.minBucket, 'full', locale),
+      valueColor: palette.textPrimary,
+    });
+  }
+  if (sys.gcl !== undefined) {
+    entries.push({
+      key: 'gcl',
+      label: t('spp.panel.sysGcl'),
+      value: formatSysMetric(sys.gcl.value),
+      valueColor: palette.textPrimary,
+    });
+  }
+  if (sys.gpl !== undefined) {
+    entries.push({
+      key: 'gpl',
+      label: t('spp.panel.sysGpl'),
+      value: formatSysMetric(sys.gpl.value),
+      valueColor: palette.textPrimary,
+    });
+  }
+
+  const perShardTelemetry = useMemo(() => {
+    const map = new Map<string, {cpu?: number; limit?: number; bucket?: number}>();
+    for (const c of sys.cpuShards) {
+      map.set(c.shard, {
+        ...(c.cpu !== undefined ? {cpu: c.cpu} : {}),
+        ...(c.limit !== undefined ? {limit: c.limit} : {}),
+      });
+    }
+    for (const b of sys.buckets) {
+      const prev = map.get(b.shard) ?? {};
+      map.set(b.shard, {...prev, bucket: b.bucket});
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => compareShardName(a, b))
+      .map(([shard, values]) => ({shard, ...values}));
+  }, [sys.buckets, sys.cpuShards]);
+
+  if (entries.length === 0 && perShardTelemetry.length === 0) return null;
+
+  return (
+    <View style={styles.sectionBlock}>
+      <SectionHeader
+        title={t('spp.panel.sectionTelemetry')}
+        meta={meta}
+        palette={palette}
+      />
+      <View style={[styles.groupCard, {backgroundColor: palette.bgCard}]}>
+        {entries.length > 0 ? (
+          <View style={styles.sysCard}>
+            {entries.map((entry, index) => (
+              <React.Fragment key={entry.key}>
+                {index > 0 ? (
+                  <View style={[styles.sysDivider, {backgroundColor: palette.separator}]} />
+                ) : null}
+                <View style={styles.sysCell}>
+                  <Text
+                    style={[styles.sysLabel, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {entry.label}
+                  </Text>
+                  <View style={styles.sysValueRow}>
+                    <Text
+                      style={[styles.sysValue, {color: entry.valueColor}]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}>
+                      {entry.value}
+                    </Text>
+                    {entry.unit ? (
+                      <Text
+                        style={[styles.sysUnit, {color: palette.textSecondary}]}
+                        numberOfLines={1}>
+                        {entry.unit}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              </React.Fragment>
+            ))}
+          </View>
+        ) : null}
+        {perShardTelemetry.length > 1 ? (
+          <>
+            {entries.length > 0 ? (
+              <View style={[styles.blockSeparator, {backgroundColor: palette.separator}]} />
+            ) : null}
+            <View style={styles.sysShardStrip}>
+              {perShardTelemetry.map(chip => {
+                const parts: string[] = [];
+                if (chip.cpu !== undefined || chip.limit !== undefined) {
+                  const cpuPart = chip.cpu !== undefined ? formatSysMetric(chip.cpu) : '—';
+                  const limitPart =
+                    chip.limit !== undefined ? `/${formatSysMetric(chip.limit)}` : '';
+                  parts.push(`${cpuPart}${limitPart}`);
+                }
+                if (chip.bucket !== undefined) {
+                  parts.push(`${t('spp.panel.sysBucket')} ${formatNumber(chip.bucket, 'full', locale)}`);
+                }
+                return (
+                  <View
+                    key={chip.shard}
+                    style={[styles.sysShardChip, {backgroundColor: palette.bgMuted}]}>
+                    <ShardTagBadge
+                      shard={chip.shard}
+                      shardColorMap={shardColorMap}
+                      allShards={allShards}
+                      palette={palette}
+                    />
+                    <Text
+                      style={[styles.sysShardChipText, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {parts.join(' · ')}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function AllAlertsSection({
+  alerts,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  meta,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  alerts: SppAggregatedAlert[];
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  meta?: React.ReactNode;
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  return (
+    <View style={styles.sectionBlock}>
+      <SectionHeader
+        title={t('spp.panel.sectionAlerts')}
+        meta={meta}
+        trailing={
+          <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
+            {t('spp.panel.alertCount', {count: alerts.length})}
+          </Text>
+        }
+        palette={palette}
+      />
+      <View style={[styles.groupCard, {backgroundColor: palette.bgCard}]}>
+        {alerts.map((alert, index) => {
+          const jump = Boolean(alert.room) && canNavigateRoom(alert.room);
+          const rowContent = (
+            <View style={styles.alertRowInner}>
+              <View style={styles.alertIcon}>
+                <AlertIcon tone={alert.tone} color={toneColor(alert.tone, palette)} />
+              </View>
+              <Text style={[styles.alertText, {color: palette.textPrimary}]}>
+                {alert.text}
+              </Text>
+              <ShardTagBadge
+                shard={alert.shard}
+                shardColorMap={shardColorMap}
+                allShards={allShards}
+                palette={palette}
+              />
+              {alert.room ? (
+                <View style={styles.alertRoomWrap}>
+                  <Text
+                    style={[styles.alertRoom, {color: palette.accent}]}
+                    numberOfLines={1}>
+                    {alert.room}
+                  </Text>
+                  {jump ? (
+                    <AppIcon
+                      sf="chevron.right"
+                      size={11}
+                      weight="semibold"
+                      color={palette.textMuted}
+                      fallback={<ChevronRight size={13} color={palette.textMuted} />}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+          return (
+            <React.Fragment key={`${alert.shard}-${index}`}>
+              {index > 0 ? (
+                <View
+                  style={[
+                    styles.insetSeparator,
+                    styles.alertSeparator,
+                    {backgroundColor: palette.separator},
+                  ]}
+                />
+              ) : null}
+              {jump ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('spp.panel.roomA11y', {room: alert.room ?? ''})}
+                  onPress={() => onRoomPress(alert.room, alert.shard)}
+                  style={({pressed}) => [
+                    styles.alertRow,
+                    pressed && {backgroundColor: palette.bgPressed},
+                  ]}>
+                  {rowContent}
+                </Pressable>
+              ) : (
+                <View style={styles.alertRow}>{rowContent}</View>
+              )}
+            </React.Fragment>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function AllStatCellContent({
+  item,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  item: SppAggregatedStatItem;
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  if (item.mode === 'account' || item.mode === 'identical') {
+    const targetShard = item.shard;
+    const jump = canNavigateRoom(item.room);
+    const deltaColor = item.tone ? toneColor(item.tone, palette) : palette.textMuted;
+    const inner = (
+      <View style={styles.statCellInner}>
+        <View style={styles.allStatLabelRow}>
+          <Text
+            style={[styles.statLabel, styles.allFlexLabel, {color: palette.textSecondary}]}
+            numberOfLines={1}>
+            {item.label}
+          </Text>
+          {item.mode === 'identical' && item.shards.length > 1 ? (
+            <View style={styles.allBadgeStrip}>
+              {item.shards.map(s => (
+                <ShardTagBadge
+                  key={s}
+                  shard={s}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  palette={palette}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
+        <Text
+          style={[styles.statValue, {color: statValueColor(item.tone, palette)}]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}>
+          {item.formattedValue}
+        </Text>
+        {item.delta || item.room ? (
+          <View style={styles.statFootRow}>
+            {item.delta ? (
+              <Text style={[styles.statDelta, {color: deltaColor}]} numberOfLines={1}>
+                {item.delta}
+              </Text>
+            ) : (
+              <View />
+            )}
+            {item.room ? (
+              <View style={styles.statRoomWrap}>
+                <Text
+                  style={[
+                    styles.statRoom,
+                    {color: jump ? palette.accent : palette.textSecondary},
+                  ]}
+                  numberOfLines={1}>
+                  {item.room}
+                </Text>
+                {jump ? (
+                  <AppIcon
+                    sf="chevron.right"
+                    size={9}
+                    weight="semibold"
+                    color={palette.accent}
+                    fallback={<ChevronRight size={11} color={palette.accent} />}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+    return jump ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('spp.panel.roomA11y', {room: item.room ?? ''})}
+        onPress={() => onRoomPress(item.room, targetShard)}
+        style={({pressed}) => [
+          styles.statPressable,
+          pressed && {backgroundColor: palette.bgPressed},
+        ]}>
+        {inner}
+      </Pressable>
+    ) : (
+      inner
+    );
+  }
+
+  if (item.mode === 'aggregated') {
+    return (
+      <View style={styles.statCellInner}>
+        <View style={styles.allStatLabelRow}>
+          <Text
+            style={[styles.statLabel, styles.allFlexLabel, {color: palette.textSecondary}]}
+            numberOfLines={1}>
+            {item.label}
+          </Text>
+          <View style={[styles.aggOpTag, {backgroundColor: palette.bgMuted}]}>
+            <Text style={[styles.aggOpText, {color: palette.textMuted}]} numberOfLines={1}>
+              {aggOperatorLabel(item.agg, t)}
+            </Text>
+          </View>
+        </View>
+        <Text
+          style={[styles.statValue, {color: statValueColor(item.tone, palette)}]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}>
+          {item.formattedValue}
+        </Text>
+        <View style={styles.allStatEntries}>
+          {item.entries.map(entry => {
+            const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+            const row = (
+              <View style={styles.allStatEntryRow}>
+                <ShardTagBadge
+                  shard={entry.shard}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  palette={palette}
+                />
+                <Text
+                  style={[styles.allStatEntryValueMuted, {color: palette.textSecondary}]}
+                  numberOfLines={1}>
+                  {entry.formattedValue}
+                </Text>
+                {entry.room ? (
+                  <View style={styles.statRoomWrap}>
+                    <Text
+                      style={[
+                        styles.statRoom,
+                        {color: jump ? palette.accent : palette.textSecondary},
+                      ]}
+                      numberOfLines={1}>
+                      {entry.room}
+                    </Text>
+                    {jump ? (
+                      <AppIcon
+                        sf="chevron.right"
+                        size={9}
+                        weight="semibold"
+                        color={palette.accent}
+                        fallback={<ChevronRight size={10} color={palette.accent} />}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            );
+            return jump ? (
+              <Pressable
+                key={entry.shard}
+                accessibilityRole="button"
+                accessibilityLabel={t('spp.panel.roomA11y', {room: entry.room ?? ''})}
+                hitSlop={4}
+                onPress={() => onRoomPress(entry.room, entry.shard)}
+                style={({pressed}) => [pressed && {opacity: 0.65}]}>
+                {row}
+              </Pressable>
+            ) : (
+              <View key={entry.shard}>{row}</View>
+            );
+          })}
+        </View>
+      </View>
+    );
+  }
+
+  // 'per-shard': lossless per-Shard comparison
+  return (
+    <View style={styles.statCellInner}>
+      <Text style={[styles.statLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+        {item.label}
+      </Text>
+      <View style={styles.allStatPerShardList}>
+        {item.entries.map(entry => {
+          const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+          const row = (
+            <View style={styles.allStatPerShardRow}>
+              <View style={styles.allStatPerShardLeft}>
+                <ShardTagBadge
+                  shard={entry.shard}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  palette={palette}
+                />
+                <Text
+                  style={[
+                    styles.allStatPerShardValue,
+                    {color: statValueColor(entry.tone, palette)},
+                  ]}
+                  numberOfLines={1}>
+                  {entry.formattedValue}
+                </Text>
+              </View>
+              {entry.delta || entry.room ? (
+                <View style={styles.allStatPerShardRight}>
+                  {entry.delta ? (
+                    <Text
+                      style={[
+                        styles.statDelta,
+                        {
+                          color: entry.tone
+                            ? toneColor(entry.tone, palette)
+                            : palette.textMuted,
+                        },
+                      ]}
+                      numberOfLines={1}>
+                      {entry.delta}
+                    </Text>
+                  ) : null}
+                  {entry.room ? (
+                    <View style={styles.statRoomWrap}>
+                      <Text
+                        style={[
+                          styles.statRoom,
+                          {color: jump ? palette.accent : palette.textSecondary},
+                        ]}
+                        numberOfLines={1}>
+                        {entry.room}
+                      </Text>
+                      {jump ? (
+                        <AppIcon
+                          sf="chevron.right"
+                          size={9}
+                          weight="semibold"
+                          color={palette.accent}
+                          fallback={<ChevronRight size={10} color={palette.accent} />}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+          return jump ? (
+            <Pressable
+              key={entry.shard}
+              accessibilityRole="button"
+              accessibilityLabel={t('spp.panel.roomA11y', {room: entry.room ?? ''})}
+              hitSlop={4}
+              onPress={() => onRoomPress(entry.room, entry.shard)}
+              style={({pressed}) => [pressed && {opacity: 0.65}]}>
+              {row}
+            </Pressable>
+          ) : (
+            <View key={entry.shard}>{row}</View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function AllStatBlock({
+  block,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppAggregatedStatBlock;
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  const plan = planSppStatGrid(block.items.length);
+  return (
+    <View style={styles.statGrid}>
+      {plan.rows.map((row, rowIndex) => (
+        <View
+          key={rowIndex}
+          style={[
+            styles.statRow,
+            rowIndex > 0 && {
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: palette.separator,
+            },
+          ]}>
+          {row.map((itemIndex, colIndex) => {
+            const borderStyle =
+              colIndex > 0
+                ? {
+                    borderLeftWidth: StyleSheet.hairlineWidth,
+                    borderLeftColor: palette.separator,
+                  }
+                : null;
+            if (itemIndex === null) {
+              return (
+                <View
+                  key={`blank-${colIndex}`}
+                  style={[styles.statGridCell, borderStyle]}
+                />
+              );
+            }
+            const item = block.items[itemIndex];
+            return (
+              <View key={itemIndex} style={[styles.statGridCell, borderStyle]}>
+                <AllStatCellContent
+                  item={item}
+                  palette={palette}
+                  t={t}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  canNavigateRoom={canNavigateRoom}
+                  onRoomPress={onRoomPress}
+                />
+              </View>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function AllListRowItem({
+  item,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  item: SppAggregatedListItem;
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  if (item.mode === 'account') {
+    const jump = Boolean(item.room) && canNavigateRoom(item.room);
+    const rowContent = (
+      <View style={styles.listRowInner}>
+        <Text style={[styles.listLabel, {color: palette.textPrimary}]} numberOfLines={1}>
+          {item.label}
+        </Text>
+        <View style={styles.listRightWrap}>
+          <Text
+            style={[styles.listValue, {color: listValueColor(item.tone, palette)}]}
+            numberOfLines={1}>
+            {item.formattedValue}
+          </Text>
+          {item.room ? (
+            <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+              <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                {item.room}
+              </Text>
+              {jump ? (
+                <AppIcon
+                  sf="chevron.right"
+                  size={9}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<ChevronRight size={10} color={palette.accent} />}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+    return jump ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('spp.panel.roomA11y', {room: item.room ?? ''})}
+        onPress={() => onRoomPress(item.room, item.shard)}
+        style={({pressed}) => [
+          styles.listRow,
+          pressed && {backgroundColor: palette.bgPressed},
+        ]}>
+        {rowContent}
+      </Pressable>
+    ) : (
+      <View style={styles.listRow}>{rowContent}</View>
+    );
+  }
+
+  if (item.mode === 'aggregated') {
+    return (
+      <View style={styles.listRow}>
+        <View style={styles.listRowInner}>
+          <Text style={[styles.listLabel, {color: palette.textPrimary}]} numberOfLines={1}>
+            {item.label}
+          </Text>
+          <View style={styles.listRightWrap}>
+            <View style={[styles.aggOpTag, {backgroundColor: palette.bgMuted}]}>
+              <Text style={[styles.aggOpText, {color: palette.textMuted}]} numberOfLines={1}>
+                {aggOperatorLabel(item.agg, t)}
+              </Text>
+            </View>
+            <Text
+              style={[styles.listValue, {color: listValueColor(item.tone, palette)}]}
+              numberOfLines={1}>
+              {item.formattedValue}
+            </Text>
+          </View>
+        </View>
+        {item.entries.length > 0 ? (
+          <View style={styles.allListSubStrip}>
+            {item.entries.map(entry => {
+              const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+              const chip = (
+                <View style={[styles.allListSubChip, {backgroundColor: palette.bgMuted}]}>
+                  <ShardTagBadge
+                    shard={entry.shard}
+                    shardColorMap={shardColorMap}
+                    allShards={allShards}
+                    palette={palette}
+                  />
+                  <Text
+                    style={[styles.allListSubText, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {entry.formattedValue}
+                  </Text>
+                  {entry.room ? (
+                    <Text
+                      style={[
+                        styles.allListSubRoom,
+                        {color: jump ? palette.accent : palette.textMuted},
+                      ]}
+                      numberOfLines={1}>
+                      {entry.room}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+              return jump ? (
+                <Pressable
+                  key={entry.shard}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('spp.panel.roomA11y', {room: entry.room ?? ''})}
+                  hitSlop={4}
+                  onPress={() => onRoomPress(entry.room, entry.shard)}
+                  style={({pressed}) => [pressed && {opacity: 0.65}]}>
+                  {chip}
+                </Pressable>
+              ) : (
+                <View key={entry.shard}>{chip}</View>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  // 'per-shard'
+  if (item.entries.length === 1) {
+    const entry = item.entries[0];
+    const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+    const rowContent = (
+      <View style={styles.listRowInner}>
+        <Text style={[styles.listLabel, {color: palette.textPrimary}]} numberOfLines={1}>
+          {item.label}
+        </Text>
+        <View style={styles.listRightWrap}>
+          <ShardTagBadge
+            shard={entry.shard}
+            shardColorMap={shardColorMap}
+            allShards={allShards}
+            palette={palette}
+          />
+          <Text
+            style={[styles.listValue, {color: listValueColor(entry.tone, palette)}]}
+            numberOfLines={1}>
+            {entry.formattedValue}
+          </Text>
+          {entry.room ? (
+            <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+              <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                {entry.room}
+              </Text>
+              {jump ? (
+                <AppIcon
+                  sf="chevron.right"
+                  size={9}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<ChevronRight size={10} color={palette.accent} />}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+    return jump ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('spp.panel.roomA11y', {room: entry.room ?? ''})}
+        onPress={() => onRoomPress(entry.room, entry.shard)}
+        style={({pressed}) => [
+          styles.listRow,
+          pressed && {backgroundColor: palette.bgPressed},
+        ]}>
+        {rowContent}
+      </Pressable>
+    ) : (
+      <View style={styles.listRow}>{rowContent}</View>
+    );
+  }
+
+  return (
+    <View style={styles.listRow}>
+      <Text style={[styles.allListGroupLabel, {color: palette.textSecondary}]} numberOfLines={1}>
+        {item.label}
+      </Text>
+      <View style={styles.allListMultiRows}>
+        {item.entries.map(entry => {
+          const jump = Boolean(entry.room) && canNavigateRoom(entry.room);
+          const line = (
+            <View style={styles.allListMultiRow}>
+              <View style={styles.allListMultiLeft}>
+                <ShardTagBadge
+                  shard={entry.shard}
+                  shardColorMap={shardColorMap}
+                  allShards={allShards}
+                  palette={palette}
+                />
+                <Text
+                  style={[
+                    styles.listValue,
+                    styles.allFlexValue,
+                    {color: listValueColor(entry.tone, palette)},
+                  ]}
+                  numberOfLines={1}>
+                  {entry.formattedValue}
+                </Text>
+              </View>
+              {entry.room ? (
+                <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+                  <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                    {entry.room}
+                  </Text>
+                  {jump ? (
+                    <AppIcon
+                      sf="chevron.right"
+                      size={9}
+                      weight="semibold"
+                      color={palette.accent}
+                      fallback={<ChevronRight size={10} color={palette.accent} />}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+          return jump ? (
+            <Pressable
+              key={entry.shard}
+              accessibilityRole="button"
+              accessibilityLabel={t('spp.panel.roomA11y', {room: entry.room ?? ''})}
+              hitSlop={4}
+              onPress={() => onRoomPress(entry.room, entry.shard)}
+              style={({pressed}) => [pressed && {opacity: 0.65}]}>
+              {line}
+            </Pressable>
+          ) : (
+            <View key={entry.shard}>{line}</View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function AllListBlock({
+  block,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppAggregatedListBlock;
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  return (
+    <View style={styles.listBlock}>
+      {block.items.map((item, index) => (
+        <React.Fragment key={index}>
+          {index > 0 ? (
+            <View
+              style={[
+                styles.insetSeparator,
+                styles.listSeparator,
+                {backgroundColor: palette.separator},
+              ]}
+            />
+          ) : null}
+          <AllListRowItem
+            item={item}
+            palette={palette}
+            t={t}
+            shardColorMap={shardColorMap}
+            allShards={allShards}
+            canNavigateRoom={canNavigateRoom}
+            onRoomPress={onRoomPress}
+          />
+        </React.Fragment>
+      ))}
+    </View>
+  );
+}
+
+function analyzeAllSppTable(
+  block: SppAggregatedTableBlock,
+  embedShardInFirstCol: boolean,
+  displayCols: string[],
+  locale: SupportedLocale,
+  availableWidth: number,
+  shardColLabel: string,
+): SppTableLayout {
+  const numericCols = displayCols.map((_, dc) => {
+    if (!embedShardInFirstCol && dc === 0) return false;
+    const dataCol = embedShardInFirstCol ? dc : dc - 1;
+    let numeric = 0;
+    let count = 0;
+    for (const row of block.rows) {
+      const raw = row.cells[dataCol];
+      if (raw === null || raw === undefined) continue;
+      count += 1;
+      if (typeof raw === 'number') numeric += 1;
+    }
+    return count > 0 && numeric === count;
+  });
+
+  const widths = displayCols.map((col, dc) => {
+    const isFirst = dc === 0;
+    const isLast = dc === displayCols.length - 1;
+    const horizontalPadding = (isFirst ? 16 : 8) + (isLast ? 16 : 8);
+
+    if (!embedShardInFirstCol && dc === 0) {
+      let tagWidth = estimateSppTextWidth(shardColLabel, 11);
+      for (const row of block.rows) {
+        tagWidth = Math.max(
+          tagWidth,
+          estimateSppTextWidth(formatSppShardTag(row.shard), 10) + 12,
+        );
+      }
+      return Math.min(100, Math.max(48, Math.ceil(tagWidth + horizontalPadding)));
+    }
+
+    const dataCol = embedShardInFirstCol ? dc : dc - 1;
+    let contentWidth = estimateSppTextWidth(col, 11);
+    const inlineBadgeExtra = embedShardInFirstCol && dc === 0 ? 32 : 0;
+    for (const row of block.rows) {
+      const tagExtra =
+        embedShardInFirstCol && dc === 0
+          ? Math.max(24, estimateSppTextWidth(formatSppShardTag(row.shard), 10) + 14)
+          : 0;
+      contentWidth = Math.max(
+        contentWidth,
+        estimateSppTextWidth(displaySppCell(row.cells[dataCol], locale), 13) +
+          Math.max(inlineBadgeExtra, tagExtra),
+      );
+    }
+    return Math.min(
+      210,
+      Math.max(MIN_TABLE_COL_WIDTH, Math.ceil(contentWidth + horizontalPadding)),
+    );
+  });
+
+  const naturalTotal = widths.reduce((sum, width) => sum + width, 0);
+  const usable = Math.max(220, availableWidth);
+
+  if (naturalTotal <= usable) {
+    const extra = usable - naturalTotal;
+    let used = 0;
+    const expanded = widths.map((width, index) => {
+      if (index === widths.length - 1) {
+        return Math.max(40, Math.round(usable - used));
+      }
+      const next = Math.round(width + (extra * width) / naturalTotal);
+      used += next;
+      return next;
+    });
+    return {widths: expanded, totalWidth: usable, overflow: false, numericCols};
+  }
+
+  return {
+    widths,
+    totalWidth: naturalTotal,
+    overflow: true,
+    numericCols,
+  };
+}
+
+function AllTableBlock({
+  block,
+  showSourceHeader,
+  palette,
+  locale,
+  t,
+  shardColorMap,
+  allShards,
+  availableWidth,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppAggregatedTableBlock;
+  showSourceHeader: boolean;
+  palette: ThemePalette;
+  locale: SupportedLocale;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  availableWidth: number;
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const embedShardInFirstCol = block.roomCol === 0 && block.cols.length > 0;
+  const shardColLabel = t('spp.panel.shardCol');
+  const displayCols = useMemo(
+    () => (embedShardInFirstCol ? block.cols : [shardColLabel, ...block.cols]),
+    [block.cols, embedShardInFirstCol, shardColLabel],
+  );
+  const layoutWidth = measuredWidth > 0 ? measuredWidth : Math.max(220, availableWidth);
+  const layout = useMemo(
+    () =>
+      analyzeAllSppTable(
+        block,
+        embedShardInFirstCol,
+        displayCols,
+        locale,
+        layoutWidth,
+        shardColLabel,
+      ),
+    [block, displayCols, embedShardInFirstCol, layoutWidth, locale, shardColLabel],
+  );
+  const headerBackground =
+    palette.appearance === 'dark' ? TABLE_HEADER_TINT_DARK : TABLE_HEADER_TINT_LIGHT;
+
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = event.nativeEvent.layout.width;
+    if (nextWidth > 0) {
+      setMeasuredWidth(prev => (Math.abs(prev - nextWidth) > 0.5 ? nextWidth : prev));
+    }
+  }, []);
+
+  return (
+    <View style={styles.tableBlock} onLayout={handleLayout}>
+      {showSourceHeader && block.sourceShards.length > 0 ? (
+        <View
+          style={[
+            styles.tableSourceStrip,
+            {
+              backgroundColor: headerBackground,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: palette.separator,
+            },
+          ]}>
+          {block.sourceShards.map(s => (
+            <ShardTagBadge
+              key={s}
+              shard={s}
+              shardColorMap={shardColorMap}
+              allShards={allShards}
+              palette={palette}
+            />
+          ))}
+        </View>
+      ) : null}
+      <ScrollView
+        horizontal
+        scrollEnabled={layout.overflow}
+        showsHorizontalScrollIndicator={false}
+        bounces={false}
+        contentContainerStyle={{width: layout.totalWidth}}>
+        <View style={{width: layout.totalWidth}}>
+          <View
+            style={[
+              styles.tableHeaderRow,
+              {
+                backgroundColor: headerBackground,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: palette.separator,
+              },
+            ]}>
+            {displayCols.map((col, dc) => (
+              <View
+                key={dc}
+                style={[
+                  styles.tableHeaderCell,
+                  {width: layout.widths[dc]},
+                  dc === 0 && styles.tableCellFirst,
+                  dc === displayCols.length - 1 && styles.tableCellLast,
+                  layout.numericCols[dc] && styles.tableCellRight,
+                ]}>
+                <Text
+                  style={[
+                    styles.tableHeaderText,
+                    {color: palette.textMuted},
+                    layout.numericCols[dc] && styles.tableTextNumeric,
+                  ]}
+                  numberOfLines={1}>
+                  {col}
+                </Text>
+              </View>
+            ))}
+          </View>
+          {block.rows.map((row, r) => (
+            <View
+              key={`${row.shard}-${r}`}
+              style={[
+                styles.tableRow,
+                r > 0 && {
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: palette.separator,
+                },
+              ]}>
+              {displayCols.map((_, dc) => {
+                if (!embedShardInFirstCol && dc === 0) {
+                  return (
+                    <View
+                      key={dc}
+                      style={[
+                        styles.tableCell,
+                        styles.tableCellFirst,
+                        {width: layout.widths[0], alignItems: 'flex-start'},
+                      ]}>
+                      <ShardTagBadge
+                        shard={row.shard}
+                        shardColorMap={shardColorMap}
+                        allShards={allShards}
+                        palette={palette}
+                      />
+                    </View>
+                  );
+                }
+
+                const dataCol = embedShardInFirstCol ? dc : dc - 1;
+                const cell = row.cells[dataCol];
+                const effectiveRoomCol = row.roomCol ?? block.roomCol;
+                const isRoomCol = effectiveRoomCol === dataCol;
+                const roomValue = isRoomCol && typeof cell === 'string' ? cell : null;
+                const jump = roomValue ? canNavigateRoom(roomValue) : false;
+                const text = displaySppCell(cell, locale);
+                const numeric = layout.numericCols[dc] || typeof cell === 'number';
+                const textEl = (
+                  <Text
+                    style={[
+                      styles.tableCellText,
+                      embedShardInFirstCol && dc === 0 && styles.allFlexValue,
+                      {color: jump ? palette.accent : palette.textPrimary},
+                      numeric && styles.tableTextNumeric,
+                    ]}
+                    numberOfLines={1}>
+                    {text}
+                  </Text>
+                );
+                const cellContent =
+                  embedShardInFirstCol && dc === 0 ? (
+                    <View style={styles.tableEmbeddedFirstCell}>
+                      <ShardTagBadge
+                        shard={row.shard}
+                        shardColorMap={shardColorMap}
+                        allShards={allShards}
+                        palette={palette}
+                      />
+                      {textEl}
+                    </View>
+                  ) : (
+                    textEl
+                  );
+
+                return (
+                  <View
+                    key={dc}
+                    style={[
+                      styles.tableCell,
+                      {width: layout.widths[dc]},
+                      dc === 0 && styles.tableCellFirst,
+                      dc === displayCols.length - 1 && styles.tableCellLast,
+                      numeric && styles.tableCellRight,
+                    ]}>
+                    {jump && roomValue ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('spp.panel.roomA11y', {room: roomValue})}
+                        hitSlop={6}
+                        onPress={() => onRoomPress(roomValue, row.shard)}
+                        style={({pressed}) => [pressed && {opacity: 0.6}]}>
+                        {cellContent}
+                      </Pressable>
+                    ) : (
+                      cellContent
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+function AllBarBlock({
+  block,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppBarBlock & {shard: string};
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  const tone = toneColor(block.tone ?? 'info', palette);
+  const ratio = computeSppBarRatio(block.value, block.max);
+  const pct = Math.round(ratio * 100);
+  const rightText = block.text ?? `${pct}%`;
+  const jump = Boolean(block.room) && canNavigateRoom(block.room);
+  const body = (
+    <View style={styles.barBlock}>
+      <View style={styles.barHeadRow}>
+        <View style={styles.barLabelWrap}>
+          <ShardTagBadge
+            shard={block.shard}
+            shardColorMap={shardColorMap}
+            allShards={allShards}
+            palette={palette}
+          />
+          <Text style={[styles.barLabel, {color: palette.textPrimary}]} numberOfLines={1}>
+            {block.label}
+          </Text>
+          {block.room ? (
+            <View style={[styles.roomTag, {backgroundColor: palette.accentSoft}]}>
+              <Text style={[styles.roomTagText, {color: palette.accent}]} numberOfLines={1}>
+                {block.room}
+              </Text>
+              {jump ? (
+                <AppIcon
+                  sf="chevron.right"
+                  size={9}
+                  weight="semibold"
+                  color={palette.accent}
+                  fallback={<ChevronRight size={10} color={palette.accent} />}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+        <Text style={[styles.barRightText, {color: palette.textPrimary}]} numberOfLines={1}>
+          {rightText}
+        </Text>
+      </View>
+      <ProgressBar percent={ratio * 100} color={tone} height={5} />
+    </View>
+  );
+  return jump ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('spp.panel.roomA11y', {room: block.room ?? ''})}
+      onPress={() => onRoomPress(block.room, block.shard)}
+      style={({pressed}) => [pressed && {backgroundColor: palette.bgPressed}]}>
+      {body}
+    </Pressable>
+  ) : (
+    body
+  );
+}
+
+function AllTextBlock({
+  block,
+  palette,
+  t,
+  shardColorMap,
+  allShards,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppTextBlock & {shard: string};
+  palette: ThemePalette;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  const jump = canNavigateRoom(block.room);
+  const showIcon = block.tone === 'warn' || block.tone === 'err';
+  const body = (
+    <View style={styles.textBlock}>
+      <View style={styles.textRow}>
+        <View style={styles.textShardWrap}>
+          <ShardTagBadge
+            shard={block.shard}
+            shardColorMap={shardColorMap}
+            allShards={allShards}
+            palette={palette}
+          />
+        </View>
+        {showIcon && block.tone ? (
+          <View style={styles.textIcon}>
+            <AlertIcon
+              tone={block.tone}
+              color={toneColor(block.tone, palette)}
+              size={15}
+            />
+          </View>
+        ) : null}
+        <Text
+          style={[
+            styles.blockText,
+            {color: showIcon ? palette.textPrimary : palette.textSecondary},
+          ]}>
+          {block.text}
+        </Text>
+      </View>
+      {block.room ? (
+        <View style={styles.textRoomRow}>
+          <Text
+            style={[
+              styles.textRoom,
+              {color: jump ? palette.accent : palette.textSecondary},
+            ]}
+            numberOfLines={1}>
+            {block.room}
+          </Text>
+          {jump ? (
+            <AppIcon
+              sf="chevron.right"
+              size={10}
+              weight="semibold"
+              color={palette.accent}
+              fallback={<ChevronRight size={12} color={palette.accent} />}
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+  return jump ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('spp.panel.roomA11y', {room: block.room ?? ''})}
+      onPress={() => onRoomPress(block.room, block.shard)}
+      style={({pressed}) => [pressed && {backgroundColor: palette.bgPressed}]}>
+      {body}
+    </Pressable>
+  ) : (
+    body
+  );
+}
+
+function AllBlockView({
+  block,
+  showTableSourceHeader,
+  palette,
+  locale,
+  t,
+  shardColorMap,
+  allShards,
+  availableWidth,
+  canNavigateRoom,
+  onRoomPress,
+}: {
+  block: SppAggregatedBlock;
+  showTableSourceHeader: boolean;
+  palette: ThemePalette;
+  locale: SupportedLocale;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  availableWidth: number;
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+}) {
+  switch (block.type) {
+    case 'stat':
+      return (
+        <AllStatBlock
+          block={block}
+          palette={palette}
+          t={t}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          canNavigateRoom={canNavigateRoom}
+          onRoomPress={onRoomPress}
+        />
+      );
+    case 'list':
+      return (
+        <AllListBlock
+          block={block}
+          palette={palette}
+          t={t}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          canNavigateRoom={canNavigateRoom}
+          onRoomPress={onRoomPress}
+        />
+      );
+    case 'table':
+      return (
+        <AllTableBlock
+          block={block}
+          showSourceHeader={showTableSourceHeader}
+          palette={palette}
+          locale={locale}
+          t={t}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          availableWidth={availableWidth}
+          canNavigateRoom={canNavigateRoom}
+          onRoomPress={onRoomPress}
+        />
+      );
+    case 'bar':
+      return (
+        <AllBarBlock
+          block={block}
+          palette={palette}
+          t={t}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          canNavigateRoom={canNavigateRoom}
+          onRoomPress={onRoomPress}
+        />
+      );
+    case 'text':
+      return (
+        <AllTextBlock
+          block={block}
+          palette={palette}
+          t={t}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          canNavigateRoom={canNavigateRoom}
+          onRoomPress={onRoomPress}
+        />
+      );
+  }
+}
+
+function AllCardSection({
+  card,
+  palette,
+  locale,
+  t,
+  shardColorMap,
+  allShards,
+  availableWidth,
+  canNavigateRoom,
+  onRoomPress,
+  meta,
+}: {
+  card: SppAggregatedCard;
+  palette: ThemePalette;
+  locale: SupportedLocale;
+  t: TFunction;
+  shardColorMap: Record<string, string>;
+  allShards: readonly string[];
+  availableWidth: number;
+  canNavigateRoom: (room: unknown) => boolean;
+  onRoomPress: (room: unknown, shard?: string) => void;
+  meta?: React.ReactNode;
+}) {
+  const tableCount = useMemo(
+    () => card.blocks.filter(b => b.type === 'table').length,
+    [card.blocks],
+  );
+  const trailing = (
+    <View style={styles.allCardTrailingRow}>
+      {card.scope === 'account' ? (
+        <View style={[styles.scopeBadge, {backgroundColor: palette.accentSoft}]}>
+          <Text style={[styles.scopeBadgeText, {color: palette.accent}]} numberOfLines={1}>
+            {t('spp.panel.scopeAccount')}
+          </Text>
+        </View>
+      ) : card.sourceShards.length === 1 ? (
+        <ShardTagBadge
+          shard={card.sourceShards[0]}
+          shardColorMap={shardColorMap}
+          allShards={allShards}
+          palette={palette}
+        />
+      ) : null}
+      {card.badge ? (
+        <View style={[styles.cardBadge, {backgroundColor: palette.bgMuted}]}>
+          <Text
+            style={[styles.cardBadgeText, {color: palette.textSecondary}]}
+            numberOfLines={1}>
+            {card.badge}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+
+  return (
+    <View style={styles.sectionBlock}>
+      <SectionHeader
+        title={card.title}
+        tone={card.tone}
+        meta={meta}
+        trailing={trailing}
+        palette={palette}
+      />
+      <View style={[styles.groupCard, {backgroundColor: palette.bgCard}]}>
+        {card.blocks.length === 0 ? (
+          <Text style={[styles.emptyBlockText, {color: palette.textMuted}]}>—</Text>
+        ) : (
+          card.blocks.map((block, index) => (
+            <React.Fragment key={index}>
+              {index > 0 ? (
+                <View
+                  style={[styles.blockSeparator, {backgroundColor: palette.separator}]}
+                />
+              ) : null}
+              <AllBlockView
+                block={block}
+                showTableSourceHeader={tableCount > 1}
+                palette={palette}
+                locale={locale}
+                t={t}
+                shardColorMap={shardColorMap}
+                allShards={allShards}
                 availableWidth={availableWidth}
                 canNavigateRoom={canNavigateRoom}
                 onRoomPress={onRoomPress}
@@ -1239,7 +2895,7 @@ function CardSection({
 
 export function SppPanelView() {
   const {palette} = useTheme();
-  const {t, locale} = useAppTranslation();
+  const {t, locale, compactNumberStylePreference: compactStyle} = useAppTranslation();
   const router = useRouter();
   const {width: screenWidth} = useWindowDimensions();
 
@@ -1251,7 +2907,13 @@ export function SppPanelView() {
 
   const enabled = useSppPanelStore(s => s.enabled);
   const segment = useSppPanelStore(s => s.segment);
+  const viewMode = useSppPanelStore(s => s.viewMode);
+  const setViewMode = useSppPanelStore(s => s.setViewMode);
   const snapshots = useSppPanelStore(s => s.snapshots);
+  const loadingKeys = useSppPanelStore(s => s.loadingKeys);
+  const allBatchLoading = useSppPanelStore(s => s.allBatchLoading);
+  const allBatchRateLimited = useSppPanelStore(s => s.allBatchRateLimited);
+  const allBatchError = useSppPanelStore(s => s.allBatchError);
 
   const overview = useOverviewStore(s => s.overview);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
@@ -1260,22 +2922,44 @@ export function SppPanelView() {
   const accountKey = resolveAccountBucketKey(mode, activeProfileId);
   const currentShard = sharedShard?.trim() || defaultShard || 'shard0';
 
-  const availableShards = useMemo(() => {
-    const names = new Set<string>();
-    for (const shard of overview?.shards ?? []) names.add(shard);
-    for (const info of overview?.shardInfos ?? []) names.add(info.name);
-    for (const shard of Object.keys(overview?.account?.cpuShard ?? {})) names.add(shard);
-    for (const shard of Object.keys(overview?.shardTimes ?? {})) names.add(shard);
-    for (const live of shardLiveStates) names.add(live.shard);
-    if (defaultShard) names.add(defaultShard);
-    if (currentShard) names.add(currentShard);
-    return [...names].sort(compareShardName);
-  }, [currentShard, defaultShard, overview, shardLiveStates]);
+  const availableShards = useMemo(
+    () =>
+      collectAvailableSppShards({
+        overview,
+        shardLiveStates,
+        defaultShard,
+        extraShards: [currentShard],
+      }),
+    [currentShard, defaultShard, overview, shardLiveStates],
+  );
+  const availableShardsKey = availableShards.join('|');
+  const availableShardsRef = useRef(availableShards);
+  availableShardsRef.current = availableShards;
+
+  const isAllMode = availableShards.length >= 2 && viewMode === 'all';
 
   const shardColorMap = useMemo(
     () => buildShardColorMap(availableShards, palette.appearance),
     [availableShards, palette.appearance],
   );
+
+  // Order pills cleanly when multiple Shards exist: active SPP Shards first,
+  // unprobed/errored Shards next, known empty/non-SPP Shards last.
+  const orderedPillShards = useMemo(() => {
+    if (availableShards.length < 2) return availableShards;
+    const rankOf = (shard: string) => {
+      const snap = snapshots[buildSppSnapshotKey(serverUrl, shard, segment)];
+      if (snap?.parse?.status === 'ok' && snap.parse.payload !== null) return 0;
+      if (snap?.parse && snap.parse.status !== 'ok') return 2;
+      return 1;
+    };
+    return [...availableShards].sort((a, b) => {
+      const ra = rankOf(a);
+      const rb = rankOf(b);
+      if (ra !== rb) return ra - rb;
+      return compareShardName(a, b);
+    });
+  }, [availableShards, segment, serverUrl, snapshots]);
 
   const currentTick = useMemo(() => {
     const fromOverview = overview?.shardTimes?.[currentShard];
@@ -1288,15 +2972,34 @@ export function SppPanelView() {
       : null;
   }, [currentShard, overview?.shardTimes, shardLiveStates]);
 
+  const shardTicks = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const live of shardLiveStates) {
+      if (typeof live.gameTick === 'number' && Number.isFinite(live.gameTick)) {
+        map[live.shard] = live.gameTick;
+      }
+    }
+    if (overview?.shardTimes) {
+      for (const [shard, tick] of Object.entries(overview.shardTimes)) {
+        if (typeof tick === 'number' && Number.isFinite(tick)) {
+          map[shard] = tick;
+        }
+      }
+    }
+    return map;
+  }, [overview?.shardTimes, shardLiveStates]);
+
   const currentTickRef = useRef<number | null>(currentTick);
   currentTickRef.current = currentTick;
+  const shardTicksRef = useRef<Record<string, number>>(shardTicks);
+  shardTicksRef.current = shardTicks;
 
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const demoLocaleRef = useRef(locale);
 
   // Keep request identity independent of live tick pushes and locale so the
-  // fetch effect only runs on mount / shard / segment / account changes.
+  // fetch effect only runs on mount / shard / viewMode / segment / account changes.
   const requestParams = useMemo(
     () => ({
       mode,
@@ -1313,7 +3016,20 @@ export function SppPanelView() {
 
   useEffect(() => {
     if (!enabled || mode === 'unauthenticated') return;
-    void useSppPanelStore.getState().fetchSegment(
+    const store = useSppPanelStore.getState();
+    if (isAllMode) {
+      void store.fetchAllShards(
+        {
+          ...requestParams,
+          demoShardTicks: shardTicksRef.current,
+          demoLocale: localeRef.current,
+        },
+        availableShardsRef.current,
+        {force: mode === 'demo'},
+      );
+      return;
+    }
+    void store.fetchSegment(
       {
         ...requestParams,
         demoTick: currentTickRef.current,
@@ -1321,16 +3037,29 @@ export function SppPanelView() {
       },
       {shard: currentShard, force: mode === 'demo'},
     );
-  }, [currentShard, enabled, mode, requestParams, segment]);
+  }, [availableShardsKey, currentShard, enabled, isAllMode, mode, requestParams, segment]);
 
-  // Demo Mode only: rebuild the local snapshot immediately when locale changes.
+  // Demo Mode only: rebuild local snapshot(s) immediately when locale changes.
   // Live mode never refetches over HTTP for a locale switch.
   useEffect(() => {
     const prevLocale = demoLocaleRef.current;
     demoLocaleRef.current = locale;
     if (prevLocale === locale) return;
     if (!enabled || mode !== 'demo') return;
-    void useSppPanelStore.getState().fetchSegment(
+    const store = useSppPanelStore.getState();
+    if (isAllMode) {
+      void store.fetchAllShards(
+        {
+          ...requestParams,
+          demoShardTicks: shardTicksRef.current,
+          demoLocale: locale,
+        },
+        availableShardsRef.current,
+        {force: true},
+      );
+      return;
+    }
+    void store.fetchSegment(
       {
         ...requestParams,
         demoTick: currentTickRef.current,
@@ -1338,15 +3067,28 @@ export function SppPanelView() {
       },
       {shard: currentShard, force: true},
     );
-  }, [currentShard, enabled, locale, mode, requestParams, segment]);
+  }, [availableShardsKey, currentShard, enabled, isAllMode, locale, mode, requestParams, segment]);
+
+  const handleSelectAll = useCallback(() => {
+    if (viewMode === 'all') return;
+    void Haptics.selectionAsync();
+    // Never mutate sharedShard when returning to All view.
+    setViewMode('all');
+  }, [setViewMode, viewMode]);
 
   const handleSelectShard = useCallback(
     (shard: string) => {
-      if (!accountKey || shard === currentShard) return;
+      if (!accountKey) return;
+      if (!isAllMode && shard === currentShard) return;
       void Haptics.selectionAsync();
-      setSharedActiveShard(accountKey, shard, {manual: true});
+      if (isAllMode) {
+        setViewMode('shard');
+      }
+      if (shard !== currentShard) {
+        setSharedActiveShard(accountKey, shard, {manual: true});
+      }
     },
-    [accountKey, currentShard],
+    [accountKey, currentShard, isAllMode, setViewMode],
   );
 
   const handleOpenSettings = useCallback(() => {
@@ -1355,15 +3097,16 @@ export function SppPanelView() {
   }, [router]);
 
   const navigateToRoom = useCallback(
-    (room: unknown) => {
+    (room: unknown, targetShard?: string) => {
       const auth = useAuthStore.getState();
       if (auth.mode === 'unauthenticated') return;
       const normalized = String(room ?? '').trim().toUpperCase();
       if (!isValidRoomName(normalized)) return;
+      const resolvedShard = targetShard?.trim() || currentShard;
       void Haptics.selectionAsync();
       router.push({
         pathname: '/room/[roomName]',
-        params: {roomName: normalized, shard: currentShard},
+        params: {roomName: normalized, shard: resolvedShard},
       });
     },
     [currentShard, router],
@@ -1378,123 +3121,314 @@ export function SppPanelView() {
     [mode],
   );
 
+  const allSnapshotInputs = useMemo<SppShardSnapshotInput[]>(
+    () =>
+      availableShards.map(shard => {
+        const snap = snapshots[buildSppSnapshotKey(serverUrl, shard, segment)];
+        return {
+          shard,
+          parse: snap?.parse ?? null,
+          fetchedAt: snap?.fetchedAt ?? null,
+          error: snap?.error ?? null,
+          errorStatus: snap?.errorStatus ?? null,
+          errorAt: snap?.errorAt ?? null,
+        };
+      }),
+    [availableShards, segment, serverUrl, snapshots],
+  );
+
+  const aggregated = useMemo(
+    () =>
+      isAllMode
+        ? aggregateSppShards(allSnapshotInputs, {
+            locale,
+            compactStyle,
+            shardTicks,
+          })
+        : null,
+    [allSnapshotInputs, compactStyle, isAllMode, locale, shardTicks],
+  );
+
   if (!enabled) return null;
 
-  const parse = snapshot?.parse ?? null;
-  const payload: SppPayload | null = parse?.status === 'ok' ? parse.payload : null;
-  const staleness = payload ? computeSppStaleness(payload.t, currentTick) : null;
-  const cachedError = snapshot?.error ?? null;
-  const hasAlertItems = (payload?.alerts?.length ?? 0) > 0;
-  const hasCards = (payload?.cards?.length ?? 0) > 0;
-  const hasSys = Boolean(payload?.sys);
-  const hasContent = hasSys || hasAlertItems || hasCards;
-  const firstSection: 'sys' | 'alerts' | 'cards' | null = payload
-    ? hasSys
-      ? 'sys'
-      : hasAlertItems
-        ? 'alerts'
-        : hasCards
-          ? 'cards'
-          : null
-    : null;
-  const meta = payload ? (
-    <PanelMeta
-      payload={payload}
-      staleness={staleness}
-      cached={Boolean(cachedError)}
-      palette={palette}
-      t={t}
-    />
-  ) : null;
   const availableWidth = Math.max(0, screenWidth - SPACING.lg * 2);
 
-  let content: React.ReactNode;
-  if (!snapshot) {
-    content = (
-      <View style={[styles.loadingCard, {backgroundColor: palette.bgCard}]}>
-        <ActivityIndicator size="small" color={palette.accent} />
-        <Text style={[styles.noticeDesc, {color: palette.textSecondary}]}>
-          {t('spp.panel.loading')}
-        </Text>
-      </View>
+  let banner: React.ReactNode = null;
+  let content: React.ReactNode = null;
+
+  if (isAllMode && aggregated) {
+    const anyLoading =
+      allBatchLoading ||
+      availableShards.some(s => loadingKeys[buildSppSnapshotKey(serverUrl, s, segment)]);
+    const anyProbed = availableShards.some(
+      s => Boolean(snapshots[buildSppSnapshotKey(serverUrl, s, segment)]),
     );
-  } else if (snapshot.error && !snapshot.parse) {
-    const statusLabel =
-      snapshot.errorStatus === 429
-        ? t('spp.settings.statusRateLimited')
-        : t('spp.settings.statusNetworkFailed');
-    content = (
-      <PanelNotice
-        title={statusLabel}
-        desc={snapshot.error}
-        actionLabel={t('spp.panel.goSettings')}
-        onAction={handleOpenSettings}
-        palette={palette}
-      />
-    );
-  } else if (parse && parse.status === 'ok' && payload) {
-    content = (
-      <View style={styles.panelSections}>
-        {payload.sys ? (
-          <SysSection
-            sys={payload.sys}
+
+    if (allBatchRateLimited && aggregated.activeShards.length > 0) {
+      banner = (
+        <View style={[styles.errorStrip, {backgroundColor: palette.warningSoft}]}>
+          <Text style={[styles.errorStripText, {color: palette.warning}]}>
+            {t('spp.panel.allRateLimitedBanner')}
+          </Text>
+        </View>
+      );
+    } else if (
+      (allBatchError || aggregated.failedShards.length > 0 || aggregated.cachedShards.length > 0) &&
+      aggregated.activeShards.length > 0
+    ) {
+      const firstErr =
+        allBatchError ??
+        aggregated.cachedShards[0]?.error ??
+        aggregated.failedShards[0]?.error ??
+        'Request failed';
+      banner = (
+        <View style={[styles.errorStrip, {backgroundColor: palette.warningSoft}]}>
+          <Text style={[styles.errorStripText, {color: palette.warning}]}>
+            {t('spp.panel.allPartialErrorBanner', {message: firstErr})}
+          </Text>
+        </View>
+      );
+    }
+
+    if (aggregated.activeShards.length === 0) {
+      if (anyLoading || !anyProbed) {
+        content = (
+          <View style={[styles.loadingCard, {backgroundColor: palette.bgCard}]}>
+            <ActivityIndicator size="small" color={palette.accent} />
+            <Text style={[styles.noticeDesc, {color: palette.textSecondary}]}>
+              {t('spp.panel.loading')}
+            </Text>
+          </View>
+        );
+      } else if (
+        aggregated.failedShards.length > 0 &&
+        aggregated.inactiveShards.length === 0
+      ) {
+        const has429 =
+          allBatchRateLimited ||
+          aggregated.failedShards.some(f => f.errorStatus === 429);
+        content = (
+          <PanelNotice
+            title={
+              has429 ? t('spp.settings.statusRateLimited') : t('spp.panel.allAllFailedTitle')
+            }
+            desc={allBatchError ?? aggregated.failedShards[0]?.error ?? undefined}
+            actionLabel={t('spp.panel.goSettings')}
+            onAction={handleOpenSettings}
             palette={palette}
-            locale={locale}
-            t={t}
-            meta={firstSection === 'sys' ? meta : undefined}
           />
-        ) : null}
-        {hasAlertItems && payload.alerts ? (
-          <AlertsSection
-            alerts={payload.alerts}
+        );
+      } else {
+        content = (
+          <PanelNotice
+            title={t('spp.panel.allEmptyTitle')}
+            desc={t('spp.panel.allEmptyDesc', {segment})}
+            actionLabel={t('spp.panel.goSettings')}
+            onAction={handleOpenSettings}
             palette={palette}
-            t={t}
-            meta={firstSection === 'alerts' ? meta : undefined}
-            canNavigateRoom={canNavigateRoom}
-            onRoomPress={navigateToRoom}
           />
-        ) : null}
-        {hasCards && payload.cards
-          ? payload.cards.map((card, cardIndex) => (
-              <CardSection
-                key={card.id ?? `spp-card-${cardIndex}`}
-                card={card}
-                palette={palette}
-                locale={locale}
-                t={t}
-                availableWidth={availableWidth}
-                canNavigateRoom={canNavigateRoom}
-                onRoomPress={navigateToRoom}
-                meta={firstSection === 'cards' && cardIndex === 0 ? meta : undefined}
-              />
-            ))
-          : null}
-        {!hasContent ? (
-          <>
-            <View style={styles.standaloneMetaRow}>{meta}</View>
-            <PanelNotice
-              title={t('spp.panel.noCards')}
-              actionLabel={t('spp.panel.goSettings')}
-              onAction={handleOpenSettings}
+        );
+      }
+    } else {
+      const hasAllSys = aggregated.sys !== null;
+      const hasAllAlerts = aggregated.alerts.length > 0;
+      const hasAllCards = aggregated.cards.length > 0;
+      const hasAllContent = hasAllSys || hasAllAlerts || hasAllCards;
+      const allFirstSection: 'sys' | 'alerts' | 'cards' | null = hasAllSys
+        ? 'sys'
+        : hasAllAlerts
+          ? 'alerts'
+          : hasAllCards
+            ? 'cards'
+            : null;
+      const allMeta = (
+        <AllPanelMeta
+          aggregated={aggregated}
+          totalShards={availableShards.length}
+          palette={palette}
+          t={t}
+        />
+      );
+      content = (
+        <View style={styles.panelSections}>
+          {hasAllSys && aggregated.sys ? (
+            <AllSysSection
+              sys={aggregated.sys}
               palette={palette}
+              locale={locale}
+              t={t}
+              shardColorMap={shardColorMap}
+              allShards={availableShards}
+              meta={allFirstSection === 'sys' ? allMeta : undefined}
             />
-          </>
-        ) : null}
-      </View>
-    );
-  } else if (parse) {
-    const info = describePanelStatus(parse.status, segment, currentShard, t);
-    content = (
-      <PanelNotice
-        title={info.title}
-        desc={info.desc}
-        actionLabel={t('spp.panel.goSettings')}
-        onAction={handleOpenSettings}
-        palette={palette}
-      />
-    );
+          ) : null}
+          {hasAllAlerts ? (
+            <AllAlertsSection
+              alerts={aggregated.alerts}
+              palette={palette}
+              t={t}
+              shardColorMap={shardColorMap}
+              allShards={availableShards}
+              meta={allFirstSection === 'alerts' ? allMeta : undefined}
+              canNavigateRoom={canNavigateRoom}
+              onRoomPress={navigateToRoom}
+            />
+          ) : null}
+          {hasAllCards
+            ? aggregated.cards.map((card, cardIndex) => (
+                <AllCardSection
+                  key={card.key}
+                  card={card}
+                  palette={palette}
+                  locale={locale}
+                  t={t}
+                  shardColorMap={shardColorMap}
+                  allShards={availableShards}
+                  availableWidth={availableWidth}
+                  canNavigateRoom={canNavigateRoom}
+                  onRoomPress={navigateToRoom}
+                  meta={allFirstSection === 'cards' && cardIndex === 0 ? allMeta : undefined}
+                />
+              ))
+            : null}
+          {!hasAllContent ? (
+            <>
+              <View style={styles.standaloneMetaRow}>{allMeta}</View>
+              <PanelNotice
+                title={t('spp.panel.noAlertsOrCards')}
+                actionLabel={t('spp.panel.goSettings')}
+                onAction={handleOpenSettings}
+                palette={palette}
+              />
+            </>
+          ) : null}
+        </View>
+      );
+    }
   } else {
-    content = null;
+    const parse = snapshot?.parse ?? null;
+    const payload: SppPayload | null = parse?.status === 'ok' ? parse.payload : null;
+    const staleness = payload ? computeSppStaleness(payload.t, currentTick) : null;
+    const cachedError = snapshot?.error ?? null;
+    const hasAlertItems = (payload?.alerts?.length ?? 0) > 0;
+    const hasCards = (payload?.cards?.length ?? 0) > 0;
+    const hasSys = Boolean(payload?.sys);
+    const hasContent = hasSys || hasAlertItems || hasCards;
+    const firstSection: 'sys' | 'alerts' | 'cards' | null = payload
+      ? hasSys
+        ? 'sys'
+        : hasAlertItems
+          ? 'alerts'
+          : hasCards
+            ? 'cards'
+            : null
+      : null;
+    const meta = payload ? (
+      <PanelMeta
+        payload={payload}
+        staleness={staleness}
+        cached={Boolean(cachedError)}
+        palette={palette}
+        t={t}
+      />
+    ) : null;
+
+    if (cachedError && snapshot?.parse) {
+      banner = (
+        <View style={[styles.errorStrip, {backgroundColor: palette.warningSoft}]}>
+          <Text style={[styles.errorStripText, {color: palette.warning}]}>
+            {t('spp.panel.refreshFailed', {message: cachedError})}
+          </Text>
+        </View>
+      );
+    }
+
+    if (!snapshot) {
+      content = (
+        <View style={[styles.loadingCard, {backgroundColor: palette.bgCard}]}>
+          <ActivityIndicator size="small" color={palette.accent} />
+          <Text style={[styles.noticeDesc, {color: palette.textSecondary}]}>
+            {t('spp.panel.loading')}
+          </Text>
+        </View>
+      );
+    } else if (snapshot.error && !snapshot.parse) {
+      const statusLabel =
+        snapshot.errorStatus === 429
+          ? t('spp.settings.statusRateLimited')
+          : t('spp.settings.statusNetworkFailed');
+      content = (
+        <PanelNotice
+          title={statusLabel}
+          desc={snapshot.error}
+          actionLabel={t('spp.panel.goSettings')}
+          onAction={handleOpenSettings}
+          palette={palette}
+        />
+      );
+    } else if (parse && parse.status === 'ok' && payload) {
+      content = (
+        <View style={styles.panelSections}>
+          {payload.sys ? (
+            <SysSection
+              sys={payload.sys}
+              palette={palette}
+              locale={locale}
+              t={t}
+              meta={firstSection === 'sys' ? meta : undefined}
+            />
+          ) : null}
+          {hasAlertItems && payload.alerts ? (
+            <AlertsSection
+              alerts={payload.alerts}
+              palette={palette}
+              t={t}
+              meta={firstSection === 'alerts' ? meta : undefined}
+              canNavigateRoom={canNavigateRoom}
+              onRoomPress={room => navigateToRoom(room, currentShard)}
+            />
+          ) : null}
+          {hasCards && payload.cards
+            ? payload.cards.map((card, cardIndex) => (
+                <CardSection
+                  key={card.id ?? `spp-card-${cardIndex}`}
+                  card={card}
+                  palette={palette}
+                  locale={locale}
+                  compactStyle={compactStyle}
+                  t={t}
+                  availableWidth={availableWidth}
+                  canNavigateRoom={canNavigateRoom}
+                  onRoomPress={room => navigateToRoom(room, currentShard)}
+                  meta={firstSection === 'cards' && cardIndex === 0 ? meta : undefined}
+                />
+              ))
+            : null}
+          {!hasContent ? (
+            <>
+              <View style={styles.standaloneMetaRow}>{meta}</View>
+              <PanelNotice
+                title={t('spp.panel.noCards')}
+                actionLabel={t('spp.panel.goSettings')}
+                onAction={handleOpenSettings}
+                palette={palette}
+              />
+            </>
+          ) : null}
+        </View>
+      );
+    } else if (parse) {
+      const info = describePanelStatus(parse.status, segment, currentShard, t);
+      content = (
+        <PanelNotice
+          title={info.title}
+          desc={info.desc}
+          actionLabel={t('spp.panel.goSettings')}
+          onAction={handleOpenSettings}
+          palette={palette}
+        />
+      );
+    }
   }
 
   return (
@@ -1505,8 +3439,41 @@ export function SppPanelView() {
           showsHorizontalScrollIndicator={false}
           style={styles.shardScroll}
           contentContainerStyle={styles.shardPills}>
-          {availableShards.map(shard => {
-            const active = shard === currentShard;
+          {availableShards.length >= 2 ? (
+            <Pressable
+              key="__all__"
+              accessibilityRole="button"
+              accessibilityState={{selected: isAllMode}}
+              accessibilityLabel={t('spp.panel.allSwitcherA11y')}
+              hitSlop={4}
+              onPress={handleSelectAll}
+              style={({pressed}) => [
+                styles.shardPill,
+                {
+                  backgroundColor: isAllMode ? palette.accentSoft : palette.bgMuted,
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}>
+              <Text
+                style={[
+                  styles.shardPillText,
+                  {color: isAllMode ? palette.accent : palette.textSecondary},
+                  isAllMode && styles.shardPillTextActive,
+                ]}
+                numberOfLines={1}>
+                {t('spp.panel.allShards')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {orderedPillShards.map(shard => {
+            const active = !isAllMode && shard === currentShard;
+            const snap = snapshots[buildSppSnapshotKey(serverUrl, shard, segment)];
+            const hasValidPayload =
+              snap?.parse?.status === 'ok' && snap.parse.payload !== null;
+            const knownInactive =
+              availableShards.length >= 2 &&
+              Boolean(snap?.parse) &&
+              snap?.parse?.status !== 'ok';
             const activeColor = getShardColor(shard, palette.appearance, shardColorMap);
             const activeSoft = getShardSoftColor(
               shard,
@@ -1525,13 +3492,27 @@ export function SppPanelView() {
                   styles.shardPill,
                   {
                     backgroundColor: active ? activeSoft : palette.bgMuted,
-                    opacity: pressed ? 0.65 : 1,
+                    opacity: pressed ? 0.65 : knownInactive && !active ? 0.58 : 1,
                   },
                 ]}>
+                {availableShards.length >= 2 && hasValidPayload ? (
+                  <View
+                    style={[
+                      styles.shardPillDot,
+                      {backgroundColor: activeColor},
+                    ]}
+                  />
+                ) : null}
                 <Text
                   style={[
                     styles.shardPillText,
-                    {color: active ? activeColor : palette.textSecondary},
+                    {
+                      color: active
+                        ? activeColor
+                        : knownInactive
+                          ? palette.textMuted
+                          : palette.textSecondary,
+                    },
                     active && styles.shardPillTextActive,
                   ]}
                   numberOfLines={1}>
@@ -1563,13 +3544,7 @@ export function SppPanelView() {
         </Pressable>
       </View>
 
-      {cachedError && snapshot?.parse ? (
-        <View style={[styles.errorStrip, {backgroundColor: palette.warningSoft}]}>
-          <Text style={[styles.errorStripText, {color: palette.warning}]}>
-            {t('spp.panel.refreshFailed', {message: cachedError})}
-          </Text>
-        </View>
-      ) : null}
+      {banner}
 
       {content}
     </View>
@@ -1597,9 +3572,18 @@ const styles = StyleSheet.create({
     paddingRight: 2,
   },
   shardPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: RADIUS.pill,
+    flexShrink: 0,
+  },
+  shardPillDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
     flexShrink: 0,
   },
   shardPillText: {
@@ -2052,5 +4036,193 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
     padding: SPACING.lg,
+  },
+  shardTagBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
+  },
+  shardTagText: {
+    fontSize: 10,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  allCardTrailingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  scopeBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: RADIUS.pill,
+    flexShrink: 0,
+  },
+  scopeBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  sysShardStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  sysShardChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADIUS.sm,
+  },
+  sysShardChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  allStatLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  allFlexLabel: {
+    flex: 1,
+    minWidth: 0,
+  },
+  allBadgeStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    flexShrink: 0,
+  },
+  aggOpTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
+  aggOpText: {
+    fontSize: 9,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  allStatEntries: {
+    marginTop: 4,
+    gap: 3,
+  },
+  allStatEntryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  allStatEntryValueMuted: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  allStatPerShardList: {
+    marginTop: 3,
+    gap: 5,
+  },
+  allStatPerShardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  allStatPerShardLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
+  },
+  allStatPerShardValue: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  allStatPerShardRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
+  allListSubStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 7,
+  },
+  allListSubChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: RADIUS.sm,
+  },
+  allListSubText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  allListSubRoom: {
+    fontSize: 10,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+  },
+  allListGroupLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  allListMultiRows: {
+    gap: 6,
+  },
+  allListMultiRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  allListMultiLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  allFlexValue: {
+    flex: 1,
+    minWidth: 0,
+  },
+  tableSourceStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 7,
+  },
+  tableEmbeddedFirstCell: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+  },
+  textShardWrap: {
+    paddingTop: 2,
+    flexShrink: 0,
   },
 });

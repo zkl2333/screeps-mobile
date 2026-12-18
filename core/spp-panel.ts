@@ -7,6 +7,7 @@
  * dependencies, so it can run directly in Node tests.
  */
 
+import {formatNumber, type CompactNumberStylePreference} from './format.ts';
 import {spp as enSpp} from './i18n/locales/en/spp.ts';
 import {spp as zhHansSpp} from './i18n/locales/zh-Hans/spp.ts';
 
@@ -35,6 +36,22 @@ export type SppTone = 'info' | 'ok' | 'warn' | 'err';
 
 export const SPP_TONES: readonly SppTone[] = ['info', 'ok', 'warn', 'err'] as const;
 
+export type SppScope = 'shard' | 'account';
+
+export const SPP_SCOPES: readonly SppScope[] = ['shard', 'account'] as const;
+
+export type SppAgg = 'sum' | 'avg' | 'min' | 'max';
+
+export const SPP_AGGS: readonly SppAgg[] = ['sum', 'avg', 'min', 'max'] as const;
+
+export type SppValueFormat = 'number' | 'compact' | 'percent';
+
+export const SPP_VALUE_FORMATS: readonly SppValueFormat[] = [
+  'number',
+  'compact',
+  'percent',
+] as const;
+
 export interface SppSys {
   cpu?: number;
   limit?: number;
@@ -55,6 +72,9 @@ export interface SppStatItem {
   delta?: string;
   tone?: SppTone;
   room?: string;
+  scope?: SppScope;
+  agg?: SppAgg;
+  fmt?: SppValueFormat;
 }
 
 export interface SppStatBlock {
@@ -77,6 +97,9 @@ export interface SppListItem {
   value: string | number;
   tone?: SppTone;
   room?: string;
+  scope?: SppScope;
+  agg?: SppAgg;
+  fmt?: SppValueFormat;
 }
 
 export interface SppListBlock {
@@ -112,6 +135,7 @@ export interface SppCard {
   title: string;
   badge?: string;
   tone?: SppTone;
+  scope?: SppScope;
   blocks: SppBlock[];
 }
 
@@ -190,12 +214,29 @@ const ENVELOPE_KEYS = new Set(['v', 't', 'sys', 'alerts', 'cards']);
 const SYS_KEYS: readonly (keyof SppSys)[] = ['cpu', 'limit', 'bucket', 'gcl', 'gpl'];
 const SYS_KEY_SET = new Set<string>(SYS_KEYS);
 const ALERT_KEYS = new Set(['tone', 'text', 'room']);
-const CARD_KEYS = new Set(['id', 'title', 'badge', 'tone', 'blocks']);
+const CARD_KEYS = new Set(['id', 'title', 'badge', 'tone', 'scope', 'blocks']);
 const STAT_BLOCK_KEYS = new Set(['type', 'items']);
-const STAT_ITEM_KEYS = new Set(['label', 'value', 'delta', 'tone', 'room']);
+const STAT_ITEM_KEYS = new Set([
+  'label',
+  'value',
+  'delta',
+  'tone',
+  'room',
+  'scope',
+  'agg',
+  'fmt',
+]);
 const BAR_BLOCK_KEYS = new Set(['type', 'label', 'value', 'max', 'text', 'tone', 'room']);
 const LIST_BLOCK_KEYS = new Set(['type', 'items']);
-const LIST_ITEM_KEYS = new Set(['label', 'value', 'tone', 'room']);
+const LIST_ITEM_KEYS = new Set([
+  'label',
+  'value',
+  'tone',
+  'room',
+  'scope',
+  'agg',
+  'fmt',
+]);
 const TABLE_BLOCK_KEYS = new Set(['type', 'cols', 'rows', 'roomCol']);
 const TEXT_BLOCK_KEYS = new Set(['type', 'text', 'tone', 'room']);
 
@@ -213,6 +254,49 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isValidTone(value: unknown): value is SppTone {
   return typeof value === 'string' && (SPP_TONES as readonly string[]).includes(value);
+}
+
+function isValidScope(value: unknown): value is SppScope {
+  return typeof value === 'string' && (SPP_SCOPES as readonly string[]).includes(value);
+}
+
+function isValidAgg(value: unknown): value is SppAgg {
+  return typeof value === 'string' && (SPP_AGGS as readonly string[]).includes(value);
+}
+
+function isValidValueFormat(value: unknown): value is SppValueFormat {
+  return typeof value === 'string' && (SPP_VALUE_FORMATS as readonly string[]).includes(value);
+}
+
+/**
+ * Formats an SPP `stat` or `list` item value according to `fmt`:
+ * - String values ignore `fmt` and are returned verbatim.
+ * - `'compact'` delegates to `formatNumber(value, 'compact', locale)`.
+ * - `'percent'` renders direct percentage points (e.g. `37.4` -> `"37.4%"`, `100` -> `"100%"`),
+ *   never multiplying `[0, 1]` values by 100.
+ * - Default `'number'` delegates to `formatNumber(value, 'full', locale)`.
+ */
+export function formatSppValue(
+  value: string | number,
+  fmt: SppValueFormat | undefined,
+  locale: 'zh-Hans' | 'en',
+  compactStyle?: CompactNumberStylePreference,
+): string {
+  if (typeof value === 'string') return value;
+  if (!Number.isFinite(value)) return fmt === 'percent' ? '0%' : '0';
+  if (fmt === 'compact') {
+    return formatNumber(value, 'compact', locale, compactStyle);
+  }
+  if (fmt === 'percent') {
+    const normalized = value === 0 ? 0 : value;
+    const rounded = Math.round(normalized * 100) / 100;
+    const fixed = rounded
+      .toFixed(2)
+      .replace(/\.0+$/, '')
+      .replace(/(\.\d*[1-9])0+$/, '$1');
+    return `${fixed === '-0' ? '0' : fixed}%`;
+  }
+  return formatNumber(value, 'full', locale);
 }
 
 function clampPositiveInt(value: number | undefined, fallback: number): number {
@@ -392,6 +476,60 @@ function makeFailure(
   };
 }
 
+function applyItemAggregationHints(
+  rawItem: Record<string, unknown>,
+  item: {value: string | number; scope?: SppScope; agg?: SppAgg; fmt?: SppValueFormat},
+  itemPath: string,
+  warnings: SppValidationIssue[],
+): void {
+  const isNumeric = typeof item.value === 'number' && Number.isFinite(item.value);
+  if (rawItem.scope !== undefined) {
+    if (isValidScope(rawItem.scope)) {
+      item.scope = rawItem.scope;
+    } else {
+      pushWarning(warnings, {
+        path: `${itemPath}.scope`,
+        code: 'invalid_scope',
+        message: 'Expected scope to be shard | account.',
+      });
+    }
+  }
+  if (rawItem.agg !== undefined) {
+    if (!isValidAgg(rawItem.agg)) {
+      pushWarning(warnings, {
+        path: `${itemPath}.agg`,
+        code: 'invalid_agg',
+        message: 'Expected agg to be sum | avg | min | max.',
+      });
+    } else if (!isNumeric) {
+      pushWarning(warnings, {
+        path: `${itemPath}.agg`,
+        code: 'agg_ignored_non_numeric',
+        message: 'agg hint ignored on non-numeric value.',
+      });
+    } else {
+      item.agg = rawItem.agg;
+    }
+  }
+  if (rawItem.fmt !== undefined) {
+    if (!isValidValueFormat(rawItem.fmt)) {
+      pushWarning(warnings, {
+        path: `${itemPath}.fmt`,
+        code: 'invalid_fmt',
+        message: 'Expected fmt to be number | compact | percent.',
+      });
+    } else if (!isNumeric) {
+      pushWarning(warnings, {
+        path: `${itemPath}.fmt`,
+        code: 'fmt_ignored_non_numeric',
+        message: 'fmt hint ignored on non-numeric value.',
+      });
+    } else {
+      item.fmt = rawItem.fmt;
+    }
+  }
+}
+
 function parseStatBlock(
   block: Record<string, unknown>,
   path: string,
@@ -479,6 +617,7 @@ function parseStatBlock(
         });
       }
     }
+    applyItemAggregationHints(rawItem, item, itemPath, warnings);
     items.push(item);
   }
   if (items.length === 0) return null;
@@ -632,6 +771,7 @@ function parseListBlock(
         });
       }
     }
+    applyItemAggregationHints(rawItem, item, itemPath, warnings);
     items.push(item);
   }
   if (items.length === 0) return null;
@@ -1162,6 +1302,16 @@ export function parseSppSegmentData(
             });
           }
         }
+        if (rawCard.scope !== undefined) {
+          if (isValidScope(rawCard.scope)) card.scope = rawCard.scope;
+          else {
+            pushWarning(warnings, {
+              path: `${cardPath}.scope`,
+              code: 'invalid_scope',
+              message: 'Expected scope to be shard | account.',
+            });
+          }
+        }
         const rawBlocks = rawCard.blocks;
         if (rawBlocks.length > maxBlocksPerCard) {
           pushWarning(warnings, {
@@ -1320,4 +1470,354 @@ export function createDemoSppPayload(
       },
     ],
   };
+}
+
+/**
+ * Builds per-Shard raw SPP v1 segment JSON strings for Demo Mode:
+ * - `shard0` / `shard1` / `shard2` return differentiated valid SPP v1 snapshots covering
+ *   `scope: 'account'`, `agg` + `fmt` (`compact` & direct `percent`), lossless string/non-agg
+ *   comparison, shared-column tables with duplicate room names across Shards (`W1N1`),
+ *   single-Shard exclusive cards, and severity-varied alerts.
+ * - `shard3` returns `null` (empty segment) to exercise pure-payload Shard admission.
+ */
+export function createDemoSppSegmentRaw(
+  shardInput?: string,
+  currentTick?: number,
+  locale: 'zh-Hans' | 'en' = 'en',
+): string | null {
+  const shard = typeof shardInput === 'string' && shardInput.trim() ? shardInput.trim() : 'shard0';
+  const tick =
+    typeof currentTick === 'number' && Number.isFinite(currentTick) && currentTick >= 0
+      ? Math.floor(currentTick)
+      : 48_291_500;
+  const copy = locale === 'zh-Hans' ? zhHansSpp.demo : enSpp.demo;
+
+  if (shard === 'shard3') {
+    return null;
+  }
+
+  if (shard === 'shard0') {
+    const payload: SppPayload = {
+      v: 1,
+      t: tick,
+      sys: {
+        cpu: 18.4,
+        limit: 40,
+        bucket: 8_920,
+        gcl: 14.37,
+        gpl: 4.12,
+      },
+      alerts: [
+        {tone: 'err', text: copy.alertHostile, room: 'W1N1'},
+        {tone: 'warn', text: copy.alertEnergyLow, room: 'W2N1'},
+        {tone: 'info', text: fillDemoShard(copy.alertInfo, shard)},
+      ],
+      cards: [
+        {
+          id: 'account-assets',
+          title: copy.accountCardTitle,
+          scope: 'account',
+          tone: 'info',
+          blocks: [
+            {
+              type: 'list',
+              items: [
+                {
+                  label: copy.credits,
+                  value: 2_480_000,
+                  tone: 'info',
+                  scope: 'account',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.pixelLabel,
+                  value: 1_420,
+                  tone: 'ok',
+                  scope: 'account',
+                  fmt: 'number',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'empire-kpi',
+          title: copy.empireTitle,
+          tone: 'ok',
+          blocks: [
+            {
+              type: 'stat',
+              items: [
+                {label: copy.energyNet, value: '+164', delta: '+8%', tone: 'ok'},
+                {label: copy.creepTotal, value: 42, delta: '-1', tone: 'info', agg: 'sum'},
+                {
+                  label: copy.storedEnergyTotal,
+                  value: 1_063_000,
+                  tone: 'info',
+                  agg: 'sum',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.storageFill,
+                  value: 64.5,
+                  tone: 'ok',
+                  agg: 'avg',
+                  fmt: 'percent',
+                },
+              ],
+            },
+            {
+              type: 'bar',
+              label: copy.storageRoom,
+              value: 640_000,
+              max: 1_000_000,
+              tone: 'info',
+              room: 'W1N1',
+            },
+          ],
+        },
+        {
+          id: 'room-table',
+          title: copy.ownedRoomsTitle,
+          blocks: [
+            {
+              type: 'table',
+              cols: [copy.colRoom, copy.colRcl, copy.colStorage, copy.colSpawn, copy.colSafe],
+              rows: [
+                ['W1N1', 8, 640_000, '2/3', false],
+                ['W2N1', 7, 118_000, '1/3', true],
+              ],
+              roomCol: 0,
+            },
+          ],
+        },
+        {
+          id: 'logistics-notes',
+          title: copy.logisticsTitle,
+          tone: 'warn',
+          blocks: [
+            {
+              type: 'list',
+              items: [
+                {label: copy.terminalQueue, value: 3, tone: 'info', room: 'W1N1', agg: 'sum'},
+                {label: copy.labReaction, value: copy.labReactionValue, tone: 'ok', room: 'W2N1'},
+              ],
+            },
+            {
+              type: 'text',
+              text: copy.logisticsText,
+              tone: 'warn',
+              room: 'W3N1',
+            },
+          ],
+        },
+      ],
+    };
+    return JSON.stringify(payload);
+  }
+
+  if (shard === 'shard1') {
+    const payload: SppPayload = {
+      v: 1,
+      t: tick + 2,
+      sys: {
+        cpu: 24.6,
+        limit: 60,
+        bucket: 9_610,
+        gcl: 14.38,
+        gpl: 4.12,
+      },
+      alerts: [
+        {tone: 'warn', text: copy.alertShard1Warn, room: 'E23S11'},
+        {tone: 'ok', text: copy.alertShard1Ok},
+      ],
+      cards: [
+        {
+          id: 'account-assets',
+          title: copy.accountCardTitle,
+          scope: 'account',
+          tone: 'info',
+          blocks: [
+            {
+              type: 'list',
+              items: [
+                {
+                  label: copy.credits,
+                  value: 2_485_000,
+                  tone: 'info',
+                  scope: 'account',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.pixelLabel,
+                  value: 1_425,
+                  tone: 'ok',
+                  scope: 'account',
+                  fmt: 'number',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'empire-kpi',
+          title: copy.empireTitle,
+          tone: 'ok',
+          blocks: [
+            {
+              type: 'stat',
+              items: [
+                {label: copy.energyNet, value: '+210', delta: '+12%', tone: 'ok', room: 'E23S11'},
+                {label: copy.creepTotal, value: 58, delta: '+2', tone: 'info', agg: 'sum'},
+                {
+                  label: copy.storedEnergyTotal,
+                  value: 1_230_000,
+                  tone: 'info',
+                  agg: 'sum',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.storageFill,
+                  value: 72.5,
+                  tone: 'ok',
+                  agg: 'avg',
+                  fmt: 'percent',
+                },
+              ],
+            },
+            {
+              type: 'bar',
+              label: copy.storageRoomShard1,
+              value: 810_000,
+              max: 1_000_000,
+              tone: 'ok',
+              room: 'E23S11',
+            },
+          ],
+        },
+        {
+          id: 'room-table',
+          title: copy.ownedRoomsTitle,
+          blocks: [
+            {
+              type: 'table',
+              cols: [copy.colRoom, copy.colRcl, copy.colStorage, copy.colSpawn, copy.colSafe],
+              rows: [
+                ['W1N1', 7, 420_000, '1/3', true],
+                ['E23S11', 8, 810_000, '3/3', true],
+              ],
+              roomCol: 0,
+            },
+          ],
+        },
+        {
+          id: 'logistics-notes',
+          title: copy.logisticsTitle,
+          tone: 'ok',
+          blocks: [
+            {
+              type: 'list',
+              items: [
+                {label: copy.terminalQueue, value: 2, tone: 'info', room: 'E23S11', agg: 'sum'},
+                {label: copy.labReaction, value: 'XUHO2', tone: 'ok', room: 'E23S11'},
+              ],
+            },
+            {
+              type: 'text',
+              text: copy.logisticsTextShard1,
+              tone: 'ok',
+              room: 'E23S11',
+            },
+          ],
+        },
+      ],
+    };
+    return JSON.stringify(payload);
+  }
+
+  if (shard === 'shard2') {
+    const payload: SppPayload = {
+      v: 1,
+      t: tick - 1,
+      sys: {
+        cpu: 11.2,
+        limit: 30,
+        bucket: 10_000,
+        gcl: 14.36,
+        gpl: 4.12,
+      },
+      alerts: [{tone: 'warn', text: copy.alertShard2Warn, room: 'W8S4'}],
+      cards: [
+        {
+          id: 'empire-kpi',
+          title: copy.empireTitle,
+          tone: 'info',
+          blocks: [
+            {
+              type: 'stat',
+              items: [
+                {label: copy.energyNet, value: '+88', tone: 'info', room: 'W8S4'},
+                {label: copy.creepTotal, value: 19, tone: 'info', agg: 'sum'},
+                {
+                  label: copy.storedEnergyTotal,
+                  value: 205_000,
+                  tone: 'info',
+                  agg: 'sum',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.storageFill,
+                  value: 68.5,
+                  tone: 'ok',
+                  agg: 'avg',
+                  fmt: 'percent',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'room-table',
+          title: copy.ownedRoomsTitle,
+          blocks: [
+            {
+              type: 'table',
+              cols: [copy.colRoom, copy.colRcl, copy.colStorage, copy.colSpawn, copy.colSafe],
+              rows: [['W8S4', 6, 205_000, '1/2', true]],
+              roomCol: 0,
+            },
+          ],
+        },
+        {
+          id: 'power-ops',
+          title: copy.powerHarvestTitle,
+          tone: 'info',
+          blocks: [
+            {
+              type: 'list',
+              items: [
+                {
+                  label: copy.powerMined,
+                  value: 1_250_000,
+                  tone: 'info',
+                  room: 'W8S4',
+                  fmt: 'compact',
+                },
+                {
+                  label: copy.opsStored,
+                  value: 48_500,
+                  tone: 'ok',
+                  room: 'W8S4',
+                  fmt: 'number',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    return JSON.stringify(payload);
+  }
+
+  return JSON.stringify(createDemoSppPayload(shard, tick, locale));
 }

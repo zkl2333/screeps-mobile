@@ -5,8 +5,10 @@ import {
   computeSppBarRatio,
   computeSppStaleness,
   createDemoSppPayload,
+  createDemoSppSegmentRaw,
   estimateSppUtf8Bytes,
   extractSppSummaryStats,
+  formatSppValue,
   normalizeSppSegmentNumber,
   parseSppSegmentData,
   planSppStatGrid,
@@ -473,4 +475,104 @@ test('estimateSppUtf8Bytes matches UTF-8 byte counts for ASCII and CJK', () => {
   assert.equal(estimateSppUtf8Bytes('é'), 2);
   assert.equal(estimateSppUtf8Bytes('中'), 3);
   assert.equal(estimateSppUtf8Bytes('😀'), 4);
+});
+
+test('parseSppSegmentData validates scope, agg, and fmt with forward-compatible warnings', () => {
+  const raw = JSON.stringify({
+    v: 1,
+    t: 4200,
+    cards: [
+      {
+        id: 'c1',
+        title: 'Account & Economy',
+        scope: 'account',
+        blocks: [
+          {
+            type: 'stat',
+            items: [
+              {label: 'Credits', value: 1200000, scope: 'account', agg: 'sum', fmt: 'compact'},
+              {label: 'Bucket %', value: 87.5, agg: 'avg', fmt: 'percent'},
+              {label: 'Bad enum', value: 10, scope: 'global', agg: 'median', fmt: 'currency'},
+              {label: 'String sum', value: '500K', agg: 'sum', fmt: 'percent'},
+            ],
+          },
+          {
+            type: 'list',
+            items: [
+              {label: 'Min RCL', value: 6, agg: 'min', fmt: 'number'},
+              {label: 'Max Energy', value: 900000, agg: 'max', fmt: 'compact'},
+              {label: 'Text row', value: 'steady', agg: 'avg', fmt: 'compact'},
+            ],
+          },
+        ],
+      },
+      {
+        title: 'Unknown card scope',
+        scope: 'galaxy',
+        blocks: [],
+      },
+    ],
+  });
+
+  const parsed = parseSppSegmentData(raw);
+  assert.equal(parsed.status, 'ok');
+  assert.ok(parsed.payload);
+  const cards = parsed.payload!.cards!;
+  assert.equal(cards[0].scope, 'account');
+  assert.equal(cards[1].scope, undefined);
+
+  const statItems = cards[0].blocks[0].type === 'stat' ? cards[0].blocks[0].items : [];
+  assert.deepEqual(statItems[0], {
+    label: 'Credits',
+    value: 1200000,
+    scope: 'account',
+    agg: 'sum',
+    fmt: 'compact',
+  });
+  assert.deepEqual(statItems[1], {
+    label: 'Bucket %',
+    value: 87.5,
+    agg: 'avg',
+    fmt: 'percent',
+  });
+  assert.deepEqual(statItems[2], {label: 'Bad enum', value: 10});
+  assert.deepEqual(statItems[3], {label: 'String sum', value: '500K'});
+
+  const listItems = cards[0].blocks[1].type === 'list' ? cards[0].blocks[1].items : [];
+  assert.deepEqual(listItems[0], {label: 'Min RCL', value: 6, agg: 'min', fmt: 'number'});
+  assert.deepEqual(listItems[1], {label: 'Max Energy', value: 900000, agg: 'max', fmt: 'compact'});
+  assert.deepEqual(listItems[2], {label: 'Text row', value: 'steady'});
+
+  const warningCodes = parsed.warnings.map(w => w.code);
+  assert.ok(warningCodes.includes('invalid_scope'));
+  assert.ok(warningCodes.includes('invalid_agg'));
+  assert.ok(warningCodes.includes('invalid_fmt'));
+  assert.ok(warningCodes.includes('agg_ignored_non_numeric'));
+  assert.ok(warningCodes.includes('fmt_ignored_non_numeric'));
+});
+
+test('formatSppValue renders percent directly without *100 scaling and ignores fmt for strings', () => {
+  assert.equal(formatSppValue(37.4, 'percent', 'en'), '37.4%');
+  assert.equal(formatSppValue(100, 'percent', 'zh-Hans'), '100%');
+  assert.equal(formatSppValue(0.5, 'percent', 'en'), '0.5%');
+  assert.equal(formatSppValue(68.500001, 'percent', 'en'), '68.5%');
+  assert.equal(formatSppValue(1_500_000, 'compact', 'en'), '1.5M');
+  assert.equal(formatSppValue(1_500, undefined, 'en'), '1,500');
+
+  // Strings always bypass fmt verbatim.
+  assert.equal(formatSppValue('0.5', 'percent', 'en'), '0.5');
+  assert.equal(formatSppValue('2.4M', 'compact', 'zh-Hans'), '2.4M');
+  assert.equal(formatSppValue('online', 'number', 'en'), 'online');
+});
+
+test('createDemoSppSegmentRaw differentiates shard0-2 and leaves shard3 empty', () => {
+  assert.equal(createDemoSppSegmentRaw('shard3', 5000, 'zh-Hans'), null);
+
+  for (const shard of ['shard0', 'shard1', 'shard2']) {
+    const raw = createDemoSppSegmentRaw(shard, 5000, 'en');
+    assert.ok(typeof raw === 'string' && raw.length > 0, `expected raw JSON for ${shard}`);
+    const parsed = parseSppSegmentData(raw);
+    assert.equal(parsed.status, 'ok');
+    assert.ok(parsed.payload);
+  }
 });

@@ -30,6 +30,7 @@ import {
   summarizeEmpireRooms,
 } from '@core/overview-metrics';
 import {getServerPresets} from '@core/screeps-routing';
+import {collectAvailableSppShards} from '@core/spp-aggregate';
 import {
   buildShardColorMap,
   compareShardName,
@@ -108,11 +109,22 @@ export default function OverviewScreen() {
 
   const sppEnabled = useSppPanelStore(s => s.enabled);
   const panelTab = useSppPanelStore(s => s.activeTab);
+  const panelViewMode = useSppPanelStore(s => s.viewMode);
   const setPanelTab = useSppPanelStore(s => s.setActiveTab);
   const sharedShard = useMarketStore(s => s.selectedShard);
   const [panelRefreshing, setPanelRefreshing] = useState(false);
   const panelActive = sppEnabled && panelTab === 'panel';
   const activePanelShard = sharedShard?.trim() || defaultShard || 'shard0';
+  const availablePanelShards = useMemo(
+    () =>
+      collectAvailableSppShards({
+        overview,
+        shardLiveStates,
+        defaultShard,
+        extraShards: [activePanelShard],
+      }),
+    [activePanelShard, defaultShard, overview, shardLiveStates],
+  );
   const compactHeaderActions = sppEnabled || shortcuts.length > 0;
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
@@ -316,21 +328,36 @@ export default function OverviewScreen() {
     if (mode === 'unauthenticated') return;
     setPanelRefreshing(true);
     try {
-      await useSppPanelStore.getState().fetchSegment(
-        {
-          mode,
-          profileId: activeProfileId,
-          serverUrl,
-          token: token ?? null,
-          defaultShard,
-          demoLocale: locale,
-        },
-        {shard: activePanelShard, force: true},
-      );
+      const requestParams = {
+        mode,
+        profileId: activeProfileId,
+        serverUrl,
+        token: token ?? null,
+        defaultShard,
+        demoShardTicks: overview?.shardTimes ?? null,
+        demoLocale: locale,
+      };
+      const store = useSppPanelStore.getState();
+      if (availablePanelShards.length >= 2 && panelViewMode === 'all') {
+        await store.fetchAllShards(requestParams, availablePanelShards, {force: true});
+      } else {
+        await store.fetchSegment(requestParams, {shard: activePanelShard, force: true});
+      }
     } finally {
       setPanelRefreshing(false);
     }
-  }, [activePanelShard, activeProfileId, defaultShard, locale, mode, serverUrl, token]);
+  }, [
+    activePanelShard,
+    activeProfileId,
+    availablePanelShards,
+    defaultShard,
+    locale,
+    mode,
+    overview?.shardTimes,
+    panelViewMode,
+    serverUrl,
+    token,
+  ]);
 
   useEffect(() => {
     if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;

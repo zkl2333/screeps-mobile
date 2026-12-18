@@ -17,7 +17,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {resolveAccountBucketKey} from '@core/account-buckets';
 import {formatBytes} from '@core/format';
-import {compareShardName} from '@core/shard-palette';
+import {collectAvailableSppShards} from '@core/spp-aggregate';
 import {
   extractSppSummaryStats,
   normalizeSppSegmentNumber,
@@ -97,17 +97,16 @@ export default function BotPanelSettingsScreen() {
   }, [accountKey, segment]);
   const segmentDraftValid = normalizeSppSegmentNumber(segmentDraft) !== null;
 
-  const availableShards = useMemo(() => {
-    const names = new Set<string>();
-    for (const shard of overview?.shards ?? []) names.add(shard);
-    for (const info of overview?.shardInfos ?? []) names.add(info.name);
-    for (const shard of Object.keys(overview?.account?.cpuShard ?? {})) names.add(shard);
-    for (const shard of Object.keys(overview?.shardTimes ?? {})) names.add(shard);
-    for (const live of shardLiveStates) names.add(live.shard);
-    if (fallbackShard) names.add(fallbackShard);
-    if (testShard) names.add(testShard);
-    return [...names].sort(compareShardName);
-  }, [fallbackShard, overview, shardLiveStates, testShard]);
+  const availableShards = useMemo(
+    () =>
+      collectAvailableSppShards({
+        overview,
+        shardLiveStates,
+        defaultShard,
+        extraShards: [fallbackShard, testShard],
+      }),
+    [defaultShard, fallbackShard, overview, shardLiveStates, testShard],
+  );
 
   const currentTick = useMemo(() => {
     const fromOverview = overview?.shardTimes?.[testShard];
