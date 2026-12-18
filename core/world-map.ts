@@ -4,7 +4,7 @@ import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {getDemoWorldMapRoomSkin} from './room-decorations.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
-import {heatFill, heatMetrics, heatModes, parseHeatMode, type HeatMode} from './world-map-stats.ts';
+import {heatMetrics, heatModes, parseHeatMode, type HeatMode} from './world-map-stats.ts';
 import {formatRoomName, getWorldBoundsFromSize, isWithinWorldBounds, classifyRoomSector, parseRoomName} from './world-coords.ts';
 
 export type WorldMapDisplayMode =
@@ -91,18 +91,13 @@ export function formatZoneRemainingDuration(until: number | null | undefined, no
 
 export type MapStatName = Exclude<WorldMapDisplayMode, 'none'>;
 
-export interface MapLegendItem {
-  label: string;
-  color: string;
-}
-
 export interface WorldMapDisplayModeMeta {
   id: WorldMapDisplayMode;
   label: string;
   shortLabel: string;
   description: string;
   statName: MapStatName;
-  legend: readonly MapLegendItem[];
+  accentColor: string;
 }
 
 export const OFFICIAL_MAP_TILE_CDN_BASE = 'https://d3os7yery2usni.cloudfront.net/map';
@@ -116,6 +111,29 @@ export const MINERAL_COLORS: Record<string, string> = {
   Z: '#FFD54F',
   X: '#EF5350',
 };
+
+export interface WorldMapMineralColorPair {
+  primary: string;
+  dark: string;
+}
+
+/**
+ * Calibrated primary and shadow tones for the world-map mineral overlay layer.
+ */
+export const WORLD_MAP_MINERAL_COLORS: Record<string, WorldMapMineralColorPair> = {
+  H: {primary: '#979797', dark: '#4C4C4C'},
+  O: {primary: '#979797', dark: '#4C4C4C'},
+  U: {primary: '#75D5F5', dark: '#26607E'},
+  L: {primary: '#6CF0A9', dark: '#345F46'},
+  K: {primary: '#9976F7', dark: '#4D1C9B'},
+  Z: {primary: '#F7D492', dark: '#5B4C32'},
+  X: {primary: '#F3817F', dark: '#703232'},
+};
+
+export function getWorldMapMineralColors(mineralType: string): WorldMapMineralColorPair {
+  const key = String(mineralType ?? '').trim().toUpperCase();
+  return WORLD_MAP_MINERAL_COLORS[key] ?? WORLD_MAP_MINERAL_COLORS.U;
+}
 
 const MINERAL_KEYS = ['H', 'O', 'U', 'L', 'K', 'Z', 'X'] as const;
 const MINERAL_KEY_SET = new Set<string>(MINERAL_KEYS);
@@ -159,51 +177,40 @@ export const MINERAL_LABELS: Record<string, string> = new Proxy<Record<string, s
 interface WorldMapDisplayModeSpec {
   id: WorldMapDisplayMode;
   statName: MapStatName;
-  legendColors: readonly string[];
+  accentColor: string;
 }
 
 const WORLD_MAP_DISPLAY_MODE_SPECS: readonly WorldMapDisplayModeSpec[] = [
   {
     id: 'none',
     statName: 'owner0',
-    legendColors: ['#22FF44', '#FF3B3B', '#FFEB3B', '#76787C'],
+    accentColor: '#00FF00',
   },
   {
     id: 'owner0',
     statName: 'owner0',
-    legendColors: ['#30D158', '#5AC8FA', '#57FF59', '#006EFF', '#FFE800'],
+    accentColor: '#30D158',
   },
   {
     id: 'minerals0',
     statName: 'minerals0',
-    legendColors: [
-      MINERAL_COLORS.H,
-      MINERAL_COLORS.O,
-      MINERAL_COLORS.U,
-      MINERAL_COLORS.L,
-      MINERAL_COLORS.K,
-      MINERAL_COLORS.Z,
-      MINERAL_COLORS.X,
-    ],
+    accentColor: WORLD_MAP_MINERAL_COLORS.U.primary,
   },
   {
     id: 'terminal0',
     statName: 'terminal0',
-    legendColors: ['#4FD8FF', '#9A9A9A', 'rgba(79, 216, 255, 0.7)'],
+    accentColor: '#4FD8FF',
   },
-  ...heatModes.map(({id}) => ({
+  ...heatModes.map(({metric, id}) => ({
     id,
     statName: id,
-    legendColors: [],
+    accentColor: heatMetrics[metric],
   })),
 ];
 
-function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta {
+function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedLocale): WorldMapDisplayModeMeta {
   const opts = locale ? {lng: locale} : undefined;
   const heat = parseHeatMode(spec.id);
-  const colors = heat
-    ? [0.15, 0.43, 0.72, 1].map(ratio => heatFill(heatMetrics[heat.metric], ratio, overview))
-    : spec.legendColors;
   const key = heat ? 'world.heat.' + heat.metric : 'world.modes.' + spec.id;
   const suffix = heat ? ' · ' + tDynamic('world.shortPeriods.p' + heat.period, opts) : '';
   return {
@@ -212,10 +219,7 @@ function buildDisplayModeMeta(spec: WorldMapDisplayModeSpec, locale?: SupportedL
     shortLabel: tDynamic(key + '.shortLabel', opts) + suffix,
     description: tDynamic(heat ? 'world.heat.description' : key + '.description', opts),
     statName: spec.statName,
-    legend: colors.map((color, idx) => ({
-      label: tDynamic((heat ? 'world.heat' : key) + '.legend' + idx, opts),
-      color,
-    })),
+    accentColor: spec.accentColor,
   };
 }
 
@@ -229,18 +233,18 @@ export function partitionWorldMapDisplayModes(modes: readonly WorldMapDisplayMod
   return {base, heat};
 }
 
-export function getWorldMapDisplayModes(locale?: SupportedLocale, overview = false): WorldMapDisplayModeMeta[] {
-  return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale, overview));
+export function getWorldMapDisplayModes(locale?: SupportedLocale, _overview = false): WorldMapDisplayModeMeta[] {
+  return WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => buildDisplayModeMeta(spec, locale));
 }
 
 export const WORLD_MAP_DISPLAY_MODES: readonly WorldMapDisplayModeMeta[] =
   WORLD_MAP_DISPLAY_MODE_SPECS.map(spec => ({
     id: spec.id,
     statName: spec.statName,
+    accentColor: spec.accentColor,
     get label() { return buildDisplayModeMeta(spec).label; },
     get shortLabel() { return buildDisplayModeMeta(spec).shortLabel; },
     get description() { return buildDisplayModeMeta(spec).description; },
-    get legend() { return buildDisplayModeMeta(spec).legend; },
   }));
 
 export function getDisplayModeMeta(

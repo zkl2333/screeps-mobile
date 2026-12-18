@@ -1,4 +1,4 @@
-import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, shouldDrawBadgeBackdrop, type ShardClock} from '../core/world-map-stats.ts';
+import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, type ShardClock} from '../core/world-map-stats.ts';
 import {
   clampRoomDpr,
   DEFAULT_ROOM_DPR_CAP,
@@ -35,8 +35,8 @@ import {
 } from '../core/world-coords.ts';
 import {
   buildOfficialMapTileUrl,
-  getMineralColor,
   getPlayerColor,
+  getWorldMapMineralColors,
   isZoneActive,
   normalizeWorldMapDisplayMode,
   type MapRoomSkin,
@@ -342,8 +342,39 @@ export function resolveRoomZoneKind(
   return null;
 }
 
+export interface SafeModeBorderRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  lineWidth: number;
+}
+
 /**
- * Resolves the full-cell yellow tint fill for active safe-mode rooms.
+ * Computes the inset stroke rectangle (1/50 room width) for an active safe-mode room
+ * so the border sits flush inside the room boundary while keeping the interior transparent.
+ */
+export function computeSafeModeBorderRect(
+  rx: number,
+  ry: number,
+  cellPx: number,
+): SafeModeBorderRect | null {
+  if (!Number.isFinite(cellPx) || cellPx <= 0) return null;
+  const lineWidth = Math.min(cellPx, Math.max(1, cellPx / 50));
+  const half = lineWidth * 0.5;
+  const span = cellPx - lineWidth;
+  if (span <= 0) return null;
+  return {
+    x: rx + half,
+    y: ry + half,
+    width: span,
+    height: span,
+    lineWidth,
+  };
+}
+
+/**
+ * Resolves the yellow border stroke color for active safe-mode rooms.
  */
 export function resolveSafeModeOverlayFill(
   stat: Pick<SeamlessWorldRoomData, 'safeMode' | 'safeModeUntil'> | undefined,
@@ -359,11 +390,6 @@ export function resolveSafeModeOverlayFill(
 export const WORLD_ZONE_BORDER_RGB: Record<Exclude<RoomZoneKind, null>, RgbTuple> = {
   novice: [87, 255, 89],
   respawn: [0, 110, 255],
-};
-
-export const WORLD_ZONE_FILL_COLOR: Record<Exclude<RoomZoneKind, null>, string> = {
-  novice: `rgba(87, 255, 89, ${25 / 255})`,
-  respawn: `rgba(0, 110, 255, ${40 / 255})`,
 };
 
 export interface ZoneBorderEdges {
@@ -393,8 +419,8 @@ export function resolveZoneBorderEdges(
 
 /**
  * Resolve fill tint for Power highlight mode:
- * - `isPowerEnabled === true` (active normal room): `rgba(255, 50, 50, 0.20)`
- * - `isPowerEnabled === false` (loaded normal/non-closed room): `rgba(0, 110, 255, 0.16)`
+ * - `isPowerEnabled === true` (active normal room): `rgba(255, 50, 50, 50/255)`
+ * - `isPowerEnabled === false` (loaded normal/non-closed room): `rgba(0, 110, 255, 40/255)`
  * - Closed / out-of-borders / unknown: `null`
  */
 export function resolvePowerHighlightFill(
@@ -406,32 +432,71 @@ export function resolvePowerHighlightFill(
     return null;
   }
   if (stat.isPowerEnabled === true) {
-    return 'rgba(255, 50, 50, 0.20)';
+    return `rgba(255, 50, 50, ${50 / 255})`;
   }
   if (stat.isPowerEnabled === false) {
-    return 'rgba(0, 110, 255, 0.16)';
+    return `rgba(0, 110, 255, ${40 / 255})`;
   }
   return null;
 }
 
 /**
  * Resolve overlay mask for the independent AvailableLayer:
- * closed / out-of-borders / non-normal / future openTime rooms (unless safeMode) -> `rgba(0, 0, 0, 0.50)`.
+ * `(!isNormal && !hasSafeMode) || isPendingOpen` -> `rgba(0, 0, 0, 0.50)`.
+ * Future `openTime` takes precedence over `safeMode`.
  */
 export function resolveAvailableMaskFill(
   stat: Pick<SeamlessWorldRoomData, 'status' | 'openTime' | 'safeMode'> | null | undefined,
   nowMs = Date.now(),
 ): string | null {
   if (!stat) return null;
-  const hasSafeMode = Boolean(stat.safeMode);
-  if (hasSafeMode) return null;
   const status = typeof stat.status === 'string' && stat.status ? stat.status : 'normal';
+  const isNormal = status === 'normal';
+  const hasSafeMode = Boolean(stat.safeMode);
   const isPendingOpen =
     typeof stat.openTime === 'number' && Number.isFinite(stat.openTime) && stat.openTime > nowMs;
-  if (status === 'closed' || status === 'out of borders' || status !== 'normal' || isPendingOpen) {
+  if ((!isNormal && !hasSafeMode) || isPendingOpen) {
     return 'rgba(0, 0, 0, 0.50)';
   }
   return null;
+}
+
+export const MAP_VISUAL_SCALE_ALPHA = 50 / 64;
+export const MAP_VISUAL_DASH_BASE = 3 / MAP_VISUAL_SCALE_ALPHA;
+export const MAP_VISUAL_DASH_GAP_BASE = 2.5 / MAP_VISUAL_SCALE_ALPHA;
+export const MAP_VISUAL_DOT_BASE = 1 / MAP_VISUAL_SCALE_ALPHA;
+export const MAP_VISUAL_DOT_GAP_BASE = 2 / MAP_VISUAL_SCALE_ALPHA;
+export const MAP_VISUAL_MIN_FONT_PX = 4;
+
+export interface MapVisualStrokeSpec {
+  lineWidth: number;
+  lineCap: CanvasLineCap;
+  lineJoin: CanvasLineJoin;
+  lineDash: number[];
+}
+
+export function resolveMapVisualStrokeSpec(
+  widthTiles: number,
+  lineStyle: MapVisualLineStyle,
+  tilePx: number,
+): MapVisualStrokeSpec {
+  const lineWidth = Math.max(1, Math.min(24, widthTiles * tilePx));
+  let lineDash: number[] = [];
+  if (lineStyle === 'dashed') {
+    lineDash = [MAP_VISUAL_DASH_BASE * lineWidth, MAP_VISUAL_DASH_GAP_BASE * lineWidth];
+  } else if (lineStyle === 'dotted') {
+    lineDash = [MAP_VISUAL_DOT_BASE * lineWidth, MAP_VISUAL_DOT_GAP_BASE * lineWidth];
+  }
+  return {
+    lineWidth,
+    lineCap: 'butt',
+    lineJoin: 'round',
+    lineDash,
+  };
+}
+
+export function shouldRenderMapVisualText(fontSizeTiles: number, tilePx: number): boolean {
+  return fontSizeTiles * tilePx >= MAP_VISUAL_MIN_FONT_PX;
 }
 
 export type ClaimableMaskStatInput = Partial<
@@ -596,12 +661,67 @@ export function computeOfficialBadgeRadius(
 ): number {
   if (!Number.isFinite(cellPx) || cellPx <= 0) return 0;
   if (isReserved || level <= 0) {
-    const diameter = Math.max(4, cellPx * 0.18);
+    const diameter = Math.max(4, cellPx * 0.2);
     return Math.min(cellPx * 0.45, diameter / 2);
   }
   const clampedLevel = Math.max(1, Math.min(8, Math.round(level)));
-  const diameter = Math.max(5, (0.042 * clampedLevel + 0.184) * cellPx);
+  const diameter = Math.max(5, (0.05 * clampedLevel + 0.2) * cellPx);
   return Math.min(cellPx * 0.45, diameter / 2);
+}
+
+export const TERMINAL_HITS_BUCKETS = 20;
+export const TERMINAL_NODE_SIZE_RATIO = 24 / 64;
+export const TERMINAL_RING_RADIUS_RATIO = 15 / 64;
+export const TERMINAL_RING_WIDTH_RATIO = 2.5 / 64;
+export const TERMINAL_LINK_WIDTH_RATIO = 3 / 64;
+export const TERMINAL_LINK_COLOR = 'rgba(79, 216, 255, 0.7)';
+export const TERMINAL_RING_TRACK_COLOR = 'rgba(255, 255, 255, 0.2)';
+export const TERMINAL_ACTIVE_COLOR = '#4FD8FF';
+export const TERMINAL_INACTIVE_COLOR = '#9A9A9A';
+
+export interface TerminalRingSpec {
+  bucket: number;
+  drawForegroundArc: boolean;
+  trackColor: string;
+  arcColor: string;
+  startAngle: number;
+  endAngle: number;
+}
+
+/**
+ * Resolves the damaged progress ring geometry and colors for a Terminal relay node.
+ * Returns null when hitsMax is non-positive or hits are full (bucket >= TERMINAL_HITS_BUCKETS).
+ * At bucket 0, only the background track is drawn (no foreground arc).
+ */
+export function resolveTerminalRingSpec(
+  hits: number | null | undefined,
+  hitsMax: number | null | undefined,
+  active: boolean,
+): TerminalRingSpec | null {
+  const safeHits = typeof hits === 'number' && Number.isFinite(hits) ? Math.max(0, hits) : null;
+  const safeHitsMax = typeof hitsMax === 'number' && Number.isFinite(hitsMax) ? hitsMax : 0;
+  if (safeHitsMax <= 0) return null;
+  const bucket =
+    safeHits !== null
+      ? Math.max(
+          0,
+          Math.min(
+            TERMINAL_HITS_BUCKETS,
+            Math.floor((safeHits / safeHitsMax) * TERMINAL_HITS_BUCKETS),
+          ),
+        )
+      : TERMINAL_HITS_BUCKETS;
+  if (bucket >= TERMINAL_HITS_BUCKETS) return null;
+  const startAngle = -Math.PI / 2;
+  const endAngle = startAngle + (Math.PI * 2 * bucket) / TERMINAL_HITS_BUCKETS;
+  return {
+    bucket,
+    drawForegroundArc: bucket > 0,
+    trackColor: TERMINAL_RING_TRACK_COLOR,
+    arcColor: active ? TERMINAL_ACTIVE_COLOR : TERMINAL_INACTIVE_COLOR,
+    startAngle,
+    endAngle,
+  };
 }
 
 export function computeStatsBadgeRadius(cellPx: number, ratio: number): number {
@@ -2343,19 +2463,25 @@ export class WorldMapRenderer {
         this.drawZoneLayer(ctx, visibleCells, cellPx, 'respawn', nowMs);
       }
 
-      // Layer 14: SafeModeLayer (translucent yellow full-cell tint)
+      // Layer 14: SafeModeLayer (1/50 room-width inset yellow border, transparent interior)
+      ctx.save();
       for (let i = 0; i < visibleCells.length; i++) {
         const {cell, rx, ry} = visibleCells[i];
         const stat = this.rooms.get(cell.roomName);
         const isClosedRoom = stat?.status === 'closed' || stat?.status === 'out of borders';
-        const safeModeFill = !isClosedRoom
+        const safeModeStroke = !isClosedRoom
           ? resolveSafeModeOverlayFill(stat, nowMs, this.shardClock)
           : null;
-        if (safeModeFill) {
-          ctx.fillStyle = safeModeFill;
-          ctx.fillRect(rx, ry, cellPx, cellPx);
+        if (safeModeStroke) {
+          const rect = computeSafeModeBorderRect(rx, ry, cellPx);
+          if (rect) {
+            ctx.strokeStyle = safeModeStroke;
+            ctx.lineWidth = rect.lineWidth;
+            ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+          }
         }
       }
+      ctx.restore();
 
       if (lodDecision.isOverview || !lodDecision.allowRemotePngTiles) {
         this.pendingTileQueue = [];
@@ -2722,22 +2848,12 @@ export class WorldMapRenderer {
     lineStyle: MapVisualLineStyle,
     tilePx: number,
   ): void {
-    const lineWidth = Math.max(1, Math.min(24, widthTiles * tilePx));
+    const spec = resolveMapVisualStrokeSpec(widthTiles, lineStyle, tilePx);
     ctx.strokeStyle = color;
-    ctx.lineWidth = lineWidth;
-    if (lineStyle === 'dashed') {
-      ctx.lineCap = 'butt';
-      ctx.lineJoin = 'miter';
-      ctx.setLineDash([Math.max(5, lineWidth * 3), Math.max(4, lineWidth * 2)]);
-    } else if (lineStyle === 'dotted') {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.setLineDash([Math.max(1, lineWidth * 0.35), Math.max(3.5, lineWidth * 2.2)]);
-    } else {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.setLineDash([]);
-    }
+    ctx.lineWidth = spec.lineWidth;
+    ctx.lineCap = spec.lineCap;
+    ctx.lineJoin = spec.lineJoin;
+    ctx.setLineDash(spec.lineDash);
   }
 
   private drawMapVisualLayer(
@@ -2844,7 +2960,7 @@ export class WorldMapRenderer {
         }
       } else if (item.type === 't') {
         const rawFontPx = item.style.fontSize * tilePx;
-        if (rawFontPx >= 4) {
+        if (shouldRenderMapVisualText(item.style.fontSize, tilePx)) {
           const fontPx = Math.min(120, rawFontPx);
           const fontParts: string[] = [];
           if (item.style.fontStyle && item.style.fontStyle !== 'normal') {
@@ -2975,20 +3091,16 @@ export class WorldMapRenderer {
       stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
     );
 
-    const borderWidth = Math.max(1, radius * 0.1);
+    const borderWidth = Math.min(radius * 0.5, 0.02 * cellPx);
+    const innerRadius = Math.max(0.5, radius - borderWidth);
+    const borderStrokeRadius = Math.max(0.5, radius - borderWidth * 0.5);
 
-    // Circular badge with #000000 outer border, soft drop shadow, and #252932 disc (no bottom label)
+    // Circular badge with #000000 outer border and #444444 disc (no shadow, no bottom label)
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = Math.max(2, radius * 0.25);
-    ctx.shadowOffsetY = 1;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = '#252932';
+    ctx.fillStyle = '#444444';
     ctx.fill();
-    ctx.shadowColor = 'transparent';
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
 
     if (ownerUsername) {
       const badgeImg =
@@ -2997,19 +3109,25 @@ export class WorldMapRenderer {
       if (badgeImg) {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(1, radius - borderWidth * 0.5), 0, Math.PI * 2);
+        ctx.arc(cx, cy, innerRadius, 0, Math.PI * 2);
         ctx.clip();
         ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
+        ctx.drawImage(
+          badgeImg,
+          cx - innerRadius,
+          cy - innerRadius,
+          innerRadius * 2,
+          innerRadius * 2,
+        );
         ctx.restore();
       } else {
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(1.5, radius * 0.72), 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(0.5, innerRadius * 0.72), 0, Math.PI * 2);
         ctx.fillStyle = getPlayerColor(stat?.ownerUserId ?? ownerUsername, isMe);
         ctx.fill();
-        if (radius >= 6) {
+        if (innerRadius >= 6) {
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 ${Math.max(8, Math.round(radius * 0.95))}px ${FONT_SANS}`;
+          ctx.font = `700 ${Math.max(8, Math.round(innerRadius * 0.95))}px ${FONT_SANS}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(ownerUsername.slice(0, 1).toUpperCase(), cx, cy + 0.5);
@@ -3017,16 +3135,18 @@ export class WorldMapRenderer {
       }
     } else {
       ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.5, radius * 0.68), 0, Math.PI * 2);
+      ctx.arc(cx, cy, Math.max(0.5, innerRadius * 0.68), 0, Math.PI * 2);
       ctx.fillStyle = statConfig;
       ctx.fill();
     }
 
-    ctx.lineWidth = borderWidth;
-    ctx.strokeStyle = '#000000';
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.stroke();
+    if (borderWidth > 0) {
+      ctx.lineWidth = borderWidth;
+      ctx.strokeStyle = '#000000';
+      ctx.beginPath();
+      ctx.arc(cx, cy, borderStrokeRadius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -3043,8 +3163,9 @@ export class WorldMapRenderer {
     const mineralType = stat?.mineral?.type;
     if (!mineralType) return;
 
-    const mColor = getMineralColor(mineralType);
-    const [mr, mg, mb] = parseHexRgb(mColor, [200, 220, 240]);
+    const {primary, dark} = getWorldMapMineralColors(mineralType);
+    const [mr, mg, mb] = parseHexRgb(primary, [117, 213, 245]);
+    const [dr, dg, db] = parseHexRgb(dark, [38, 96, 126]);
     const densityScale = resolveMineralIconScale(stat?.mineral?.density);
     const radius = Math.min(cellPx * 0.36, Math.max(4, cellPx * 0.29 * densityScale));
     const cx = rx + cellPx / 2;
@@ -3057,14 +3178,17 @@ export class WorldMapRenderer {
     ctx.save();
     ctx.lineJoin = 'round';
 
-    // Two overlapping translucent facet polyhedra with bright hairline strokes
+    // Two overlapping translucent facet polyhedra with dark contour and highlight strokes
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
       traceNormalizedPolygon(ctx, cx, cy, radius, layer.pts);
       ctx.fillStyle = `rgba(${mr}, ${mg}, ${mb}, ${layer.alpha})`;
       ctx.fill();
       ctx.lineWidth = Math.max(0.8, radius * (i === 0 ? 0.048 : 0.032));
-      ctx.strokeStyle = `rgba(${br}, ${bg}, ${bb}, ${layer.stroke})`;
+      ctx.strokeStyle =
+        i === 0
+          ? `rgba(${dr}, ${dg}, ${db}, ${layer.stroke})`
+          : `rgba(${br}, ${bg}, ${bb}, ${layer.stroke})`;
       ctx.stroke();
     }
 
@@ -3184,11 +3308,9 @@ export class WorldMapRenderer {
 
     ctx.save();
 
-    // Pass 1: subtle translucent full-cell fill + mitered inward glow
+    // Mitered inward-fading boundary gradient strips (transparent interior, zero solid 1px outline)
     for (let i = 0; i < zoneCells.length; i++) {
       const {wx, wy, rx, ry, edges} = zoneCells[i];
-      ctx.fillStyle = WORLD_ZONE_FILL_COLOR[zoneKind];
-      ctx.fillRect(rx, ry, cellPx, cellPx);
 
       if (edges.top) {
         fillMiterStrip(rx, ry, rx, ry + edgeDepth, [
@@ -3238,33 +3360,6 @@ export class WorldMapRenderer {
       }
     }
 
-    // Pass 2: subtle 1px translucent outer perimeter stroke with zero internal seams
-    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.50)`;
-    ctx.lineWidth = 1;
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-    ctx.beginPath();
-    for (let i = 0; i < zoneCells.length; i++) {
-      const {rx, ry, edges} = zoneCells[i];
-      if (edges.top) {
-        ctx.moveTo(rx, ry);
-        ctx.lineTo(rx + cellPx, ry);
-      }
-      if (edges.right) {
-        ctx.moveTo(rx + cellPx, ry);
-        ctx.lineTo(rx + cellPx, ry + cellPx);
-      }
-      if (edges.bottom) {
-        ctx.moveTo(rx, ry + cellPx);
-        ctx.lineTo(rx + cellPx, ry + cellPx);
-      }
-      if (edges.left) {
-        ctx.moveTo(rx, ry);
-        ctx.lineTo(rx, ry + cellPx);
-      }
-    }
-    ctx.stroke();
-
     ctx.restore();
   }
 
@@ -3287,29 +3382,11 @@ export class WorldMapRenderer {
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    const ringWidth = Math.max(1, Math.min(2.2, radius * 0.1));
-    const drawBackdrop = shouldDrawBadgeBackdrop(alpha, Boolean(badgeImg));
-    if (drawBackdrop) {
-      ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-      ctx.shadowBlur = Math.max(2, radius * 0.25);
-      ctx.shadowOffsetY = 1;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius + ringWidth * 0.5, 0, Math.PI * 2);
-      ctx.fillStyle = haloColor || 'rgba(0, 0, 0, 0.88)';
-      ctx.fill();
-      ctx.restore();
-    }
-
     if (badgeImg) {
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.clip();
-      if (drawBackdrop) {
-        ctx.fillStyle = '#09090B';
-        ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
-      }
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(badgeImg, cx - radius, cy - radius, radius * 2, radius * 2);
       ctx.restore();
@@ -3327,11 +3404,23 @@ export class WorldMapRenderer {
       }
     }
 
-    if (haloColor) {
+    // Standard inset pure-black stroke (5% of badge diameter) aligned flush inside the perimeter
+    const borderWidth = radius * 0.1;
+    const borderRadius = radius - borderWidth * 0.5;
+    if (borderWidth > 0 && borderRadius > 0) {
       ctx.beginPath();
-      ctx.arc(cx, cy, radius + ringWidth * 0.35, 0, Math.PI * 2);
+      ctx.arc(cx, cy, borderRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = borderWidth;
+      ctx.stroke();
+    }
+
+    if (haloColor) {
+      const haloWidth = Math.max(1, Math.min(2.2, radius * 0.1));
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + haloWidth * 0.5, 0, Math.PI * 2);
       ctx.strokeStyle = haloColor;
-      ctx.lineWidth = Math.max(1, ringWidth * 0.85);
+      ctx.lineWidth = haloWidth;
       ctx.stroke();
     }
 
@@ -3406,9 +3495,9 @@ export class WorldMapRenderer {
       [0, 1],
       [0, -1],
     ];
-    const iconSize = cellPx * 0.28;
+    const iconSize = cellPx * TERMINAL_NODE_SIZE_RATIO;
     const iconRadius = iconSize * 0.5;
-    const arcRadius = iconRadius * 1.14;
+    const arcRadius = cellPx * TERMINAL_RING_RADIUS_RATIO;
     const linkGap = iconRadius * 1.02;
     const halfCell = cellPx * 0.5;
 
@@ -3416,8 +3505,8 @@ export class WorldMapRenderer {
 
     // Pass 1: orthogonal active-to-active relay links stopping at node perimeter
     if (linkGap < halfCell) {
-      ctx.strokeStyle = 'rgba(79, 216, 255, 0.52)';
-      ctx.lineWidth = Math.max(1.2, cellPx * 0.018);
+      ctx.strokeStyle = TERMINAL_LINK_COLOR;
+      ctx.lineWidth = cellPx * TERMINAL_LINK_WIDTH_RATIO;
       ctx.lineCap = 'round';
       ctx.beginPath();
       for (const cell of visibleWindow.cells) {
@@ -3452,7 +3541,7 @@ export class WorldMapRenderer {
     // Pass 2: damaged-only outer progress arcs + terminal SVG icons (with clean vector fallback)
     const activeImg = this.getOrLoadInlineResourceImage('terminalNode-active');
     const inactiveImg = this.getOrLoadInlineResourceImage('terminalNode');
-    const ringLineWidth = Math.max(1.2, cellPx * 0.018);
+    const ringLineWidth = cellPx * TERMINAL_RING_WIDTH_RATIO;
 
     for (const cell of visibleWindow.cells) {
       const stat = this.rooms.get(cell.roomName);
@@ -3469,29 +3558,22 @@ export class WorldMapRenderer {
       const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
       const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
 
-      const hits =
-        typeof node.hits === 'number' && Number.isFinite(node.hits) ? Math.max(0, node.hits) : null;
-      const hitsMax =
-        typeof node.hitsMax === 'number' && Number.isFinite(node.hitsMax) ? node.hitsMax : 0;
-      const bucket =
-        hits !== null && hitsMax > 0
-          ? Math.max(0, Math.min(20, Math.floor((hits / hitsMax) * 20)))
-          : 20;
-
-      if (hitsMax > 0 && bucket < 20) {
+      const ringSpec = resolveTerminalRingSpec(node.hits, node.hitsMax, Boolean(node.active));
+      if (ringSpec) {
+        ctx.strokeStyle = ringSpec.trackColor;
+        ctx.lineWidth = ringLineWidth;
         ctx.beginPath();
         ctx.arc(cx, cy, arcRadius, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.lineWidth = ringLineWidth;
         ctx.stroke();
 
-        const ratio = Math.max(0.05, bucket / 20);
-        ctx.beginPath();
-        ctx.arc(cx, cy, arcRadius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = ringLineWidth;
-        ctx.lineCap = 'round';
-        ctx.stroke();
+        if (ringSpec.drawForegroundArc) {
+          ctx.strokeStyle = ringSpec.arcColor;
+          ctx.lineWidth = ringLineWidth;
+          ctx.lineCap = 'butt';
+          ctx.beginPath();
+          ctx.arc(cx, cy, arcRadius, ringSpec.startAngle, ringSpec.endAngle);
+          ctx.stroke();
+        }
       }
 
       const svgImg = node.active ? activeImg : inactiveImg;

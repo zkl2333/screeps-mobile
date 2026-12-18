@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
-  ChevronUp,
   Home,
   Layers,
   Maximize2,
@@ -334,7 +333,6 @@ export default function WorldScreen() {
   const [searchInput, setSearchInput] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
   const [layerSheetOpen, setLayerSheetOpen] = useState(false);
-  const [legendExpanded, setLegendExpanded] = useState(false);
   const [liveLayerModalOpen, setLiveLayerModalOpen] = useState(false);
   const [myRoomsOpen, setMyRoomsOpen] = useState(false);
   const [shardPickerOpen, setShardPickerOpen] = useState(false);
@@ -1644,7 +1642,7 @@ export default function WorldScreen() {
             </FloatingSurface>
           </View>
 
-          {/* Sub-row: Active display mode legend pill + loading/error status */}
+          {/* Sub-row: Active display mode pill + loading/error status */}
           <View style={styles.statusSubRow} pointerEvents="box-none">
             <FloatingSurface style={styles.modePillSurface}>
               <Pressable
@@ -1661,7 +1659,7 @@ export default function WorldScreen() {
                 <View
                   style={[
                     styles.modeDot,
-                    {backgroundColor: activeModeMeta.legend[0]?.color ?? palette.accent},
+                    {backgroundColor: activeModeMeta.accentColor ?? palette.accent},
                   ]}
                 />
                 <Text style={[styles.modePillText, {color: palette.textPrimary}]}>
@@ -1679,51 +1677,6 @@ export default function WorldScreen() {
                 ) : null}
               </Pressable>
             </FloatingSurface>
-
-            {activeModeMeta.legend.length > 0 ? (
-              <FloatingSurface
-                style={[
-                  styles.modePillSurface,
-                  legendExpanded && {backgroundColor: palette.accentSoft},
-                ]}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{expanded: legendExpanded}}
-                  accessibilityLabel={t(
-                    legendExpanded ? 'world.hideLegendA11y' : 'world.showLegendA11y',
-                    {mode: activeModeMeta.label},
-                  )}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setLegendExpanded(prev => !prev);
-                  }}
-                  style={({pressed}) => [
-                    styles.legendToggleBtn,
-                    {opacity: pressed ? 0.75 : 1},
-                  ]}>
-                  <Text
-                    style={[
-                      styles.modePillText,
-                      {color: legendExpanded ? palette.accent : palette.textPrimary},
-                    ]}>
-                    {t('world.legend')}
-                  </Text>
-                  <AppIcon
-                    sf={legendExpanded ? 'chevron.up' : 'chevron.down'}
-                    size={11}
-                    weight="semibold"
-                    color={legendExpanded ? palette.accent : palette.textSecondary}
-                    fallback={
-                      legendExpanded ? (
-                        <ChevronUp size={13} color={palette.accent} />
-                      ) : (
-                        <ChevronDown size={13} color={palette.textSecondary} />
-                      )
-                    }
-                  />
-                </Pressable>
-              </FloatingSurface>
-            ) : null}
 
             <FloatingSurface style={styles.modePillSurface}>
               <Pressable accessibilityRole="button" onPress={handleRandomRoom} style={styles.modePillBtn} hitSlop={5}>
@@ -1759,30 +1712,6 @@ export default function WorldScreen() {
 
             <RateLimitPill floating />
           </View>
-
-          {legendExpanded && activeModeMeta.legend.length > 0 ? (
-            <FloatingSurface style={styles.legendStripSurface}>
-              <View style={styles.legendStripRow}>
-                {activeModeMeta.legend.map(entry => (
-                  <View key={`${activeModeMeta.id}_${entry.label}`} style={styles.legendStripItem}>
-                    <View
-                      style={[
-                        styles.legendStripDot,
-                        {backgroundColor: entry.color},
-                        entry.color === 'transparent' && {
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: palette.textMuted,
-                        },
-                      ]}
-                    />
-                    <Text style={[styles.legendStripText, {color: palette.textPrimary}]}>
-                      {entry.label}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            </FloatingSurface>
-          ) : null}
         </View>
       )}
 
@@ -2292,42 +2221,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-  },
-  legendToggleBtn: {
-    height: 30,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  legendStripSurface: {
-    alignSelf: 'flex-start',
-    maxWidth: '100%',
-    borderRadius: RADIUS.lg,
-    borderCurve: 'continuous',
-  },
-  legendStripRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    columnGap: 10,
-    rowGap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-  },
-  legendStripItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  legendStripDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  legendStripText: {
-    fontSize: 11.5,
-    fontWeight: '600',
   },
   modeDot: {
     width: 8,

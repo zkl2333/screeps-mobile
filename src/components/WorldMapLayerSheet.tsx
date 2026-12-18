@@ -130,39 +130,6 @@ export function WorldMapLayerSheet({
             {item.description}
           </Text>
         )}
-
-        {item.legend.length > 0 && (
-          <View style={[styles.legendRow, compact && styles.compactLegendRow]}>
-            {item.legend.map(entry => (
-              <View
-                key={`${item.id}_${entry.label}`}
-                style={[
-                  styles.legendChip,
-                  compact && styles.compactLegendChip,
-                  {backgroundColor: palette.bgMuted},
-                ]}>
-                <View
-                  style={[
-                    styles.legendDot,
-                    {backgroundColor: entry.color},
-                    entry.color === 'transparent' && {
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: palette.textMuted,
-                    },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.legendText,
-                    compact && styles.compactLegendText,
-                    {color: palette.textPrimary},
-                  ]}>
-                  {entry.label}
-                </Text>
-              </View>
-            ))}
-          </View>
-        )}
       </Pressable>
     );
   }
@@ -414,7 +381,7 @@ export function WorldMapLayerSheet({
             <Text style={[styles.sectionTitle, {color: palette.textSecondary}]}>
               {t('world.baseViews')}
             </Text>
-            {baseViews.map(item => renderMode(item, item.legend.length === 0))}
+            {baseViews.map(item => renderMode(item, false))}
           </View>
 
           <View style={styles.modeList}>
@@ -545,42 +512,6 @@ const styles = StyleSheet.create({
   },
   modeDesc: {
     ...TYPOGRAPHY.footnote,
-  },
-  legendRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    paddingTop: 2,
-  },
-  compactLegendRow: {
-    gap: 5,
-    paddingTop: 0,
-  },
-  legendChip: {
-    maxWidth: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: RADIUS.pill,
-  },
-  compactLegendChip: {
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-  },
-  legendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  legendText: {
-    flexShrink: 1,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  compactLegendText: {
-    fontSize: 10.5,
   },
   liveLayerSection: {
     gap: 8,

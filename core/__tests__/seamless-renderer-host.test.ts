@@ -14,13 +14,19 @@ import {
   computeDynamicCacheLimit,
   computeOfficialBadgeRadius,
   computeRoomMap2UserColorSignature,
+  computeSafeModeBorderRect,
   computeStatsBadgeRadius,
   evaluateTileFailureTransition,
   hasLandscapeSkin,
   isRoomMap2CacheEntryValid,
+  MAP_VISUAL_DASH_BASE,
+  MAP_VISUAL_DASH_GAP_BASE,
+  MAP_VISUAL_DOT_BASE,
+  MAP_VISUAL_DOT_GAP_BASE,
   planTileLoadQueue,
   pruneLruCache,
   resolveAvailableMaskFill,
+  resolveMapVisualStrokeSpec,
   resolveMineralIconScale,
   resolveOfficialClaimableMaskFill,
   resolveOwnerModeCellTint,
@@ -28,9 +34,16 @@ import {
   resolveRoomSkinPalette,
   resolveRoomZoneKind,
   resolveSafeModeOverlayFill,
+  resolveTerminalRingSpec,
   resolveWorldMapDpr,
   resolveWorldMapLod,
   resolveZoneBorderEdges,
+  shouldRenderMapVisualText,
+  TERMINAL_ACTIVE_COLOR,
+  TERMINAL_HITS_BUCKETS,
+  TERMINAL_INACTIVE_COLOR,
+  TERMINAL_LINK_COLOR,
+  TERMINAL_RING_TRACK_COLOR,
   WORLD_CACHE_VISIBLE_HEADROOM,
   WORLD_ZONE_BORDER_RGB,
   WORLD_GRAFFITI_MIN_CELL_PX,
@@ -1138,6 +1151,7 @@ test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text a
   const drawnTexts: string[] = [];
   const strokeStyles: string[] = [];
   const fillCalls: Array<{style: string; x: number; y: number; w: number; h: number}> = [];
+  const strokeRectCalls: Array<{style: string; lineWidth: number; x: number; y: number; w: number; h: number}> = [];
   const canvas = createFakeCanvas();
   const ctx = canvas.getContext('2d')!;
   ctx.fillText = ((text: string) => {
@@ -1149,6 +1163,16 @@ test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text a
   ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
     fillCalls.push({style: String(ctx.fillStyle), x, y, w, h});
   }) as unknown as CanvasRenderingContext2D['fillRect'];
+  ctx.strokeRect = ((x: number, y: number, w: number, h: number) => {
+    strokeRectCalls.push({
+      style: String(ctx.strokeStyle),
+      lineWidth: ctx.lineWidth,
+      x,
+      y,
+      w,
+      h,
+    });
+  }) as unknown as CanvasRenderingContext2D['strokeRect'];
 
   const renderer = new WorldMapRenderer({
     canvas,
@@ -1176,6 +1200,7 @@ test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text a
     drawnTexts.length = 0;
     strokeStyles.length = 0;
     fillCalls.length = 0;
+    strokeRectCalls.length = 0;
     renderer.render({
       viewport: {width: 120, height: 120},
       dpr: 1,
@@ -1188,9 +1213,40 @@ test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text a
     assert.equal(strokeStyles.includes('rgba(255, 255, 255, 0.045)'), false);
     assert.equal(
       fillCalls.some(call => call.style === WORLD_SAFE_MODE_FILL_COLOR && call.w === cellPx && call.h === cellPx),
+      false,
+    );
+    const expectedBorder = computeSafeModeBorderRect(0, 0, cellPx);
+    assert.ok(expectedBorder);
+    assert.equal(
+      strokeRectCalls.some(
+        call =>
+          call.style === WORLD_SAFE_MODE_FILL_COLOR &&
+          Math.abs(call.lineWidth - expectedBorder.lineWidth) < 1e-6 &&
+          Math.abs(call.x - expectedBorder.x) < 1e-6 &&
+          Math.abs(call.y - expectedBorder.y) < 1e-6 &&
+          Math.abs(call.w - expectedBorder.width) < 1e-6 &&
+          Math.abs(call.h - expectedBorder.height) < 1e-6,
+      ),
       true,
     );
   }
+
+  assert.deepEqual(computeSafeModeBorderRect(10, 20, 100), {
+    x: 11,
+    y: 21,
+    width: 98,
+    height: 98,
+    lineWidth: 2,
+  });
+  assert.deepEqual(computeSafeModeBorderRect(0, 0, 24), {
+    x: 0.5,
+    y: 0.5,
+    width: 23,
+    height: 23,
+    lineWidth: 1,
+  });
+  assert.equal(computeSafeModeBorderRect(0, 0, 1), null);
+  assert.equal(computeSafeModeBorderRect(0, 0, 0), null);
 });
 
 test('WorldMapRenderer renders skinned terrain locally when showDecorations is ON and falls back to PNG tiles when OFF', t => {
@@ -1361,12 +1417,20 @@ test('resolveOfficialClaimableMaskFill, resolvePowerHighlightFill, resolveAvaila
     null,
   );
 
-  // AvailableLayer covers closed / out of borders / future openTime with rgba(0,0,0,0.50) unless safeMode
+  // AvailableLayer: (!isNormal && !hasSafeMode) || isPendingOpen -> openTime takes priority over safeMode
   assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'closed'}, now), 'rgba(0, 0, 0, 0.50)');
   assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'out of borders'}, now), 'rgba(0, 0, 0, 0.50)');
   assert.equal(resolveAvailableMaskFill({...normalUnowned, openTime: now + 60_000}, now), 'rgba(0, 0, 0, 0.50)');
   assert.equal(resolveAvailableMaskFill({...normalUnowned, openTime: now - 1_000}, now), null);
   assert.equal(resolveAvailableMaskFill({...normalUnowned, status: 'restricted', safeMode: true}, now), null);
+  assert.equal(
+    resolveAvailableMaskFill({...normalUnowned, openTime: now + 60_000, safeMode: true}, now),
+    'rgba(0, 0, 0, 0.50)',
+  );
+  assert.equal(
+    resolveAvailableMaskFill({...normalUnowned, status: 'restricted', openTime: now + 60_000, safeMode: true}, now),
+    'rgba(0, 0, 0, 0.50)',
+  );
 
   // ClaimableLayer marks all non-claimable rooms red @ 0.20
   assert.equal(
@@ -1382,9 +1446,15 @@ test('resolveOfficialClaimableMaskFill, resolvePowerHighlightFill, resolveAvaila
   assert.equal(resolveOfficialClaimableMaskFill('center', normalUnowned, now), 'rgba(255, 50, 50, 0.20)');
   assert.equal(resolveOfficialClaimableMaskFill('normal', {...normalUnowned, status: 'closed'}, now), 'rgba(255, 50, 50, 0.20)');
 
-  // PowerLayer marks enabled red @ 0.20 and disabled loaded normal rooms blue @ 0.16
-  assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: true}), 'rgba(255, 50, 50, 0.20)');
-  assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: false}), 'rgba(0, 110, 255, 0.16)');
+  // PowerLayer marks enabled red @ 50/255 and disabled loaded normal rooms blue @ 40/255
+  assert.equal(
+    resolvePowerHighlightFill({status: 'normal', isPowerEnabled: true}),
+    `rgba(255, 50, 50, ${50 / 255})`,
+  );
+  assert.equal(
+    resolvePowerHighlightFill({status: 'normal', isPowerEnabled: false}),
+    `rgba(0, 110, 255, ${40 / 255})`,
+  );
   assert.equal(resolvePowerHighlightFill({status: 'closed', isPowerEnabled: false}), null);
   assert.equal(resolvePowerHighlightFill({status: 'normal', isPowerEnabled: undefined}), null);
 
@@ -1628,8 +1698,8 @@ test('WorldMapRenderer honors showPlayerUnits, unitsColorMode, showMapVisuals, s
     liveStageVisible: false,
   });
 
-  assert.equal(fillColors.includes('rgba(255, 50, 50, 0.20)'), true);
-  assert.equal(fillColors.includes('rgba(0, 110, 255, 0.16)'), true);
+  assert.equal(fillColors.includes(`rgba(255, 50, 50, ${50 / 255})`), true);
+  assert.equal(fillColors.includes(`rgba(0, 110, 255, ${40 / 255})`), true);
   assert.equal(arcCalls, 0);
 });
 
@@ -1684,16 +1754,16 @@ test('WorldMapRenderer managedTileCache uses RN-injected data URIs without remot
 });
 
 test('computeOfficialBadgeRadius and computeStatsBadgeRadius follow scaled diameter proportions and stay legible at small zoom', () => {
-  // Reserved / unowned controller: diameter 0.18 * cellPx -> radius 0.09 * cellPx at standard zoom
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 0, true) - 9) < 1e-6);
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 5, true) - 9) < 1e-6);
+  // Reserved / unowned controller: diameter 0.20 * cellPx -> radius 0.10 * cellPx at standard zoom
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 0, true) - 10) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 5, true) - 10) < 1e-6);
   // Small zoom keeps readable minimum radius floor
   assert.equal(computeOfficialBadgeRadius(10, 0, true), 2);
   assert.equal(computeOfficialBadgeRadius(0, 3, false), 0);
 
-  // Claimed controller RCL 1..8: diameter (0.042 * level + 0.184) * cellPx
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 1, false) - 11.3) < 1e-6);
-  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 8, false) - 26) < 1e-6);
+  // Claimed controller RCL 1..8: diameter (0.05 * level + 0.2) * cellPx
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 1, false) - 12.5) < 1e-6);
+  assert.ok(Math.abs(computeOfficialBadgeRadius(100, 8, false) - 30) < 1e-6);
   assert.ok(computeOfficialBadgeRadius(10, 1, false) >= 2.5);
 
   // Stats badge formula: linear ratio clamped [0.01, 1] without 0.15 floor
@@ -2134,23 +2204,42 @@ test('WorldMapRenderer renders terminal SVG icons, damaged-only health arcs, per
     liveStageVisible: false,
   });
 
-  // Terminal SVG icons drawn at iconSize = 100 * 0.28 = 28 with smoothing ON
+  // Terminal SVG icons drawn at iconSize = 100 * (24 / 64) = 37.5 with smoothing ON
   const terminalDraws = drawImageCalls.filter(
     d => d.src === terminalActiveUri || d.src === terminalInactiveUri,
   );
   assert.equal(terminalDraws.length, 3);
-  assert.ok(terminalDraws.every(d => d.smoothing === true && Math.abs(d.w - 28) < 1e-6));
+  assert.ok(terminalDraws.every(d => d.smoothing === true && Math.abs(d.w - 37.5) < 1e-6));
 
-  // Only damaged E1S0 (55%) gets progress ring (bg circle + clockwise arc from -PI/2); full-health E0S0 & E2S0 get none
+  // Only damaged E1S0 (55%) gets progress ring (track @ 0.2 white + #4FD8FF arc from -PI/2); full-health E0S0 & E2S0 get none
   assert.equal(arcCalls.length, 2);
   assert.ok(Math.abs(arcCalls[0].cx - 150) < 1e-6 && Math.abs(arcCalls[0].cy - 50) < 1e-6);
-  assert.ok(Math.abs(arcCalls[0].r - 14 * 1.14) < 1e-6);
+  assert.ok(Math.abs(arcCalls[0].r - (15 / 64) * 100) < 1e-6);
+  assert.equal(arcCalls[0].strokeStyle, TERMINAL_RING_TRACK_COLOR);
+  assert.ok(Math.abs(arcCalls[0].lineWidth - (2.5 / 64) * 100) < 1e-6);
+  assert.equal(arcCalls[1].strokeStyle, TERMINAL_ACTIVE_COLOR);
   assert.ok(Math.abs(arcCalls[1].startAngle - -Math.PI / 2) < 1e-6);
-  const expectedRatio = Math.floor((1_100_000 / 2_000_000) * 20) / 20;
+  const expectedRatio = Math.floor((1_100_000 / 2_000_000) * TERMINAL_HITS_BUCKETS) / TERMINAL_HITS_BUCKETS;
   assert.ok(Math.abs(arcCalls[1].endAngle - (-Math.PI / 2 + Math.PI * 2 * expectedRatio)) < 1e-6);
 
-  // Relay link between E0S0 (cx=50) and E1S0 (cx=150) stops at node outer rim (gap = 14 * 1.02 = 14.28)
-  const expectedGap = 14 * 1.02;
+  // Pure Terminal ring bucket & color resolution (including bucket=0 track-only and inactive gray)
+  assert.equal(resolveTerminalRingSpec(2_000_000, 2_000_000, true), null);
+  assert.equal(resolveTerminalRingSpec(0, 0, true), null);
+  const zeroBucket = resolveTerminalRingSpec(10_000, 2_000_000, true);
+  assert.ok(zeroBucket);
+  assert.equal(zeroBucket.bucket, 0);
+  assert.equal(zeroBucket.drawForegroundArc, false);
+  assert.equal(zeroBucket.trackColor, TERMINAL_RING_TRACK_COLOR);
+  const inactiveBucket = resolveTerminalRingSpec(1_000_000, 2_000_000, false);
+  assert.ok(inactiveBucket);
+  assert.equal(inactiveBucket.drawForegroundArc, true);
+  assert.equal(inactiveBucket.arcColor, TERMINAL_INACTIVE_COLOR);
+
+  // Relay link between E0S0 (cx=50) and E1S0 (cx=150) uses #4FD8FF @ 0.7 and width 3/64 * cellPx
+  const linkStroke = strokeCalls.find(s => s.strokeStyle === TERMINAL_LINK_COLOR);
+  assert.ok(linkStroke);
+  assert.ok(Math.abs(linkStroke.lineWidth - (3 / 64) * 100) < 1e-6);
+  const expectedGap = (37.5 * 0.5) * 1.02;
   assert.ok(
     moveTos.some(p => Math.abs(p.x - (50 + expectedGap)) < 1e-6 && Math.abs(p.y - 50) < 1e-6),
     'relay link from E0S0 should start at perimeter gap, not center',
@@ -2186,12 +2275,10 @@ test('WorldMapRenderer renders terminal SVG icons, damaged-only health arcs, per
   assert.ok(smoothingValuesFor50pxCanvases.includes(true), '50x50 terrain fallback should use smoothing=true');
   assert.ok(smoothingValuesFor50pxCanvases.includes(false), '50x50 roomMap2 units must keep smoothing=false');
 
-  // Zone Pass 2 uses subtle 1px translucent outer stroke (never thick solid border)
-  assert.ok(
-    strokeCalls.some(s => s.strokeStyle === 'rgba(87, 255, 89, 0.50)' && s.lineWidth === 1),
-    'novice zone should stroke 1px rgba(87, 255, 89, 0.50) perimeter',
-  );
+  // Zone boundaries keep inward gradient fade with zero 1px solid outline
+  assert.equal(strokeCalls.some(s => s.strokeStyle === 'rgba(87, 255, 89, 0.50)' && s.lineWidth === 1), false);
   assert.equal(strokeCalls.some(s => s.strokeStyle === '#57FF59'), false);
+  assert.equal(fillCalls.some(f => f.fillStyle === `rgba(87, 255, 89, ${25 / 255})`), false);
 
   // 3) Minerals mode: multi-layer polygons + no strokeText
   renderer.applyWorldData({displayMode: 'minerals0'});
@@ -2214,9 +2301,10 @@ test('WorldMapRenderer renders terminal SVG icons, damaged-only health arcs, per
     'minerals must not draw dark backing fill',
   );
 
-  // 4) Stats mode: linear scaling distinguishes 1% (val=100) vs 100% (val=10000) without log10/0.15 floor
+  // 4) Stats mode: linear scaling distinguishes 1% vs 100% with #444444 disc and 0.02 * cellPx black border
   renderer.applyWorldData({displayMode: 'energyHarvested8'});
   arcCalls.length = 0;
+  fillCalls.length = 0;
   renderer.render({
     viewport: {width: 320, height: 120},
     dpr: 1,
@@ -2229,8 +2317,116 @@ test('WorldMapRenderer renders terminal SVG icons, damaged-only health arcs, per
     .filter(a => Math.abs(a.cx - 150) < 1e-6 && a.strokeStyle === '#000000')
     .at(-1);
   assert.ok(e0BadgeArc && e1BadgeArc);
+  const expectedBorder = 0.02 * 100;
   assert.ok(Math.abs(e0BadgeArc.r - computeStatsBadgeRadius(100, 0.01)) < 1e-6);
-  assert.ok(Math.abs(e1BadgeArc.r - computeStatsBadgeRadius(100, 1)) < 1e-6);
+  assert.ok(Math.abs(e1BadgeArc.r - (computeStatsBadgeRadius(100, 1) - expectedBorder * 0.5)) < 1e-6);
   assert.ok(e1BadgeArc.r > e0BadgeArc.r * 3, 'linear scaling should separate 1% and 100% clearly');
-  assert.ok(Math.abs(e1BadgeArc.lineWidth - Math.max(1, e1BadgeArc.r * 0.1)) < 1e-6);
+  assert.ok(Math.abs(e1BadgeArc.lineWidth - expectedBorder) < 1e-6);
+  assert.equal(fillCalls.some(f => f.fillStyle === '#444444'), true);
+  assert.equal(fillCalls.some(f => f.fillStyle === '#252932'), false);
+});
+
+test('MapVisual stroke dash/dot metrics and small-text threshold match standard ratios', () => {
+  const dashed = resolveMapVisualStrokeSpec(2, 'dashed', 2);
+  assert.equal(dashed.lineWidth, 4);
+  assert.equal(dashed.lineCap, 'butt');
+  assert.equal(dashed.lineJoin, 'round');
+  assert.ok(Math.abs(dashed.lineDash[0] - MAP_VISUAL_DASH_BASE * 4) < 1e-6);
+  assert.ok(Math.abs(dashed.lineDash[1] - MAP_VISUAL_DASH_GAP_BASE * 4) < 1e-6);
+
+  const dotted = resolveMapVisualStrokeSpec(1, 'dotted', 2);
+  assert.equal(dotted.lineWidth, 2);
+  assert.equal(dotted.lineCap, 'butt');
+  assert.equal(dotted.lineJoin, 'round');
+  assert.ok(Math.abs(dotted.lineDash[0] - MAP_VISUAL_DOT_BASE * 2) < 1e-6);
+  assert.ok(Math.abs(dotted.lineDash[1] - MAP_VISUAL_DOT_GAP_BASE * 2) < 1e-6);
+
+  const solid = resolveMapVisualStrokeSpec(1, undefined, 2);
+  assert.deepEqual(solid.lineDash, []);
+  assert.equal(solid.lineCap, 'butt');
+  assert.equal(solid.lineJoin, 'round');
+
+  assert.equal(shouldRenderMapVisualText(0.5, 6), false);
+  assert.equal(shouldRenderMapVisualText(0.5, 8), true);
+});
+
+test('UsersLayer badges draw 5% inset pure-black stroke for both claimed and reserved rooms without shadows', t => {
+  installFakeDom(t);
+  const canvas = createFakeCanvas();
+  const ctx = canvas.getContext('2d')!;
+  const stateStack: Array<{globalAlpha: number; shadowBlur: number}> = [];
+  const strokedArcs: Array<{cx: number; cy: number; r: number; strokeStyle: string; lineWidth: number; alpha: number}> = [];
+  let maxShadowBlur = 0;
+
+  ctx.save = (() => {
+    stateStack.push({globalAlpha: ctx.globalAlpha, shadowBlur: ctx.shadowBlur});
+  }) as unknown as CanvasRenderingContext2D['save'];
+  ctx.restore = (() => {
+    const prev = stateStack.pop();
+    if (prev) {
+      ctx.globalAlpha = prev.globalAlpha;
+      ctx.shadowBlur = prev.shadowBlur;
+    }
+  }) as unknown as CanvasRenderingContext2D['restore'];
+
+  let lastArc: {cx: number; cy: number; r: number} | null = null;
+  ctx.arc = ((cx: number, cy: number, r: number) => {
+    lastArc = {cx, cy, r};
+    if (ctx.shadowBlur > maxShadowBlur) maxShadowBlur = ctx.shadowBlur;
+  }) as unknown as CanvasRenderingContext2D['arc'];
+  ctx.stroke = (() => {
+    if (lastArc) {
+      strokedArcs.push({
+        ...lastArc,
+        strokeStyle: String(ctx.strokeStyle),
+        lineWidth: ctx.lineWidth,
+        alpha: ctx.globalAlpha,
+      });
+    }
+  }) as unknown as CanvasRenderingContext2D['stroke'];
+
+  const renderer = new WorldMapRenderer({
+    canvas,
+    onAssetLoaded: () => {},
+  });
+  t.after(() => renderer.destroy());
+
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: 'u1',
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+  });
+  renderer.applyWorldData({
+    rooms: {
+      E0S0: {roomName: 'E0S0', ownerUserId: 'u1', ownerLevel: 4, isClaimed: true},
+      E1S0: {roomName: 'E1S0', ownerUserId: 'u2', ownerLevel: 0, isReserved: true},
+    },
+    users: {
+      u1: {id: 'u1', username: 'Alice'},
+      u2: {id: 'u2', username: 'Bob'},
+    },
+  });
+
+  renderer.render({
+    viewport: {width: 240, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  assert.equal(maxShadowBlur, 0);
+  const claimedR = computeOfficialBadgeRadius(100, 4, false); // 20
+  const reservedR = computeOfficialBadgeRadius(100, 0, true); // 10
+  const claimedBorder = strokedArcs.find(a => Math.abs(a.cx - 50) < 1e-6 && a.strokeStyle === '#000000');
+  const reservedBorder = strokedArcs.find(a => Math.abs(a.cx - 150) < 1e-6 && a.strokeStyle === '#000000');
+  assert.ok(claimedBorder && reservedBorder);
+  assert.equal(claimedBorder.alpha, 1);
+  assert.ok(Math.abs(claimedBorder.lineWidth - claimedR * 0.1) < 1e-6);
+  assert.ok(Math.abs(claimedBorder.r - (claimedR - claimedBorder.lineWidth / 2)) < 1e-6);
+  assert.equal(reservedBorder.alpha, 0.5);
+  assert.ok(Math.abs(reservedBorder.lineWidth - reservedR * 0.1) < 1e-6);
+  assert.ok(Math.abs(reservedBorder.r - (reservedR - reservedBorder.lineWidth / 2)) < 1e-6);
 });

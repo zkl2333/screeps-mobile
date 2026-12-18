@@ -23,12 +23,6 @@ export function parseHeatMode(mode: string) {
   return heatModes.find(item => item.id === mode);
 }
 
-export function heatFill(accent: string, ratio: number, overview = false) {
-  const rgb = parseInt(accent.slice(1), 16);
-  const alpha = (overview ? 0.26 : 0.18) + ratio * (overview ? 0.56 : 0.44);
-  return `rgba(${rgb >> 16}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${alpha.toFixed(2)})`;
-}
-
 export function showClaimMask(highlightMode: string): boolean {
   return highlightMode === 'claimable';
 }
@@ -62,8 +56,4 @@ export function isSafeModeActive(
 
 export function resolveOwnerBadgeAlpha(isReserved: boolean): number {
   return isReserved ? 0.5 : 1;
-}
-
-export function shouldDrawBadgeBackdrop(alpha: number, hasImage: boolean): boolean {
-  return !hasImage || alpha >= 1;
 }
