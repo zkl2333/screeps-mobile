@@ -864,6 +864,7 @@ export const SeamlessWorldWebView = forwardRef<
 
     const nextSnapshot: SeamlessWorldSyncState = {
       serverUrl,
+      authMode: mode,
       shard,
       bounds,
       displayMode,
@@ -910,6 +911,7 @@ export const SeamlessWorldWebView = forwardRef<
     liveLayers.maxDpr,
     liveLayers.showDecorations,
     managedTileCache,
+    mode,
     resolvedHighlightMode,
     roomMap2ByKey,
     roomsByKey,
@@ -1079,19 +1081,27 @@ export const SeamlessWorldWebView = forwardRef<
     }
   }, [engineError, worldReady, focusedLiveRoom, isScreenFocused, injectMessage]);
 
+  // Reset live badge diff cache across server/auth-mode changes even when shard/room name match
+  useEffect(() => {
+    lastSentLiveBadgeMapRef.current = {};
+  }, [serverUrl, mode]);
+
+  const scopedLiveRoomKey = focusedLiveRoom
+    ? `${mode}|${serverUrl ?? ''}|${shard}:${focusedLiveRoom}`
+    : null;
+
   const trusted = mode === 'demo' || !!matchedLiveRoomState.version?.source;
   const bridge = useRoomFrameBridge({
     hostReady: worldReady && !engineError, isFocused: isScreenFocused, paused,
     active: !!(worldReady && focusedLiveRoom && isScreenFocused && isLiveStoreMatched && !engineError),
-    roomName: focusedLiveRoom ?? '', shard, server: serverUrl, mode, viewId: retryKey, focusId,
+    roomName: focusedLiveRoom ?? '', shard, server: serverUrl, mode, authMode: mode, viewId: retryKey, focusId,
     roomState: matchedLiveRoomState, encodedTerrain: matchedLiveTerrain, currentUserId, trusted,
     ownerBadgeMap: liveOwnerBadgeMap, allowFallbackBadges: mode !== 'live' || !serverUrl,
     baseline: liveBaselineTickSeconds, layerOptions: liveLayers, selectedTile: liveSelectedTile,
     send: injectMessage,
     sent: reset => {
-      if (!focusedLiveRoom) return;
-      const key = `${shard}:${focusedLiveRoom}`;
-      lastSentLiveRoomKeyRef.current = key;
+      if (!scopedLiveRoomKey) return;
+      lastSentLiveRoomKeyRef.current = scopedLiveRoomKey;
       if (!reset) return;
       lastSentLiveBadgeMapRef.current = {...liveOwnerBadgeMap};
     },
@@ -1112,8 +1122,8 @@ export const SeamlessWorldWebView = forwardRef<
     if (
       engineError ||
       !worldReady ||
-      !focusedLiveRoom ||
-      lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}` ||
+      !scopedLiveRoomKey ||
+      lastSentLiveRoomKeyRef.current !== scopedLiveRoomKey ||
       !liveOwnerBadgeMap
     ) {
       return;
@@ -1130,33 +1140,33 @@ export const SeamlessWorldWebView = forwardRef<
     if (hasDiff) {
       injectMessage({type: 'updateBadges', payload: diff});
     }
-  }, [engineError, focusedLiveRoom, injectMessage, liveOwnerBadgeMap, shard, worldReady]);
+  }, [engineError, injectMessage, liveOwnerBadgeMap, scopedLiveRoomKey, worldReady]);
 
   // Lightweight live selection sync
   useEffect(() => {
     if (
       engineError ||
       !worldReady ||
-      !focusedLiveRoom ||
-      lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}`
+      !scopedLiveRoomKey ||
+      lastSentLiveRoomKeyRef.current !== scopedLiveRoomKey
     ) {
       return;
     }
     injectMessage({type: 'setSelection', payload: liveSelectedTile});
-  }, [engineError, focusedLiveRoom, injectMessage, liveSelectedTile, shard, worldReady]);
+  }, [engineError, injectMessage, liveSelectedTile, scopedLiveRoomKey, worldReady]);
 
   // Lightweight live layers sync
   useEffect(() => {
     if (
       engineError ||
       !worldReady ||
-      !focusedLiveRoom ||
-      lastSentLiveRoomKeyRef.current !== `${shard}:${focusedLiveRoom}`
+      !scopedLiveRoomKey ||
+      lastSentLiveRoomKeyRef.current !== scopedLiveRoomKey
     ) {
       return;
     }
     injectMessage({type: 'setLayers', payload: liveLayers});
-  }, [engineError, focusedLiveRoom, injectMessage, liveLayers, shard, worldReady]);
+  }, [engineError, injectMessage, liveLayers, scopedLiveRoomKey, worldReady]);
 
   // Race-safe focused live room decorations fetch & WebView sync
   useEffect(() => {
@@ -1187,7 +1197,7 @@ export const SeamlessWorldWebView = forwardRef<
         liveLayers.showDecorations && plan.roomKey && demoItems.length > 0
           ? {roomKey: plan.roomKey, items: demoItems}
           : null;
-      if (lastSentLiveRoomKeyRef.current === `${shard}:${focusedLiveRoom}`) {
+      if (scopedLiveRoomKey && lastSentLiveRoomKeyRef.current === scopedLiveRoomKey) {
         injectMessage({
           type: 'setDecorations',
           payload: {
@@ -1203,7 +1213,7 @@ export const SeamlessWorldWebView = forwardRef<
     if (!plan.shouldFetch || !plan.roomKey || !serverUrl) {
       guard.invalidate();
       loadedLiveDecorationsRef.current = null;
-      if (lastSentLiveRoomKeyRef.current === `${shard}:${focusedLiveRoom}`) {
+      if (scopedLiveRoomKey && lastSentLiveRoomKeyRef.current === scopedLiveRoomKey) {
         injectMessage({
           type: 'setDecorations',
           payload: {
@@ -1234,7 +1244,8 @@ export const SeamlessWorldWebView = forwardRef<
         roomKey: plan.roomKey!,
         items,
       };
-      if (lastSentLiveRoomKeyRef.current === plan.roomKey) {
+      const expectedScopedKey = `${mode}|${serverUrl ?? ''}|${plan.roomKey}`;
+      if (lastSentLiveRoomKeyRef.current === expectedScopedKey) {
         injectMessage({
           type: 'setDecorations',
           payload: {

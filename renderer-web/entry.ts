@@ -28,6 +28,7 @@ import {
   patchSpawnMetadataForSafeSpawningAndLighting,
 } from '../core/renderer-metadata-patch.ts';
 import {resolveSeamlessFrameClockMode} from '../core/seamless-frame-sync.ts';
+import {loadImageElement, rasterizeSvgToCanvas, RendererBadgeRegistry} from './badge-registry.ts';
 import {
   buildVisibleWindowSignature,
   clampSeamlessCamera,
@@ -149,52 +150,6 @@ function detectInitialHostMode(): HostMode {
   return 'singleRoom';
 }
 
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Image decode failed'));
-    img.src = src;
-  });
-}
-
-function rasterizeSvgToCanvas(
-  img: HTMLImageElement,
-  forcedSize?: number,
-): {canvas: HTMLCanvasElement; resolution: number} | null {
-  const natW = img.naturalWidth || img.width || 100;
-  const natH = img.naturalHeight || img.height || 100;
-  if (natW <= 0 || natH <= 0) return null;
-
-  let resolution = 1;
-  let canvasW = Math.round(natW);
-  let canvasH = Math.round(natH);
-
-  if (forcedSize && forcedSize > 0) {
-    canvasW = forcedSize;
-    canvasH = forcedSize;
-    resolution = 1;
-  } else {
-    const maxDim = Math.max(natW, natH);
-    resolution = Math.min(4, Math.max(2, Math.ceil(200 / Math.max(1, maxDim))));
-    while (resolution > 1 && Math.max(natW * resolution, natH * resolution) > 512) {
-      resolution -= 1;
-    }
-    canvasW = Math.max(1, Math.round(natW * resolution));
-    canvasH = Math.max(1, Math.round(natH * resolution));
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasW;
-  canvas.height = canvasH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.clearRect(0, 0, canvasW, canvasH);
-  ctx.drawImage(img, 0, 0, canvasW, canvasH);
-  return {canvas, resolution};
-}
-
 class OfficialRoomHost {
   private viewportEl: HTMLElement;
   private worldCanvasEl: HTMLCanvasElement;
@@ -280,9 +235,9 @@ class OfficialRoomHost {
   } | null = null;
   private decorationStage = new DecorationStage();
 
-  private badgeDataUriByUsername = new Map<string, string>();
-  private badgeLoadedUriByUsername = new Map<string, string>();
-  private badgeTextureByUsername = new Map<string, any>();
+  private readonly badgeRegistry = new RendererBadgeRegistry();
+  private activeRoomServerUrl: string | null = null;
+  private activeRoomAuthMode: string | null = null;
 
   private queuedSingleRoomMessages: OfficialRendererInboundMessage[] = [];
   private lastCameraNotifyAt = 0;
@@ -316,9 +271,14 @@ class OfficialRoomHost {
     this.overlayCtx = overlay.getContext('2d');
     this.mode = detectInitialHostMode();
 
+    this.badgeRegistry.setOnPixiUpdated(() => {
+      if (this.webglPaused) this.requestRoomDraw();
+    });
+
     this.worldRenderer = new WorldMapRenderer({
       canvas: this.worldCanvasEl,
       resourceMap: window.__SCREEPS_INLINE_RESOURCES__,
+      badgeRegistry: this.badgeRegistry,
       onAssetLoaded: () => this.scheduleSeamlessRender(),
       onTileImageError: (roomName, shard) => {
         postToRN({type: 'tileImageError', roomName, shard});
@@ -800,6 +760,7 @@ class OfficialRoomHost {
   private registerPixiExtensions(PIXI: any): void {
     if (!PIXI || this.pixiExtensionsRegistered) return;
     this.pixiExtensionsRegistered = true;
+    this.badgeRegistry.setPixi(PIXI);
 
     // Disable worker/createImageBitmap paths that can fail on WKWebView data URIs
     if (PIXI.loadTextures?.config) {
@@ -862,111 +823,33 @@ class OfficialRoomHost {
         return typeof url === 'string' && url.startsWith('screeps-badge://');
       },
       load: async (url: string) => {
-        const username = decodeURIComponent(url.slice('screeps-badge://'.length));
-        const createTransparentPlaceholderTexture = () => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 128;
-          canvas.height = 128;
-          const base = new PIXI.BaseTexture(canvas, {resolution: 1});
-          const tex = new PIXI.Texture(base);
-          this.badgeLoadedUriByUsername.delete(username);
-          this.badgeTextureByUsername.set(username, tex);
-          return tex;
-        };
-
-        try {
-          const dataUri = this.badgeDataUriByUsername.get(username);
-          if (!dataUri) {
-            // Register a per-user transparent 128x128 texture so syncUserBadges can
-            // hot-swap the real official SVG in place as soon as it arrives from RN.
-            return createTransparentPlaceholderTexture();
-          }
-          const img = await loadImageElement(dataUri);
-          const raster = rasterizeSvgToCanvas(img, 128);
-          const base = raster
-            ? new PIXI.BaseTexture(raster.canvas, {resolution: 1})
-            : new PIXI.BaseTexture(img);
-          const tex = new PIXI.Texture(base);
-          this.badgeLoadedUriByUsername.set(username, dataUri);
-          this.badgeTextureByUsername.set(username, tex);
-
-          // Handle race where a newer badge URI arrived while this image was decoding
-          const latestUri = this.badgeDataUriByUsername.get(username);
-          if (latestUri && latestUri !== dataUri) {
-            this.updateBadgeTextureInPlace(username, tex, latestUri);
-          }
-          return tex;
-        } catch {
-          return createTransparentPlaceholderTexture();
-        }
+        return this.badgeRegistry.loadPixiBadgeTexture(url);
       },
     });
   }
 
-  private updateBadgeTextureInPlace(username: string, tex: any, targetUri: string): void {
-    if (!this.PIXI || !tex || tex.destroyed || !tex.baseTexture) return;
-    this.badgeLoadedUriByUsername.set(username, targetUri);
-    void loadImageElement(targetUri)
-      .then(img => {
-        if (tex.destroyed || !tex.baseTexture) return;
-        if (this.badgeDataUriByUsername.get(username) !== targetUri) return;
-        const raster = rasterizeSvgToCanvas(img, 128);
-        const resource = raster
-          ? new this.PIXI.CanvasResource(raster.canvas)
-          : new this.PIXI.ImageResource(img);
-        tex.baseTexture.setResource(resource);
-        tex.baseTexture.update();
-        if (this.webglPaused) this.requestRoomDraw();
-      })
-      .catch(() => {
-        if (this.badgeLoadedUriByUsername.get(username) === targetUri) {
-          this.badgeLoadedUriByUsername.delete(username);
-        }
-      });
-  }
-
-  private syncUserBadgeEntry(username: string, nextUri: string): void {
-    if (!username || typeof nextUri !== 'string' || !nextUri.startsWith('data:image/')) {
-      return;
-    }
-    this.badgeDataUriByUsername.set(username, nextUri);
-
-    // Hot-swap already-loaded (or transparent placeholder) badge texture in place when official SVG arrives from RN
-    const existingTex = this.badgeTextureByUsername.get(username);
-    if (
-      existingTex &&
-      !existingTex.destroyed &&
-      existingTex.baseTexture &&
-      this.badgeLoadedUriByUsername.get(username) !== nextUri &&
-      this.PIXI
-    ) {
-      this.updateBadgeTextureInPlace(username, existingTex, nextUri);
-    }
+  private syncBadgeScope(serverUrl?: string | null, authMode?: string | null): void {
+    this.activeRoomServerUrl = serverUrl ?? null;
+    this.activeRoomAuthMode = authMode ?? null;
+    this.badgeRegistry.setScope(serverUrl, authMode);
   }
 
   private syncUserBadgeMap(badgeMap: Record<string, string> | null | undefined): void {
-    if (!badgeMap || typeof badgeMap !== 'object') return;
-    for (const [key, uri] of Object.entries(badgeMap)) {
-      if (typeof uri !== 'string' || !uri.startsWith('data:image/')) continue;
-      this.syncUserBadgeEntry(key, uri);
-      if (key === '2') {
-        this.syncUserBadgeEntry('Invader', uri);
-      }
-      const matchedUser = this.latestUsers?.[key];
-      if (matchedUser && typeof matchedUser.username === 'string' && matchedUser.username) {
-        this.syncUserBadgeEntry(matchedUser.username, uri);
-      }
-    }
+    this.badgeRegistry.setBadgeMap(badgeMap, rawKey => {
+      const matchedUser =
+        this.latestUsers?.[rawKey] ?? this.pendingSeamlessFrame?.payload?.users?.[rawKey];
+      return matchedUser && typeof matchedUser.username === 'string' && matchedUser.username
+        ? [matchedUser.username]
+        : [];
+    });
   }
 
   private syncUserBadges(users: Record<string, RendererUserRecord>): void {
     if (!users || typeof users !== 'object') return;
     for (const user of Object.values(users)) {
       if (!user || typeof user.username !== 'string' || !user.username) continue;
-      if (typeof user.badgeDataUri !== 'string' || !user.badgeDataUri.startsWith('data:image/')) {
-        continue;
-      }
-      this.syncUserBadgeEntry(user.username, user.badgeDataUri);
+      if (typeof user.badgeDataUri !== 'string') continue;
+      this.badgeRegistry.setBadge(user.username, user.badgeDataUri);
     }
   }
 
@@ -2082,6 +1965,7 @@ class OfficialRoomHost {
       this.layers = {...this.layers, maxDpr: payload.maxDpr};
     }
 
+    this.syncBadgeScope(payload.serverUrl ?? '', payload.authMode ?? null);
     this.worldRenderer.initWorld(payload);
     this.currentUserId = payload.currentUserId ?? null;
     if (this.renderer?.world?.options?.gameData) {
@@ -2149,6 +2033,18 @@ class OfficialRoomHost {
       this.setSeamlessFocus(null, 'shard');
     }
 
+    if (
+      payload.resetServerData ||
+      payload.serverUrl !== undefined ||
+      payload.authMode !== undefined
+    ) {
+      const nextServerUrl =
+        payload.serverUrl !== undefined ? payload.serverUrl : this.worldRenderer.serverUrl;
+      const nextAuthMode =
+        payload.authMode !== undefined ? payload.authMode : this.worldRenderer.authMode;
+      this.syncBadgeScope(nextServerUrl, nextAuthMode);
+    }
+
     this.worldRenderer.applyWorldData(payload);
     if (
       isRoomDprCap(payload.maxDpr) &&
@@ -2168,7 +2064,7 @@ class OfficialRoomHost {
       {width: this.viewportW, height: this.viewportH},
       this.worldRenderer.bounds,
     );
-    if (shardChanged || payload.resetShardData) {
+    if (shardChanged || payload.resetShardData || payload.resetServerData) {
       this.lastVisibleWindowSig = '';
       this.flushSeamlessRender();
     } else {
@@ -2706,6 +2602,14 @@ class OfficialRoomHost {
         this.terrainCleanup.record(this.renderer, this.PIXI);
         this.appliedTerrainSig = sig;
       }
+    }
+
+    if (payload.serverUrl !== undefined || payload.authMode !== undefined) {
+      const nextServerUrl =
+        payload.serverUrl !== undefined ? payload.serverUrl : this.activeRoomServerUrl;
+      const nextAuthMode =
+        payload.authMode !== undefined ? payload.authMode : this.activeRoomAuthMode;
+      this.syncBadgeScope(nextServerUrl, nextAuthMode);
     }
 
     if (resident) this.applyDecorationsToRenderer(this.activeDecorations, {forceRefresh: false});

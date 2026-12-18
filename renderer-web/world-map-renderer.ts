@@ -1,4 +1,6 @@
 import {heatMetrics, parseHeatMode, showClaimMask, showPowerMask, isSafeModeActive, resolveOwnerBadgeAlpha, type ShardClock} from '../core/world-map-stats.ts';
+import {resolveRendererBadgeScope} from '../core/renderer-badge-registry.ts';
+import {RendererBadgeRegistry} from './badge-registry.ts';
 import {
   clampRoomDpr,
   DEFAULT_ROOM_DPR_CAP,
@@ -1156,6 +1158,7 @@ export interface WorldMapRendererOptions {
   onAssetLoaded: () => void;
   onTileImageError?: (roomName: string, shard: string) => void;
   resourceMap?: Record<string, string>;
+  badgeRegistry?: RendererBadgeRegistry;
   tileCacheBaseMax?: number;
   terrainCanvasCacheBaseMax?: number;
   roomMap2CanvasCacheBaseMax?: number;
@@ -1209,7 +1212,7 @@ export class WorldMapRenderer {
   private users = new Map<string, SeamlessWorldUserData>();
   private terrains = new Map<string, string>();
   private roomMap2 = new Map<string, RoomMap2Data>();
-  private badgeUris = new Map<string, string>();
+  private readonly badgeRegistry: RendererBadgeRegistry;
   private injectedTileUris = new Map<string, string>();
   private statsMaxByMode = new Map<string, number>();
   private fallbackStatsMax = 0;
@@ -1234,7 +1237,6 @@ export class WorldMapRenderer {
   private wallMaskCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
   private floorMaskCanvasCache = new Map<string, {encoded: string; canvas: HTMLCanvasElement}>();
   private roomMap2CanvasCache = new Map<string, CachedRoomMap2CanvasEntry>();
-  private badgeImageCache = new Map<string, CachedBadgeEntry>();
   private graffitiImageCache = new Map<string, CachedGraffitiEntry>();
   private inlineResourceImageCache = new Map<string, CachedInlineResourceEntry>();
   private inFlightGraffitiUrls = new Set<string>();
@@ -1278,6 +1280,7 @@ export class WorldMapRenderer {
     this.onAssetLoaded = options.onAssetLoaded;
     this.onTileImageError = options.onTileImageError;
     this.resourceMap = options.resourceMap;
+    this.badgeRegistry = options.badgeRegistry ?? new RendererBadgeRegistry();
     this.now = options.now ?? (() => Date.now());
     this.tileCacheBaseMax = options.tileCacheBaseMax ?? WORLD_TILE_CACHE_BASE_MAX;
     this.terrainCanvasCacheBaseMax =
@@ -1312,7 +1315,7 @@ export class WorldMapRenderer {
       tiles: this.tileImageCache.size,
       terrains: this.terrainCanvasCache.size,
       roomMap2: this.roomMap2CanvasCache.size,
-      badges: this.badgeImageCache.size,
+      badges: this.badgeRegistry.get2dCacheSize(),
     };
   }
 
@@ -1349,19 +1352,28 @@ export class WorldMapRenderer {
   }
 
   public initWorld(payload: SeamlessInitWorldPayload): void {
+    const nextServerUrl = payload.serverUrl !== undefined ? payload.serverUrl : this.serverUrl;
+    const nextAuthMode = payload.authMode !== undefined ? payload.authMode : this.authMode;
+    const prevScope = resolveRendererBadgeScope(this.serverUrl, this.authMode);
+    const nextScope = resolveRendererBadgeScope(nextServerUrl, nextAuthMode);
+    const serverChanged =
+      prevScope !== nextScope ||
+      (payload.serverUrl !== undefined && payload.serverUrl !== this.serverUrl) ||
+      (payload.authMode !== undefined && payload.authMode !== this.authMode);
+    this.serverUrl = nextServerUrl;
+    this.authMode = nextAuthMode;
     const nextShard = String(payload.shard || 'shard0').trim() || 'shard0';
-    if (nextShard !== this.shard) {
-      this.clearShardData();
+    if (serverChanged) {
+      this.clearServerData();
+    } else {
+      if (nextShard !== this.shard) {
+        this.clearShardData();
+      }
+      this.badgeRegistry.setScope(this.serverUrl, this.authMode);
     }
     this.shard = nextShard;
     if (payload.bounds) {
       this.bounds = {...payload.bounds};
-    }
-    if (payload.serverUrl !== undefined) {
-      this.serverUrl = payload.serverUrl;
-    }
-    if (payload.authMode !== undefined) {
-      this.authMode = payload.authMode;
     }
     this.currentUserId = payload.currentUserId ?? null;
     this.displayMode = normalizeWorldMapDisplayMode(payload.displayMode);
@@ -1434,15 +1446,34 @@ export class WorldMapRenderer {
     this.parsedMapVisual = normalized ? parseMapVisualData(normalized) : [];
   }
 
+  public clearServerData(): void {
+    this.clearShardData();
+    this.users.clear();
+    this.badgeRegistry.setScope(this.serverUrl, this.authMode);
+  }
+
   public applyWorldData(payload: SeamlessUpdateWorldDataPayload): void {
     if (!payload || typeof payload !== 'object') return;
+
+    const nextServerUrl = payload.serverUrl !== undefined ? payload.serverUrl : this.serverUrl;
+    const nextAuthMode = payload.authMode !== undefined ? payload.authMode : this.authMode;
+    const prevScope = resolveRendererBadgeScope(this.serverUrl, this.authMode);
+    const nextScope = resolveRendererBadgeScope(nextServerUrl, nextAuthMode);
+    const serverChanged =
+      prevScope !== nextScope ||
+      (payload.serverUrl !== undefined && payload.serverUrl !== this.serverUrl) ||
+      (payload.authMode !== undefined && payload.authMode !== this.authMode);
+    this.serverUrl = nextServerUrl;
+    this.authMode = nextAuthMode;
 
     const shardChanged =
       typeof payload.shard === 'string' &&
       payload.shard.trim().length > 0 &&
       payload.shard.trim() !== this.shard;
 
-    if (payload.resetShardData || shardChanged) {
+    if (payload.resetServerData || serverChanged) {
+      this.clearServerData();
+    } else if (payload.resetShardData || shardChanged) {
       this.clearShardData();
     }
 
@@ -1627,13 +1658,7 @@ export class WorldMapRenderer {
   }
 
   private registerBadgeUri(key: string, uri: string): void {
-    const cleanKey = key.trim();
-    if (!cleanKey) return;
-    const prevUri = this.badgeUris.get(cleanKey);
-    this.badgeUris.set(cleanKey, uri);
-    if (prevUri !== uri) {
-      this.badgeImageCache.delete(cleanKey);
-    }
+    this.badgeRegistry.setBadge(key, uri);
   }
 
   private resolveTileUrl(roomName: string): string | null {
@@ -2170,36 +2195,11 @@ export class WorldMapRenderer {
   }
 
   private getOrLoadBadgeImage(key: string): HTMLImageElement | null {
-    const cleanKey = key.trim();
-    if (!cleanKey) return null;
-    const uri = this.badgeUris.get(cleanKey);
-    if (!uri) return null;
-
-    const cached = lruTouch(this.badgeImageCache, cleanKey);
-    if (cached && cached.uri === uri) {
-      this.activeBadgeKeys?.add(cleanKey);
-      return cached.status === 'ready' ? cached.img : null;
-    }
-
-    const entry: CachedBadgeEntry = {status: 'loading', uri, img: null};
-    lruPutNoEvict(this.badgeImageCache, cleanKey, entry);
-    this.activeBadgeKeys?.add(cleanKey);
-
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => {
-      entry.status = 'ready';
-      entry.img = img;
-      if (this.badgeImageCache.get(cleanKey) === entry) {
-        this.onAssetLoaded();
-      }
-    };
-    img.onerror = () => {
-      entry.status = 'error';
-      entry.img = null;
-    };
-    img.src = uri;
-    return null;
+    return this.badgeRegistry.getOrLoad2dImage(
+      key,
+      this.onAssetLoaded,
+      this.activeBadgeKeys ?? undefined,
+    );
   }
 
   private resolveStatsMax(mode: string): number {
@@ -2535,8 +2535,7 @@ export class WorldMapRenderer {
         computeDynamicCacheLimit(this.roomMap2CanvasCacheBaseMax, visibleCount),
         activeRoomMap2Keys,
       );
-      pruneLruCache(
-        this.badgeImageCache,
+      this.badgeRegistry.prune2dCache(
         computeDynamicCacheLimit(this.badgeCacheBaseMax, visibleCount),
         activeBadgeKeys,
       );

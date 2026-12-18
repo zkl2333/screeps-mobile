@@ -436,12 +436,109 @@ test('computeWorldDataDelta payloads apply cleanly to WorldMapRenderer across in
   };
   const shardDelta = computeWorldDataDelta(s0, s1);
   assert.ok(shardDelta);
+  assert.equal(shardDelta.resetServerData, undefined);
   renderer.applyWorldData(shardDelta);
 
   assert.equal(renderer.shard, 'shard1');
   assert.equal(renderer.selectedRoomName, 'E23S11');
   assert.equal(renderer.getRoomStat('W14N23'), undefined);
   assert.equal(renderer.getRoomStat('E23S11')?.ownerUserId, 'u2');
+});
+
+test('computeWorldDataDelta emits resetServerData and full users/badges on serverUrl or authMode switch while preserving same-server shard diff', () => {
+  const prev: SeamlessWorldSyncState = {
+    ...makeBaseState(),
+    serverUrl: 'https://screeps.com',
+    authMode: 'live',
+    shard: 'shard0',
+  };
+
+  // Same-server shard change keeps resetServerData undefined and omits unchanged users/badges
+  const shardOnlyDelta = computeWorldDataDelta(prev, {
+    ...prev,
+    shard: 'shard1',
+  });
+  assert.ok(shardOnlyDelta);
+  assert.equal(shardOnlyDelta.resetShardData, true);
+  assert.equal(shardOnlyDelta.resetServerData, undefined);
+  assert.equal(shardOnlyDelta.users, undefined);
+  assert.equal(shardOnlyDelta.badges, undefined);
+
+  // Switching serverUrl even with identical shard name & user objects/URIs sets resetServerData and re-emits users/badges
+  const serverDelta = computeWorldDataDelta(prev, {
+    ...prev,
+    serverUrl: 'http://192.168.31.32:21025',
+  });
+  assert.ok(serverDelta);
+  assert.equal(serverDelta.resetServerData, true);
+  assert.equal(serverDelta.resetShardData, true);
+  assert.equal(serverDelta.serverUrl, 'http://192.168.31.32:21025');
+  assert.equal(serverDelta.authMode, 'live');
+  assert.deepEqual(serverDelta.users, prev.usersById);
+  assert.deepEqual(serverDelta.badges, {Alice: SAMPLE_BADGE_A});
+
+  // Switching authMode live -> demo on same URL triggers resetServerData and forces full users/badges emission
+  const authDelta = computeWorldDataDelta(prev, {
+    ...prev,
+    authMode: 'demo',
+  });
+  assert.ok(authDelta);
+  assert.equal(authDelta.resetServerData, true);
+  assert.equal(authDelta.resetShardData, true);
+  assert.equal(authDelta.authMode, 'demo');
+  assert.deepEqual(authDelta.users, prev.usersById);
+  assert.deepEqual(authDelta.badges, {Alice: SAMPLE_BADGE_A});
+});
+
+test('WorldMapRenderer clears users and isolates badge lookup across server switches', () => {
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    style: {width: '', height: ''},
+    getContext: () => null,
+  } as unknown as HTMLCanvasElement;
+
+  const renderer = new WorldMapRenderer({
+    canvas: fakeCanvas,
+    onAssetLoaded: () => {},
+  });
+
+  const officialState: SeamlessWorldSyncState = {
+    ...makeBaseState(),
+    serverUrl: 'https://screeps.com',
+    authMode: 'live',
+  };
+  renderer.initWorld({
+    serverUrl: officialState.serverUrl ?? undefined,
+    authMode: officialState.authMode,
+    shard: officialState.shard,
+    bounds: officialState.bounds,
+    currentUserId: officialState.currentUserId,
+    displayMode: officialState.displayMode,
+    tileBaseUrl: officialState.tileBaseUrl,
+    isDark: officialState.isDark,
+  });
+  const officialDelta = computeWorldDataDelta(null, officialState);
+  assert.ok(officialDelta);
+  renderer.applyWorldData(officialDelta);
+
+  const registry = (renderer as unknown as {badgeRegistry: {getBadgeUri: (k: string) => string | undefined}}).badgeRegistry;
+  assert.equal(registry.getBadgeUri('Alice'), SAMPLE_BADGE_A);
+
+  // Switch to private server without Alice's badge -> Alice must resolve to undefined, NOT official badge
+  const privateState: SeamlessWorldSyncState = {
+    ...officialState,
+    serverUrl: 'http://192.168.31.32:21025',
+    usersById: {},
+    badgesByUsername: {},
+    roomsByKey: {},
+    terrainsByKey: {},
+    roomMap2ByKey: {},
+  };
+  const switchDelta = computeWorldDataDelta(officialState, privateState);
+  assert.ok(switchDelta);
+  renderer.applyWorldData(switchDelta);
+  assert.equal(registry.getBadgeUri('Alice'), undefined);
 });
 
 test('resolveSeamlessWebViewBootState defers mount and timeout until first focus, pauses timeout on blur, and keeps mounted once activated', () => {

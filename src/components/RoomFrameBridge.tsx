@@ -25,6 +25,7 @@ interface Options extends PrepareOfficialRendererPayloadParams {
   paused: boolean;
   server?: string | null;
   mode: string;
+  authMode?: 'live' | 'demo' | 'unauthenticated';
   enterId?: number;
   viewId: number;
   focusId?: number;
@@ -114,8 +115,24 @@ export function useRoomFrameBridge(options: Options) {
         opts.send({type: 'roomClock', payload: {revision: rev, seq, focusId, gameTime: state.gameTime,
           visual: state.visual, tickDuration}});
       } else {
+        const resolvedServerUrl =
+          opts.serverUrl !== undefined
+            ? opts.serverUrl
+            : opts.server !== undefined
+              ? (opts.server?.trim() ?? '')
+              : undefined;
+        const resolvedAuthMode =
+          opts.authMode ??
+          (opts.mode === 'live' || opts.mode === 'demo' || opts.mode === 'unauthenticated'
+            ? opts.mode
+            : undefined);
         const payload = prepareOfficialRendererPayload({
-          ...opts, encodedTerrain: reset || plan === 'terrain' ? terrain : null, tickDuration, isReset: reset,
+          ...opts,
+          serverUrl: resolvedServerUrl,
+          authMode: resolvedAuthMode,
+          encodedTerrain: reset || plan === 'terrain' ? terrain : null,
+          tickDuration,
+          isReset: reset,
         });
         payload.revision = rev;
         payload.focusId = focusId;

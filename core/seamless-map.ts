@@ -200,6 +200,8 @@ export interface SeamlessWorldUserData {
 }
 
 export interface SeamlessUpdateWorldDataPayload {
+  serverUrl?: string;
+  authMode?: 'live' | 'demo' | 'unauthenticated';
   shard?: string;
   bounds?: WorldBounds;
   displayMode?: SeamlessDisplayMode;
@@ -213,6 +215,7 @@ export interface SeamlessUpdateWorldDataPayload {
   roomMap2?: Record<string, RoomMap2Data>;
   badges?: Record<string, string>;
   tileDataUris?: Record<string, string>;
+  resetServerData?: boolean;
   resetShardData?: boolean;
   resetTileCache?: boolean;
   managedTileCache?: boolean;

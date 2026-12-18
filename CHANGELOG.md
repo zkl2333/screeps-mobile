@@ -73,6 +73,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Reorganized the World Map layer menu to pin the 3 most common views (None, Controller Level, Mineral) at the top while collapsing advanced statistics overlays by default.
 
 #### Player badges
+- Fixed cross-server badge bleed inside the WebView renderer: room Creep badges and World Map player icons now use a unified per-server scoped cache pool (`serverUrl` + Demo Mode isolation), resetting leftover textures to blank immediately on server/mode switches while keeping previously visited servers' decoded badges warm for instant restoration.
 - Requested and cached player badges independently per server URL (keeping Main Shards, Seasonal, PTR, and private servers separate) and omitted private auth headers on `/user/badge-svg` requests.
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
@@ -171,6 +172,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 整理大地图图层菜单：将「无 / 控制等级 / 矿物」3 项常用视图置顶，其余高级统计图层默认折叠并在选中高级图层时自动展开。
 
 #### 玩家头像
+- 修复 WebView 渲染器内部跨服头像串台问题：实时房间 Creep 与世界大地图玩家头像统一接入按服务器（含演示模式）隔离的徽章缓存池，切服/切模式时立即清理旧服残留贴图并强制全量同步新服用户与徽章数据，切回已访问服务器时可复用对应作用域缓存。
 - 按各自服务器地址独立请求并缓存玩家头像（主服、赛季服、PTR 与私服互不串缓存），并在请求 `/user/badge-svg` 时不再附带私人鉴权头。
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 

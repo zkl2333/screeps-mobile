@@ -1,4 +1,5 @@
 import type {RoomMap2Data} from './room-map2.ts';
+import {normalizeBadgeServerUrl} from './badge-cache.ts';
 import type {RoomDprCap} from './room-render-policy.ts';
 import {isValidRoomName} from './screeps-routing.ts';
 import {
@@ -29,6 +30,7 @@ export type WorldAuthMode = 'live' | 'demo' | 'unauthenticated';
 
 export interface SeamlessWorldSyncState {
   serverUrl?: string | null;
+  authMode?: WorldAuthMode;
   shard: string;
   bounds: WorldBounds;
   displayMode: SeamlessDisplayMode;
@@ -372,16 +374,38 @@ export function computeWorldDataDelta(
 ): SeamlessUpdateWorldDataPayload | null {
   const nextShard = normalizeShardName(nextState.shard);
   const prevShard = prevSnapshot ? normalizeShardName(prevSnapshot.shard) : null;
-  const nextServerUrl = typeof nextState.serverUrl === 'string' ? nextState.serverUrl.trim() : '';
-  const prevServerUrl =
-    prevSnapshot && typeof prevSnapshot.serverUrl === 'string' ? prevSnapshot.serverUrl.trim() : '';
+  const nextServerUrl = normalizeBadgeServerUrl(nextState.serverUrl);
+  const prevServerUrl = prevSnapshot ? normalizeBadgeServerUrl(prevSnapshot.serverUrl) : '';
   const isInitial = prevSnapshot === null;
-  const serverChanged = !isInitial && Boolean(prevServerUrl || nextServerUrl) && prevServerUrl !== nextServerUrl;
+  const serverUrlChanged =
+    !isInitial && Boolean(prevServerUrl || nextServerUrl) && prevServerUrl !== nextServerUrl;
+  const authModeChanged =
+    !isInitial &&
+    prevSnapshot.authMode !== nextState.authMode &&
+    (prevSnapshot.authMode !== undefined || nextState.authMode !== undefined);
+  const serverChanged = serverUrlChanged || authModeChanged;
   const shardChanged = !isInitial && (prevShard !== nextShard || serverChanged);
   const fullShardEmit = isInitial || shardChanged;
+  const fullServerEmit = isInitial || serverChanged;
 
   const payload: SeamlessUpdateWorldDataPayload = {};
   let hasChanges = false;
+
+  if (fullServerEmit) {
+    if (nextState.serverUrl !== undefined || serverChanged) {
+      payload.serverUrl = nextServerUrl;
+      hasChanges = true;
+    }
+    if (nextState.authMode !== undefined) {
+      payload.authMode = nextState.authMode;
+      hasChanges = true;
+    }
+  }
+
+  if (serverChanged) {
+    payload.resetServerData = true;
+    hasChanges = true;
+  }
 
   if (isInitial || shardChanged) {
     payload.shard = nextShard;
@@ -516,8 +540,8 @@ export function computeWorldDataDelta(
     hasChanges = true;
   }
 
-  // Users & badges are global across shards (WorldMapRenderer.clearShardData preserves them)
-  const usersDelta = diffUsersRecord(prevSnapshot?.usersById, nextState.usersById, isInitial);
+  // Users & badges persist across same-server shard switches, but reset when serverUrl/authMode changes.
+  const usersDelta = diffUsersRecord(prevSnapshot?.usersById, nextState.usersById, fullServerEmit);
   if (usersDelta) {
     payload.users = usersDelta;
     hasChanges = true;
@@ -526,7 +550,7 @@ export function computeWorldDataDelta(
   const badgesDelta = diffBadgesRecord(
     prevSnapshot?.badgesByUsername,
     nextState.badgesByUsername,
-    isInitial,
+    fullServerEmit,
   );
   if (badgesDelta) {
     payload.badges = badgesDelta;

@@ -26,6 +26,8 @@ export interface RoomFramePayload {
   focusId?: number;
   roomName?: string;
   shard?: string;
+  serverUrl?: string;
+  authMode?: 'live' | 'demo' | 'unauthenticated';
   terrainEncoded?: string | null;
   terrainObjects?: TerrainTileObject[];
   objects?: Array<Record<string, any>>;
@@ -97,6 +99,8 @@ export function mergePendingSeamlessFrame(
 
   const isSameRoom =
     prev.payload.focusId === nextPayload.focusId &&
+    (prev.payload.serverUrl ?? undefined) === (nextPayload.serverUrl ?? undefined) &&
+    (prev.payload.authMode ?? undefined) === (nextPayload.authMode ?? undefined) &&
     (!prev.payload.revision || !nextPayload.revision || sameRoom(prev.payload.revision, nextPayload.revision)) &&
     prevRoom.length > 0 &&
     nextRoom.length > 0 &&
@@ -112,6 +116,8 @@ export function mergePendingSeamlessFrame(
     ...nextPayload,
     roomName: nextPayload.roomName || prev.payload.roomName,
     shard: nextPayload.shard !== undefined ? nextPayload.shard : prev.payload.shard,
+    serverUrl: nextPayload.serverUrl !== undefined ? nextPayload.serverUrl : prev.payload.serverUrl,
+    authMode: nextPayload.authMode !== undefined ? nextPayload.authMode : prev.payload.authMode,
     isReset: Boolean(nextPayload.isReset || prev.payload.isReset),
   };
 

@@ -339,9 +339,15 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     );
 
     const trusted = historyReady;
+    // Reset diff refs across server/auth/room transitions so setRoom re-syncs the new server scope
+    useEffect(() => {
+      hasSentInitialRoomRef.current = false;
+      lastSentBadgeMapRef.current = {};
+    }, [serverUrl, authMode, resolvedRoomName, resolvedShard]);
+
     const bridge = useRoomFrameBridge({
       hostReady: webViewReady && !fallbackReason, isFocused, paused: !playing,
-      active: webViewReady && !fallbackReason && isFocused, server: serverUrl, mode: `history:${seekId}`, enterId,
+      active: webViewReady && !fallbackReason && isFocused, server: serverUrl, mode: `history:${seekId}`, authMode, enterId,
       viewId: webViewKey, roomName: resolvedRoomName, shard: resolvedShard, trusted,
       roomState, encodedTerrain: terrainEncoded, currentUserId, ownerBadgeMap,
       allowFallbackBadges: authMode !== 'live' || !serverUrl,

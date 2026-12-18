@@ -190,6 +190,8 @@ export interface OfficialRendererUser {
 export interface OfficialRendererFramePayload {
   roomName: string;
   shard: string;
+  serverUrl?: string;
+  authMode?: 'live' | 'demo' | 'unauthenticated';
   terrainEncoded: string | null;
   revision?: FrameRevision;
   seq?: number;
@@ -253,6 +255,8 @@ export type OfficialRendererOutboundMessage =
 export interface PrepareOfficialRendererPayloadParams {
   roomName: string;
   shard?: string;
+  serverUrl?: string;
+  authMode?: 'live' | 'demo' | 'unauthenticated';
   roomState: LiveRoomState;
   encodedTerrain: string | null;
   currentUserId: string | null;
@@ -914,9 +918,13 @@ export function prepareOfficialRendererPayload(
       ? params.encodedTerrain
       : null;
 
+  const cleanServerUrl = typeof params.serverUrl === 'string' ? params.serverUrl.trim() : undefined;
+
   return {
     roomName: cleanRoom,
     shard: cleanShard,
+    ...(cleanServerUrl !== undefined ? {serverUrl: cleanServerUrl} : {}),
+    ...(params.authMode !== undefined ? {authMode: params.authMode} : {}),
     terrainEncoded: validTerrain,
     objects: objectsArray,
     confirmedEmpty: objectsArray.length === 0 &&
