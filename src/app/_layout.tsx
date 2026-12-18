@@ -116,7 +116,9 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
 
   useEffect(() => {
     if (!settingsLoaded) return;
-    Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
+    if (typeof Appearance.setColorScheme === 'function') {
+      Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
+    }
   }, [settingsLoaded, themePreference]);
 
   useEffect(() => {
