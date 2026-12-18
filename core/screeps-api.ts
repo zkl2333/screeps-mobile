@@ -315,6 +315,18 @@ export interface ScreepsRoomTerrainResponse {
   [key: string]: unknown;
 }
 
+export interface ScreepsRoomsTerrainBatchEntry {
+  _id?: string;
+  room?: string;
+  terrain?: string;
+  type?: string;
+}
+
+export interface ScreepsRoomsTerrainBatchResponse {
+  ok?: number;
+  rooms?: ScreepsRoomsTerrainBatchEntry[];
+}
+
 export interface ScreepsMemorySegmentResponse {
   ok?: number;
   data?: string | null;
@@ -1148,6 +1160,27 @@ export class ScreepsApiClient {
     } catch {
       return null;
     }
+  }
+
+  getRoomsTerrainBatch(
+    rooms: string[],
+    options: {shard?: string} & RequestOptions = {},
+  ): Promise<ScreepsRoomsTerrainBatchResponse> {
+    const cleanShard = typeof options.shard === 'string' ? options.shard.trim() : '';
+    const query: Record<string, string | number | boolean> = {encoded: true};
+    if (cleanShard) {
+      query.shard = cleanShard;
+    }
+    const {shard: _ignoredShard, ...reqOptions} = options;
+    return this.post<ScreepsRoomsTerrainBatchResponse>(
+      '/api/game/rooms',
+      {rooms},
+      query,
+      {
+        ...reqOptions,
+        shard: cleanShard || undefined,
+      },
+    );
   }
 
   async getBadgeSvg(

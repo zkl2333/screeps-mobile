@@ -6,11 +6,15 @@ import {createDemoLiveRoomSession} from '../live-room-demo.ts';
 
 import {
   BASE_TILE_PX,
+  buildCustomWorldBoundsProbeGrid,
+  buildCustomWorldBoundsRefinementRooms,
   chunkRoomNames,
   classifyRoomSector,
   computeCameraToCenterRoom,
   computeFixedWorldTransform,
   computeVisibleRoomWindow,
+  computeWorldBoundsFromRooms,
+  expandWorldBoundsToIncludeRooms,
   formatRoomName,
   getWorldBoundsFromSize,
   isCenterNineRoom,
@@ -966,4 +970,161 @@ test('Demo safeMode is assigned to unskinned W15N23 so W14N23 purple skin stays 
   const w14Session = createDemoLiveRoomSession('W14N23', 'shard0');
   const w14Ctrl = Object.values(w14Session.state.objects).find(obj => obj.type === 'controller');
   assert.equal(w14Ctrl?.safeMode, undefined);
+});
+
+test('normalizeMapStatsResponse marks absent requested rooms as out of borders only when custom missing marking is enabled', () => {
+  const payload = {
+    ok: 1,
+    stats: {
+      W1N1: {status: 'normal', own: {user: 'u1', level: 4}},
+    },
+    users: {
+      u1: {_id: 'u1', username: 'Alice'},
+    },
+  };
+
+  // Official mode leaves absent rooms unpopulated
+  const officialRes = normalizeMapStatsResponse(payload, 'shard0', 'owner0');
+  assert.equal(officialRes.rooms.W1N1.status, 'normal');
+  assert.equal(officialRes.rooms.W1N2, undefined);
+
+  // Custom private-server mode marks ungenerated requested rooms as out of borders
+  const customRes = normalizeMapStatsResponse(payload, 'shard0', 'owner0', {
+    requestedRooms: ['W1N1', 'w1n2', 'W2N2'],
+    markMissingAsOutOfBorders: true,
+  });
+  assert.equal(customRes.rooms.W1N1.status, 'normal');
+  assert.equal(customRes.rooms.W1N2.status, 'out of borders');
+  assert.equal(customRes.rooms.W2N2.status, 'out of borders');
+
+  // Non-ok or invalid stats responses must not mark rooms out of borders
+  const failedRes = normalizeMapStatsResponse({ok: 0}, 'shard0', 'owner0', {
+    requestedRooms: ['W1N2'],
+    markMissingAsOutOfBorders: true,
+  });
+  assert.equal(failedRes.rooms.W1N2, undefined);
+
+  // Subsequent real mineral stats recover a previously synthetic out-of-borders entry
+  const recoveredMinerals = normalizeMapStatsResponse(
+    {ok: 1, stats: {W1N2: {status: 'normal', minerals0: {type: 'H', density: 3}}}},
+    'shard0',
+    'minerals0',
+  );
+  const merged = mergeMapRoomStat(customRes.rooms.W1N2, recoveredMinerals.rooms.W1N2);
+  assert.equal(merged.status, 'normal');
+  assert.equal(merged.mineral?.type, 'H');
+});
+
+test('custom world bounds probe locates symmetrical and asymmetrical custom server quadrants accurately', () => {
+  const probeRectWorld = (
+    worldSizeW: number,
+    worldSizeH: number,
+    trueMinX: number,
+    trueMaxX: number,
+    trueMinY: number,
+    trueMaxY: number,
+  ) => {
+    const exists = (roomName: string): boolean => {
+      const parsed = parseRoomName(roomName);
+      if (!parsed) return false;
+      return (
+        parsed.wx >= trueMinX &&
+        parsed.wx <= trueMaxX &&
+        parsed.wy >= trueMinY &&
+        parsed.wy <= trueMaxY
+      );
+    };
+
+    const grid = buildCustomWorldBoundsProbeGrid(worldSizeW, worldSizeH);
+    assert.ok(grid.xs.length <= 10 && grid.ys.length <= 10);
+    assert.ok(grid.rooms.length <= 100);
+
+    const coarseHits = grid.rooms.filter(exists);
+    const refineCandidates = buildCustomWorldBoundsRefinementRooms(
+      coarseHits,
+      grid.xs,
+      grid.ys,
+      worldSizeW,
+      worldSizeH,
+    );
+    assert.ok(refineCandidates.length <= 100);
+    const refineHits = refineCandidates.filter(exists);
+    const bounds = computeWorldBoundsFromRooms([...coarseHits, ...refineHits]);
+    return {grid, refineCandidates, bounds};
+  };
+
+  // 1. 21x21 NW-only private server W20N20..W0N0 (world-size = 22) -> 1 coarse probe suffices
+  const nw21 = probeRectWorld(22, 22, -21, -1, -21, -1);
+  assert.deepEqual(nw21.refineCandidates, []);
+  assert.deepEqual(nw21.bounds, {
+    width: 21,
+    height: 21,
+    minWx: -21,
+    maxWx: -1,
+    minWy: -21,
+    maxWy: -1,
+  });
+
+  // 2. 11x11 standard NW-only private server W10N10..W0N0 (world-size = 12) -> 1 coarse probe suffices
+  const nw11 = probeRectWorld(12, 12, -11, -1, -11, -1);
+  assert.deepEqual(nw11.refineCandidates, []);
+  assert.deepEqual(nw11.bounds, {
+    width: 11,
+    height: 11,
+    minWx: -11,
+    maxWx: -1,
+    minWy: -11,
+    maxWy: -1,
+  });
+
+  // 3. 10x10 NW without 0-axis highways W10N10..W1N1 (world-size = 12) -> coarse + refinement narrows to [-11, -2]
+  const nw10 = probeRectWorld(12, 12, -11, -2, -11, -2);
+  assert.ok(nw10.refineCandidates.length > 0);
+  assert.deepEqual(nw10.bounds, {
+    width: 10,
+    height: 10,
+    minWx: -11,
+    maxWx: -2,
+    minWy: -11,
+    maxWy: -2,
+  });
+
+  // 4. Symmetric four-quadrant server W10N10..E10S10 (world-size = 22) -> exact [-11, 10]
+  const sym22 = probeRectWorld(22, 22, -11, 10, -11, 10);
+  assert.deepEqual(sym22.bounds, {
+    width: 22,
+    height: 22,
+    minWx: -11,
+    maxWx: 10,
+    minWy: -11,
+    maxWy: 10,
+  });
+
+  // 5. SE-only server E0S0..E10S10 (world-size = 11) -> 1 coarse probe suffices, exact [0, 10]
+  const se11 = probeRectWorld(11, 11, 0, 10, 0, 10);
+  assert.deepEqual(se11.refineCandidates, []);
+  assert.deepEqual(se11.bounds, {
+    width: 11,
+    height: 11,
+    minWx: 0,
+    maxWx: 10,
+    minWy: 0,
+    maxWy: 10,
+  });
+});
+
+test('expandWorldBoundsToIncludeRooms keeps reference inside bounds and expands symmetrically/asymmetrically outside', () => {
+  const initial = {width: 21, height: 21, minWx: -21, maxWx: -1, minWy: -21, maxWy: -1};
+  assert.equal(expandWorldBoundsToIncludeRooms(initial, ['W20N20', 'W0N0']), initial);
+
+  const expanded = expandWorldBoundsToIncludeRooms(initial, ['W20N20', 'E2S1']);
+  assert.notEqual(expanded, initial);
+  assert.deepEqual(expanded, {
+    width: 24,
+    height: 23,
+    minWx: -21,
+    maxWx: 2,
+    minWy: -21,
+    maxWy: 1,
+  });
 });

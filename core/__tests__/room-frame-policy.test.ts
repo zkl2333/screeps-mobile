@@ -127,3 +127,45 @@ test('unbased patches replay only if strictly newer than the confirmed server ti
   assert.deepEqual(pending.drain(10, 3000), []);
   assert.equal(pending.add({visual: 'x'.repeat(500000)}, 3100), false);
 });
+
+test('first private-server ws frame with complete objects establishes ws baseline without full marker while rejecting incomplete diffs', () => {
+  const unbased = initialRoomData();
+  const fullFirstFrame = wsInput({
+    gameTime: 500,
+    objects: {
+      a: spawn,
+      b: {_id: 'b', type: 'creep', x: 12, y: 18},
+    },
+  }, false);
+  assert.equal(fullFirstFrame.kind, 'snapshot');
+  if (fullFirstFrame.kind !== 'snapshot') return;
+  assert.equal(fullFirstFrame.source, 'ws');
+  assert.equal(fullFirstFrame.confirmedEmpty, false);
+
+  const synced = reduceRoomInput(unbased, fullFirstFrame);
+  assert.equal(synced.version.source, 'ws');
+  assert.equal(synced.objects.b.x, 12);
+
+  // Confirmed empty first frame without explicit full flag also establishes ws snapshot
+  const emptyFirst = wsInput({objects: {}}, false);
+  assert.equal(emptyFirst.kind, 'snapshot');
+  if (emptyFirst.kind === 'snapshot') {
+    assert.equal(emptyFirst.confirmedEmpty, true);
+  }
+
+  // Subsequent delta patch on an established session updates only changed fields
+  const patch = wsInput({gameTime: 501, objects: {b: {x: 13}}}, true);
+  assert.equal(patch.kind, 'patch');
+  const next = reduceRoomInput(synced, patch);
+  assert.equal(next.objects.b.x, 13);
+  assert.equal(next.objects.a.type, 'spawn');
+
+  // Incomplete patches without an existing baseline are still rejected
+  for (const delta of [
+    {objects: {b: {x: 13}}},
+    {objects: {b: null}},
+    {objects: {b: {type: 'creep', x: 13}}},
+  ]) {
+    assert.deepEqual(wsInput(delta, false), {kind: 'unknown', reason: 'incomplete'});
+  }
+});

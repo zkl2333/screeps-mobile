@@ -58,7 +58,7 @@ export function httpInput(res: ScreepsRoomObjectsResponse): RoomInput {
     data: bootstrapRoomStateFromObjects(res.objects, res.users, res.gameTime ?? null)};
 }
 
-export function wsInput(delta: Delta, established: boolean, fullOnSubscribe: boolean): RoomInput {
+export function wsInput(delta: Delta, established: boolean, fullOnSubscribe = true): RoomInput {
   if (roomAccessDenied(delta)) return {kind: 'unknown', reason: 'restricted'};
   const objects = delta.objects;
   const explicit = delta.full === true || delta.snapshot === true;

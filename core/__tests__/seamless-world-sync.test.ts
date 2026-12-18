@@ -8,6 +8,7 @@ import {
   buildVisibleRoomWindowFromMessage,
   computeWorldDataDelta,
   FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+  FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
   resolveOfficialTileBaseUrl,
   resolveSeamlessWebViewBootState,
   selectNextFallbackTerrainBatch,
@@ -857,4 +858,82 @@ test('computeWorldDataDelta emits managedTileCache, tileDataUris incrementally, 
   };
   const clearDelta = computeWorldDataDelta(withAdded, afterClear);
   assert.deepEqual(clearDelta, {resetTileCache: true});
+});
+
+test('selectNextFallbackTerrainBatch respects cooldowns, reports retry delay, and retries once expired', () => {
+  const t0 = 1_000_000;
+  const failedRetryAtByKey = new Map<string, number>([
+    ['shard0:W1N1', t0 + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS],
+    ['shard0:W1N2', t0 + 4_000],
+  ]);
+  const roomsByKey: Record<string, Pick<MapRoomStat, 'status'>> = {
+    'shard0:W2N2': {status: 'out of borders'},
+  };
+
+  // While cooling down and with all other rooms out of borders, batch is empty and earliest delay is reported
+  const blocked = selectNextFallbackTerrainBatch({
+    shard: 'shard0',
+    forcedRooms: [],
+    viewportRooms: ['W1N1', 'W1N2', 'W2N2'],
+    roomsByKey,
+    terrainsByKey: {},
+    inFlightKeys: new Set(),
+    failedRetryAtByKey,
+    nowMs: t0,
+  });
+  assert.deepEqual(blocked.batch, []);
+  assert.equal(blocked.nextRetryInMs, 4_000);
+
+  // Once W1N2 cooldown expires, it is selected immediately while W1N1 keeps waiting
+  const partialRetry = selectNextFallbackTerrainBatch({
+    shard: 'shard0',
+    forcedRooms: [],
+    viewportRooms: ['W1N1', 'W1N2', 'W2N2'],
+    roomsByKey,
+    terrainsByKey: {},
+    inFlightKeys: new Set(),
+    failedRetryAtByKey,
+    nowMs: t0 + 4_000,
+  });
+  assert.deepEqual(partialRetry.batch, ['W1N2']);
+  assert.equal(partialRetry.nextRetryInMs, FALLBACK_TERRAIN_RETRY_COOLDOWN_MS - 4_000);
+
+  // Once all cooldowns expire, every valid room is eligible and nextRetryInMs becomes null
+  const allExpired = selectNextFallbackTerrainBatch({
+    shard: 'shard0',
+    forcedRooms: [],
+    viewportRooms: ['W1N1', 'W1N2', 'W2N2'],
+    roomsByKey,
+    terrainsByKey: {},
+    inFlightKeys: new Set(),
+    failedRetryAtByKey,
+    nowMs: t0 + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
+  });
+  assert.deepEqual(allExpired.batch, ['W1N2', 'W1N1']);
+  assert.equal(allExpired.nextRetryInMs, null);
+});
+
+test('selectNextFallbackTerrainBatch honors batchLimit parameter up to 25 without breaking default', () => {
+  const rooms = Array.from({length: 30}, (_, idx) => `W${idx}N0`);
+  const defaultSel = selectNextFallbackTerrainBatch({
+    shard: 'shard0',
+    forcedRooms: [],
+    viewportRooms: rooms,
+    roomsByKey: {},
+    terrainsByKey: {},
+    inFlightKeys: new Set(),
+  });
+  assert.equal(defaultSel.batch.length, FALLBACK_TERRAIN_BATCH_CONCURRENCY);
+
+  const batchSel = selectNextFallbackTerrainBatch({
+    shard: 'shard0',
+    forcedRooms: [],
+    viewportRooms: rooms,
+    roomsByKey: {},
+    terrainsByKey: {},
+    inFlightKeys: new Set(),
+    batchLimit: 25,
+  });
+  assert.equal(batchSel.batch.length, 25);
+  assert.equal(batchSel.remainingCount, 5);
 });

@@ -38,6 +38,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Fixed real-time WebSocket synchronization on custom private servers: subscribe directly using unprefixed room channels first (falling back to shard-prefixed channels only on explicit channel errors) and accept complete first-frame room snapshots so rooms no longer stall on `Syncing room…` with periodic HTTP fallbacks.
 - Unified Demo Mode terrain generation across World Map tiles, Live Room zoom-in, and Room History replay for seamless terrain continuity, and added offline SVG-based Demo Mode room decorations (`floorLandscape`, `wallLandscape`, `wallGraffiti`) driven by the active **Decorations** toggle without remote network requests.
 - Added damaged-progress percentages and estimated full-repair / activation countdowns (at `400 hits/tick`) for `StructureTerminalNode` objects in the Live Room Inspector.
 - Localized Live Room Inspector titles, detail sections (Lab compounds, Minerals, Deposits, dropped resources, Nuker Ghodium, Power Bank reserves, Power Creep classes, and Spawn fallback labels), TTL subtitles, and Safe Mode duration readouts.
@@ -55,6 +56,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Improved custom private-server World Map loading: subscribe to `roomMap2` and `mapVisual` channels without shard prefixes first (falling back once to shard-prefixed channels on channel errors), probe asymmetrical private-server world bounds via `POST /api/game/rooms` (with automatic `map-stats` fallback and dynamic bounds expansion for start/owned rooms), load terrain in batches via `POST /api/game/rooms` (falling back to single-room terrain requests on older servers), replace permanent session-wide terrain failure blacklisting with 15-second cooldown retries, and mark rooms absent from valid custom-server `map-stats` responses as out of borders instead of drawing empty sector tiles.
 - Calibrated World Map layer geometry and palette across all 14 overlays: restored the flush 1/50-width translucent yellow inner border for Safe Mode rooms with a fully transparent interior, adjusted Owner/Reserved player badges to standard RCL-scaled proportions with a crisp 5% inset pure-black stroke (removing outer backdrops/shadows while preserving 50%-opacity borders on reserved rooms), refined Terminal node/ring/link proportions and dual-state durability arc colors, removed extraneous Novice/Respawn full-cell shading and 1px solid outlines in favor of pure inward-fading boundary gradients, and fine-tuned Power overlay alphas, Stats badge styling, Mineral hues, MapVisual dash/dot ratios, and Available `openTime` precedence; also removed the top-bar collapsible legend bar and redundant color-dot chips from the World Map layer sheet in favor of cleaner mode descriptions.
 - Aligned Demo Mode `roomMap2` layouts (`W14N23` and other showcase colonies) with live-room terrain and key anchors, enriched road arteries, core structures, and perimeter ramparts on high-RCL colonies, synchronized shared World Map room skins with Live Room decorations, and relocated the Demo Mode safe-mode highlight to `W15N23` so the purple `W14N23` skin stays clear.
 - Reorganized World Map layer controls into **Base Views** (`None`, `Owner`, `Minerals`, `Terminal Network`) and 3-period **Stat Views**, decoupling **Highlight** (`None / Claimable / Power`), **Units Coloring** (`Badge / Hostile`), **Novice & Respawn Zones**, **Map Visuals**, and **Decorations & Room Skins** into independent preference toggles.
@@ -134,6 +136,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 修复私服实时房间同步停留在「Syncing room…」且仅偶发刷新的问题：改为默认优先订阅无 Shard 前缀的房间频道（仅在收到明确 `channel_error` 时回退带 Shard 前缀频道），并放开兼容服务器首次订阅完整 `objects` 帧的快照接收策略。
 - 拉齐演示模式下世界大地图、缩放入实时房间与房间历史回放的地形真源以消除进房地形跳变，并补齐纯离线 SVG 演示房间装饰数据流（支持地面纹理、墙面纹理与涂鸦），随 **装饰层** 开关即时注入或清空且不发起外网请求。
 - 在实时房间检查器中为终端节点（`StructureTerminalNode`）补齐受损比例与按 `400/tick` 估算的预计回满/激活倒计时。
 - 将实时房间检查器及弹窗接入双语资源与对象字典（覆盖 Lab 化合物、矿物、沉积物、掉落能量/资源、Nuker Ghodium、PowerBank Power 储量、PowerCreep 职业、孵化兜底名称、`剩余寿命` 副标及安全模式倒计时 `时/分/秒`）。
@@ -151,6 +154,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 修复私服大地图实时图层、世界边界与地形加载不全的问题：为 `roomMap2` 与 `mapVisual` 启用无 Shard 前缀优先订阅并在遇到 `channel_error` 时单次双向回退；新增私服非对称世界边界自动探测（优先通过 `POST /api/game/rooms` 粗探与边缘细探，并在旧版私服上回退 `map-stats`，同时对初始房间与己方房间动态扩界）；私服地形兜底优先走 `POST /api/game/rooms` 25 房批量拉取（404/405/501 自动无缝降级单房请求）；将地形失败队列从全会话永久拉黑改为 15 秒冷却重试并自动续传；在私服 `map-stats` 正常回包后将 `stats` 中缺席的未生成房间标记为界外（`out of borders`），避免空白区块误绘为可行走底色并跳过无效地形请求。
 - 全面校准大地图 14 层视觉比例与配色规范：将安全模式恢复为贴内边 1/50 格宽的半透明黄色细框并保持房间内部全透明；按标准 RCL 比例放大玩家与预订徽章并改为占直径 5% 的纯黑内缩描边（去除多余外扩黑盘与投影，预订房同步保留 50% 透明黑边）；校准 Terminal 节点图标、进度环与青蓝连线比例及双态受损环色；移除新手区/重生区多余的整格铺底与 1px 实线外框，仅保留干净的向内渐变边界；同步微调 Power 高亮透明度、统计气泡底色与边框、7 种大地图矿物配色、MapVisual 虚点线间隔及未开放房间 `openTime` 优先级；同时移除大地图顶栏常驻「图例」按钮与图层弹窗中的旧色点芯片，改为简明准确的图层文字说明。
 - 将演示模式大地图 `roomMap2`（含 `W14N23` 等核心控制房）与实时房间可通行地形及核心坐标锚点对齐，增强高控制等级房间的路网、核心建筑群与 Rampart 分布密度，统一大地图皮肤与实时房间装饰数据源，并将安全模式黄框高亮错开至 `W15N23` 以免遮挡主房 `W14N23` 的紫色皮肤。
 - 重整大地图显示模式面板，收口为基础视图（「无 / 势力归属 / 矿物分布 / Terminal 节点网络」）与 3 时段统计视图，并将**高亮**（「无 / 可占领 / Power」）、**单位着色**（「玩家徽章 / 敌我区分」）、**新手与重生区**、**地图可视化**及**装饰层与房间皮肤**拆分为独立偏好开关。

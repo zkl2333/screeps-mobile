@@ -171,8 +171,8 @@ export function getWorldBoundsFromSize(
   width = DEFAULT_WORLD_SIZE,
   height = DEFAULT_WORLD_SIZE,
 ): WorldBounds {
-  const safeW = Number.isFinite(width) && width >= 2 ? Math.round(width) : DEFAULT_WORLD_SIZE;
-  const safeH = Number.isFinite(height) && height >= 2 ? Math.round(height) : DEFAULT_WORLD_SIZE;
+  const safeW = normalizeWorldDimension(width);
+  const safeH = normalizeWorldDimension(height);
   const minWx = -Math.floor(safeW / 2);
   const maxWx = safeW - 1 + minWx;
   const minWy = -Math.floor(safeH / 2);
@@ -181,6 +181,260 @@ export function getWorldBoundsFromSize(
   return {
     width: safeW,
     height: safeH,
+    minWx,
+    maxWx,
+    minWy,
+    maxWy,
+  };
+}
+
+function normalizeWorldDimension(dim: number): number {
+  return Number.isFinite(dim) && dim >= 2 ? Math.round(dim) : DEFAULT_WORLD_SIZE;
+}
+
+function buildAxisProbeSamples(size: number): number[] {
+  const safeSize = normalizeWorldDimension(size);
+  const maxCoord = safeSize - 1;
+  const minCoord = -maxCoord;
+  const maxSamples = 10;
+
+  const anchors = [
+    minCoord,
+    -Math.floor(safeSize / 2),
+    -1,
+    0,
+    maxCoord - Math.floor(safeSize / 2),
+    maxCoord,
+  ];
+  const samples = new Set<number>(
+    anchors.filter(coord => coord >= minCoord && coord <= maxCoord),
+  );
+
+  // Evenly bisect widest gaps up to 10 samples per axis so grid stays <= 100 rooms
+  while (samples.size < maxSamples) {
+    const sorted = Array.from(samples).sort((a, b) => a - b);
+    let bestLow = 0;
+    let bestHigh = 0;
+    let bestGap = 1;
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const gap = sorted[i + 1] - sorted[i];
+      if (gap > bestGap) {
+        bestGap = gap;
+        bestLow = sorted[i];
+        bestHigh = sorted[i + 1];
+      }
+    }
+    if (bestGap <= 1) break;
+    samples.add(Math.floor((bestLow + bestHigh) / 2));
+  }
+
+  return Array.from(samples).sort((a, b) => a - b);
+}
+
+/**
+ * Generates an <= 100-room coarse probe grid across [-(size-1), +(size-1)] on each axis
+ * so asymmetrical custom servers (e.g. NW-only W20N20..W0N0) can be located in 1 request.
+ */
+export function buildCustomWorldBoundsProbeGrid(
+  width: number,
+  height: number,
+): {xs: number[]; ys: number[]; rooms: string[]} {
+  const xs = buildAxisProbeSamples(width);
+  const ys = buildAxisProbeSamples(height);
+  const rooms: string[] = [];
+  for (const wy of ys) {
+    for (const wx of xs) {
+      rooms.push(formatRoomName(wx, wy));
+    }
+  }
+  return {xs, ys, rooms};
+}
+
+/**
+ * Computes the bounding rectangle covering all valid parsed room names, or null if none exist.
+ */
+export function computeWorldBoundsFromRooms(roomNames: readonly string[]): WorldBounds | null {
+  let minWx = Number.POSITIVE_INFINITY;
+  let maxWx = Number.NEGATIVE_INFINITY;
+  let minWy = Number.POSITIVE_INFINITY;
+  let maxWy = Number.NEGATIVE_INFINITY;
+  let count = 0;
+
+  for (const raw of roomNames) {
+    const parsed = parseRoomName(raw);
+    if (!parsed) continue;
+    if (parsed.wx < minWx) minWx = parsed.wx;
+    if (parsed.wx > maxWx) maxWx = parsed.wx;
+    if (parsed.wy < minWy) minWy = parsed.wy;
+    if (parsed.wy > maxWy) maxWy = parsed.wy;
+    count += 1;
+  }
+
+  if (count === 0) return null;
+  return {
+    width: maxWx - minWx + 1,
+    height: maxWy - minWy + 1,
+    minWx,
+    maxWx,
+    minWy,
+    maxWy,
+  };
+}
+
+function pickUpToThreeCoords(coords: readonly number[]): number[] {
+  const sorted = Array.from(new Set(coords)).sort((a, b) => a - b);
+  if (sorted.length <= 3) return sorted;
+  const picks = new Set<number>([
+    sorted[0],
+    sorted[Math.floor(sorted.length / 2)],
+    sorted[sorted.length - 1],
+  ]);
+  return Array.from(picks).sort((a, b) => a - b);
+}
+
+/**
+ * Checks whether any edge of `foundRooms` stops short of an adjacent empty sample in `probedXs`/`probedYs`
+ * and returns up to 100 rooms along the unprobed border intervals, or `[]` when all edges are tight.
+ */
+export function buildCustomWorldBoundsRefinementRooms(
+  foundRooms: readonly string[],
+  probedXs: readonly number[],
+  probedYs: readonly number[],
+  width: number,
+  height: number,
+): string[] {
+  const bounds = computeWorldBoundsFromRooms(foundRooms);
+  if (!bounds) return [];
+
+  const safeW = normalizeWorldDimension(width);
+  const safeH = normalizeWorldDimension(height);
+  const minBoundX = -(safeW - 1);
+  const maxBoundX = safeW - 1;
+  const minBoundY = -(safeH - 1);
+  const maxBoundY = safeH - 1;
+
+  const xs = Array.from(
+    new Set(probedXs.filter(n => Number.isSafeInteger(n)).map(n => Math.trunc(n))),
+  ).sort((a, b) => a - b);
+  const ys = Array.from(
+    new Set(probedYs.filter(n => Number.isSafeInteger(n)).map(n => Math.trunc(n))),
+  ).sort((a, b) => a - b);
+
+  const alreadyProbed = new Set<string>();
+  for (const wy of ys) {
+    for (const wx of xs) {
+      alreadyProbed.add(formatRoomName(wx, wy));
+    }
+  }
+
+  const foundXs: number[] = [];
+  const foundYs: number[] = [];
+  for (const raw of foundRooms) {
+    const parsed = parseRoomName(raw);
+    if (!parsed) continue;
+    alreadyProbed.add(parsed.roomName);
+    foundXs.push(parsed.wx);
+    foundYs.push(parsed.wy);
+  }
+
+  const probeYs = pickUpToThreeCoords(foundYs);
+  const probeXs = pickUpToThreeCoords(foundXs);
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (wx: number, wy: number) => {
+    if (result.length >= 100) return;
+    const roomName = formatRoomName(wx, wy);
+    if (alreadyProbed.has(roomName) || seen.has(roomName)) return;
+    seen.add(roomName);
+    result.push(roomName);
+  };
+
+  if (bounds.minWx > minBoundX) {
+    let prevX: number | undefined;
+    for (let i = xs.length - 1; i >= 0; i--) {
+      if (xs[i] < bounds.minWx) {
+        prevX = xs[i];
+        break;
+      }
+    }
+    const leftStart = prevX !== undefined ? Math.max(minBoundX, prevX + 1) : minBoundX;
+    for (let wx = leftStart; wx <= bounds.minWx - 1; wx++) {
+      for (const wy of probeYs) addCandidate(wx, wy);
+    }
+  }
+
+  if (bounds.maxWx < maxBoundX) {
+    const nextX = xs.find(x => x > bounds.maxWx);
+    const rightEnd = nextX !== undefined ? Math.min(maxBoundX, nextX - 1) : maxBoundX;
+    for (let wx = bounds.maxWx + 1; wx <= rightEnd; wx++) {
+      for (const wy of probeYs) addCandidate(wx, wy);
+    }
+  }
+
+  if (bounds.minWy > minBoundY) {
+    let prevY: number | undefined;
+    for (let i = ys.length - 1; i >= 0; i--) {
+      if (ys[i] < bounds.minWy) {
+        prevY = ys[i];
+        break;
+      }
+    }
+    const topStart = prevY !== undefined ? Math.max(minBoundY, prevY + 1) : minBoundY;
+    for (let wy = topStart; wy <= bounds.minWy - 1; wy++) {
+      for (const wx of probeXs) addCandidate(wx, wy);
+    }
+  }
+
+  if (bounds.maxWy < maxBoundY) {
+    const nextY = ys.find(y => y > bounds.maxWy);
+    const bottomEnd = nextY !== undefined ? Math.min(maxBoundY, nextY - 1) : maxBoundY;
+    for (let wy = bounds.maxWy + 1; wy <= bottomEnd; wy++) {
+      for (const wx of probeXs) addCandidate(wx, wy);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Returns `bounds` itself when all valid rooms already lie inside it, or an expanded WorldBounds.
+ */
+export function expandWorldBoundsToIncludeRooms(
+  bounds: WorldBounds,
+  roomNames: readonly string[],
+): WorldBounds {
+  let minWx = bounds.minWx;
+  let maxWx = bounds.maxWx;
+  let minWy = bounds.minWy;
+  let maxWy = bounds.maxWy;
+  let changed = false;
+
+  for (const raw of roomNames) {
+    const parsed = parseRoomName(raw);
+    if (!parsed) continue;
+    if (parsed.wx < minWx) {
+      minWx = parsed.wx;
+      changed = true;
+    }
+    if (parsed.wx > maxWx) {
+      maxWx = parsed.wx;
+      changed = true;
+    }
+    if (parsed.wy < minWy) {
+      minWy = parsed.wy;
+      changed = true;
+    }
+    if (parsed.wy > maxWy) {
+      maxWy = parsed.wy;
+      changed = true;
+    }
+  }
+
+  if (!changed) return bounds;
+  return {
+    width: maxWx - minWx + 1,
+    height: maxWy - minWy + 1,
     minWx,
     maxWx,
     minWy,

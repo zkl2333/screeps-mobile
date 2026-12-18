@@ -10,15 +10,30 @@ import {
   normalizeRoomMap2Payload,
   type RoomMap2Data,
 } from '@core/room-map2';
-import {ScreepsApiClient, type ScreepsWorldStartRoomResponse} from '@core/screeps-api';
+import {
+  ScreepsApiClient,
+  ScreepsApiError,
+  type ScreepsWorldStartRoomResponse,
+} from '@core/screeps-api';
 import {inferServerPreset, isSeasonServerConfig} from '@core/screeps-routing';
-import {ScreepsWsClient} from '@core/screeps-ws';
+import {
+  ScreepsWsClient,
+  createWsChannelShardMode,
+  fallbackWsChannelShardMode,
+  resolveWsChannelShard,
+  type WsChannelShardMode,
+} from '@core/screeps-ws';
 import {
   FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+  FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
   selectNextFallbackTerrainBatch,
 } from '@core/seamless-world-sync';
 import {
+  buildCustomWorldBoundsProbeGrid,
+  buildCustomWorldBoundsRefinementRooms,
   chunkRoomNames,
+  computeWorldBoundsFromRooms,
+  expandWorldBoundsToIncludeRooms,
   getWorldBoundsFromSize,
   isWithinWorldBounds,
   parseRoomName,
@@ -75,6 +90,15 @@ const MAX_CACHED_TERRAINS = 520;
 const MAX_CACHED_ROOM_MAP2 = 180;
 const MAX_LIVE_ROOM_MAP2_SUBSCRIPTIONS = 28;
 const ROOM_MAP2_FLUSH_INTERVAL_MS = 200;
+const FALLBACK_TERRAIN_BATCH_API_LIMIT = 25;
+const FALLBACK_TERRAIN_RATELIMIT_COOLDOWN_MS = 30_000;
+
+function isBatchEndpointUnsupported(err: unknown): boolean {
+  return (
+    err instanceof ScreepsApiError &&
+    (err.status === 404 || err.status === 405 || err.status === 501)
+  );
+}
 
 const worldMapPreferencesStorage = createPlatformJsonStorage({
   fileName: 'world-map-preferences-v1.json',
@@ -93,22 +117,41 @@ let statsReqSeq = 0;
 let navigationReqSeq = 0;
 const sizeReqSeqByShard = new Map<string, number>();
 const activeSizeShards = new Set<string>();
+const provisionalSizeShards = new Set<string>();
+const extraBoundsRoomsByShard = new Map<string, Set<string>>();
 const activeTerrainReqs = new Set<string>();
+const batchTerrainUnsupportedServers = new Set<string>();
 
 interface FallbackTerrainQueueState {
   params: WorldMapClientParams;
   viewportRooms: string[];
   forcedRooms: Set<string>;
-  failedKeys: Set<string>;
+  failedRetryAtByKey: Map<string, number>;
+  retryTimer: ReturnType<typeof setTimeout> | null;
   running: boolean;
+  hasPendingEnqueue: boolean;
 }
 
 const fallbackQueueByShard = new Map<string, FallbackTerrainQueueState>();
 
+function clearFallbackQueueRetryTimer(queue: FallbackTerrainQueueState): void {
+  if (queue.retryTimer) {
+    clearTimeout(queue.retryTimer);
+    queue.retryTimer = null;
+  }
+}
+
+function clearAllFallbackQueues(): void {
+  for (const queue of fallbackQueueByShard.values()) {
+    clearFallbackQueueRetryTimer(queue);
+  }
+  fallbackQueueByShard.clear();
+}
+
 // Dedicated on-demand roomMap2 WebSocket state (isolated from console & live room)
 let roomMap2WsClient: ScreepsWsClient | null = null;
 let roomMap2WsIdentity = '';
-let roomMap2UseShardlessChannel = false;
+let roomMap2ShardMode: WsChannelShardMode = createWsChannelShardMode('');
 const roomMap2UnsubsByRoom = new Map<string, () => void>();
 const pendingRoomMap2Updates = new Map<string, RoomMap2Data>();
 let roomFocused = false;
@@ -141,14 +184,14 @@ function teardownRoomMap2Ws(): void {
     roomMap2WsClient = null;
   }
   roomMap2WsIdentity = '';
-  roomMap2UseShardlessChannel = false;
+  roomMap2ShardMode = createWsChannelShardMode('');
 }
 
 // Dedicated on-demand mapVisual WebSocket state (subscribes only when world map is focused & showMapVisuals is ON)
 let mapVisualWsClient: ScreepsWsClient | null = null;
 let mapVisualWsIdentity = '';
 let mapVisualUnsub: (() => void) | null = null;
-let mapVisualUseShardlessChannel = false;
+let mapVisualShardMode: WsChannelShardMode = createWsChannelShardMode('');
 
 function teardownMapVisualWs(): void {
   if (mapVisualUnsub) {
@@ -168,7 +211,7 @@ function teardownMapVisualWs(): void {
     mapVisualWsClient = null;
   }
   mapVisualWsIdentity = '';
-  mapVisualUseShardlessChannel = false;
+  mapVisualShardMode = createWsChannelShardMode('');
 }
 
 async function mapLimited<T>(
@@ -257,6 +300,7 @@ interface WorldMapState {
   clearNotice: () => void;
 
   ensureWorldSize: (params: WorldMapClientParams, shard: string) => Promise<WorldBounds>;
+  ensureBoundsIncludeRooms: (roomNames: readonly string[], shardOverride?: string) => void;
   fetchWorldStartRoom: (
     params: WorldMapClientParams,
     options?: {shard?: string; defaultShard?: string},
@@ -352,7 +396,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       if (!nextShard || nextShard === get().shard) return;
       statsReqSeq += 1;
       fallbackTerrainEpoch += 1;
-      fallbackQueueByShard.clear();
+      clearAllFallbackQueues();
       teardownRoomMap2Ws();
       teardownMapVisualWs();
       set({
@@ -431,10 +475,15 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
     ensureWorldSize: async (params, shard) => {
       const existing = get().worldSizeByShard[shard];
-      if (existing) return existing;
+      if (existing && !provisionalSizeShards.has(shard)) return existing;
 
       if (params.mode === 'demo' || params.mode === 'unauthenticated') {
-        const bounds = DEFAULT_BOUNDS;
+        const extra = extraBoundsRoomsByShard.get(shard);
+        const bounds =
+          extra && extra.size > 0
+            ? expandWorldBoundsToIncludeRooms(DEFAULT_BOUNDS, Array.from(extra))
+            : DEFAULT_BOUNDS;
+        provisionalSizeShards.delete(shard);
         set(state => ({
           worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
         }));
@@ -442,7 +491,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       }
 
       if (activeSizeShards.has(shard)) {
-        return DEFAULT_BOUNDS;
+        return existing ?? DEFAULT_BOUNDS;
       }
 
       const epoch = sessionEpoch;
@@ -457,20 +506,110 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           token: params.token ?? undefined,
         });
         const res = await api.getWorldSize(shard);
-        const bounds = getWorldBoundsFromSize(res.width, res.height);
+        const fallbackBounds = getWorldBoundsFromSize(res.width, res.height);
+        let bounds = fallbackBounds;
+        const probedTerrains: Record<string, string> = {};
+
+        if (inferServerPreset(params.serverUrl) === 'custom') {
+          const serverKey = normalizeCacheServerUrl(params.serverUrl);
+          const probeExistingRooms = async (candidateRooms: string[]): Promise<string[]> => {
+            if (candidateRooms.length === 0 || !isCurrentSizeReq()) return [];
+            if (!batchTerrainUnsupportedServers.has(serverKey)) {
+              try {
+                const batchRes = await api.getRoomsTerrainBatch(candidateRooms, {shard});
+                if (
+                  batchRes &&
+                  typeof batchRes === 'object' &&
+                  (batchRes.ok === undefined || batchRes.ok === 1) &&
+                  Array.isArray(batchRes.rooms)
+                ) {
+                  const validRooms: string[] = [];
+                  for (const item of batchRes.rooms) {
+                    const rawName = item?.room ?? item?._id;
+                    const parsed = typeof rawName === 'string' ? parseRoomName(rawName) : null;
+                    if (!parsed) continue;
+                    validRooms.push(parsed.roomName);
+                    if (typeof item?.terrain === 'string' && /^[0-3]{2500}$/.test(item.terrain)) {
+                      probedTerrains[mapRoomKey(shard, parsed.roomName)] = item.terrain;
+                      setCachedTerrain(params.serverUrl, shard, parsed.roomName, item.terrain);
+                    }
+                  }
+                  return validRooms;
+                }
+              } catch (err) {
+                if (isBatchEndpointUnsupported(err)) {
+                  batchTerrainUnsupportedServers.add(serverKey);
+                }
+              }
+            }
+
+            if (params.token) {
+              try {
+                const statsPayload = await api.getMapStats(candidateRooms, 'owner0', shard);
+                const normalized = normalizeMapStatsResponse(statsPayload, shard, 'owner0');
+                return Object.keys(normalized.rooms);
+              } catch {
+                return [];
+              }
+            }
+            return [];
+          };
+
+          const grid = buildCustomWorldBoundsProbeGrid(res.width, res.height);
+          const coarseHits = await probeExistingRooms(grid.rooms);
+          if (coarseHits.length > 0 && isCurrentSizeReq()) {
+            const refineCandidates = buildCustomWorldBoundsRefinementRooms(
+              coarseHits,
+              grid.xs,
+              grid.ys,
+              res.width,
+              res.height,
+            );
+            const refineHits =
+              refineCandidates.length > 0 && isCurrentSizeReq()
+                ? await probeExistingRooms(refineCandidates)
+                : [];
+            const computed = computeWorldBoundsFromRooms([...coarseHits, ...refineHits]);
+            if (computed) {
+              bounds = computed;
+            }
+          }
+        }
+
+        const extraRooms = extraBoundsRoomsByShard.get(shard);
+        if (extraRooms && extraRooms.size > 0) {
+          bounds = expandWorldBoundsToIncludeRooms(bounds, Array.from(extraRooms));
+        }
+
         if (isCurrentSizeReq()) {
+          provisionalSizeShards.delete(shard);
+          const hasProbedTerrains = Object.keys(probedTerrains).length > 0;
           set(state => ({
             worldSizeByShard: {...state.worldSizeByShard, [shard]: bounds},
+            ...(hasProbedTerrains
+              ? {
+                  terrainsByKey: trimRecordCache(
+                    {...state.terrainsByKey, ...probedTerrains},
+                    MAX_CACHED_TERRAINS,
+                  ),
+                }
+              : {}),
           }));
         }
         return bounds;
       } catch {
-        const fallback = DEFAULT_BOUNDS;
+        const extraRooms = extraBoundsRoomsByShard.get(shard);
+        const fallback =
+          extraRooms && extraRooms.size > 0
+            ? expandWorldBoundsToIncludeRooms(DEFAULT_BOUNDS, Array.from(extraRooms))
+            : DEFAULT_BOUNDS;
         if (isCurrentSizeReq()) {
+          provisionalSizeShards.delete(shard);
           set(state => ({
-            worldSizeByShard: state.worldSizeByShard[shard]
-              ? state.worldSizeByShard
-              : {...state.worldSizeByShard, [shard]: fallback},
+            worldSizeByShard:
+              state.worldSizeByShard[shard] && !provisionalSizeShards.has(shard)
+                ? state.worldSizeByShard
+                : {...state.worldSizeByShard, [shard]: fallback},
           }));
         }
         return fallback;
@@ -478,6 +617,49 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         if (isCurrentSizeReq()) {
           activeSizeShards.delete(shard);
         }
+      }
+    },
+
+    ensureBoundsIncludeRooms: (roomNames, shardOverride) => {
+      if (!roomNames || roomNames.length === 0) return;
+      const targetShard =
+        typeof shardOverride === 'string' && shardOverride.trim()
+          ? shardOverride.trim()
+          : get().shard;
+      if (!targetShard) return;
+
+      const validRooms: string[] = [];
+      let extraSet = extraBoundsRoomsByShard.get(targetShard);
+      for (const raw of roomNames) {
+        const parsed = parseRoomName(raw);
+        if (!parsed) continue;
+        validRooms.push(parsed.roomName);
+        if (!extraSet) {
+          extraSet = new Set<string>();
+          extraBoundsRoomsByShard.set(targetShard, extraSet);
+        }
+        extraSet.add(parsed.roomName);
+      }
+      if (validRooms.length === 0) return;
+
+      const currentBounds = get().worldSizeByShard[targetShard];
+      if (currentBounds) {
+        const expanded = expandWorldBoundsToIncludeRooms(currentBounds, validRooms);
+        if (expanded !== currentBounds) {
+          set(state => ({
+            worldSizeByShard: {...state.worldSizeByShard, [targetShard]: expanded},
+          }));
+        }
+        return;
+      }
+
+      // Only materialize provisional bounds pre-probe when a room falls outside DEFAULT_BOUNDS
+      const defaultExpanded = expandWorldBoundsToIncludeRooms(DEFAULT_BOUNDS, validRooms);
+      if (defaultExpanded !== DEFAULT_BOUNDS) {
+        provisionalSizeShards.add(targetShard);
+        set(state => ({
+          worldSizeByShard: {...state.worldSizeByShard, [targetShard]: defaultExpanded},
+        }));
       }
     },
 
@@ -540,7 +722,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
         const cached = currentRooms[mapRoomKey(targetShard, parsed.roomName)];
         if (!force && cached) {
-          if (cached.status === 'closed') continue;
+          if (cached.status === 'closed' || cached.status === 'out of borders') continue;
           if (cached.loadedModes[targetMode]) continue;
         }
         missing.push(parsed.roomName);
@@ -622,7 +804,11 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           }
           if (isStale()) return;
 
-          const normalized = normalizeMapStatsResponse(payload, targetShard, targetMode);
+          const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
+          const normalized = normalizeMapStatsResponse(payload, targetShard, targetMode, {
+            requestedRooms: chunk,
+            markMissingAsOutOfBorders: isCustomServer,
+          });
           if (normalized.statsMax > chunkStatsMax) {
             chunkStatsMax = normalized.statsMax;
           }
@@ -747,20 +933,24 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           params,
           viewportRooms: [],
           forcedRooms: new Set<string>(),
-          failedKeys: new Set<string>(),
+          failedRetryAtByKey: new Map<string, number>(),
+          retryTimer: null,
           running: false,
+          hasPendingEnqueue: true,
         };
         fallbackQueueByShard.set(shard, queue);
       } else {
         queue.params = params;
+        queue.hasPendingEnqueue = true;
       }
+      clearFallbackQueueRetryTimer(queue);
 
       if (options?.bypassOfficialCheck) {
         const currentTerrains = get().terrainsByKey;
         for (const roomName of normalizedRooms) {
           const key = mapRoomKey(shard, roomName);
           if (!currentTerrains[key]) {
-            queue.failedKeys.delete(key);
+            queue.failedRetryAtByKey.delete(key);
             queue.forcedRooms.add(roomName);
           }
         }
@@ -783,6 +973,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           get().shard === shard &&
           fallbackQueueByShard.get(shard) === queue
         ) {
+          queue.hasPendingEnqueue = false;
           const activeParams = queue.params;
           if (activeParams.mode !== 'live') break;
 
@@ -799,19 +990,61 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             hydrateFromSharedCache(queue.viewportRooms, activeParams.serverUrl);
           }
 
+          const nowMs = Date.now();
+          for (const [failedKey, retryAt] of queue.failedRetryAtByKey.entries()) {
+            if (retryAt <= nowMs) {
+              queue.failedRetryAtByKey.delete(failedKey);
+            }
+          }
+
+          const isCustomServer = inferServerPreset(activeParams.serverUrl) === 'custom';
+          const serverKey = normalizeCacheServerUrl(activeParams.serverUrl);
+          const useBatchApi = isCustomServer && !batchTerrainUnsupportedServers.has(serverKey);
+
           const state = get();
-          const {batch} = selectNextFallbackTerrainBatch({
+          const {batch, nextRetryInMs} = selectNextFallbackTerrainBatch({
             shard,
             forcedRooms: Array.from(queue.forcedRooms),
             viewportRooms: queue.viewportRooms,
             roomsByKey: state.roomsByKey,
             terrainsByKey: state.terrainsByKey,
             inFlightKeys: activeTerrainReqs,
-            failedKeys: queue.failedKeys,
-            batchSize: FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+            failedRetryAtByKey: queue.failedRetryAtByKey,
+            nowMs,
+            batchLimit: useBatchApi
+              ? FALLBACK_TERRAIN_BATCH_API_LIMIT
+              : FALLBACK_TERRAIN_BATCH_CONCURRENCY,
           });
 
           if (batch.length === 0) {
+            if (queue.hasPendingEnqueue) {
+              continue;
+            }
+            if (
+              nextRetryInMs !== null &&
+              queue.viewportRooms.length > 0 &&
+              expectedSessionEpoch === sessionEpoch &&
+              expectedFallbackEpoch === fallbackTerrainEpoch &&
+              get().shard === shard &&
+              fallbackQueueByShard.get(shard) === queue &&
+              queue.params.mode === 'live'
+            ) {
+              clearFallbackQueueRetryTimer(queue);
+              queue.retryTimer = setTimeout(() => {
+                queue.retryTimer = null;
+                if (
+                  expectedSessionEpoch === sessionEpoch &&
+                  expectedFallbackEpoch === fallbackTerrainEpoch &&
+                  get().shard === shard &&
+                  fallbackQueueByShard.get(shard) === queue &&
+                  queue.params.mode === 'live' &&
+                  queue.viewportRooms.length > 0
+                ) {
+                  void get().ensureFallbackTerrains(queue.params, shard, queue.viewportRooms);
+                }
+              }, nextRetryInMs);
+              (queue.retryTimer as any)?.unref?.();
+            }
             break;
           }
 
@@ -824,34 +1057,122 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
             activeTerrainReqs.add(mapRoomKey(shard, roomName));
           }
 
-          await mapLimited(batch, roomFocused ? 1 : FALLBACK_TERRAIN_BATCH_CONCURRENCY, async roomName => {
-            const key = mapRoomKey(shard, roomName);
-            try {
-              const requestKey = roomKey(activeParams.serverUrl, activeParams.userId ?? '', shard, roomName, 'live');
-              const encoded = await terrainRequests.run(requestKey, new AbortController().signal,
-                signal => api.getRoomTerrainEncoded(roomName, shard, {signal}));
-              if (encoded) {
-                setCachedTerrain(activeParams.serverUrl, shard, roomName, encoded);
-                if (expectedSessionEpoch === sessionEpoch) {
-                  set(prev => ({
-                    terrainsByKey: trimRecordCache(
-                      {...prev.terrainsByKey, [key]: encoded},
-                      MAX_CACHED_TERRAINS,
-                    ),
-                  }));
+          const fetchSingleRoomTerrains = async (targetRooms: string[]): Promise<void> => {
+            await mapLimited(
+              targetRooms,
+              roomFocused ? 1 : FALLBACK_TERRAIN_BATCH_CONCURRENCY,
+              async roomName => {
+                const key = mapRoomKey(shard, roomName);
+                try {
+                  const requestKey = roomKey(
+                    activeParams.serverUrl,
+                    activeParams.userId ?? '',
+                    shard,
+                    roomName,
+                    'live',
+                  );
+                  const encoded = await terrainRequests.run(
+                    requestKey,
+                    new AbortController().signal,
+                    signal => api.getRoomTerrainEncoded(roomName, shard, {signal}),
+                  );
+                  if (encoded) {
+                    queue.failedRetryAtByKey.delete(key);
+                    setCachedTerrain(activeParams.serverUrl, shard, roomName, encoded);
+                    if (expectedSessionEpoch === sessionEpoch) {
+                      set(prev => ({
+                        terrainsByKey: trimRecordCache(
+                          {...prev.terrainsByKey, [key]: encoded},
+                          MAX_CACHED_TERRAINS,
+                        ),
+                      }));
+                    }
+                  } else {
+                    queue.failedRetryAtByKey.set(
+                      key,
+                      Date.now() + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
+                    );
+                  }
+                } catch {
+                  queue.failedRetryAtByKey.set(
+                    key,
+                    Date.now() + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
+                  );
                 }
-              } else {
-                queue.failedKeys.add(key);
+              },
+            );
+          };
+
+          try {
+            if (useBatchApi) {
+              try {
+                const batchRes = await api.getRoomsTerrainBatch(batch, {shard});
+                if (
+                  batchRes &&
+                  typeof batchRes === 'object' &&
+                  (batchRes.ok === undefined || batchRes.ok === 1) &&
+                  Array.isArray(batchRes.rooms)
+                ) {
+                  const loadedTerrains: Record<string, string> = {};
+                  const loadedRooms = new Set<string>();
+                  for (const item of batchRes.rooms) {
+                    const rawName = item?.room ?? item?._id;
+                    const parsed = typeof rawName === 'string' ? parseRoomName(rawName) : null;
+                    const encoded = item?.terrain;
+                    if (!parsed || typeof encoded !== 'string' || !/^[0-3]{2500}$/.test(encoded)) {
+                      continue;
+                    }
+                    const key = mapRoomKey(shard, parsed.roomName);
+                    loadedRooms.add(parsed.roomName);
+                    loadedTerrains[key] = encoded;
+                    queue.failedRetryAtByKey.delete(key);
+                    setCachedTerrain(activeParams.serverUrl, shard, parsed.roomName, encoded);
+                  }
+                  if (expectedSessionEpoch === sessionEpoch && Object.keys(loadedTerrains).length > 0) {
+                    set(prev => ({
+                      terrainsByKey: trimRecordCache(
+                        {...prev.terrainsByKey, ...loadedTerrains},
+                        MAX_CACHED_TERRAINS,
+                      ),
+                    }));
+                  }
+                  const retryAt = Date.now() + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS;
+                  for (const roomName of batch) {
+                    if (!loadedRooms.has(roomName)) {
+                      queue.failedRetryAtByKey.set(mapRoomKey(shard, roomName), retryAt);
+                    }
+                  }
+                } else {
+                  const retryAt = Date.now() + FALLBACK_TERRAIN_RETRY_COOLDOWN_MS;
+                  for (const roomName of batch) {
+                    queue.failedRetryAtByKey.set(mapRoomKey(shard, roomName), retryAt);
+                  }
+                }
+              } catch (err) {
+                if (isBatchEndpointUnsupported(err)) {
+                  batchTerrainUnsupportedServers.add(serverKey);
+                  await fetchSingleRoomTerrains(batch);
+                } else {
+                  const cooldownMs = isRateLimitApiError(err)
+                    ? FALLBACK_TERRAIN_RATELIMIT_COOLDOWN_MS
+                    : FALLBACK_TERRAIN_RETRY_COOLDOWN_MS;
+                  const retryAt = Date.now() + cooldownMs;
+                  for (const roomName of batch) {
+                    queue.failedRetryAtByKey.set(mapRoomKey(shard, roomName), retryAt);
+                  }
+                }
               }
-            } catch {
-              queue.failedKeys.add(key);
-            } finally {
+            } else {
+              await fetchSingleRoomTerrains(batch);
+            }
+          } finally {
+            for (const roomName of batch) {
               queue.forcedRooms.delete(roomName);
               if (expectedSessionEpoch === sessionEpoch) {
-                activeTerrainReqs.delete(key);
+                activeTerrainReqs.delete(mapRoomKey(shard, roomName));
               }
             }
-          });
+          }
         }
       } finally {
         queue.running = false;
@@ -936,7 +1257,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       if (!roomMap2WsClient || roomMap2WsIdentity !== identity) {
         teardownRoomMap2Ws();
         roomMap2WsIdentity = identity;
-        roomMap2UseShardlessChannel = false;
+        roomMap2ShardMode = createWsChannelShardMode(params.serverUrl);
 
         const wsClient = new ScreepsWsClient({
           serverUrl: params.serverUrl,
@@ -959,7 +1280,6 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       if (!ws) return;
 
       const targetSet = new Set(targetRooms);
-      const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
 
       // Unsubscribe rooms that moved out of the prioritized window
       for (const [roomName, unsub] of Array.from(roomMap2UnsubsByRoom.entries())) {
@@ -973,10 +1293,9 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
         }
       }
 
-      const subscribeRoom = (roomName: string, allowShardlessFallback: boolean) => {
+      const subscribeRoom = (roomName: string, allowFallback: boolean) => {
         if (epoch !== sessionEpoch || roomMap2WsClient !== ws) return;
-        const channelShard =
-          isCustomServer && roomMap2UseShardlessChannel ? undefined : cleanShard || undefined;
+        const channelShard = resolveWsChannelShard(cleanShard, roomMap2ShardMode);
         const channel = formatRoomMap2Channel(roomName, channelShard);
 
         const prevUnsub = roomMap2UnsubsByRoom.get(roomName);
@@ -993,16 +1312,14 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           if (epoch !== sessionEpoch || roomMap2WsClient !== ws) return;
 
           if (frame?.type === 'channel_error') {
-            if (
-              allowShardlessFallback &&
-              isCustomServer &&
-              !roomMap2UseShardlessChannel &&
-              cleanShard
-            ) {
-              roomMap2UseShardlessChannel = true;
-              const activeRooms = Array.from(roomMap2UnsubsByRoom.keys());
-              for (const rName of activeRooms) {
-                subscribeRoom(rName, false);
+            if (allowFallback) {
+              const nextMode = fallbackWsChannelShardMode(roomMap2ShardMode, cleanShard);
+              if (nextMode) {
+                roomMap2ShardMode = nextMode;
+                const activeRooms = Array.from(roomMap2UnsubsByRoom.keys());
+                for (const rName of activeRooms) {
+                  subscribeRoom(rName, false);
+                }
               }
             }
             return;
@@ -1042,7 +1359,6 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       }
 
       const epoch = sessionEpoch;
-      const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
       const identity = `${params.serverUrl}|${params.token}|${cleanUserId}|${cleanShard}`;
 
       if (mapVisualWsClient && mapVisualWsIdentity === identity && mapVisualUnsub) {
@@ -1051,7 +1367,7 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
 
       teardownMapVisualWs();
       mapVisualWsIdentity = identity;
-      mapVisualUseShardlessChannel = false;
+      mapVisualShardMode = createWsChannelShardMode(params.serverUrl);
 
       const wsClient = new ScreepsWsClient({
         serverUrl: params.serverUrl,
@@ -1062,10 +1378,9 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       });
       mapVisualWsClient = wsClient;
 
-      const subscribeMapVisual = (allowShardlessFallback: boolean) => {
+      const subscribeMapVisual = (allowFallback: boolean) => {
         if (epoch !== sessionEpoch || mapVisualWsClient !== wsClient) return;
-        const channelShard =
-          isCustomServer && mapVisualUseShardlessChannel ? undefined : cleanShard || undefined;
+        const channelShard = resolveWsChannelShard(cleanShard, mapVisualShardMode);
         const channel = formatMapVisualChannel(cleanUserId, channelShard);
         if (!channel) return;
 
@@ -1082,14 +1397,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           if (epoch !== sessionEpoch || mapVisualWsClient !== wsClient) return;
 
           if (frame?.type === 'channel_error') {
-            if (
-              allowShardlessFallback &&
-              isCustomServer &&
-              !mapVisualUseShardlessChannel &&
-              cleanShard
-            ) {
-              mapVisualUseShardlessChannel = true;
-              subscribeMapVisual(false);
+            if (allowFallback) {
+              const nextMode = fallbackWsChannelShardMode(mapVisualShardMode, cleanShard);
+              if (nextMode) {
+                mapVisualShardMode = nextMode;
+                subscribeMapVisual(false);
+              }
             }
             return;
           }
@@ -1128,8 +1441,11 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
       statsReqSeq += 1;
       sizeReqSeqByShard.clear();
       activeSizeShards.clear();
+      provisionalSizeShards.clear();
+      extraBoundsRoomsByShard.clear();
       activeTerrainReqs.clear();
-      fallbackQueueByShard.clear();
+      batchTerrainUnsupportedServers.clear();
+      clearAllFallbackQueues();
       teardownRoomMap2Ws();
       teardownMapVisualWs();
       set({
@@ -1182,17 +1498,21 @@ function trimRecordCache<T>(
 }
 
 registerCacheClearHook('terrain', () => {
+  batchTerrainUnsupportedServers.clear();
   for (const queue of fallbackQueueByShard.values()) {
-    queue.failedKeys.clear();
+    clearFallbackQueueRetryTimer(queue);
+    queue.failedRetryAtByKey.clear();
   }
   for (const world of worlds.values()) world.terrainsByKey = {};
   useWorldMapStore.setState({terrainsByKey: {}});
 });
 
 registerTerrainServerResetHook(resetServerUrl => {
+  batchTerrainUnsupportedServers.delete(resetServerUrl);
   for (const queue of fallbackQueueByShard.values()) {
     if (normalizeCacheServerUrl(queue.params.serverUrl) === resetServerUrl) {
-      queue.failedKeys.clear();
+      clearFallbackQueueRetryTimer(queue);
+      queue.failedRetryAtByKey.clear();
     }
   }
   for (const [worldKey, world] of worlds.entries()) {

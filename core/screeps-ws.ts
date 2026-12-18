@@ -1,5 +1,5 @@
 import {t} from './i18n/index.ts';
-import {resolveWsUrl} from './screeps-routing.ts';
+import {inferServerPreset, resolveWsUrl} from './screeps-routing.ts';
 import type {ScreepsApiClient} from './screeps-api.ts';
 import {
   isGlobalWsLifecyclePaused,
@@ -759,4 +759,51 @@ export class ScreepsWsClient {
   private emitState(): void {
     this.onStateChange?.(this.getStatus());
   }
+}
+
+export interface WsChannelShardMode {
+  isCustomServer: boolean;
+  useShardless: boolean;
+  triedFallback: boolean;
+}
+
+/**
+ * Private (`custom`) servers run `@screeps/backend`, which subscribes to unprefixed channels
+ * (`room:<roomName>`, `roomMap2:<roomName>`, `mapVisual:<userId>`) and ignores unknown sharded
+ * channels silently without emitting `channel_error`. Start custom servers shardless-first and
+ * reserve `shard` prefixes for official presets unless a private multi-shard channel error arrives.
+ */
+export function createWsChannelShardMode(serverUrl: string): WsChannelShardMode {
+  const isCustomServer = inferServerPreset(serverUrl) === 'custom';
+  return {
+    isCustomServer,
+    useShardless: isCustomServer,
+    triedFallback: false,
+  };
+}
+
+export function resolveWsChannelShard(
+  shard: string | undefined,
+  mode: WsChannelShardMode,
+): string | undefined {
+  const cleanShard = String(shard ?? '').trim();
+  if (!cleanShard || mode.useShardless) return undefined;
+  return cleanShard;
+}
+
+export function fallbackWsChannelShardMode(
+  mode: WsChannelShardMode,
+  shard: string | undefined,
+  options?: {allowOfficialShardlessFallback?: boolean},
+): WsChannelShardMode | null {
+  const cleanShard = String(shard ?? '').trim();
+  if (!cleanShard || mode.triedFallback) return null;
+  if (!mode.isCustomServer && !options?.allowOfficialShardlessFallback) {
+    return null;
+  }
+  return {
+    isCustomServer: mode.isCustomServer,
+    useShardless: !mode.useShardless,
+    triedFallback: true,
+  };
 }

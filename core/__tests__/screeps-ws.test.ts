@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {ScreepsWsClient, buildScreepsWsUrl, parseScreepsWsFrame} from '../screeps-ws.ts';
+import {
+  ScreepsWsClient,
+  buildScreepsWsUrl,
+  createWsChannelShardMode,
+  fallbackWsChannelShardMode,
+  parseScreepsWsFrame,
+  resolveWsChannelShard,
+} from '../screeps-ws.ts';
 
 test('buildScreepsWsUrl builds correct WebSocket endpoints', () => {
   assert.equal(buildScreepsWsUrl('https://screeps.com'), 'wss://screeps.com/socket/websocket');
@@ -413,4 +420,32 @@ test('ScreepsWsClient aborts in-flight resolveUserId connect if paused mid-fligh
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(FakeWebSocket.instances.length, 1);
   wsClient.stop();
+});
+
+test('createWsChannelShardMode starts shardless on custom servers with one-shot bidirectional fallback', () => {
+  const customMode = createWsChannelShardMode('http://192.168.1.50:21025');
+  assert.equal(resolveWsChannelShard('shard0', customMode), undefined);
+
+  const customFallback = fallbackWsChannelShardMode(customMode, 'shard0');
+  assert.ok(customFallback);
+  assert.equal(resolveWsChannelShard('shard0', customFallback), 'shard0');
+  assert.equal(fallbackWsChannelShardMode(customFallback, 'shard0'), null);
+  assert.equal(fallbackWsChannelShardMode(customMode, ''), null);
+
+  for (const url of ['https://screeps.com', 'https://screeps.com/season', 'https://screeps.com/ptr']) {
+    const officialMode = createWsChannelShardMode(url);
+    assert.equal(resolveWsChannelShard('shard3', officialMode), 'shard3');
+    // World map streams stay sharded on official presets
+    assert.equal(fallbackWsChannelShardMode(officialMode, 'shard3'), null);
+    // Live room may fall back once to shardless when explicitly allowed
+    const roomFallback = fallbackWsChannelShardMode(officialMode, 'shard3', {
+      allowOfficialShardlessFallback: true,
+    });
+    assert.ok(roomFallback);
+    assert.equal(resolveWsChannelShard('shard3', roomFallback), undefined);
+    assert.equal(
+      fallbackWsChannelShardMode(roomFallback, 'shard3', {allowOfficialShardlessFallback: true}),
+      null,
+    );
+  }
 });

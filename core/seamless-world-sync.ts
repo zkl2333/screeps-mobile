@@ -650,6 +650,7 @@ export function buildVisibleRoomWindowFromMessage(
 }
 
 export const FALLBACK_TERRAIN_BATCH_CONCURRENCY = 5;
+export const FALLBACK_TERRAIN_RETRY_COOLDOWN_MS = 15_000;
 
 /**
  * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
@@ -680,19 +681,23 @@ export interface SelectFallbackTerrainBatchParams {
   terrainsByKey: Record<string, string | undefined>;
   inFlightKeys: ReadonlySet<string>;
   failedKeys?: ReadonlySet<string>;
+  failedRetryAtByKey?: ReadonlyMap<string, number>;
+  nowMs?: number;
+  batchLimit?: number;
   batchSize?: number;
 }
 
 export interface FallbackTerrainBatchSelection {
   batch: string[];
   remainingCount: number;
+  nextRetryInMs: number | null;
 }
 
 /**
  * Selects the next batch of rooms that still need fallback terrain fetched:
  * 1. Explicit forced rooms (e.g. from tileImageError) take top priority.
  * 2. Remaining viewport rooms are ordered from viewport center outward.
- * Closed, already-cached, in-flight, and already-failed rooms are skipped.
+ * Closed, out-of-borders, already-cached, in-flight, and cooling-down failed rooms are skipped.
  */
 export function selectNextFallbackTerrainBatch(
   params: SelectFallbackTerrainBatchParams,
@@ -705,22 +710,32 @@ export function selectNextFallbackTerrainBatch(
     terrainsByKey,
     inFlightKeys,
     failedKeys,
+    failedRetryAtByKey,
   } = params;
+  const nowMs = params.nowMs ?? Date.now();
   const batchSize = Math.max(
     1,
-    Math.floor(params.batchSize ?? FALLBACK_TERRAIN_BATCH_CONCURRENCY),
+    Math.floor(params.batchLimit ?? params.batchSize ?? FALLBACK_TERRAIN_BATCH_CONCURRENCY),
   );
 
   const selected: string[] = [];
   const seen = new Set<string>();
+  let earliestRetryAt = Number.POSITIVE_INFINITY;
 
   const isEligible = (roomName: string): boolean => {
     const key = `${shard}:${roomName}`;
     if (terrainsByKey[key]) return false;
     if (inFlightKeys.has(key)) return false;
-    if (failedKeys?.has(key)) return false;
     const stat = roomsByKey[key];
     if (stat?.status === 'closed' || stat?.status === 'out of borders') return false;
+    if (failedKeys?.has(key)) return false;
+    const retryAt = failedRetryAtByKey?.get(key);
+    if (retryAt !== undefined && retryAt > nowMs) {
+      if (retryAt < earliestRetryAt) {
+        earliestRetryAt = retryAt;
+      }
+      return false;
+    }
     return true;
   };
 
@@ -767,7 +782,9 @@ export function selectNextFallbackTerrainBatch(
 
   const batch = selected.slice(0, batchSize);
   const remainingCount = Math.max(0, selected.length - batch.length);
-  return {batch, remainingCount};
+  const nextRetryInMs =
+    earliestRetryAt < Number.POSITIVE_INFINITY ? Math.max(1, earliestRetryAt - nowMs) : null;
+  return {batch, remainingCount, nextRetryInMs};
 }
 
 /**

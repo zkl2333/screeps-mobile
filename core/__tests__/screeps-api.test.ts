@@ -1205,3 +1205,45 @@ test('PersistentJsonCache with staleWhileRevalidate keeps capabilities past 24h 
   assert.deepEqual(prevEntry, season12Caps);
   assert.equal(hasServerMapScopeChanged(prevEntry, season13Caps), true);
 });
+
+test('ScreepsApiClient.getRoomsTerrainBatch sends POST /api/game/rooms with encoded=true, optional shard, and rooms body', async () => {
+  const calls: Array<{url: string; init: RequestInit}> = [];
+  const fakeTerrain = '0'.repeat(2500);
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    calls.push({url: String(input), init});
+    return new Response(
+      JSON.stringify({
+        ok: 1,
+        rooms: [{_id: 'W0N0', room: 'W0N0', terrain: fakeTerrain, type: 'normal'}],
+      }),
+      {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      },
+    );
+  };
+
+  // Unauthenticated private server call (no token header required)
+  const unauthClient = new ScreepsApiClient({
+    serverUrl: 'http://nas.local:21025',
+    fetch: fakeFetch,
+  });
+  const res1 = await unauthClient.getRoomsTerrainBatch(['W0N0', 'W1N0']);
+  assert.equal(calls[0].url, 'http://nas.local:21025/api/game/rooms?encoded=true');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.body, JSON.stringify({rooms: ['W0N0', 'W1N0']}));
+  assert.equal((calls[0].init.headers as Record<string, string>)['X-Token'], undefined);
+  assert.equal(res1.ok, 1);
+  assert.equal(res1.rooms?.[0]?.room, 'W0N0');
+  assert.equal(res1.rooms?.[0]?.terrain, fakeTerrain);
+
+  // Explicit shard option appends shard query param
+  const authClient = new ScreepsApiClient({
+    serverUrl: 'http://nas.local:21025',
+    token: 'tok',
+    fetch: fakeFetch,
+  });
+  await authClient.getRoomsTerrainBatch(['W20N20'], {shard: 'shard0'});
+  assert.equal(calls[1].url, 'http://nas.local:21025/api/game/rooms?encoded=true&shard=shard0');
+  assert.equal(calls[1].init.body, JSON.stringify({rooms: ['W20N20']}));
+});

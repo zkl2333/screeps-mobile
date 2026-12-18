@@ -214,6 +214,7 @@ export default function WorldScreen() {
   const selectRoom = useWorldMapStore(s => s.selectRoom);
   const clearPendingNavigation = useWorldMapStore(s => s.clearPendingNavigation);
   const ensureWorldSize = useWorldMapStore(s => s.ensureWorldSize);
+  const ensureBoundsIncludeRooms = useWorldMapStore(s => s.ensureBoundsIncludeRooms);
   const fetchWorldStartRoom = useWorldMapStore(s => s.fetchWorldStartRoom);
   const fetchViewportStats = useWorldMapStore(s => s.fetchViewportStats);
   const ensureFallbackTerrains = useWorldMapStore(s => s.ensureFallbackTerrains);
@@ -436,6 +437,16 @@ export default function WorldScreen() {
           ownedRooms: latestOwnedRooms,
         });
 
+        if (serverPreset === 'custom') {
+          const startRooms = [
+            ...(res?.room ?? []),
+            ...(target.source !== 'fallback' ? [target.roomName] : []),
+          ];
+          if (startRooms.length > 0) {
+            ensureBoundsIncludeRooms(startRooms, target.shard);
+          }
+        }
+
         const canApply = shouldApplyWorldStartRoom({
           isStaleRequest:
             reqSeq !== startRoomReqSeqRef.current ||
@@ -494,6 +505,7 @@ export default function WorldScreen() {
     availableShards,
     clearPendingNavigation,
     effectiveDefaultShard,
+    ensureBoundsIncludeRooms,
     fetchWorldStartRoom,
     mapClientParams,
     mode,
@@ -506,6 +518,17 @@ export default function WorldScreen() {
     if (mode === 'unauthenticated') return;
     void ensureWorldSize(mapClientParams, shard);
   }, [ensureWorldSize, mapClientParams, mode, shard]);
+
+  // Expand custom private-server world bounds to guarantee owned rooms remain inside bounds
+  useEffect(() => {
+    if (mode !== 'live' || serverPreset !== 'custom' || myRooms.length === 0) return;
+    const roomsOnActiveShard = myRooms
+      .filter(r => !r.shard || r.shard === shard)
+      .map(r => r.name);
+    if (roomsOnActiveShard.length > 0) {
+      ensureBoundsIncludeRooms(roomsOnActiveShard, shard);
+    }
+  }, [ensureBoundsIncludeRooms, mode, myRooms, serverPreset, shard]);
 
   const shardClock = useMemo(() => {
     const tick = overview?.shardTimes?.[shard];

@@ -38,7 +38,12 @@ import {
 import {isRoomDprCap, isRoomTargetFps} from '@core/room-render-policy';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
-import {ScreepsWsClient} from '@core/screeps-ws';
+import {
+  ScreepsWsClient,
+  createWsChannelShardMode,
+  fallbackWsChannelShardMode,
+  resolveWsChannelShard,
+} from '@core/screeps-ws';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 import {
   getCachedTerrain,
@@ -523,9 +528,13 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
           });
         },
       });
-      let triedPrivateChannelFallback = false;
+      let channelShardMode = createWsChannelShardMode(api.serverUrl);
 
-      const subscribeToRoomChannel = (targetChannel: string) => {
+      const subscribeToRoomChannel = () => {
+        const targetChannel = formatRoomChannel(
+          resolveWsChannelShard(cleanShard, channelShardMode),
+          cleanRoom,
+        );
         lease.subscribe(targetChannel, frame => {
           if (currentSeq !== sessionSeq) return;
 
@@ -534,9 +543,12 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
               publish({kind: 'unknown', reason: 'restricted'});
               return;
             }
-            if (!triedPrivateChannelFallback && cleanShard) {
-              triedPrivateChannelFallback = true;
-              subscribeToRoomChannel(formatRoomChannel('', cleanRoom));
+            const nextShardMode = fallbackWsChannelShardMode(channelShardMode, cleanShard, {
+              allowOfficialShardlessFallback: true,
+            });
+            if (nextShardMode) {
+              channelShardMode = nextShardMode;
+              subscribeToRoomChannel();
               return;
             }
             const channelErrMsg = frame.error || t('stores.liveRoom.subscribeFailed');
@@ -553,8 +565,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
             return;
           }
 
-          const input = wsInput(frame.payload, hasBaseline(),
-            /^https:\/\/screeps\.com(\/|$)/.test(api.serverUrl));
+          const input = wsInput(frame.payload, hasBaseline(), true);
           if (input.kind === 'unknown' && input.reason === 'incomplete' && !hasBaseline()) {
             const expire = () => {
               pending.clear();
@@ -577,8 +588,7 @@ export const useLiveRoomStore = create<LiveRoomStoreState>((set, get) => {
         });
       };
 
-      const channel = formatRoomChannel(cleanShard || undefined, cleanRoom);
-      subscribeToRoomChannel(channel);
+      subscribeToRoomChannel();
       return owner;
     },
 

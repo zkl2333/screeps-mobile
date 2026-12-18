@@ -945,10 +945,16 @@ function extractStatsMax(
   return 0;
 }
 
+export interface NormalizeMapStatsOptions {
+  requestedRooms?: readonly string[];
+  markMissingAsOutOfBorders?: boolean;
+}
+
 export function normalizeMapStatsResponse(
   payload: unknown,
   shard: string,
   requestedMode?: WorldMapDisplayMode,
+  options?: NormalizeMapStatsOptions,
 ): NormalizedMapStatsResult {
   const rec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   const rawUsers = rec.users && typeof rec.users === 'object' ? (rec.users as Record<string, unknown>) : {};
@@ -1096,6 +1102,40 @@ export function normalizeMapStatsResponse(
     };
   }
 
+  if (
+    options?.markMissingAsOutOfBorders &&
+    Array.isArray(options.requestedRooms) &&
+    options.requestedRooms.length > 0 &&
+    isPlainRecord(payload) &&
+    (rec.ok === undefined || rec.ok === 1) &&
+    isPlainRecord(rec.stats)
+  ) {
+    const emptyLoadedModes: Partial<Record<WorldMapDisplayMode, true>> = requestedMode
+      ? {[requestedMode]: true}
+      : {};
+    for (const rawRoom of options.requestedRooms) {
+      const roomName = typeof rawRoom === 'string' ? rawRoom.trim().toUpperCase() : '';
+      if (!roomName || !isValidRoomName(roomName) || rooms[roomName]) continue;
+      rooms[roomName] = {
+        roomName,
+        shard,
+        status: 'out of borders',
+        noviceUntil: null,
+        respawnUntil: null,
+        openTime: null,
+        ownerUserId: null,
+        ownerLevel: 0,
+        isClaimed: false,
+        isReserved: false,
+        sign: null,
+        mineral: null,
+        skin: null,
+        metrics: {},
+        loadedModes: {...emptyLoadedModes},
+      };
+    }
+  }
+
   return {
     shard,
     rooms,
@@ -1139,7 +1179,10 @@ export function mergeMapRoomStat(
     safeMode: incoming.safeMode ?? existing.safeMode,
     safeModeUntil: incoming.safeMode === undefined ? existing.safeModeUntil : incoming.safeModeUntil,
     isPowerEnabled: incoming.isPowerEnabled ?? existing.isPowerEnabled,
-    status: !hasOwnershipSnapshot && incoming.status === 'normal' ? existing.status : incoming.status,
+    status:
+      !hasOwnershipSnapshot && incoming.status === 'normal' && existing.status !== 'out of borders'
+        ? existing.status
+        : incoming.status,
     ownerUserId,
     ownerLevel: useIncomingOwnership ? incoming.ownerLevel : existing.ownerLevel,
     isClaimed: useIncomingOwnership ? incoming.isClaimed : existing.isClaimed,
