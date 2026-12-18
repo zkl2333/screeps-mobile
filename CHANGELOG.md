@@ -8,6 +8,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Upgraded the **Custom Panel (SPP v1)** with a generic cross-Shard **All** aggregation view (defaulting to All on multi-Shard accounts) and a cleaner single-row Overview header: automatically skips Shards without a valid SPP payload, aggregates numeric `stat` values (totals/averages) and `bar` progress entries, tags `alerts`, `list`, and `table` entries with color-coded Shard badges (`S0`, `S1`, ...) while preserving exact source-Shard navigation on duplicate room names, groups `text` notes by Shard, and fixes partial-failure count interpolation and initial-load HTTP 429 empty-state handling.
+- Aligned Demo Mode CPU and Memory telemetry to account-level live updates matching standard multi-Shard server payloads (while retaining private-server per-Shard extension compatibility), and fixed English singular/plural noun formatting (`1 room` / `1 creep` / `1 player`) in the Overview Shard breakdown card.
 - Shortened the Demo Mode banner copy (`Demo · Local multi-shard simulation`) with multi-line wrapping instead of trailing ellipsis, and simplified the 4th Account Summary KPI title from `Controlled Rooms` to `Rooms` with auto-scaling fit so it never clips beside the `creeps` pill on narrow and large phones alike.
 - Fixed `SegmentedControl` `fitContent` buttons clamping to equal widths by explicitly setting `flexBasis: 'auto'`, preventing narrow-screen label truncation on the Overview interval stats selector (`1h / 24h / 7d`).
 - Fixed narrow-screen truncation on the Overview interval stats selector (`1h / 24h / 7d`) by letting the interval segmented control size to its label widths.
@@ -70,6 +72,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
 #### Account, Power Creeps & General
+- Guarded `Appearance.setColorScheme` in the root navigator so runtimes that do not expose the method do not throw on startup.
 - Fixed iOS status bar contrast (dark text on dark background) by syncing `statusBarStyle` (`light` / `dark`) on the root navigation `<Stack>` with the active theme.
 - Integrated the shared `screeps-glossary` terminology source across resources, structures, Power Creep classes, and 19 powers, standardizing Simplified Chinese labels to retain English terms for `Power`, `Ops`, `Subscription Token`, `Pixel`, `Access Key`, `Power Spawn`, `Power Bank`, and `Power Creep`.
 - Localized remaining English labels across Account, Leaderboard, Power Creeps (`GPL`, class pill, `TTL`), World live/demo status badges, WebView engine error badges, and default Commander fallback names.
@@ -98,6 +101,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 升级**自定义面板（SPP v1）**，新增通用的跨 Shard **全部（All）**聚合视图（多 Shard 账号默认进入）并收束为单层顶栏：自动跳过未返回合法 SPP 数据的 Shard，按通用语义聚合 `stat` 数值（合计/均值）与 `bar` 进度条，为 `alerts`、`list` 与 `table` 条目补齐分色 Shard 标识（`S0`、`S1` 等）并保留跨 Shard 同名房间的精准来源跳转，按 Shard 折叠展示 `text` 说明；同时修复部分 Shard 加载失败时的计数插值与首轮 429 限流误判为空态的问题。
+- 对齐演示模式的 CPU 与内存遥测为账号级实时口径以贴合标准多 Shard 服务器响应（客户端解析层仍保留私服分 Shard 扩展兼容），并修正总览 Shard 分布卡片在英文下的单复数名词显示（`1 room` / `1 creep` / `1 player`）。
 - 精简演示模式顶部提示条文案并改为自然折行以消除末尾省略号，同时优化英文账号总览第 4 张 KPI 卡片标题为 `Rooms` 并补齐自动微缩适配，避免右侧 `creeps` 胶囊在窄屏与大屏下挤压标题产生截断。
 - 修复 `SegmentedControl` 在 `fitContent` 模式下未显式设置 `flexBasis: 'auto'` 导致窄屏按钮被强行均分截断的问题，确保总览「分时段统计」（`1小时 / 24小时 / 7天`）等控件按文案完整展示。
 - 修复总览「分时段统计」在窄屏下 `1小时 / 24小时 / 7天` 三档切换按钮被截断成省略号的问题，改为按文案宽度自然撑开。
@@ -160,6 +165,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 
 #### 账号、Power 与通用界面
+- 为根导航器中的 `Appearance.setColorScheme` 补充函数可用性守卫，防止在未暴露该方法的运行环境下启动报错。
 - 修复 iOS 顶部状态栏在深色模式下出现黑底黑字的问题，为根导航 `<Stack>` 补齐随主题同步的 `statusBarStyle`（`light` / `dark`）。
 - 接入统一的 `screeps-glossary` 术语词典（覆盖资源、建筑、Power Creep 职业与 19 项技能），并将简体中文文案中的 `Power`、`Ops`、`Subscription Token`、`Pixel`、`Access Key`、`Power Spawn`、`Power Bank` 与 `Power Creep` 统一保留英文原词口径。
 - 收口账号页（信用点 / `GCL · Power` / 接口地址）、排行榜分类、Power Creep 页（`GPL`、`Power` 单位、`操作员` 职业胶囊与剩余寿命）、世界页 `实时 / 演示` 状态胶囊、引擎异常标签及默认「指挥官」昵称兜底文案。
