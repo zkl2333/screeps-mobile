@@ -549,7 +549,7 @@ test('visible badges jump prefetch newest first, share demand and skip abandoned
   let cancelled = false;
   const shared = store.ensureBadge({serverUrl, username: 'shared', isStillNeeded: () => !cancelled});
   const visible = (username: string, isStillNeeded?: () => boolean) =>
-    store.ensureBadge({serverUrl: serverUrl + '/ptr', username, priority: 'high', isStillNeeded});
+    store.ensureBadge({serverUrl: serverUrl + '/', username, priority: 'high', isStillNeeded});
   const older = visible('older');
   const newer = visible('newer');
   const promoted = visible('shared');
@@ -599,19 +599,25 @@ test('failure expiry wakes mounted subscribers and allows a successful retry', a
   assert.equal(await store.ensureBadge(params), SAMPLE_SVG_A);
 });
 
-test('legacy official keys merge by fetch and access time independently, private servers stay separate', async () => {
+test('server keys strip trailing slashes while isolating main, season, PTR, and private servers', async () => {
   const serverUrl = 'https://screeps.com';
   const storage = createMemoryStorage(JSON.stringify({version: BADGE_CACHE_SCHEMA_VERSION, entries: {
-    'https://screeps.com/season|Alice': {xml: SAMPLE_SVG_B, fetchedAt: 20, accessedAt: 30},
+    'https://screeps.com/|Alice': {xml: SAMPLE_SVG_B, fetchedAt: 20, accessedAt: 30},
     'https://screeps.com|Alice': {xml: SAMPLE_SVG_A, fetchedAt: 10, accessedAt: 40},
+    'https://screeps.com/season|Alice': {xml: SAMPLE_SVG_C, fetchedAt: 25, accessedAt: 25},
+    'https://screeps.com/ptr|Alice': {xml: SAMPLE_SVG_A, fetchedAt: 15, accessedAt: 15},
   }}));
   const store = new OfficialBadgeCacheStore({storage, fetcher: async () => null});
   await store.hydrate();
   await store.flushPersistence();
   assert.deepEqual(JSON.parse(storage.value!).entries, {
     'https://screeps.com|Alice': {xml: SAMPLE_SVG_B, fetchedAt: 20, accessedAt: 40},
+    'https://screeps.com/season|Alice': {xml: SAMPLE_SVG_C, fetchedAt: 25, accessedAt: 25},
+    'https://screeps.com/ptr|Alice': {xml: SAMPLE_SVG_A, fetchedAt: 15, accessedAt: 15},
   });
-  assert.equal(store.getCachedXml('https://SCREEPS.COM/ptr/api/', 'Alice'), SAMPLE_SVG_B);
+  assert.equal(store.getCachedXml('https://screeps.com/', 'Alice'), SAMPLE_SVG_B);
+  assert.equal(store.getCachedXml('https://screeps.com/season/', 'Alice'), SAMPLE_SVG_C);
+  assert.equal(store.getCachedXml('https://screeps.com/ptr/', 'Alice'), SAMPLE_SVG_A);
   for (const url of ['https://screeps.com.local', 'https://local:123/a', 'https://local:123/b', 'https://local:124/a']) {
     assert.equal(store.getCachedXml(url, 'Alice'), null);
     await store.seedBadgeXml(url, 'Alice', SAMPLE_SVG_C);
@@ -629,8 +635,10 @@ test('seeded badges persist without fetching or replacing existing entries and e
   assert.equal(store.getCachedXml(serverUrl, 'bad'), null);
   for (let i = 0; i < 1000; i++) await store.seedBadgeXml(serverUrl, 'user' + i, SAMPLE_SVG_A);
   await store.seedBadgeXml(serverUrl, 'user0', SAMPLE_SVG_B);
-  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/season', username: 'user0'}), SAMPLE_SVG_A);
+  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/', username: 'user0'}), SAMPLE_SVG_A);
   assert.equal(fetched, 0);
+  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/season', username: 'user0'}), null);
+  assert.equal(fetched, 1);
   assert.ok(store.getCachedDataUri(serverUrl, 'user0'));
   await store.seedBadgeXml(serverUrl, 'user1000', SAMPLE_SVG_B);
   await store.flushPersistence();
@@ -657,7 +665,7 @@ test('a local seed completes queued prefetch without network and supplies the sh
   const pending = store.prefetchBadges({
     serverUrl, usernames: ['Alice'], onBadgeLoaded: (_, uri) => loaded.push(uri),
   });
-  await store.seedBadgeXml(serverUrl + '/season', 'Alice', SAMPLE_SVG_B);
+  await store.seedBadgeXml(serverUrl + '/', 'Alice', SAMPLE_SVG_B);
   release();
   await Promise.all([pending, active]);
   assert.deepEqual(calls, ['busy']);

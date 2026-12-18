@@ -114,7 +114,6 @@ export default function AccountScreen() {
   const token = useAuthStore(s => s.token);
   const serverPreset = useAuthStore(s => s.serverPreset);
   const serverUrl = useAuthStore(s => s.serverUrl);
-  const defaultShard = useAuthStore(s => s.defaultShard);
   const beginAddProfile = useAuthStore(s => s.beginAddProfile);
   const switchProfile = useAuthStore(s => s.switchProfile);
   const removeProfile = useAuthStore(s => s.removeProfile);
@@ -406,7 +405,7 @@ export default function AccountScreen() {
     t,
   ]);
 
-  const apiRoot = useMemo(() => resolveApiRoot(defaultShard, serverUrl), [defaultShard, serverUrl]);
+  const apiRoot = useMemo(() => resolveApiRoot(serverUrl), [serverUrl]);
 
   const gcl = useMemo(() => computeGclProgress(activeGcl), [activeGcl]);
   const gpl = useMemo(() => computeGplProgress(overview?.account.power ?? 0), [overview?.account.power]);

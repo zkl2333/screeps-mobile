@@ -28,14 +28,16 @@ test('SERVER_PRESETS contains official, season, and ptr servers', () => {
   assert.equal(SERVER_PRESETS[2].serverUrl, 'https://screeps.com/ptr');
 });
 
-test('resolveApiRoot handles official, season, ptr, and custom URLs', () => {
-  assert.equal(resolveApiRoot('shard0', 'https://screeps.com'), 'https://screeps.com/api');
-  assert.equal(resolveApiRoot('shardSeason', 'https://screeps.com'), 'https://screeps.com/season/api');
-  assert.equal(resolveApiRoot('shardSeason', 'https://screeps.com/season'), 'https://screeps.com/season/api');
-  assert.equal(resolveApiRoot('shard0', 'https://screeps.com/season/api'), 'https://screeps.com/season/api');
-  assert.equal(resolveApiRoot('shard0', 'https://screeps.com/ptr'), 'https://screeps.com/ptr/api');
-  assert.equal(resolveApiRoot('shard0', 'https://screeps.com/ptr/api'), 'https://screeps.com/ptr/api');
-  assert.equal(resolveApiRoot('shard0', 'http://localhost:21025/'), 'http://localhost:21025/api');
+test('resolveApiRoot appends /api cleanly across official, season, ptr, and custom URLs', () => {
+  assert.equal(resolveApiRoot(), 'https://screeps.com/api');
+  assert.equal(resolveApiRoot('https://screeps.com'), 'https://screeps.com/api');
+  assert.equal(resolveApiRoot('https://screeps.com/api'), 'https://screeps.com/api');
+  assert.equal(resolveApiRoot('https://screeps.com/season'), 'https://screeps.com/season/api');
+  assert.equal(resolveApiRoot('https://screeps.com/season/api'), 'https://screeps.com/season/api');
+  assert.equal(resolveApiRoot('https://screeps.com/ptr'), 'https://screeps.com/ptr/api');
+  assert.equal(resolveApiRoot('https://screeps.com/ptr/api'), 'https://screeps.com/ptr/api');
+  assert.equal(resolveApiRoot('http://localhost:21025/'), 'http://localhost:21025/api');
+  assert.equal(resolveApiRoot('http://localhost:21025/api/'), 'http://localhost:21025/api');
 });
 
 test('resolveWsUrl handles wss/ws conversion and strips trailing /api', () => {

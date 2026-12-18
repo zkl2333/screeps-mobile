@@ -41,9 +41,20 @@ test('ScreepsApiClient attaches X-Token and X-Username headers and routes shards
     'X-Username': 'secret-token',
   });
 
-  await client.getRoomOverview('W1N1', 'shardSeason', 8);
+  await client.getRoomOverview('W1N1', 'shard2', 8);
   assert.equal(
     calls[1].url,
+    'https://screeps.com/api/game/room-overview?room=W1N1&interval=8&shard=shard2',
+  );
+
+  const seasonClient = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: 'secret-token',
+    fetch: fakeFetch,
+  });
+  await seasonClient.getRoomOverview('W1N1', 'shardSeason', 8);
+  assert.equal(
+    calls[2].url,
     'https://screeps.com/season/api/game/room-overview?room=W1N1&interval=8&shard=shardSeason',
   );
 });
@@ -199,7 +210,7 @@ test('ScreepsApiClient supports market, leaderboard, user lookup, and messages e
   });
 
   await client.getMarketOrdersIndex('shard0');
-  await client.getMarketOrders('energy', 'shardSeason');
+  await client.getMarketOrders('energy', 'shard2');
   await client.getMarketStats('XLH2O', 'shard1');
   await client.getMyMarketOrders();
   await client.getMoneyHistory(2);
@@ -218,7 +229,7 @@ test('ScreepsApiClient supports market, leaderboard, user lookup, and messages e
   assert.equal(calls[0].url, 'https://screeps.com/api/game/market/orders-index?shard=shard0');
   assert.equal(
     calls[1].url,
-    'https://screeps.com/season/api/game/market/orders?resourceType=energy&shard=shardSeason',
+    'https://screeps.com/api/game/market/orders?resourceType=energy&shard=shard2',
   );
   assert.equal(calls[2].url, 'https://screeps.com/api/game/market/stats?resourceType=XLH2O&shard=shard1');
   assert.equal(calls[3].url, 'https://screeps.com/api/game/market/my-orders');
@@ -291,7 +302,12 @@ test('ScreepsApiClient supports getWorldSize and getMapStats with shard routing 
   assert.equal(size.height, 122);
   assert.equal(calls[0].url, 'https://screeps.com/api/game/world-size?shard=shard1');
 
-  const stats = await client.getMapStats(['W14N23', 'W15N22'], 'owner0', 'shardSeason');
+  const seasonClient = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: 'tok-world-map',
+    fetch: fakeFetch,
+  });
+  const stats = await seasonClient.getMapStats(['W14N23', 'W15N22'], 'owner0', 'shardSeason');
   assert.equal(stats.stats?.W14N23?.own?.level, 8);
   assert.equal(calls[1].url, 'https://screeps.com/season/api/game/map-stats');
   assert.equal(calls[1].init.method, 'POST');
@@ -620,10 +636,6 @@ test('ScreepsApiClient.getWorldStartRoom routes official, shard query, season, a
   await official.getWorldStartRoom('shard3');
   assert.equal(calls[1].url, 'https://screeps.com/api/user/world-start-room?shard=shard3');
 
-  // Official base URL routed to season via options.shard without adding ?shard= query
-  await official.getWorldStartRoom(undefined, {shard: 'shardSeason'});
-  assert.equal(calls[2].url, 'https://screeps.com/season/api/user/world-start-room');
-
   // Explicit season serverUrl without shard arg
   const season = new ScreepsApiClient({
     serverUrl: 'https://screeps.com/season',
@@ -631,11 +643,11 @@ test('ScreepsApiClient.getWorldStartRoom routes official, shard query, season, a
     fetch: fakeFetch,
   });
   await season.getWorldStartRoom();
-  assert.equal(calls[3].url, 'https://screeps.com/season/api/user/world-start-room');
+  assert.equal(calls[2].url, 'https://screeps.com/season/api/user/world-start-room');
 
   // Whitespace shard treated as omitted
   await official.getWorldStartRoom('   ');
-  assert.equal(calls[4].url, 'https://screeps.com/api/user/world-start-room');
+  assert.equal(calls[3].url, 'https://screeps.com/api/user/world-start-room');
 
   // Private server
   const priv = new ScreepsApiClient({
@@ -644,7 +656,7 @@ test('ScreepsApiClient.getWorldStartRoom routes official, shard query, season, a
     fetch: fakeFetch,
   });
   await priv.getWorldStartRoom();
-  assert.equal(calls[5].url, 'http://192.168.1.10:21025/api/user/world-start-room');
+  assert.equal(calls[4].url, 'http://192.168.1.10:21025/api/user/world-start-room');
 });
 
 function roomWriter(replies: object[] = [], serverUrl = 'https://screeps.com') {
@@ -664,7 +676,8 @@ function roomWriter(replies: object[] = [], serverUrl = 'https://screeps.com') {
 for (const shard of ['shard2', 'shardSeason', undefined]) {
   test(`room writes route and serialize all room operations for ${shard ?? 'unsharded'}`, async () => {
     const {client, calls} = roomWriter([{ok: 1, name: 'A'}, ...Array(4).fill({ok: 1}),
-      {ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}], shard ? undefined : 'https://private.example');
+      {ok: 1, name: 'Base'}, {ok: 1}, {ok: 1, _id: 'abc'}],
+      shard === 'shardSeason' ? 'https://screeps.com/season' : shard ? undefined : 'https://private.example');
     const room = 'W1N1';
     const colors = {color: 1, secondaryColor: 4};
     const {name} = await client.genUniqueFlagName(shard);
@@ -741,18 +754,46 @@ test('a missing success marker cannot pass a uniqueness check', async () => {
 
 const badgeXml = '<svg viewBox="0 0 100 100"><circle r="40"/></svg>';
 
-test('public badge requests share the main endpoint without credentials and private requests preserve routing', async () => {
-  for (const serverUrl of ['https://screeps.com', 'https://SCREEPS.COM/season/api', 'https://screeps.com/ptr', 'https://local:123/game']) {
+test('getBadgeSvg routes via resolveApiRoot across official and private servers without auth headers', async () => {
+  const cases: Array<{serverUrl: string; shard?: string; expectedUrl: string}> = [
+    {
+      serverUrl: 'https://screeps.com',
+      expectedUrl: 'https://screeps.com/api/user/badge-svg?username=Alice',
+    },
+    {
+      serverUrl: 'https://screeps.com',
+      shard: 'shardSeason',
+      expectedUrl: 'https://screeps.com/api/user/badge-svg?username=Alice',
+    },
+    {
+      serverUrl: 'https://screeps.com/season',
+      expectedUrl: 'https://screeps.com/season/api/user/badge-svg?username=Alice',
+    },
+    {
+      serverUrl: 'https://screeps.com/ptr',
+      expectedUrl: 'https://screeps.com/ptr/api/user/badge-svg?username=Alice',
+    },
+    {
+      serverUrl: 'https://local:123/game',
+      expectedUrl: 'https://local:123/game/api/user/badge-svg?username=Alice',
+    },
+    {
+      serverUrl: 'https://local:123/game',
+      shard: 'shardSeason',
+      expectedUrl: 'https://local:123/game/api/user/badge-svg?username=Alice',
+    },
+  ];
+
+  for (const {serverUrl, shard, expectedUrl} of cases) {
     const calls: Array<{url: string; headers: Headers}> = [];
     const api = new ScreepsApiClient({serverUrl, token: 'test', fetch: async (url, init) => {
       calls.push({url: String(url), headers: new Headers(init?.headers)});
       return new Response(badgeXml);
     }});
-    assert.equal(await api.getBadgeSvg('Alice'), badgeXml);
-    const privateServer = serverUrl.includes('local');
-    assert.equal(calls[0].url, (privateServer ? serverUrl : 'https://screeps.com') + '/api/user/badge-svg?username=Alice');
+    assert.equal(await api.getBadgeSvg('Alice', shard ? {shard} : {}), badgeXml);
+    assert.equal(calls[0].url, expectedUrl);
     for (const name of ['X-Token', 'X-Username']) {
-      assert.equal(calls[0].headers.get(name), privateServer ? 'test' : null);
+      assert.equal(calls[0].headers.get(name), null);
     }
   }
 });
@@ -848,7 +889,7 @@ test('market writes send rounded credit prices and route only to game shards', a
   await client.dealMarketOrder({orderId: 'b', amount: 1}, '   ');
   await client.changeMarketOrderPrice({orderId: ' a ', newPrice: 1234.5671}, 'shard0');
   await client.extendMarketOrder({orderId: ' b ', addAmount: 3}, 'intershard');
-  await client.cancelMarketOrder({orderId: ' c '}, 'shardSeason');
+  await client.cancelMarketOrder({orderId: ' c '}, 'shard2');
   assert.deepEqual(calls, [
     [path, {name: 'createOrder', intent: {type: 'sell', resourceType: 'pixel', price: 12.346, totalAmount: 4}}],
     [path, {name: 'createOrder', shard: 'shard1', intent: {
@@ -858,6 +899,11 @@ test('market writes send rounded credit prices and route only to game shards', a
     [path, {name: 'deal', intent: {orderId: 'b', amount: 1}}],
     [path, {name: 'changeOrderPrice', shard: 'shard0', intent: {orderId: 'a', newPrice: 1234.567}}],
     [path, {name: 'extendOrder', intent: {orderId: 'b', addAmount: 3}}],
+    [path, {name: 'cancelOrder', shard: 'shard2', intent: {orderId: 'c'}}],
+  ]);
+  const season = roomWriter([], 'https://screeps.com/season');
+  await season.client.cancelMarketOrder({orderId: ' c '}, 'shardSeason');
+  assert.deepEqual(season.calls, [
     ['/season' + path, {name: 'cancelOrder', shard: 'shardSeason', intent: {orderId: 'c'}}],
   ]);
 });
@@ -900,7 +946,12 @@ test('ScreepsApiClient.getMemorySegment builds URL, routes season shards and par
   );
   assert.equal((calls[0].init.headers as Record<string, string>)['X-Token'], 'seg-token');
 
-  await client.getMemorySegment({segment: 98, shard: 'shardSeason'});
+  const seasonClient = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: 'seg-token',
+    fetch: fakeFetch,
+  });
+  await seasonClient.getMemorySegment({segment: 98, shard: 'shardSeason'});
   assert.equal(
     calls[1].url,
     'https://screeps.com/season/api/user/memory-segment?segment=98&shard=shardSeason',

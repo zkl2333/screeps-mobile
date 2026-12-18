@@ -55,10 +55,6 @@ test('buildRoomHistoryUrl builds official, season, PTR, and private server URLs 
     'https://screeps.com/room-history/shard0/W14N23/10000.json',
   );
   assert.equal(
-    buildRoomHistoryUrl('https://screeps.com', 'E1S1', 2000, 'shardSeason'),
-    'https://screeps.com/season/room-history/shardSeason/E1S1/2000.json',
-  );
-  assert.equal(
     buildRoomHistoryUrl('https://screeps.com/season', 'E1S1', 2000),
     'https://screeps.com/season/room-history/shardSeason/E1S1/2000.json',
   );

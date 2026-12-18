@@ -7,12 +7,6 @@ export interface OfficialBadgeParams {
   flip?: boolean;
 }
 
-export function badgeServerScope(serverUrl: string): string {
-  return /^https?:\/\/screeps\.com(?::(?:443|80))?(?:\/|$)/i.test(serverUrl)
-    ? 'https://screeps.com'
-    : serverUrl;
-}
-
 const INVADER_USER_ID = '2';
 const SOURCE_KEEPER_USER_ID = '3';
 const INVADER_CANONICAL_USERNAME = 'Invader';

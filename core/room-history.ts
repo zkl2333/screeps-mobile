@@ -125,10 +125,7 @@ export function buildRoomHistoryUrl(
         ? 'shardSeason'
         : 'shard0';
 
-  const apiRoot = resolveApiRoot(
-    preset === 'custom' ? shard : resolvedShard,
-    serverUrl,
-  );
+  const apiRoot = resolveApiRoot(serverUrl);
   const serverBase = apiRoot.replace(/\/api\/?$/, '');
 
   if (preset !== 'custom') {

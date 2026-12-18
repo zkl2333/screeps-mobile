@@ -1,7 +1,7 @@
 import {isAccountMarketResource, isIntershardOrderGroup, normalizeCreditPrice} from './market.ts';
 import type {Colors, Flag, Site} from './room-tools.ts';
 import {budgetFor} from './api-budget.ts';
-import {badgeServerScope, sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
+import {sanitizeSvgXml, type OfficialBadgeParams} from './badge.ts';
 import {t} from './i18n/index.ts';
 import {
   buildQueryTokenUrl,
@@ -745,15 +745,8 @@ export class ScreepsApiClient {
     body?: unknown,
     options: RequestOptions = {},
   ): Promise<T> {
-    const routeShard =
-      options.shard ??
-      (typeof query.shard === 'string' ? query.shard : undefined) ??
-      (body && typeof body === 'object' && typeof (body as Record<string, unknown>).shard === 'string'
-        ? String((body as Record<string, unknown>).shard)
-        : undefined);
-
     const url = endpoint.startsWith('/api/')
-      ? new URL(`${resolveApiRoot(routeShard, this.serverUrl)}${endpoint.slice(4)}`)
+      ? new URL(`${resolveApiRoot(this.serverUrl)}${endpoint.slice(4)}`)
       : new URL(endpoint, `${this.serverUrl}/`);
 
     for (const [key, value] of Object.entries(query)) {
@@ -1108,7 +1101,7 @@ export class ScreepsApiClient {
         error.status === 404 &&
         inferServerPreset(this.serverUrl) === 'custom'
       ) {
-        const apiRoot = resolveApiRoot(shard, this.serverUrl);
+        const apiRoot = resolveApiRoot(this.serverUrl);
         const fallbackUrl = `${apiRoot}/room-history?room=${encodeURIComponent(cleanRoom)}&time=${safeBase}`;
         if (fallbackUrl !== primaryUrl) {
           return fetchChunkFromUrl(fallbackUrl);
@@ -1164,15 +1157,9 @@ export class ScreepsApiClient {
     const trimmed = String(username ?? '').trim();
     if (!trimmed) return null;
 
-    const server = badgeServerScope(this.serverUrl);
-    const official = server === 'https://screeps.com';
-    const url = new URL(`${resolveApiRoot(official ? undefined : options.shard, server)}/user/badge-svg`);
+    const url = new URL(`${resolveApiRoot(this.serverUrl)}/user/badge-svg`);
     url.searchParams.set('username', trimmed);
     const headers: Record<string, string> = {Accept: 'image/svg+xml, text/plain, */*'};
-    if (!official && this.token) {
-      headers['X-Token'] = this.token;
-      headers['X-Username'] = this.token;
-    }
 
     const timeoutMs = options.timeoutMs ?? 6_000;
     const delay = options.retryDelayMs ?? 250;

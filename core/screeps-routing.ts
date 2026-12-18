@@ -219,18 +219,9 @@ export function resolveServerDefaultShard({
   return getPresetDefaultShard(resolvedPreset, normalizedUrl || undefined);
 }
 
-export function resolveApiRoot(shard?: string, serverUrl = 'https://screeps.com'): string {
+export function resolveApiRoot(serverUrl = 'https://screeps.com'): string {
   const base = String(serverUrl || 'https://screeps.com').trim().replace(/\/+$/, '');
-  if (base.endsWith('/season/api')) return base;
-  if (base.endsWith('/season')) return `${base}/api`;
-  if (base.endsWith('/ptr/api')) return base;
-  if (base.endsWith('/ptr')) return `${base}/api`;
-  if (shard === 'shardSeason') {
-    if (base.endsWith('/api')) return `${base.slice(0, -4)}/season/api`;
-    return `${base}/season/api`;
-  }
-  if (base.endsWith('/api')) return base;
-  return `${base}/api`;
+  return base.endsWith('/api') ? base : `${base}/api`;
 }
 
 export function resolveWsUrl(serverUrl = 'https://screeps.com'): string {

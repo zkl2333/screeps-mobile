@@ -1,5 +1,4 @@
 import {
-  badgeServerScope,
   resolveOfficialBadgeUsername,
   sanitizeSvgXml,
   shouldFetchOfficialBadge,
@@ -128,7 +127,7 @@ export function buildOfficialBadgeCacheKey(
   if (!cleanServer) return null;
   const canonical = resolveOfficialBadgeUsername(null, username);
   if (!canonical || !shouldFetchOfficialBadge(null, canonical)) return null;
-  return `${badgeServerScope(cleanServer)}|${canonical}`;
+  return `${cleanServer}|${canonical}`;
 }
 
 /**
@@ -772,7 +771,7 @@ export class OfficialBadgeCacheStore {
       if (!canonical || seen.has(canonical)) continue;
       seen.add(canonical);
 
-      const key = `${badgeServerScope(cleanServer)}|${canonical}`;
+      const key = `${cleanServer}|${canonical}`;
       const existingEntry = this.entries.get(key);
       if (existingEntry) {
         this.touchEntry(key, existingEntry);
@@ -812,7 +811,7 @@ export class OfficialBadgeCacheStore {
     priority: 'high' | 'normal';
     isStillNeeded: () => boolean;
   }): Promise<string | null> {
-    const key = `${badgeServerScope(params.serverUrl)}|${params.canonicalUsername}`;
+    const key = `${normalizeBadgeServerUrl(params.serverUrl)}|${params.canonicalUsername}`;
     const nowMs = this.now();
 
     const cached = this.entries.get(key);

@@ -1,7 +1,7 @@
 import type {AuthMode} from './auth-session.ts';
 import type {ScreepsVersionResponse} from './screeps-api.ts';
 import {
-  getPresetDefaultShard, normalizeServerUrl, resolveApiRoot, type ServerPresetId,
+  normalizeServerUrl, resolveApiRoot, type ServerPresetId,
 } from './screeps-routing.ts';
 
 type LoginMethod = 'token' | 'password';
@@ -41,7 +41,7 @@ export function selectPreset(form: LoginForm, preset: ServerPresetId): LoginForm
 export function privateEndpoint(url: string) {
   try {
     const serverUrl = normalizeServerUrl(url);
-    return {serverUrl, apiRoot: resolveApiRoot(getPresetDefaultShard('custom', serverUrl), serverUrl)};
+    return {serverUrl, apiRoot: resolveApiRoot(serverUrl)};
   } catch {
     return null;
   }
