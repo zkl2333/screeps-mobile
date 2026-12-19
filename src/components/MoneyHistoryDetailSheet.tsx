@@ -312,7 +312,7 @@ export function MoneyHistoryDetailSheet({
             {/* Hero Summary */}
             <View style={styles.hero}>
               {activeItem.resourceType ? (
-                <ResourceIcon resourceType={activeItem.resourceType} size={44} />
+                <ResourceIcon resourceType={activeItem.resourceType} size={60} />
               ) : (
                 <View style={[styles.heroFallbackIcon, {backgroundColor: fallbackIconBg}]}>
                   {isRefund ? (
@@ -1168,9 +1168,9 @@ const styles = StyleSheet.create({
     paddingBottom: 2,
   },
   heroFallbackIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
     alignItems: 'center',
     justifyContent: 'center',
   },
