@@ -28,6 +28,7 @@ export const market = {
     cpu_unlock: 'CPU Unlock',
   },
   dealerPrefix: 'Dealer {{dealer}}',
+  npc: 'NPC',
   orderSides: {
     buy: 'Buy Order',
     sell: 'Sell Order',
@@ -37,6 +38,7 @@ export const market = {
     extend: 'Extend',
     extendWithAmount: 'Extend +{{amount}}',
     change_price: 'Reprice',
+    refund: 'Fee Refund',
   },
   resources: buildMarketResources('en'),
 } as const;

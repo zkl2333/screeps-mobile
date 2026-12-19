@@ -13,6 +13,7 @@ import {
   Minus,
   Percent,
   Plus,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react-native';
@@ -32,6 +33,7 @@ import {
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {formatNumber} from '@core/format';
+import type {PlayerProfileSummary} from '@core/leaderboard';
 import {
   formatCompactCredits,
   formatExactCreditPrice,
@@ -47,6 +49,7 @@ import {
   isSeasonShard,
   matchesMarketResourceSearch,
   resolveAccountResourceOwnedCount,
+  resolveMarketDetailShard,
   shouldShowMarketCodeInline,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
@@ -55,6 +58,8 @@ import {
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
 import {MarketOrderBookModal} from '@/components/MarketOrderBookModal';
+import {MoneyHistoryDetailSheet} from '@/components/MoneyHistoryDetailSheet';
+import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
 import {ResourceIcon} from '@/components/ResourceIcon';
@@ -63,13 +68,21 @@ import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {resolveActiveShardAccountKey, sortMarketShards} from '@core/active-shard';
 import {setSharedActiveShard} from '@/stores/activeShard';
 import {useAuthStore} from '@/stores/useAuthStore';
+import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
 import {useMarketStore, type MarketTabKey} from '@/stores/useMarketStore';
+import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
+
+type PendingHistoryAction =
+  | {kind: 'orderBook'; resourceType: string; shard: string}
+  | {kind: 'resourceGuide'; resourceType: string; shard: string}
+  | {kind: 'room'; roomName: string; shard: string}
+  | {kind: 'playerProfile'; userId: string};
 
 function formatHistoryDateTime(iso: string): string {
   if (!iso) return '—';
@@ -95,6 +108,8 @@ function AccountMarket() {
   const isMarketFocused = pathname === '/market';
   const [shardPickerVisible, setShardPickerVisible] = useState(false);
   const [myOrderFilter, setMyOrderFilter] = useState<'all' | 'buy' | 'sell'>('all');
+  const [selectedHistoryItem, setSelectedHistoryItem] = useState<MoneyHistoryEntry | null>(null);
+  const pendingHistoryActionRef = useRef<PendingHistoryAction | null>(null);
 
   const marketTabs = useMemo<ReadonlyArray<SegmentOption<MarketTabKey>>>(
     () => [
@@ -117,9 +132,16 @@ function AccountMarket() {
 
   const profileId = useAuthStore(s => s.activeProfileId);
   const userId = useAuthStore(s => s.userId);
+  const username = useAuthStore(s => s.username);
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
+  const playerProfileOpen = useLeaderboardStore(s => s.playerProfileOpen);
+  const playerProfile = useLeaderboardStore(s => s.playerProfile);
+  const playerProfileLoading = useLeaderboardStore(s => s.playerProfileLoading);
+  const playerProfileError = useLeaderboardStore(s => s.playerProfileError);
+  const openPlayerProfile = useLeaderboardStore(s => s.openPlayerProfile);
+  const closePlayerProfile = useLeaderboardStore(s => s.closePlayerProfile);
   const accountKey = resolveActiveShardAccountKey(mode, profileId);
   const overview = useOverviewStore(s => s.overview);
   const refreshAccountBalance = useOverviewStore(s => s.refreshAccountBalance);
@@ -341,18 +363,92 @@ function AccountMarket() {
   }, [accountResources, season]);
 
   const handleOpenResourceGuide = useCallback(
-    (code: string, amount?: number) => {
+    (code: string, amount?: number, shardOverride?: string) => {
       void Haptics.selectionAsync();
       router.push({
         pathname: '/resource/[type]',
         params: {
           type: code,
-          shard: activeShard,
+          shard: shardOverride ?? activeShard,
           ...(amount !== undefined ? {amount: String(amount)} : {}),
         },
       });
     },
     [activeShard, router],
+  );
+
+  const flushPendingHistoryAction = useCallback(() => {
+    const action = pendingHistoryActionRef.current;
+    pendingHistoryActionRef.current = null;
+    if (!action) return;
+
+    if (action.kind === 'orderBook') {
+      void openResourceDetail(clientParams, action.resourceType, action.shard);
+      return;
+    }
+    if (action.kind === 'resourceGuide') {
+      handleOpenResourceGuide(action.resourceType, undefined, action.shard);
+      return;
+    }
+    if (action.kind === 'room') {
+      router.push({
+        pathname: '/room/[roomName]',
+        params: {roomName: action.roomName, shard: action.shard},
+      });
+      return;
+    }
+    if (action.kind === 'playerProfile') {
+      void openPlayerProfile(
+        {
+          serverUrl,
+          token,
+          username,
+          userId,
+          defaultShard: activeShard,
+          mode,
+        },
+        {userId: action.userId},
+      );
+    }
+  }, [
+    activeShard,
+    clientParams,
+    handleOpenResourceGuide,
+    mode,
+    openPlayerProfile,
+    openResourceDetail,
+    router,
+    serverUrl,
+    token,
+    userId,
+    username,
+  ]);
+
+  const queueHistoryAction = useCallback(
+    (action: PendingHistoryAction) => {
+      pendingHistoryActionRef.current = action;
+      setSelectedHistoryItem(null);
+      if (Platform.OS !== 'ios') {
+        flushPendingHistoryAction();
+      }
+    },
+    [flushPendingHistoryAction],
+  );
+
+  const handleCloseHistoryDetail = useCallback(() => {
+    setSelectedHistoryItem(null);
+  }, []);
+
+  const handleMessagePlayer = useCallback(
+    (profile: PlayerProfileSummary) => {
+      useMessagesStore.getState().rememberRespondent(profile);
+      closePlayerProfile();
+      router.push({
+        pathname: '/messages/[respondentId]',
+        params: {respondentId: profile.userId, username: profile.username},
+      });
+    },
+    [closePlayerProfile, router],
   );
 
   const renderIndexItem = ({item, index}: {item: MarketResourceIndexItem; index: number}) => {
@@ -644,11 +740,18 @@ function AccountMarket() {
     const isIn = item.direction === 'in';
     const isOut = item.direction === 'out';
     const deltaColor = isIn ? palette.success : isOut ? palette.danger : palette.textSecondary;
-    const isFee = item.type === 'market.fee' || item.feeKind !== null;
+    const isRefund = item.feeKind === 'refund';
+    const isFee = item.type === 'market.fee' || (item.feeKind !== null && !isRefund);
     const resourceInfo = item.resourceType ? getMarketResourceInfo(item.resourceType, locale) : null;
 
     let typeTag: {label: string; color: string; bg: string} | null = null;
-    if (item.type === 'market.sell') {
+    if (isRefund) {
+      typeTag = {
+        label: t('screens.market.historyTags.refund'),
+        color: palette.success,
+        bg: palette.successSoft,
+      };
+    } else if (item.type === 'market.sell') {
       typeTag = {
         label: t('screens.market.historyTags.sell'),
         color: palette.success,
@@ -679,6 +782,8 @@ function AccountMarket() {
       const amountSuffix =
         item.amount !== null ? ` × ${formatNumber(item.amount, 'full', locale)}` : '';
       primaryTitle = `${resourceInfo.shortName}${amountSuffix}`;
+    } else if (item.feeKind === 'refund') {
+      primaryTitle = t('market.moneyFeeActions.refund');
     } else if (item.feeKind === 'extend') {
       primaryTitle =
         item.amount !== null
@@ -706,7 +811,7 @@ function AccountMarket() {
     ) {
       detailParts.push(item.resourceType);
     }
-    if (item.feeKind === 'create' && item.orderSide) {
+    if ((item.feeKind === 'create' || item.feeKind === 'refund') && item.orderSide) {
       detailParts.push(t(`market.orderSides.${item.orderSide}`));
     }
     if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
@@ -724,27 +829,40 @@ function AccountMarket() {
     if (route) {
       detailParts.push(route);
     }
-    if (item.dealer) {
-      detailParts.push(t('market.dealerPrefix', {dealer: item.dealer}));
-    }
     if (!item.resourceType && item.orderId) {
       detailParts.push(`#${item.orderId.slice(-6)}`);
     }
+    if (item.tick !== null) {
+      detailParts.push(`t:${item.tick}`);
+    }
     const detailText = detailParts.length > 0 ? detailParts.join(' · ') : null;
 
-    const fallbackIconBg = isFee
-      ? palette.warningSoft
-      : isIn
-        ? palette.successSoft
-        : isOut
-          ? palette.dangerSoft
-          : palette.bgMuted;
+    const fallbackIconBg = isRefund
+      ? palette.successSoft
+      : isFee
+        ? palette.warningSoft
+        : isIn
+          ? palette.successSoft
+          : isOut
+            ? palette.dangerSoft
+            : palette.bgMuted;
+
+    const npcTagBg = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(60, 60, 67, 0.08)';
 
     return (
-      <View
-        style={[
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('screens.market.historyItemA11y', {
+          title: primaryTitle,
+          delta: item.formattedChange,
+        })}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          setSelectedHistoryItem(item);
+        }}
+        style={({pressed}) => [
           styles.historyRow,
-          {backgroundColor: palette.bgCard},
+          {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
           isFirst && styles.rowFirst,
           isLast && styles.rowLast,
         ]}>
@@ -754,7 +872,15 @@ function AccountMarket() {
               <ResourceIcon resourceType={item.resourceType} size={30} />
             ) : (
               <View style={[styles.historyFallbackIcon, {backgroundColor: fallbackIconBg}]}>
-                {isFee ? (
+                {isRefund ? (
+                  <AppIcon
+                    sf="arrow.uturn.backward"
+                    size={14}
+                    weight="bold"
+                    color={palette.success}
+                    fallback={<RotateCcw size={14} strokeWidth={2.4} color={palette.success} />}
+                  />
+                ) : isFee ? (
                   <AppIcon
                     sf="percent"
                     size={14}
@@ -787,7 +913,7 @@ function AccountMarket() {
 
           <View style={styles.historyContentCol}>
             <View style={styles.historyTopRow}>
-              <View style={styles.historyTitleWrap}>
+              <View style={styles.historyBadgesWrap}>
                 {typeTag ? (
                   <View style={[styles.sideTag, {backgroundColor: typeTag.bg}]}>
                     <Text style={[styles.sideTagText, {color: typeTag.color}]} numberOfLines={1}>
@@ -795,18 +921,27 @@ function AccountMarket() {
                     </Text>
                   </View>
                 ) : null}
-                <Text
-                  style={[styles.historyMainTitle, {color: palette.textPrimary}]}
-                  numberOfLines={1}
-                  ellipsizeMode="tail">
-                  {primaryTitle}
-                </Text>
+                {item.npc ? (
+                  <View style={[styles.sideTag, {backgroundColor: npcTagBg}]}>
+                    <Text
+                      style={[styles.sideTagText, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {t('market.npc')}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
               <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
                 {item.formattedChange}
               </Text>
             </View>
+
+            <Text
+              style={[styles.historyMainTitle, {color: palette.textPrimary}]}
+              numberOfLines={2}>
+              {primaryTitle}
+            </Text>
 
             {detailText ? (
               <Text style={[styles.historyDetail, {color: palette.textSecondary}]} numberOfLines={2}>
@@ -817,18 +952,27 @@ function AccountMarket() {
             <View style={styles.historyBottomRow}>
               <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
                 {formatHistoryDateTime(item.date)}
-                {item.tick !== null ? ` · t:${item.tick}` : ''}
               </Text>
               <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
                 {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
               </Text>
             </View>
           </View>
+
+          <View style={styles.historyChevronCol}>
+            <AppIcon
+              sf="chevron.right"
+              size={11}
+              weight="semibold"
+              color={palette.textMuted}
+              fallback={<ChevronRight size={14} color={palette.textMuted} />}
+            />
+          </View>
         </View>
         {!isLast ? (
           <View style={[styles.historyRowSeparator, {backgroundColor: palette.separator}]} />
         ) : null}
-      </View>
+      </Pressable>
     );
   };
 
@@ -1415,6 +1559,53 @@ function AccountMarket() {
           }
         }}
       />
+
+      <MoneyHistoryDetailSheet
+        visible={
+          isMarketFocused &&
+          Boolean(selectedHistoryItem) &&
+          !panel.sheet &&
+          !selectedResource &&
+          !playerProfileOpen
+        }
+        item={selectedHistoryItem}
+        fallbackShard={activeShard}
+        onClose={handleCloseHistoryDetail}
+        onDismiss={flushPendingHistoryAction}
+        onOpenPlayer={targetUserId =>
+          queueHistoryAction({kind: 'playerProfile', userId: targetUserId})
+        }
+        onOpenRoom={(roomName, shard) =>
+          queueHistoryAction({kind: 'room', roomName, shard})
+        }
+        onOpenOrderBook={(resourceType, shard) =>
+          queueHistoryAction({
+            kind: 'orderBook',
+            resourceType,
+            shard: resolveMarketDetailShard(shard, activeShard),
+          })
+        }
+        onOpenResourceGuide={(resourceType, shard) =>
+          queueHistoryAction({
+            kind: 'resourceGuide',
+            resourceType,
+            shard: resolveMarketDetailShard(shard, activeShard),
+          })
+        }
+      />
+
+      <PlayerProfileSheet
+        visible={isMarketFocused && playerProfileOpen}
+        profile={playerProfile}
+        loading={playerProfileLoading}
+        error={playerProfileError}
+        serverUrl={serverUrl}
+        token={token}
+        currentUserId={userId}
+        mode={mode}
+        onClose={closePlayerProfile}
+        onMessagePlayer={handleMessagePlayer}
+      />
     </SafeAreaView>
   );
 }
@@ -1827,14 +2018,16 @@ const styles = StyleSheet.create({
   historyRowInner: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingHorizontal: 14,
+    paddingLeft: 12,
+    paddingRight: 10,
     paddingVertical: 11,
-    gap: 11,
+    gap: 10,
   },
   historyIconCol: {
     width: 32,
     alignItems: 'center',
     paddingTop: 1,
+    flexShrink: 0,
   },
   historyFallbackIcon: {
     width: 30,
@@ -1852,7 +2045,7 @@ const styles = StyleSheet.create({
   historyContentCol: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 3,
   },
   historyTopRow: {
     flexDirection: 'row',
@@ -1860,28 +2053,29 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  historyTitleWrap: {
+  historyBadgesWrap: {
     flex: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     minWidth: 0,
   },
   historyMainTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: '600',
-    flexShrink: 1,
+    lineHeight: 20,
   },
   historyDelta: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
   historyDetail: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 12,
+    lineHeight: 16.5,
     fontVariant: ['tabular-nums'],
   },
   historyBottomRow: {
@@ -1889,20 +2083,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+    marginTop: 1,
   },
   historyTime: {
-    fontSize: 11.5,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
-  },
-  historyBalance: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
+  historyBalance: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+  },
+  historyChevronCol: {
+    alignSelf: 'center',
+    flexShrink: 0,
+    paddingLeft: 2,
+  },
   historyRowSeparator: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 57,
+    marginLeft: 54,
   },
   footerWrap: {
     paddingTop: SPACING.md,

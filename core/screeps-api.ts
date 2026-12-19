@@ -513,14 +513,18 @@ export interface ScreepsMoneyHistoryItemRaw {
     price?: number;
     roomName?: string;
     targetRoomName?: string;
+    owner?: string;
     dealer?: string;
+    orderId?: string;
     npc?: boolean;
     order?: {
+      orderId?: string;
       shard?: string;
       type?: string;
       resourceType?: string;
       price?: number;
       totalAmount?: number;
+      remainingAmount?: number;
       roomName?: string;
       [key: string]: unknown;
     };

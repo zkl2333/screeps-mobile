@@ -30,6 +30,7 @@ export const market: DeepStringRecord<typeof enMarket> = {
     cpu_unlock: 'CPU 解锁',
   },
   dealerPrefix: '对手 {{dealer}}',
+  npc: 'NPC',
   orderSides: {
     buy: '买单',
     sell: '卖单',
@@ -39,6 +40,7 @@ export const market: DeepStringRecord<typeof enMarket> = {
     extend: '追量',
     extendWithAmount: '追量 +{{amount}}',
     change_price: '改价',
+    refund: '退还手续费',
   },
   resources: buildMarketResources('zh-Hans'),
 };

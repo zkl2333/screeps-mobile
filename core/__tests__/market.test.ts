@@ -33,6 +33,7 @@ import {
   formatCreditsDelta,
   formatMarketCatalogSubtitle,
   formatMarketOwnedLabel,
+  formatMoneyHistoryUnitPrice,
   formatOrdersCountLabel,
   getMarketResourceInfo,
   getResourceVisualBadge,
@@ -50,7 +51,7 @@ import {
   sanitizeMarketRoomName,
   shouldShowMarketCodeInline,
 } from '../market.ts';
-import {createDemoMarketOrderBook, createDemoMarketOrdersIndex} from '../mock-data.ts';
+import {createDemoMarketOrderBook, createDemoMarketOrdersIndex, createDemoMoneyHistory} from '../mock-data.ts';
 
 test('classifyMarketResource categorizes base, compound, commodity, and account resources', () => {
   assert.equal(classifyMarketResource('energy'), 'base');
@@ -1731,4 +1732,156 @@ test('formatMarketCatalogSubtitle integrates owned counts cleanly across sources
     }),
     '20 笔挂单（买 8 / 卖 12）',
   );
+});
+
+test('normalizeMoneyHistory extracts owner, npc, refund feeKind, and orderId fallback chain', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    const entries = normalizeMoneyHistory(
+      {
+        ok: 1,
+        list: [
+          {
+            _id: 'refund-with-order-id',
+            date: '2026-12-18T10:00:00.000Z',
+            tick: 75_000_100,
+            shard: 'shard2',
+            type: 'market.fee',
+            change: 12_400.5,
+            balance: 2_299_552_368.44,
+            market: {
+              owner: ' 5de525aa1122334455667788 ',
+              npc: false,
+              order: {
+                orderId: 'ord_from_nested_order',
+                type: 'buy',
+                resourceType: 'XLH2O',
+                price: 18.25,
+                remainingAmount: 4_000,
+                roomName: 'w12n34',
+              },
+            },
+          },
+          {
+            _id: 'create-with-both-amounts',
+            date: '2026-12-18T09:00:00.000Z',
+            tick: 75_000_090,
+            type: 'market.fee',
+            change: -5_000,
+            balance: 2_299_539_967.94,
+            market: {
+              orderId: 'ord_from_market_root',
+              order: {
+                orderId: 'ord_should_not_win',
+                type: 'sell',
+                resourceType: 'XUH2O',
+                price: 25,
+                totalAmount: 10_000,
+                remainingAmount: 10_000,
+                roomName: 'E1N2',
+              },
+            },
+          },
+          {
+            _id: 'npc-trade-entry',
+            date: '2026-12-18T08:00:00.000Z',
+            tick: 75_000_080,
+            type: 'market.sell',
+            change: 1_095_701_450.14,
+            balance: 2_299_544_967.94,
+            market: {
+              npc: true,
+              resourceType: 'pixel',
+              amount: 23_574,
+              price: 46_479.233483,
+              roomName: 'No_ROOM',
+              targetRoomName: 'W50S30',
+            },
+          },
+          {
+            _id: 'truthy-non-bool-npc',
+            date: '2026-12-18T07:00:00.000Z',
+            tick: 75_000_070,
+            type: 'market.buy',
+            change: -100,
+            balance: 1_203_843_517.8,
+            market: {
+              owner: '   ',
+              dealer: 'dealer_abc',
+              npc: 'true' as unknown as boolean,
+              extendOrder: {orderId: 'ord_from_extend', addAmount: 100},
+            },
+          },
+        ],
+      },
+      'zh-Hans',
+    );
+
+    const refund = entries[0];
+    assert.equal(refund.feeKind, 'refund');
+    assert.equal(refund.amount, 4_000);
+    assert.equal(refund.owner, '5de525aa1122334455667788');
+    assert.equal(refund.dealer, null);
+    assert.equal(refund.npc, false);
+    assert.equal(refund.orderId, 'ord_from_nested_order');
+    assert.equal(refund.orderSide, 'buy');
+    assert.equal(refund.roomName, 'W12N34');
+    assert.equal(refund.formattedBalance, '2,299,552,368.44');
+
+    const refundNoResource = normalizeMoneyHistory(
+      {
+        list: [
+          {
+            _id: 'refund-no-res',
+            date: '2026-12-18T10:30:00.000Z',
+            type: 'market.fee',
+            change: 1_000,
+            balance: 10_000,
+            market: {order: {type: 'sell', remainingAmount: 2_500, orderId: 'ord_999888'}},
+          },
+        ],
+      },
+      'zh-Hans',
+    )[0];
+    assert.equal(refundNoResource.feeKind, 'refund');
+    assert.equal(refundNoResource.amount, 2_500);
+    assert.equal(refundNoResource.orderId, 'ord_999888');
+    assert.equal(refundNoResource.detail, '退还手续费 · 卖单 · #999888');
+
+    const createBoth = entries[1];
+    assert.equal(createBoth.feeKind, 'create');
+    assert.equal(createBoth.amount, 10_000);
+    assert.equal(createBoth.orderId, 'ord_from_market_root');
+
+    const npcTrade = entries[2];
+    assert.equal(npcTrade.npc, true);
+    assert.equal(npcTrade.owner, null);
+    assert.equal(npcTrade.roomName, null);
+    assert.equal(npcTrade.targetRoomName, null); // account resource strips rooms
+    assert.equal(npcTrade.price, 46_479.233483);
+
+    const nonBoolNpc = entries[3];
+    assert.equal(nonBoolNpc.npc, false);
+    assert.equal(nonBoolNpc.owner, null);
+    assert.equal(nonBoolNpc.dealer, 'dealer_abc');
+    assert.equal(nonBoolNpc.orderId, 'ord_from_extend');
+    assert.equal(nonBoolNpc.feeKind, 'extend');
+
+    // Full precision unit price formatting avoids misleading rounding discrepancy
+    assert.equal(formatMoneyHistoryUnitPrice(46_479.233483, 'en'), '46,479.233483');
+    assert.equal(formatMoneyHistoryUnitPrice(24.8, 'en'), '24.8');
+    assert.equal(formatMoneyHistoryUnitPrice(0.000125, 'en'), '0.000125');
+    assert.equal(formatMoneyHistoryUnitPrice(null, 'en'), '—');
+
+    // Demo money history covers refund, owner/dealer, npc, and orderId
+    const demoPage0 = createDemoMoneyHistory(0).entries;
+    assert.ok(demoPage0.some(e => e.feeKind === 'refund'));
+    assert.ok(demoPage0.some(e => e.npc === true));
+    assert.ok(demoPage0.some(e => Boolean(e.owner)));
+    assert.ok(demoPage0.some(e => Boolean(e.dealer)));
+    assert.ok(demoPage0.some(e => Boolean(e.orderId)));
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

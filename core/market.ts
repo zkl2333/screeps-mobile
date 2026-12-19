@@ -114,7 +114,7 @@ export interface NormalizedMarketHistory {
   totalVolume: number;
 }
 
-export type MoneyHistoryFeeKind = 'create' | 'extend' | 'change_price';
+export type MoneyHistoryFeeKind = 'create' | 'extend' | 'change_price' | 'refund';
 
 export interface MoneyHistoryEntry {
   id: string;
@@ -136,7 +136,9 @@ export interface MoneyHistoryEntry {
   oldPrice: number | null;
   roomName: string | null;
   targetRoomName: string | null;
+  owner: string | null;
   dealer: string | null;
+  npc: boolean;
   orderId: string | null;
   feeKind: MoneyHistoryFeeKind | null;
   orderSide: 'buy' | 'sell' | null;
@@ -1080,6 +1082,18 @@ export function getMoneyHistoryTypeLabel(type: string, locale?: SupportedLocale)
   return type;
 }
 
+export function formatMoneyHistoryUnitPrice(
+  price: number | null | undefined,
+  locale?: SupportedLocale,
+): string {
+  if (price === null || price === undefined || !Number.isFinite(price)) return '—';
+  const active = locale ?? getActiveLocale();
+  return new Intl.NumberFormat(getIntlLocale(active), {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 8,
+  }).format(price);
+}
+
 interface ExtractedMoneyMarketFields {
   shard: string | null;
   resourceType: string | null;
@@ -1088,7 +1102,9 @@ interface ExtractedMoneyMarketFields {
   oldPrice: number | null;
   roomName: string | null;
   targetRoomName: string | null;
+  owner: string | null;
   dealer: string | null;
+  npc: boolean;
   orderId: string | null;
   feeKind: MoneyHistoryFeeKind | null;
   orderSide: 'buy' | 'sell' | null;
@@ -1130,7 +1146,9 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
       oldPrice: null,
       roomName: null,
       targetRoomName: null,
+      owner: null,
       dealer: null,
+      npc: false,
       orderId: null,
       feeKind: null,
       orderSide: null,
@@ -1146,8 +1164,12 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
     toOptionalTrimmedString(m.shard) ??
     toOptionalTrimmedString(orderObj?.shard);
 
+  const hasRemainingAmount = toOptionalFiniteNumber(orderObj?.remainingAmount) !== null;
+  const hasTotalAmount = toOptionalFiniteNumber(orderObj?.totalAmount) !== null;
   const feeKind: MoneyHistoryFeeKind | null = orderObj
-    ? 'create'
+    ? hasRemainingAmount && !hasTotalAmount
+      ? 'refund'
+      : 'create'
     : extendObj
       ? 'extend'
       : changePriceObj
@@ -1161,6 +1183,7 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
   const amount =
     toOptionalFiniteNumber(m.amount) ??
     toOptionalFiniteNumber(orderObj?.totalAmount) ??
+    toOptionalFiniteNumber(orderObj?.remainingAmount) ??
     toOptionalFiniteNumber(extendObj?.addAmount);
 
   const price =
@@ -1175,8 +1198,12 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
     sanitizeMarketRoomName(orderObj?.roomName, resourceType);
 
   const targetRoomName = sanitizeMarketRoomName(m.targetRoomName, resourceType);
+  const owner = toOptionalTrimmedString(m.owner);
   const dealer = toOptionalTrimmedString(m.dealer);
+  const npc = m.npc === true;
   const orderId =
+    toOptionalTrimmedString(m.orderId) ??
+    toOptionalTrimmedString(orderObj?.orderId) ??
     toOptionalTrimmedString(extendObj?.orderId) ??
     toOptionalTrimmedString(changePriceObj?.orderId);
   const orderSide = normalizeMoneyOrderSide(orderObj?.type);
@@ -1189,7 +1216,9 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
     oldPrice,
     roomName,
     targetRoomName,
+    owner,
     dealer,
+    npc,
     orderId,
     feeKind,
     orderSide,
@@ -1231,9 +1260,13 @@ function formatMoneyItemDetail(
     parts.push(
       t('market.moneyFeeActions.create', locale ? {lng: locale} : undefined),
     );
+  } else if (fields.feeKind === 'refund') {
+    parts.push(
+      t('market.moneyFeeActions.refund', locale ? {lng: locale} : undefined),
+    );
   }
 
-  if (fields.feeKind === 'create' && fields.orderSide) {
+  if ((fields.feeKind === 'create' || fields.feeKind === 'refund') && fields.orderSide) {
     parts.push(
       t(`market.orderSides.${fields.orderSide}`, locale ? {lng: locale} : undefined),
     );
