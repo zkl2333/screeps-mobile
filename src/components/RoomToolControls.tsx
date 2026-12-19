@@ -1,4 +1,4 @@
-import {Ellipsis, Flag, Hammer, History, Layers, Pause, Play} from 'lucide-react-native';
+import {Ellipsis, Flag, Hammer, History, Layers, Pause, Play, Star} from 'lucide-react-native';
 import React, {useState} from 'react';
 import {KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 
@@ -10,8 +10,14 @@ import type {RoomTools} from './useRoomTools';
 
 type Props = {tools: RoomTools};
 
-export function RoomActions({tools, paused, top, pause, history, layers}: Props & {
-  paused: boolean; top: number; pause: () => void; history: () => void; layers: () => void;
+export function RoomActions({tools, paused, top, pause, history, layers, bookmarked, onToggleBookmark}: Props & {
+  paused: boolean;
+  top: number;
+  pause: () => void;
+  history: () => void;
+  layers: () => void;
+  bookmarked?: boolean;
+  onToggleBookmark?: () => void;
 }) {
   const {palette: p} = useTheme();
   const {t} = useAppTranslation();
@@ -37,6 +43,23 @@ export function RoomActions({tools, paused, top, pause, history, layers}: Props 
       <Modal transparent visible={more} animationType="fade" onRequestClose={() => setMore(false)}>
         <Pressable style={s.scrim} onPress={() => setMore(false)}>
           <View style={[s.panel, {marginTop: top + 50, backgroundColor: p.bgElevated, borderColor: p.border}]}>
+            {onToggleBookmark && (
+              <Pressable
+                key="bookmark"
+                accessibilityRole="button"
+                accessibilityState={{selected: Boolean(bookmarked)}}
+                style={[s.row, s.menuItem]}
+                onPress={() => { setMore(false); onToggleBookmark(); }}>
+                <Star
+                  size={16}
+                  color={bookmarked ? '#F5B400' : p.textPrimary}
+                  fill={bookmarked ? '#F5B400' : 'transparent'}
+                />
+                <Text style={{color: p.textPrimary}}>
+                  {t(bookmarked ? 'components.roomBookmarks.unbookmarkLabel' : 'components.roomBookmarks.bookmarkLabel')}
+                </Text>
+              </Pressable>
+            )}
             {[
               {Icon: paused ? Play : Pause, label: t(paused ? 'screens.world.resumeLiveA11y' : 'screens.world.pauseLiveA11y'), press: pause},
               {Icon: History, label: t('screens.world.openHistoryA11y'), press: history},

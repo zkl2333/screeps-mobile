@@ -19,6 +19,7 @@ import {
   planProfileRoomMap2Batch,
   resolveProfileRoomMap2OwnershipAction,
   trimRoomMap2Cache,
+  type OverviewRoomPreviewInput,
   type ProfileRoomRef,
 } from '@core/profile-room-preview';
 import {
@@ -65,6 +66,7 @@ export interface OverviewRoomMap2SyncParams {
   userId?: string | null;
   mode: 'live' | 'demo' | 'unauthenticated';
   selectedShard?: string;
+  targetRooms?: readonly OverviewRoomPreviewInput[];
 }
 
 function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): string {
@@ -143,6 +145,25 @@ function buildDemoOverviewRoomStat(
     ownerUserId: userId,
     ownerLevel: rcl,
     isClaimed: true,
+    isReserved: false,
+    sign: null,
+    mineral: null,
+    metrics: {},
+    loadedModes: {},
+  };
+}
+
+function buildDemoUnownedRoomStat(room: ProfileRoomRef): MapRoomStat {
+  return {
+    roomName: room.roomName,
+    shard: room.shard,
+    status: 'normal',
+    noviceUntil: null,
+    respawnUntil: null,
+    openTime: null,
+    ownerUserId: null,
+    ownerLevel: 0,
+    isClaimed: false,
     isReserved: false,
     sign: null,
     mineral: null,
@@ -688,8 +709,9 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
 
       const bucket = account.get();
       const overviewRooms = bucket.overview?.rooms ?? [];
+      const effectiveTargetRooms = params.targetRooms ?? overviewRooms;
       const effectivePreferredShard = selectedShard ?? bucket.selectedShard;
-      const rooms = collectOverviewRoomRefs(overviewRooms, effectivePreferredShard);
+      const rooms = collectOverviewRoomRefs(effectiveTargetRooms, effectivePreferredShard);
       if (rooms.length === 0) {
         teardownOverviewRoomMap2();
         activeOverviewMap2OwnerId = cleanOwnerId;
@@ -712,9 +734,12 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
 
         for (const room of rooms) {
           if (existing[room.key]) continue;
+          const ownedRcl = rclByKey.get(room.key);
           const stat =
             worldState.roomsByKey[room.key] ??
-            buildDemoOverviewRoomStat(room, demoUserId, rclByKey.get(room.key) ?? 7);
+            (ownedRcl !== undefined
+              ? buildDemoOverviewRoomStat(room, demoUserId, ownedRcl)
+              : buildDemoUnownedRoomStat(room));
           const encodedTerrain = worldState.terrainsByKey[room.key] ?? null;
           generated.push([room.key, createDemoRoomMap2(room.roomName, stat, encodedTerrain)]);
         }

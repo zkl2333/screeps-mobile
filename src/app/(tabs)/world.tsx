@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Star,
   Trophy,
   X,
 } from 'lucide-react-native';
@@ -48,6 +49,7 @@ import {
   isOfficialRateLimitServer,
   shouldShowMapErrorRetryPill,
 } from '@core/rate-limit';
+import {isRoomBookmarked} from '@core/room-bookmarks';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName, resolveServerDefaultShard} from '@core/screeps-routing';
 import {
@@ -103,6 +105,7 @@ import {
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
+import {useRoomBookmarksStore} from '@/stores/useRoomBookmarksStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -178,6 +181,11 @@ export default function WorldScreen() {
   const effectiveUserId = mode === 'demo' ? 'demo_user_001' : userId;
 
   const overview = useOverviewStore(s => s.overview);
+  const bookmarks = useRoomBookmarksStore(s => s.bookmarks);
+  const toggleBookmark = useRoomBookmarksStore(s => s.toggleBookmark);
+  const pinBookmarkToTop = useRoomBookmarksStore(s => s.pinBookmarkToTop);
+  const updateBookmarkNote = useRoomBookmarksStore(s => s.updateBookmarkNote);
+  const removeBookmark = useRoomBookmarksStore(s => s.removeBookmark);
 
   const playerProfileOpen = useLeaderboardStore(s => s.playerProfileOpen);
   const playerProfile = useLeaderboardStore(s => s.playerProfile);
@@ -1516,6 +1524,9 @@ export default function WorldScreen() {
                       numberOfLines={1}>
                       {focusedLiveRoom}
                     </Text>
+                    {isRoomBookmarked(bookmarks, shard, focusedLiveRoom) ? (
+                      <Star size={11} color="#F5B400" fill="#F5B400" />
+                    ) : null}
                     <Text
                       style={[styles.liveShardLabel, {color: palette.textSecondary}]}
                       numberOfLines={1}>
@@ -1541,9 +1552,19 @@ export default function WorldScreen() {
             </FloatingSurface>
 
             <FloatingSurface style={styles.liveActionsCapsule}>
-              <RoomActions tools={tools} paused={livePaused} top={topOffset}
-                pause={toggleLivePaused} history={() => handleEnterRoomHistory(focusedLiveRoom)}
-                layers={() => setLiveLayerModalOpen(true)}/>
+              <RoomActions
+                tools={tools}
+                paused={livePaused}
+                top={topOffset}
+                pause={toggleLivePaused}
+                history={() => handleEnterRoomHistory(focusedLiveRoom)}
+                layers={() => setLiveLayerModalOpen(true)}
+                bookmarked={isRoomBookmarked(bookmarks, shard, focusedLiveRoom)}
+                onToggleBookmark={() => {
+                  void Haptics.selectionAsync();
+                  toggleBookmark(shard, focusedLiveRoom);
+                }}
+              />
             </FloatingSurface>
           </View>
 
@@ -1784,7 +1805,7 @@ export default function WorldScreen() {
                 accessibilityLabel={t('screens.world.jumpMyRoomsA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  if (myRooms.length === 1) {
+                  if (myRooms.length === 1 && bookmarks.length === 0) {
                     handleJumpToOwnedRoom(myRooms[0].name, myRooms[0].shard);
                   } else {
                     setMyRoomsOpen(true);
@@ -1942,6 +1963,10 @@ export default function WorldScreen() {
               onEnterRoomHistory={() => handleEnterRoomHistory(selectedRoomName)}
               onOpenPlayerProfile={handleOpenOwnerProfile}
               onClose={() => selectRoom(null)}
+              bookmarked={isRoomBookmarked(bookmarks, shard, selectedRoomName)}
+              onToggleBookmark={() => {
+                toggleBookmark(shard, selectedRoomName);
+              }}
             />
           ) : (
             <View style={styles.hintWrap} pointerEvents="none">
@@ -2068,12 +2093,16 @@ export default function WorldScreen() {
         onClose={() => setLiveLayerModalOpen(false)}
       />
 
-      {/* My Rooms Quick Jump Sheet */}
+      {/* My Rooms & Bookmarks Quick Jump Sheet */}
       <WorldMapMyRoomsModal
         visible={myRoomsOpen}
         rooms={myRooms}
+        bookmarks={bookmarks}
         currentShard={shard}
         onSelectRoom={handleJumpToOwnedRoom}
+        onPinBookmark={pinBookmarkToTop}
+        onEditBookmarkNote={updateBookmarkNote}
+        onRemoveBookmark={removeBookmark}
         onClose={() => setMyRoomsOpen(false)}
       />
 

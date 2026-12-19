@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Star,
   X,
 } from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -51,6 +52,7 @@ import {LiveRoomInspectorSheet} from '@/components/LiveRoomInspectorSheet';
 import {OfficialRoomWebView} from '@/components/OfficialRoomWebView';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {roomSafeMode} from '@core/room-safe-mode';
+import {isRoomBookmarked} from '@core/room-bookmarks';
 import {SafeModeBadge} from '@/components/RoomIndicators';
 import {RoomDisplayOptionsSheet} from '@/components/RoomDisplayOptionsSheet';
 import {RoomHistoryScrubber} from '@/components/RoomHistoryScrubber';
@@ -64,6 +66,7 @@ import {
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {useRoomBookmarksStore} from '@/stores/useRoomBookmarksStore';
 import {
   useRoomHistoryStore,
   type HistoryPlaybackSpeed,
@@ -209,6 +212,13 @@ export default function RoomHistoryScreen() {
   const setLighting = useLiveRoomStore(s => s.setLighting);
   const setSwampTexture = useLiveRoomStore(s => s.setSwampTexture);
   const resetLayers = useLiveRoomStore(s => s.resetLayers);
+
+  const bookmarks = useRoomBookmarksStore(s => s.bookmarks);
+  const toggleBookmark = useRoomBookmarksStore(s => s.toggleBookmark);
+  const activeRoomBookmarked = useMemo(
+    () => Boolean(activeRoomName && isRoomBookmarked(bookmarks, activeShard, activeRoomName)),
+    [activeRoomName, activeShard, bookmarks],
+  );
 
   const historyEnterId = useRoomHistoryStore(s => s.enterId);
   const historyActive = useRoomHistoryStore(s => s.active);
@@ -634,6 +644,30 @@ export default function RoomHistoryScreen() {
 
               <Pressable
                 accessibilityRole="button"
+                accessibilityState={{selected: activeRoomBookmarked}}
+                accessibilityLabel={t(
+                  activeRoomBookmarked
+                    ? 'components.roomBookmarks.unbookmarkA11y'
+                    : 'components.roomBookmarks.bookmarkA11y',
+                  {roomName: activeRoomName || '—'},
+                )}
+                onPress={() => {
+                  if (!activeRoomName) return;
+                  void Haptics.selectionAsync();
+                  toggleBookmark(activeShard, activeRoomName);
+                }}
+                style={({pressed}) => [styles.topIconBtn, {opacity: pressed ? 0.65 : 1}]}>
+                <Star
+                  size={16}
+                  color={activeRoomBookmarked ? '#F5B400' : palette.textPrimary}
+                  fill={activeRoomBookmarked ? '#F5B400' : 'transparent'}
+                />
+              </Pressable>
+
+              <View style={[styles.vDivider, {backgroundColor: palette.separator}]} />
+
+              <Pressable
+                accessibilityRole="button"
                 accessibilityLabel={t('screens.liveRoom.switchNeighborOrMyA11y')}
                 onPress={() => {
                   void Haptics.selectionAsync();
@@ -1041,6 +1075,60 @@ export default function RoomHistoryScreen() {
                 ) : null,
               )}
             </View>
+
+            {bookmarks.length > 0 ? (
+              <>
+                <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
+                  {t('screens.liveRoom.bookmarksTitle', {count: bookmarks.length})}
+                </Text>
+                {bookmarks.map(item => {
+                  const isCurrent = item.roomName === activeRoomName && item.shard === activeShard;
+                  return (
+                    <Pressable
+                      key={`bm:${item.shard}:${item.roomName}`}
+                      accessibilityRole="button"
+                      onPress={() => handleNavigateRoom(item.roomName, item.shard)}
+                      style={({pressed}) => [
+                        styles.myRoomRow,
+                        {
+                          backgroundColor: cardBg,
+                          borderColor: isCurrent ? palette.accent : 'transparent',
+                          borderWidth: isCurrent ? 1.5 : 0,
+                          opacity: pressed ? 0.75 : 1,
+                        },
+                      ]}>
+                      <View style={styles.myRoomInfo}>
+                        <View style={styles.myRoomTop}>
+                          <Star size={14} color="#F5B400" fill="#F5B400" />
+                          <Text style={[styles.myRoomName, {color: palette.textPrimary}]}>
+                            {item.roomName}
+                          </Text>
+                          <View style={[styles.myRoomShardPill, {backgroundColor: palette.accentSoft}]}>
+                            <Text style={[styles.myRoomShardText, {color: palette.accent}]}>
+                              {item.shard}
+                            </Text>
+                          </View>
+                          {isCurrent ? (
+                            <View style={[styles.myRoomShardPill, {backgroundColor: palette.successSoft}]}>
+                              <Text style={[styles.myRoomShardText, {color: palette.success}]}>
+                                {t('screens.liveRoom.currentBadge')}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        {item.note ? (
+                          <Text
+                            style={[styles.myRoomMeta, {color: palette.textSecondary}]}
+                            numberOfLines={1}>
+                            {item.note}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </>
+            ) : null}
 
             <Text style={[styles.modalSectionHeader, {color: palette.textSecondary}]}>
               {t('screens.liveRoom.myRoomsTitle', {count: myRooms.length})}

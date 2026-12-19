@@ -1,14 +1,17 @@
 import {GlassView, isLiquidGlassAvailable} from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import {
+  ArrowUpToLine,
   ChevronRight,
   Crosshair,
   Eye,
   History,
   Home,
+  PencilLine,
+  Star,
   X,
 } from 'lucide-react-native';
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {
   Modal,
   Platform,
@@ -23,6 +26,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
 import type {RoomSummary} from '@core/overview';
+import type {RoomBookmark} from '@core/room-bookmarks';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
 import {
   formatWorldRoomTerminalNodeStatus,
@@ -39,6 +43,7 @@ import {isSafeModeActive, parseHeatMode, safeModeDeadline, type ShardClock} from
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ResourceIcon} from '@/components/ResourceIcon';
+import {RoomBookmarkNoteModal} from '@/components/RoomBookmarkNoteModal';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
@@ -61,6 +66,8 @@ interface WorldMapRoomCardProps {
   onEnterRoomHistory?: () => void;
   onOpenPlayerProfile: (owner: MapRoomUser) => void;
   onClose: () => void;
+  bookmarked?: boolean;
+  onToggleBookmark?: () => void;
 }
 
 function getRoomBadges(
@@ -170,6 +177,8 @@ export function WorldMapRoomCard({
   onEnterRoomHistory,
   onOpenPlayerProfile,
   onClose,
+  bookmarked = false,
+  onToggleBookmark,
 }: WorldMapRoomCardProps) {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
@@ -231,23 +240,56 @@ export function WorldMapRoomCard({
           </View>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('components.worldRoomSheet.deselectRoomA11y')}
-          onPress={onClose}
-          hitSlop={8}
-          style={({pressed}) => [
-            styles.closeIconBtn,
-            {backgroundColor: innerPillBg, opacity: pressed ? 0.65 : 1},
-          ]}>
-          <AppIcon
-            sf="xmark"
-            size={13}
-            weight="semibold"
-            color={palette.textSecondary}
-            fallback={<X size={15} color={palette.textSecondary} />}
-          />
-        </Pressable>
+        <View style={styles.headerActions}>
+          {onToggleBookmark ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{selected: bookmarked}}
+              accessibilityLabel={t(
+                bookmarked
+                  ? 'components.roomBookmarks.unbookmarkA11y'
+                  : 'components.roomBookmarks.bookmarkA11y',
+                {roomName},
+              )}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onToggleBookmark();
+              }}
+              hitSlop={8}
+              style={({pressed}) => [
+                styles.closeIconBtn,
+                {
+                  backgroundColor: bookmarked
+                    ? 'rgba(245, 180, 0, 0.16)'
+                    : innerPillBg,
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}>
+              <Star
+                size={16}
+                color={bookmarked ? '#F5B400' : palette.textSecondary}
+                fill={bookmarked ? '#F5B400' : 'transparent'}
+              />
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('components.worldRoomSheet.deselectRoomA11y')}
+            onPress={onClose}
+            hitSlop={8}
+            style={({pressed}) => [
+              styles.closeIconBtn,
+              {backgroundColor: innerPillBg, opacity: pressed ? 0.65 : 1},
+            ]}>
+            <AppIcon
+              sf="xmark"
+              size={13}
+              weight="semibold"
+              color={palette.textSecondary}
+              fallback={<X size={15} color={palette.textSecondary} />}
+            />
+          </Pressable>
+        </View>
       </View>
 
       {/* Owner / Reserver row -> opens PlayerProfileSheet for human players only; non-clickable for NPCs */}
@@ -526,30 +568,53 @@ export function WorldMapRoomCard({
 interface WorldMapMyRoomsModalProps {
   visible: boolean;
   rooms: RoomSummary[];
+  bookmarks?: RoomBookmark[];
   currentShard: string;
   onSelectRoom: (roomName: string, shard: string) => void;
+  onPinBookmark?: (shard: string, roomName: string) => void;
+  onEditBookmarkNote?: (shard: string, roomName: string, note: string) => void;
+  onRemoveBookmark?: (shard: string, roomName: string) => void;
   onClose: () => void;
 }
 
 export function WorldMapMyRoomsModal({
   visible,
   rooms,
+  bookmarks = [],
   currentShard,
   onSelectRoom,
+  onPinBookmark,
+  onEditBookmarkNote,
+  onRemoveBookmark,
   onClose,
 }: WorldMapMyRoomsModalProps) {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
+  const [editingBookmark, setEditingBookmark] = useState<RoomBookmark | null>(null);
+
+  useEffect(() => {
+    if (!visible) {
+      setEditingBookmark(null);
+    }
+  }, [visible]);
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const closeBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
+  const hasBookmarks = bookmarks.length > 0;
+  const hasRooms = rooms.length > 0;
 
   return (
     <Modal
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}>
+      onRequestClose={() => {
+        if (editingBookmark) {
+          setEditingBookmark(null);
+          return;
+        }
+        onClose();
+      }}>
       <SafeAreaView style={[styles.modalContainer, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
         <View style={styles.grabberRow}>
           <View style={[styles.grabber, {backgroundColor: palette.grabber}]} />
@@ -557,14 +622,18 @@ export function WorldMapMyRoomsModal({
 
         <View style={styles.modalHeader}>
           <View style={styles.modalTitleRow}>
-            <AppIcon
-              sf="house.fill"
-              size={17}
-              color={palette.accent}
-              fallback={<Home size={17} color={palette.accent} />}
-            />
+            {hasBookmarks ? (
+              <Star size={17} color="#F5B400" fill="#F5B400" />
+            ) : (
+              <AppIcon
+                sf="house.fill"
+                size={17}
+                color={palette.accent}
+                fallback={<Home size={17} color={palette.accent} />}
+              />
+            )}
             <Text style={[styles.modalTitle, {color: palette.textPrimary}]}>
-              {t('components.worldRoomSheet.myRoomsTitle')}
+              {t('components.worldRoomSheet.quickJumpTitle')}
             </Text>
           </View>
           <Pressable
@@ -587,69 +656,212 @@ export function WorldMapMyRoomsModal({
         </View>
 
         <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
-          {rooms.length === 0 ? (
+          {!hasBookmarks && !hasRooms ? (
             <View style={[styles.emptyCard, {backgroundColor: cardBg}]}>
               <Text style={[styles.emptyText, {color: palette.textSecondary}]}>
-                {t('components.worldRoomSheet.myRoomsEmpty')}
+                {t('components.worldRoomSheet.quickJumpEmpty')}
               </Text>
             </View>
           ) : (
-            rooms.map(room => {
-              const sameShard = room.shard === currentShard;
-              return (
-                <Pressable
-                  key={`${room.shard}:${room.name}`}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onSelectRoom(room.name, room.shard);
-                    onClose();
-                  }}
-                  style={({pressed}) => [
-                    styles.myRoomRow,
-                    {
-                      backgroundColor: cardBg,
-                      opacity: pressed ? 0.76 : 1,
-                    },
-                  ]}>
-                  <View style={styles.myRoomMain}>
-                    <View style={styles.myRoomTop}>
-                      <Text style={[styles.myRoomName, {color: palette.textPrimary}]}>
-                        {room.name}
-                      </Text>
+            <>
+              {hasBookmarks ? (
+                <View style={styles.modalSection}>
+                  <Text style={[styles.modalSectionTitle, {color: palette.textSecondary}]}>
+                    {t('components.worldRoomSheet.bookmarksSectionTitle', {count: bookmarks.length})}
+                  </Text>
+                  {bookmarks.map((item, idx) => {
+                    const sameShard = item.shard === currentShard;
+                    return (
                       <View
-                        style={[
-                          styles.myRoomShardPill,
-                          {backgroundColor: sameShard ? palette.accentSoft : palette.bgMuted},
-                        ]}>
-                        <Text
-                          style={[
-                            styles.myRoomShardText,
-                            {color: sameShard ? palette.accent : palette.textSecondary},
+                        key={`bm:${item.shard}:${item.roomName}`}
+                        style={[styles.myRoomRow, {backgroundColor: cardBg}]}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            onSelectRoom(item.roomName, item.shard);
+                            onClose();
+                          }}
+                          style={({pressed}) => [
+                            styles.myRoomMain,
+                            {opacity: pressed ? 0.72 : 1},
                           ]}>
-                          {room.shard}
-                        </Text>
+                          <View style={styles.myRoomTop}>
+                            <Star size={14} color="#F5B400" fill="#F5B400" />
+                            <Text style={[styles.myRoomName, {color: palette.textPrimary}]}>
+                              {item.roomName}
+                            </Text>
+                            <View
+                              style={[
+                                styles.myRoomShardPill,
+                                {backgroundColor: sameShard ? palette.accentSoft : palette.bgMuted},
+                              ]}>
+                              <Text
+                                style={[
+                                  styles.myRoomShardText,
+                                  {color: sameShard ? palette.accent : palette.textSecondary},
+                                ]}>
+                                {item.shard}
+                              </Text>
+                            </View>
+                          </View>
+                          {item.note ? (
+                            <Text
+                              style={[styles.myRoomMeta, {color: palette.textSecondary}]}
+                              numberOfLines={1}>
+                              {item.note}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+
+                        <View style={styles.bookmarkRowActions}>
+                          {onPinBookmark && idx > 0 ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t('components.roomBookmarks.pinToTopA11y', {
+                                roomName: item.roomName,
+                              })}
+                              hitSlop={6}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                onPinBookmark(item.shard, item.roomName);
+                              }}
+                              style={({pressed}) => [
+                                styles.rowActionBtn,
+                                {backgroundColor: closeBtnBg, opacity: pressed ? 0.65 : 1},
+                              ]}>
+                              <ArrowUpToLine size={14} color={palette.textSecondary} />
+                            </Pressable>
+                          ) : null}
+                          {onEditBookmarkNote ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t('components.roomBookmarks.editNoteA11y', {
+                                roomName: item.roomName,
+                              })}
+                              hitSlop={6}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                setEditingBookmark(item);
+                              }}
+                              style={({pressed}) => [
+                                styles.rowActionBtn,
+                                {backgroundColor: closeBtnBg, opacity: pressed ? 0.65 : 1},
+                              ]}>
+                              <PencilLine size={14} color={palette.textSecondary} />
+                            </Pressable>
+                          ) : null}
+                          {onRemoveBookmark ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t('components.roomBookmarks.unbookmarkA11y', {
+                                roomName: item.roomName,
+                              })}
+                              hitSlop={6}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                onRemoveBookmark(item.shard, item.roomName);
+                              }}
+                              style={({pressed}) => [
+                                styles.rowActionBtn,
+                                {
+                                  backgroundColor: 'rgba(245, 180, 0, 0.14)',
+                                  opacity: pressed ? 0.65 : 1,
+                                },
+                              ]}>
+                              <Star size={14} color="#F5B400" fill="#F5B400" />
+                            </Pressable>
+                          ) : null}
+                        </View>
                       </View>
-                    </View>
-                    <Text style={[styles.myRoomMeta, {color: palette.textSecondary}]}>
-                      {t('components.worldRoomSheet.myRoomMeta', {
-                        rcl: room.rcl,
-                        sources: room.sources,
-                        energy: formatNumber(room.storedEnergy, 'compact', locale, compactNumberStylePreference),
-                      })}
-                    </Text>
-                  </View>
-                  <AppIcon
-                    sf="location.fill"
-                    size={16}
-                    color={palette.accent}
-                    fallback={<Crosshair size={16} color={palette.accent} />}
-                  />
-                </Pressable>
-              );
-            })
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {hasRooms ? (
+                <View style={styles.modalSection}>
+                  <Text style={[styles.modalSectionTitle, {color: palette.textSecondary}]}>
+                    {t('components.worldRoomSheet.myRoomsSectionTitle', {count: rooms.length})}
+                  </Text>
+                  {rooms.map(room => {
+                    const sameShard = room.shard === currentShard;
+                    return (
+                      <Pressable
+                        key={`${room.shard}:${room.name}`}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          onSelectRoom(room.name, room.shard);
+                          onClose();
+                        }}
+                        style={({pressed}) => [
+                          styles.myRoomRow,
+                          {
+                            backgroundColor: cardBg,
+                            opacity: pressed ? 0.76 : 1,
+                          },
+                        ]}>
+                        <View style={styles.myRoomMain}>
+                          <View style={styles.myRoomTop}>
+                            <Text style={[styles.myRoomName, {color: palette.textPrimary}]}>
+                              {room.name}
+                            </Text>
+                            <View
+                              style={[
+                                styles.myRoomShardPill,
+                                {backgroundColor: sameShard ? palette.accentSoft : palette.bgMuted},
+                              ]}>
+                              <Text
+                                style={[
+                                  styles.myRoomShardText,
+                                  {color: sameShard ? palette.accent : palette.textSecondary},
+                                ]}>
+                                {room.shard}
+                              </Text>
+                            </View>
+                          </View>
+                          <Text style={[styles.myRoomMeta, {color: palette.textSecondary}]}>
+                            {t('components.worldRoomSheet.myRoomMeta', {
+                              rcl: room.rcl,
+                              sources: room.sources,
+                              energy: formatNumber(
+                                room.storedEnergy,
+                                'compact',
+                                locale,
+                                compactNumberStylePreference,
+                              ),
+                            })}
+                          </Text>
+                        </View>
+                        <AppIcon
+                          sf="location.fill"
+                          size={16}
+                          color={palette.accent}
+                          fallback={<Crosshair size={16} color={palette.accent} />}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </>
           )}
         </ScrollView>
+
+        <RoomBookmarkNoteModal
+          inline
+          visible={Boolean(editingBookmark)}
+          roomName={editingBookmark?.roomName ?? ''}
+          shard={editingBookmark?.shard ?? ''}
+          initialNote={editingBookmark?.note}
+          onSave={note => {
+            if (editingBookmark && onEditBookmarkNote) {
+              onEditBookmarkNote(editingBookmark.shard, editingBookmark.roomName, note);
+            }
+          }}
+          onClose={() => setEditingBookmark(null)}
+        />
       </SafeAreaView>
     </Modal>
   );
@@ -710,6 +922,11 @@ const styles = StyleSheet.create({
   tagText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   closeIconBtn: {
     width: 34,
@@ -854,7 +1071,28 @@ const styles = StyleSheet.create({
   modalScroll: {
     paddingHorizontal: SPACING.lg,
     paddingBottom: 32,
+    gap: SPACING.md,
+  },
+  modalSection: {
     gap: SPACING.sm,
+  },
+  modalSectionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    paddingHorizontal: 2,
+  },
+  bookmarkRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rowActionBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyCard: {
     borderRadius: RADIUS.lg,

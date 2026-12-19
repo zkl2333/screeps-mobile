@@ -50,6 +50,7 @@ import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
 import {usePowerCreepsStore} from './usePowerCreepsStore';
 import {useRateLimitStore} from './useRateLimitStore';
+import {useRoomBookmarksStore} from './useRoomBookmarksStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
 import {useSppPanelStore} from './useSppPanelStore';
 import {useWorldMapStore} from './useWorldMapStore';
@@ -97,12 +98,16 @@ function privateStores() {
 function dropAccount(key: string) {
   for (const store of privateStores()) store.dropAccount(key);
   clearCachedOverviewForProfile(key);
-  return dropSharedShard(key);
+  return Promise.all([
+    dropSharedShard(key),
+    useRoomBookmarksStore.getState().dropBookmarksBucket(key),
+  ]);
 }
 
 function activateStores(key: string | null, initialShard?: string, serverUrl?: string, serverPreset?: ServerPresetId) {
   useConsoleStore.getState().stopAll();
   for (const store of privateStores()) store.activateAccount(key, initialShard);
+  useRoomBookmarksStore.getState().activateBookmarksBucket(key, key === 'demo');
   const server = key === 'demo' ? 'demo' : normalizeCacheServerUrl(serverUrl);
   useLeaderboardStore.getState().reset(server ? JSON.stringify([server, initialShard]) : undefined);
   useWorldMapStore.getState().reset(initialShard, server);
@@ -419,6 +424,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         enqueue(loadAccountProfilesStore),
         activeShardsReady,
         hydrateStartupOverviewCaches(),
+        useRoomBookmarksStore.getState().hydrateBookmarks(),
       ]);
       if (!switches.isCurrent(seq)) return;
       savedProfileId = store.activeProfileId;

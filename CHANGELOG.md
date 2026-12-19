@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Added per-account **Room Bookmarks** stored in isolated user-data storage (`screeps-user-data-v1`), completely separate from cache clearing and SecureStore limits, with automatic Demo Mode sample bookmarks, a **My Rooms / Bookmarks** segmented toggle in Overview sharing Shard filters and Grid/List layouts, on-demand `roomMap2` dot-preview subscriptions for the active tab only, optional single-line notes (up to 40 characters), and a bilingual empty state linking to the World Map.
 - Unified Overview room preview thumbnails to real-time `roomMap2` dot rendering (consistent with Player Profile sheets and World Map thumbnails) via an isolated, visibility-gated WebSocket subscription with 500 ms startup delay, 120 ms batch flushing, 24-room sliding-window concurrency, shard-filter prioritization, custom private-server channel fallback, in-memory per-account caching (excluded from disk snapshots), Demo Mode `roomMap2` generation, and seamless fallback to cached `worldMap2` and `miniMap` overlays.
 - Overhauled the **Custom Panel (SPP v1)** cross-Shard **All** view layout for readability: capped `stat` cards with per-Shard breakdowns to 2 columns (preventing badge and value clipping) and stacked `delta` captions on a second line, hid redundant Shard badges when all active Shards report identical values so titles span full width, added strict `identical` folding and right-aligned tabular numeric columns for `list` blocks, and aligned per-Shard telemetry breakdown rows into full-width left/center/right columns.
 - Upgraded the **Custom Panel (SPP v1)** with a generic cross-Shard **All** aggregation view (defaulting to All on multi-Shard accounts) and a cleaner single-row Overview header: automatically skips Shards without a valid SPP payload, aggregates numeric `stat` values (totals/averages) and `bar` progress entries, tags `alerts`, `list`, and `table` entries with color-coded Shard badges (`S0`, `S1`, ...) while preserving exact source-Shard navigation on duplicate room names, groups `text` notes by Shard, and fixes partial-failure count interpolation and initial-load HTTP 429 empty-state handling.
@@ -40,6 +41,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Added a one-tap bookmark star toggle to the standalone Room History replay header and a **Bookmarks** section to its quick room switcher modal for cross-Shard jumps.
 - Fixed real-time WebSocket synchronization on custom private servers: subscribe directly using unprefixed room channels first (falling back to shard-prefixed channels only on explicit channel errors) and accept complete first-frame room snapshots so rooms no longer stall on `Syncing room…` with periodic HTTP fallbacks.
 - Unified Demo Mode terrain generation across World Map tiles, Live Room zoom-in, and Room History replay for seamless terrain continuity, and added offline SVG-based Demo Mode room decorations (`floorLandscape`, `wallLandscape`, `wallGraffiti`) driven by the active **Decorations** toggle without remote network requests.
 - Added damaged-progress percentages and estimated full-repair / activation countdowns (at `400 hits/tick`) for `StructureTerminalNode` objects in the Live Room Inspector.
@@ -58,6 +60,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Action beam glow filters now render at the active display resolution so laser and action beams stay steady on high-DPI screens without jitter.
 
 #### World map & Leaderboard
+- Added one-tap bookmark toggles to the World Map room detail card and the live-room **More (`···`)** menu (with a compact starred indicator next to the live room name), and upgraded the quick-jump drawer into a combined **Bookmarks + My Rooms** sheet supporting pin-to-top, inline note editing, and cross-Shard jumps.
 - Improved custom private-server World Map loading: subscribe to `roomMap2` and `mapVisual` channels without shard prefixes first (falling back once to shard-prefixed channels on channel errors), probe asymmetrical private-server world bounds via `POST /api/game/rooms` (with automatic `map-stats` fallback and dynamic bounds expansion for start/owned rooms), load terrain in batches via `POST /api/game/rooms` (falling back to single-room terrain requests on older servers), replace permanent session-wide terrain failure blacklisting with 15-second cooldown retries, and mark rooms absent from valid custom-server `map-stats` responses as out of borders instead of drawing empty sector tiles.
 - Calibrated World Map layer geometry and palette across all 14 overlays: restored the flush 1/50-width translucent yellow inner border for Safe Mode rooms with a fully transparent interior, adjusted Owner/Reserved player badges to standard RCL-scaled proportions with a crisp 5% inset pure-black stroke (removing outer backdrops/shadows while preserving 50%-opacity borders on reserved rooms), refined Terminal node/ring/link proportions and dual-state durability arc colors, removed extraneous Novice/Respawn full-cell shading and 1px solid outlines in favor of pure inward-fading boundary gradients, and fine-tuned Power overlay alphas, Stats badge styling, Mineral hues, MapVisual dash/dot ratios, and Available `openTime` precedence; also removed the top-bar collapsible legend bar and redundant color-dot chips from the World Map layer sheet in favor of cleaner mode descriptions.
 - Aligned Demo Mode `roomMap2` layouts (`W14N23` and other showcase colonies) with live-room terrain and key anchors, enriched road arteries, core structures, and perimeter ramparts on high-RCL colonies, synchronized shared World Map room skins with Live Room decorations, and relocated the Demo Mode safe-mode highlight to `W15N23` so the purple `W14N23` skin stays clear.
@@ -111,6 +114,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 新增按账号隔离的**房间收藏**功能：用户数据独立持久化于 `screeps-user-data-v1`（不受「清理缓存」与 SecureStore 容量限制影响），演示模式首次进入预置示例收藏；总览页房间区新增**「我的房间 / 收藏」**分段切换并复用 Shard 筛选与网格/列表布局，仅对当前激活分段按需订阅 `roomMap2` 实时点阵预览，支持可选单行短备注（最长 40 字）与一键前往大地图的空态引导。
 - 统一总览页房间缩略图预览为 `roomMap2` 实时点阵渲染（与个人主页及大地图缩略图风格一致）：新增独立且受可见态控制的 WebSocket 订阅（支持 500 ms 启动延迟、120 ms 批量节流、24 房滑窗并发、当前 Shard 筛选优先订阅、私服无前缀频道自动回退、按账号内存隔离且不落盘膨胀，以及演示模式 `roomMap2` 生成），并保留大地图缓存 `worldMap2` 与 `miniMap` 作为冷启动无缝兜底。
 - 重构**自定义面板（SPP v1）**跨 Shard「全部」视图通用排版：含多 Shard 明细的 `stat` 网格封顶 2 列并加固 Shard 徽章防挤压、将 `delta` 副文分层排布以免挤断主值；全活跃 Shard 同值项隐藏冗余徽章串以释放标题整行；为 `list` 块补齐严格同值（`identical`）折叠回单行及差异行右对齐等宽数字列；并将多 Shard 遥测明细改为全宽左中右对齐行。
 - 升级**自定义面板（SPP v1）**，新增通用的跨 Shard **全部（All）**聚合视图（多 Shard 账号默认进入）并收束为单层顶栏：自动跳过未返回合法 SPP 数据的 Shard，按通用语义聚合 `stat` 数值（合计/均值）与 `bar` 进度条，为 `alerts`、`list` 与 `table` 条目补齐分色 Shard 标识（`S0`、`S1` 等）并保留跨 Shard 同名房间的精准来源跳转，按 Shard 折叠展示 `text` 说明；同时修复部分 Shard 加载失败时的计数插值与首轮 429 限流误判为空态的问题。
@@ -143,6 +147,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 在独立房间历史回放页顶栏新增一键收藏星标按钮，并在房间快切弹窗中新增**「收藏房间」**分区，支持跨 Shard 快速切换。
 - 修复私服实时房间同步停留在「Syncing room…」且仅偶发刷新的问题：改为默认优先订阅无 Shard 前缀的房间频道（仅在收到明确 `channel_error` 时回退带 Shard 前缀频道），并放开兼容服务器首次订阅完整 `objects` 帧的快照接收策略。
 - 拉齐演示模式下世界大地图、缩放入实时房间与房间历史回放的地形真源以消除进房地形跳变，并补齐纯离线 SVG 演示房间装饰数据流（支持地面纹理、墙面纹理与涂鸦），随 **装饰层** 开关即时注入或清空且不发起外网请求。
 - 在实时房间检查器中为终端节点（`StructureTerminalNode`）补齐受损比例与按 `400/tick` 估算的预计回满/激活倒计时。
@@ -161,6 +166,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 行动光束的辉光滤镜改为跟随当前屏幕像素密度渲染，消除高分屏上升级、建造、治疗与防御塔光束的边缘抖动。
 
 #### 大地图与排行榜
+- 在大地图房间详情卡片与无缝实时房间「更多（···）」菜单新增一键收藏/取消收藏入口（已收藏时在左上角房名旁显示紧凑星标），并将右下角定位抽屉升级为**「收藏房间 + 我的房间」**房间快切，支持置顶、内联编辑备注与跨 Shard 跳转。
 - 修复私服大地图实时图层、世界边界与地形加载不全的问题：为 `roomMap2` 与 `mapVisual` 启用无 Shard 前缀优先订阅并在遇到 `channel_error` 时单次双向回退；新增私服非对称世界边界自动探测（优先通过 `POST /api/game/rooms` 粗探与边缘细探，并在旧版私服上回退 `map-stats`，同时对初始房间与己方房间动态扩界）；私服地形兜底优先走 `POST /api/game/rooms` 25 房批量拉取（404/405/501 自动无缝降级单房请求）；将地形失败队列从全会话永久拉黑改为 15 秒冷却重试并自动续传；在私服 `map-stats` 正常回包后将 `stats` 中缺席的未生成房间标记为界外（`out of borders`），避免空白区块误绘为可行走底色并跳过无效地形请求。
 - 全面校准大地图 14 层视觉比例与配色规范：将安全模式恢复为贴内边 1/50 格宽的半透明黄色细框并保持房间内部全透明；按标准 RCL 比例放大玩家与预订徽章并改为占直径 5% 的纯黑内缩描边（去除多余外扩黑盘与投影，预订房同步保留 50% 透明黑边）；校准 Terminal 节点图标、进度环与青蓝连线比例及双态受损环色；移除新手区/重生区多余的整格铺底与 1px 实线外框，仅保留干净的向内渐变边界；同步微调 Power 高亮透明度、统计气泡底色与边框、7 种大地图矿物配色、MapVisual 虚点线间隔及未开放房间 `openTime` 优先级；同时移除大地图顶栏常驻「图例」按钮与图层弹窗中的旧色点芯片，改为简明准确的图层文字说明。
 - 将演示模式大地图 `roomMap2`（含 `W14N23` 等核心控制房）与实时房间可通行地形及核心坐标锚点对齐，增强高控制等级房间的路网、核心建筑群与 Rampart 分布密度，统一大地图皮肤与实时房间装饰数据源，并将安全模式黄框高亮错开至 `W15N23` 以免遮挡主房 `W14N23` 的紫色皮肤。

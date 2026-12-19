@@ -1,7 +1,7 @@
 import {usePathname, useRouter} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {ChevronRight, Cpu, LayoutGrid, List, RefreshCw} from 'lucide-react-native';
+import {ChevronRight, Cpu, LayoutGrid, List, PencilLine, RefreshCw, Star} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -34,6 +34,12 @@ import {
   normalizeRoomPreviewKey,
   resolveOverviewRoomPreviewOverlay,
 } from '@core/profile-room-preview';
+import {
+  buildOverviewSubscriptionTargets,
+  filterRoomBookmarksByShard,
+  type OverviewRoomsSectionTab,
+  type RoomBookmark,
+} from '@core/room-bookmarks';
 import {getServerPresets} from '@core/screeps-routing';
 import {collectAvailableSppShards} from '@core/spp-aggregate';
 import {
@@ -49,7 +55,9 @@ import {OverviewStatsChart, type OverviewChartStyle} from '@/components/Overview
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
+import {RoomBookmarkNoteModal} from '@/components/RoomBookmarkNoteModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
+import {SegmentedControl} from '@/components/SegmentedControl';
 import {ShardOverviewCard, type ShardOverviewItem} from '@/components/ShardOverviewCard';
 import {SppPanelView} from '@/components/SppPanelView';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
@@ -60,12 +68,17 @@ import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMarketStore} from '@/stores/useMarketStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
+import {useRoomBookmarksStore} from '@/stores/useRoomBookmarksStore';
 import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
 let nextOverviewOwnerSeq = 0;
+
+type OverviewRoomListItem =
+  | {kind: 'owned'; data: RoomSummary}
+  | {kind: 'bookmark'; data: RoomBookmark};
 
 export default function OverviewScreen() {
   const {palette, isDark} = useTheme();
@@ -101,6 +114,9 @@ export default function OverviewScreen() {
   const overviewRoomMap2ByKey = useOverviewStore(s => s.roomMap2ByKey);
   const overviewRoomMap2Version = useOverviewStore(s => s.roomMap2Version);
   const worldMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
+  const bookmarks = useRoomBookmarksStore(s => s.bookmarks);
+  const updateBookmarkNote = useRoomBookmarksStore(s => s.updateBookmarkNote);
+  const removeBookmark = useRoomBookmarksStore(s => s.removeBookmark);
 
   const setSelectedShard = useOverviewStore(s => s.setSelectedShard);
   const setRoomViewMode = useOverviewStore(s => s.setRoomViewMode);
@@ -116,7 +132,7 @@ export default function OverviewScreen() {
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
-  const listRef = useRef<FlashListRef<RoomSummary> | null>(null);
+  const listRef = useRef<FlashListRef<OverviewRoomListItem> | null>(null);
   const roomsSectionYRef = useRef(0);
   const ownerIdRef = useRef<string | null>(null);
   if (!ownerIdRef.current) {
@@ -125,7 +141,13 @@ export default function OverviewScreen() {
   }
   const overviewOwnerId = ownerIdRef.current;
   const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
+  const [roomsSectionTab, setRoomsSectionTab] = useState<OverviewRoomsSectionTab>('owned');
+  const [editingBookmark, setEditingBookmark] = useState<RoomBookmark | null>(null);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+
+  useEffect(() => {
+    setEditingBookmark(null);
+  }, [activeProfileId, mode]);
 
   const sppEnabled = useSppPanelStore(s => s.enabled);
   const panelTab = useSppPanelStore(s => s.activeTab);
@@ -295,23 +317,57 @@ export default function OverviewScreen() {
     return selectedShard === 'all' ? rooms : rooms.filter(r => r.shard === selectedShard);
   }, [overview?.rooms, selectedShard]);
 
-  const overviewRoomsSignature = useMemo(() => {
-    const rooms = overview?.rooms ?? [];
-    if (rooms.length === 0) return '';
-    return rooms.map(r => `${r.shard.trim()}:${r.name.trim().toUpperCase()}`).join(',');
+  const ownedRoomByKey = useMemo(() => {
+    const map = new Map<string, RoomSummary>();
+    for (const room of overview?.rooms ?? []) {
+      map.set(normalizeRoomPreviewKey(room.shard, room.name), room);
+    }
+    return map;
   }, [overview?.rooms]);
+
+  const filteredBookmarks = useMemo(
+    () => filterRoomBookmarksByShard(bookmarks, selectedShard),
+    [bookmarks, selectedShard],
+  );
+
+  const sectionItems = useMemo<OverviewRoomListItem[]>(() => {
+    if (roomsSectionTab === 'bookmarks') {
+      return filteredBookmarks.map(data => ({kind: 'bookmark', data}));
+    }
+    return filteredRooms.map(data => ({kind: 'owned', data}));
+  }, [filteredBookmarks, filteredRooms, roomsSectionTab]);
+
+  const subscriptionTargetRooms = useMemo(
+    () =>
+      buildOverviewSubscriptionTargets({
+        section: roomsSectionTab,
+        ownedRooms: overview?.rooms,
+        bookmarks,
+      }),
+    [bookmarks, overview?.rooms, roomsSectionTab],
+  );
+
+  const overviewRoomsSignature = useMemo(() => {
+    if (subscriptionTargetRooms.length === 0) return '';
+    return subscriptionTargetRooms
+      .map(r => `${r.shard.trim()}:${r.name.trim().toUpperCase()}`)
+      .join(',');
+  }, [subscriptionTargetRooms]);
 
   const effectiveCurrentUserId = userId ?? overview?.account.id ?? null;
 
   const worldMap2PresenceKey = useMemo(() => {
-    if (filteredRooms.length === 0) return '';
+    if (sectionItems.length === 0) return '';
     let mask = '';
-    for (const room of filteredRooms) {
-      const key = normalizeRoomPreviewKey(room.shard, room.name);
+    for (const entry of sectionItems) {
+      const key =
+        entry.kind === 'owned'
+          ? normalizeRoomPreviewKey(entry.data.shard, entry.data.name)
+          : normalizeRoomPreviewKey(entry.data.shard, entry.data.roomName);
       mask += worldMap2ByKey[key] ? '1' : '0';
     }
     return mask;
-  }, [filteredRooms, worldMap2ByKey]);
+  }, [sectionItems, worldMap2ByKey]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', nextState => {
@@ -336,6 +392,7 @@ export default function OverviewScreen() {
       userId: effectiveCurrentUserId,
       mode,
       selectedShard,
+      targetRooms: subscriptionTargetRooms,
     });
   }, [
     activeProfileId,
@@ -347,6 +404,7 @@ export default function OverviewScreen() {
     overviewRoomsSignature,
     selectedShard,
     serverUrl,
+    subscriptionTargetRooms,
     syncOverviewRoomMap2,
     token,
   ]);
@@ -939,16 +997,29 @@ export default function OverviewScreen() {
         />
       </View>
 
-      {/* Section 4: Linked Controlled Rooms Header */}
+      {/* Section 4: Linked Controlled Rooms / Bookmarks Header */}
       <View
         style={styles.sectionBlock}
         onLayout={e => {
           roomsSectionYRef.current = e.nativeEvent.layout.y;
         }}>
-        <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionHeaderText, {color: palette.textSecondary}]}>
-            {t('screens.overview.myRoomsCount', {count: filteredRooms.length})}
-          </Text>
+        <View style={styles.roomsSectionHeaderRow}>
+          <SegmentedControl<OverviewRoomsSectionTab>
+            size="compact"
+            fitContent
+            value={roomsSectionTab}
+            onChange={setRoomsSectionTab}
+            options={[
+              {
+                value: 'owned',
+                label: t('screens.overview.myRoomsSegment', {count: filteredRooms.length}),
+              },
+              {
+                value: 'bookmarks',
+                label: t('screens.overview.bookmarksSegment', {count: filteredBookmarks.length}),
+              },
+            ]}
+          />
 
           <View style={styles.roomsHeaderRight}>
             {selectedShard === 'all' ? (
@@ -1221,20 +1292,317 @@ export default function OverviewScreen() {
     );
   };
 
+  const renderBookmarkGridItem = (bookmark: RoomBookmark, index: number) => {
+    const colIndex = index % gridColumns;
+    const shardColor = getShardColor(bookmark.shard, palette.appearance, shardColorMap);
+    const owned = ownedRoomByKey.get(normalizeRoomPreviewKey(bookmark.shard, bookmark.roomName));
+    const hasNuke = owned ? hasRoomIncomingNuke(owned) : false;
+    const overlay = resolveOverviewRoomPreviewOverlay({
+      shard: bookmark.shard,
+      roomName: bookmark.roomName,
+      overviewMap2ByKey: overviewRoomMap2ByKey,
+      worldMap2ByKey,
+      miniMap: owned?.miniMap,
+    });
+
+    return (
+      <View
+        style={[
+          styles.gridCell,
+          colIndex === 0 ? styles.gridCellLeft : colIndex === gridColumns - 1 ? styles.gridCellRight : styles.gridCellMiddle,
+        ]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => handleOpenLiveRoom(bookmark.roomName, bookmark.shard)}
+          style={({pressed}) => [
+            styles.gridCard,
+            {
+              backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
+            },
+          ]}>
+          <RoomTerrainThumb
+            roomMap2={overlay.roomMap2}
+            miniMap={overlay.miniMap}
+            currentUserId={effectiveCurrentUserId}
+            roomName={bookmark.roomName}
+            shard={bookmark.shard}
+            serverUrl={serverUrl}
+            mode={mode}
+            rcl={owned?.rcl}
+            showRclBadge={Boolean(owned)}
+            hasAlert={hasNuke}
+            borderRadius={12}
+          />
+
+          <View style={styles.gridMeta}>
+            <View style={styles.gridTitleRow}>
+              <View style={styles.gridNameWrap}>
+                <View style={[styles.roomShardDot, {backgroundColor: shardColor}]} />
+                <Text style={[styles.gridRoomName, {color: palette.textPrimary}]} numberOfLines={1}>
+                  {bookmark.roomName}
+                </Text>
+              </View>
+              <Text style={[styles.gridShard, {color: palette.textMuted}]}>{bookmark.shard}</Text>
+            </View>
+
+            <View style={styles.bookmarkGridFooter}>
+              <Text
+                style={[
+                  styles.gridSub,
+                  {
+                    color: hasNuke ? palette.danger : palette.textSecondary,
+                    flex: 1,
+                    fontWeight: hasNuke ? '700' : '400',
+                  },
+                ]}
+                numberOfLines={1}>
+                {hasNuke && owned
+                  ? t('screens.overview.nukeBadge', {count: owned.incomingNukes.count})
+                  : bookmark.note
+                    ? bookmark.note
+                    : owned
+                      ? t('screens.overview.gridSubSummary', {
+                          energy: formatNumber(
+                            owned.storedEnergy,
+                            'compact',
+                            locale,
+                            compactNumberStylePreference,
+                          ),
+                          creeps: owned.creeps,
+                        })
+                      : t('components.roomBookmarks.bookmarkedBadge')}
+              </Text>
+              <View style={styles.bookmarkInlineActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('components.roomBookmarks.editNoteA11y', {
+                    roomName: bookmark.roomName,
+                  })}
+                  hitSlop={6}
+                  onPress={e => {
+                    e.stopPropagation();
+                    void Haptics.selectionAsync();
+                    setEditingBookmark(bookmark);
+                  }}
+                  style={({pressed}) => [styles.bookmarkMiniBtn, {opacity: pressed ? 0.6 : 1}]}>
+                  <PencilLine size={13} color={palette.textSecondary} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('components.roomBookmarks.unbookmarkA11y', {
+                    roomName: bookmark.roomName,
+                  })}
+                  hitSlop={6}
+                  onPress={e => {
+                    e.stopPropagation();
+                    void Haptics.selectionAsync();
+                    removeBookmark(bookmark.shard, bookmark.roomName);
+                  }}
+                  style={({pressed}) => [styles.bookmarkMiniBtn, {opacity: pressed ? 0.6 : 1}]}>
+                  <Star size={13} color="#F5B400" fill="#F5B400" />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Pressable>
+      </View>
+    );
+  };
+
+  const renderBookmarkListItem = (bookmark: RoomBookmark, index: number) => {
+    const isFirst = index === 0;
+    const isLast = index === sectionItems.length - 1;
+    const owned = ownedRoomByKey.get(normalizeRoomPreviewKey(bookmark.shard, bookmark.roomName));
+    const hasNuke = owned ? hasRoomIncomingNuke(owned) : false;
+    const shardColor = getShardColor(bookmark.shard, palette.appearance, shardColorMap);
+    const overlay = resolveOverviewRoomPreviewOverlay({
+      shard: bookmark.shard,
+      roomName: bookmark.roomName,
+      overviewMap2ByKey: overviewRoomMap2ByKey,
+      worldMap2ByKey,
+      miniMap: owned?.miniMap,
+    });
+
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => handleOpenLiveRoom(bookmark.roomName, bookmark.shard)}
+        style={({pressed}) => [
+          styles.roomRow,
+          {
+            backgroundColor: pressed ? palette.bgPressed : palette.bgCard,
+            borderTopLeftRadius: isFirst ? RADIUS.lg : 0,
+            borderTopRightRadius: isFirst ? RADIUS.lg : 0,
+            borderBottomLeftRadius: isLast ? RADIUS.lg : 0,
+            borderBottomRightRadius: isLast ? RADIUS.lg : 0,
+          },
+        ]}>
+        <View style={styles.roomListBody}>
+          <View style={styles.listThumbBox}>
+            <RoomTerrainThumb
+              roomMap2={overlay.roomMap2}
+              miniMap={overlay.miniMap}
+              currentUserId={effectiveCurrentUserId}
+              roomName={bookmark.roomName}
+              shard={bookmark.shard}
+              serverUrl={serverUrl}
+              mode={mode}
+              hasAlert={hasNuke}
+              showRclBadge={false}
+              borderRadius={8}
+            />
+          </View>
+
+          <View style={styles.listContentCol}>
+            <View style={styles.roomTopRow}>
+              <View style={styles.roomIdentity}>
+                <View style={[styles.roomShardDot, {backgroundColor: shardColor}]} />
+                <Text style={[styles.roomName, {color: palette.textPrimary}]}>{bookmark.roomName}</Text>
+                <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+                  <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>{bookmark.shard}</Text>
+                </View>
+                {owned ? (
+                  <View style={[styles.metaChip, {backgroundColor: palette.bgMuted}]}>
+                    <Text style={[styles.metaChipText, {color: palette.textSecondary}]}>RCL {owned.rcl}</Text>
+                  </View>
+                ) : (
+                  <View style={[styles.metaChip, {backgroundColor: 'rgba(245, 180, 0, 0.14)'}]}>
+                    <Text style={[styles.metaChipText, {color: isDark ? '#F5B400' : '#A16207'}]}>
+                      {t('components.roomBookmarks.bookmarkedBadge')}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={styles.bookmarkInlineActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('components.roomBookmarks.editNoteA11y', {
+                    roomName: bookmark.roomName,
+                  })}
+                  hitSlop={6}
+                  onPress={e => {
+                    e.stopPropagation();
+                    void Haptics.selectionAsync();
+                    setEditingBookmark(bookmark);
+                  }}
+                  style={({pressed}) => [
+                    styles.bookmarkListBtn,
+                    {backgroundColor: palette.bgMuted, opacity: pressed ? 0.65 : 1},
+                  ]}>
+                  <PencilLine size={14} color={palette.textSecondary} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('components.roomBookmarks.unbookmarkA11y', {
+                    roomName: bookmark.roomName,
+                  })}
+                  hitSlop={6}
+                  onPress={e => {
+                    e.stopPropagation();
+                    void Haptics.selectionAsync();
+                    removeBookmark(bookmark.shard, bookmark.roomName);
+                  }}
+                  style={({pressed}) => [
+                    styles.bookmarkListBtn,
+                    {backgroundColor: 'rgba(245, 180, 0, 0.14)', opacity: pressed ? 0.65 : 1},
+                  ]}>
+                  <Star size={14} color="#F5B400" fill="#F5B400" />
+                </Pressable>
+              </View>
+            </View>
+
+            {bookmark.note ? (
+              <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                {bookmark.note}
+              </Text>
+            ) : owned ? (
+              <View style={styles.roomSummaryLine}>
+                <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {t('screens.overview.storageSummary', {
+                    energy: formatNumber(owned.storageEnergy, 'compact', locale, compactNumberStylePreference),
+                  })}
+                </Text>
+                <Text style={[styles.roomSummarySep, {color: palette.textMuted}]}>·</Text>
+                <Text style={[styles.roomSummaryItem, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {t('screens.overview.creepsAndTowers', {
+                    creeps: owned.creeps,
+                    towers: owned.towerCount,
+                  })}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+
+        {!isLast ? (
+          <View style={[styles.rowSeparator, {backgroundColor: palette.separator}]} />
+        ) : null}
+      </Pressable>
+    );
+  };
+
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <FlashList
         ref={listRef}
-        key={`${roomViewMode}-${gridColumns}`}
-        data={panelActive ? [] : filteredRooms}
+        key={`${roomsSectionTab}-${roomViewMode}-${gridColumns}`}
+        data={panelActive ? [] : sectionItems}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
-        keyExtractor={item => `${item.shard}:${item.name}`}
-        renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
+        extraData={`${roomsSectionTab}:${selectedShard}:${roomViewMode}:${sectionItems.length}:${bookmarks.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
+        keyExtractor={entry =>
+          entry.kind === 'owned'
+            ? `owned:${entry.data.shard}:${entry.data.name}`
+            : `bm:${entry.data.shard}:${entry.data.roomName}`
+        }
+        renderItem={({item: entry, index}) => {
+          if (entry.kind === 'bookmark') {
+            return roomViewMode === 'grid'
+              ? renderBookmarkGridItem(entry.data, index)
+              : renderBookmarkListItem(entry.data, index);
+          }
+          return roomViewMode === 'grid'
+            ? renderRoomGridItem({item: entry.data, index})
+            : renderRoomListItem({item: entry.data, index});
+        }}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
-          panelActive ? null : (
+          panelActive ? null : roomsSectionTab === 'bookmarks' ? (
+            <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
+              <Star size={24} color="#F5B400" fill={bookmarks.length > 0 ? '#F5B400' : 'transparent'} />
+              <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
+                {bookmarks.length > 0
+                  ? t('screens.overview.bookmarksFilteredEmptyTitle')
+                  : t('screens.overview.bookmarksEmptyTitle')}
+              </Text>
+              <Text style={[styles.emptyDesc, {color: palette.textSecondary}]}>
+                {bookmarks.length > 0
+                  ? t('screens.overview.bookmarksFilteredEmptyDesc')
+                  : t('screens.overview.bookmarksEmptyDesc')}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  if (bookmarks.length > 0) {
+                    setSelectedShard('all');
+                  } else {
+                    router.navigate('/(tabs)/world');
+                  }
+                }}
+                style={({pressed}) => [
+                  styles.emptyActionBtn,
+                  {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
+                ]}>
+                <Text style={[styles.emptyActionText, {color: palette.accent}]}>
+                  {bookmarks.length > 0
+                    ? t('screens.overview.showAllShardsBtn')
+                    : t('screens.overview.goWorldMapBtn')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
             <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
               <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
                 {loading ? t('screens.overview.emptyLoadingTitle') : t('screens.overview.emptyTitle')}
@@ -1254,6 +1622,19 @@ export default function OverviewScreen() {
             tintColor={palette.accent}
           />
         }
+      />
+
+      <RoomBookmarkNoteModal
+        visible={Boolean(editingBookmark)}
+        roomName={editingBookmark?.roomName ?? ''}
+        shard={editingBookmark?.shard ?? ''}
+        initialNote={editingBookmark?.note}
+        onSave={note => {
+          if (editingBookmark) {
+            updateBookmarkNote(editingBookmark.shard, editingBookmark.roomName, note);
+          }
+        }}
+        onClose={() => setEditingBookmark(null)}
       />
     </SafeAreaView>
   );
@@ -1559,10 +1940,53 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
   },
+  roomsSectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   roomsHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  bookmarkGridFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  bookmarkInlineActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
+  bookmarkMiniBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bookmarkListBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyActionBtn: {
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADIUS.pill,
+  },
+  emptyActionText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
   activeScopeBadge: {
     flexDirection: 'row',
