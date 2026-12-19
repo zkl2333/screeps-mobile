@@ -49,7 +49,8 @@
         }
       ],
       "./plugins/with-android-release-slim.js",
-      "./plugins/with-android-release-signing.js"
+      "./plugins/with-android-release-signing.js",
+      "./plugins/with-android-cleartext-traffic.js"
     ],
     "experiments": {
       "typedRoutes": true,
