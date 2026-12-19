@@ -2,6 +2,12 @@ import {t} from './i18n/index.ts';
 import {inferServerPreset, resolveWsUrl} from './screeps-routing.ts';
 import type {ScreepsApiClient} from './screeps-api.ts';
 import {
+  recoverSessionToken,
+  reportSessionTokenRotation,
+  resolveSessionToken,
+  subscribeSessionTokenRecovery,
+} from './screeps-token-session.ts';
+import {
   isGlobalWsLifecyclePaused,
   registerManagedWsClient,
   unregisterManagedWsClient,
@@ -12,7 +18,7 @@ const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 15_000, 60_000];
 export type ScreepsWsFrame =
   | {type: 'sockjs_open'}
   | {type: 'heartbeat'}
-  | {type: 'auth_ok'}
+  | {type: 'auth_ok'; token?: string}
   | {type: 'auth_failed'}
   | {type: 'server_time'; time: number | null}
   | {type: 'channel_error'; channel: string; targetChannel: string; error: string}
@@ -116,8 +122,9 @@ export function parseScreepsWsFrame(rawText: unknown, defaultShard = 'shard0'): 
     }
   }
 
-  if (text.startsWith('auth ok')) {
-    return [{type: 'auth_ok'}];
+  if (text === 'auth ok' || text.startsWith('auth ok ')) {
+    const nextToken = text.slice('auth ok'.length).trim();
+    return [nextToken ? {type: 'auth_ok', token: nextToken} : {type: 'auth_ok'}];
   }
   if (text.startsWith('auth failed')) {
     return [{type: 'auth_failed'}];
@@ -287,6 +294,11 @@ export class ScreepsWsClient {
   private authenticated = false;
   private connGen = 0;
   private authFailed = false;
+  private rotatedToken?: string;
+  private sentAuthToken: string | null = null;
+  private recoveringAuth = false;
+  private recoveryAttempted = false;
+  private unsubTokenRecovery: (() => void) | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -371,6 +383,7 @@ export class ScreepsWsClient {
     if (!this.enabled) return;
     this.stopped = false;
     this.paused = false;
+    this.ensureTokenRecoverySubscription();
     if (this.autoManageLifecycle) {
       registerManagedWsClient(this);
       if (isGlobalWsLifecyclePaused()) {
@@ -396,6 +409,7 @@ export class ScreepsWsClient {
   pause(): void {
     if (this.stopped || this.paused) return;
     this.paused = true;
+    this.recoveringAuth = false;
     this.connectSeq += 1;
     this.connectPromise = null;
     this.stopPing();
@@ -420,6 +434,10 @@ export class ScreepsWsClient {
   resume(): void {
     if (this.stopped || !this.paused || !this.enabled) return;
     this.paused = false;
+    if (this.authFailed) {
+      this.emitState();
+      return;
+    }
     this.reconnectAttempts = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -431,6 +449,10 @@ export class ScreepsWsClient {
 
   reconnect(): boolean {
     if (this.stopped || this.paused || !this.enabled) return false;
+    this.ensureTokenRecoverySubscription();
+    this.authFailed = false;
+    this.recoveringAuth = false;
+    this.recoveryAttempted = false;
     this.stopPing();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -459,8 +481,11 @@ export class ScreepsWsClient {
   stop(): void {
     this.stopped = true;
     this.paused = false;
+    this.recoveringAuth = false;
     this.connectSeq += 1;
     this.connectPromise = null;
+    this.unsubTokenRecovery?.();
+    this.unsubTokenRecovery = null;
     if (this.autoManageLifecycle) {
       unregisterManagedWsClient(this);
     }
@@ -562,8 +587,33 @@ export class ScreepsWsClient {
     return this.userId;
   }
 
+  private ensureTokenRecoverySubscription(): void {
+    if (this.unsubTokenRecovery) return;
+    this.unsubTokenRecovery = subscribeSessionTokenRecovery(
+      this.serverUrl,
+      this.token,
+      nextToken => {
+        if (this.stopped || this.paused) return;
+        this.rotatedToken = nextToken;
+        if (!this.authFailed) return;
+        this.authFailed = false;
+        this.recoveringAuth = false;
+        this.recoveryAttempted = false;
+        this.lastError = null;
+        this.reconnectAttempts = 0;
+        if (this.reconnectTimer) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.emitState();
+        void this.connect();
+      },
+    );
+  }
+
   private async connect(): Promise<void> {
     if (this.stopped || this.paused) return;
+    this.ensureTokenRecoverySubscription();
     if (this.connectPromise) {
       await this.connectPromise;
       return;
@@ -618,7 +668,10 @@ export class ScreepsWsClient {
         this.lastMessageAt = this.lastConnectedAt;
         this.lastError = null;
         this.emitState();
-        socket.send(`auth ${this.token}`);
+        const authToken =
+          resolveSessionToken(this.serverUrl, this.token, this.rotatedToken) ?? this.token;
+        this.sentAuthToken = authToken;
+        socket.send(`auth ${authToken}`);
         this.startPing();
       };
 
@@ -630,7 +683,13 @@ export class ScreepsWsClient {
         const frames = parseScreepsWsFrame(data, this.defaultShard);
         for (const frame of frames) {
           if (frame.type === 'auth_ok') {
+            if (frame.token) {
+              this.rotatedToken = frame.token;
+              reportSessionTokenRotation(this.serverUrl, this.token, frame.token);
+            }
             this.authFailed = false;
+            this.recoveringAuth = false;
+            this.recoveryAttempted = false;
             this.connGen++;
             this.authenticated = true;
             this.reconnectAttempts = 0;
@@ -648,11 +707,64 @@ export class ScreepsWsClient {
             }
             this.emitState();
           } else if (frame.type === 'auth_failed') {
-            this.authFailed = true;
+            const failedToken = this.sentAuthToken ?? this.token;
+            if (this.recoveryAttempted || this.recoveringAuth) {
+              this.recoveringAuth = false;
+              this.authFailed = true;
+              this.connected = false;
+              this.authenticated = false;
+              this.lastError = t('account.wsErrors.authFailed');
+              this.stopPing();
+              this.ws = null;
+              if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
+              this.emitState();
+              try {
+                socket.close();
+              } catch {
+                // ignore close errors
+              }
+              return;
+            }
+            this.recoveryAttempted = true;
+            this.recoveringAuth = true;
+            this.stopPing();
+            this.ws = null;
+            this.connected = false;
             this.authenticated = false;
-            this.lastError = t('account.wsErrors.authFailed');
-            this.emitState();
-            socket.close();
+            const recoverySeq = this.connectSeq;
+            try {
+              socket.close();
+            } catch {
+              // ignore close errors
+            }
+            void recoverSessionToken(this.serverUrl, this.token, failedToken)
+              .then(nextToken => {
+                if (this.stopped || this.paused || recoverySeq !== this.connectSeq) return;
+                this.recoveringAuth = false;
+                if (nextToken) {
+                  this.rotatedToken = nextToken;
+                  this.authFailed = false;
+                  this.lastError = null;
+                  this.reconnectAttempts = 0;
+                  void this.connect();
+                  return;
+                }
+                this.authFailed = true;
+                this.authenticated = false;
+                this.lastError = t('account.wsErrors.authFailed');
+                if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
+                this.emitState();
+              })
+              .catch(() => {
+                if (this.stopped || this.paused || recoverySeq !== this.connectSeq) return;
+                this.recoveringAuth = false;
+                this.authFailed = true;
+                this.authenticated = false;
+                this.lastError = t('account.wsErrors.authFailed');
+                if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
+                this.emitState();
+              });
+            return;
           } else if (frame.type === 'server_time') {
             this.onServerTime?.(frame.time);
           } else if (frame.type === 'console') {
@@ -679,7 +791,9 @@ export class ScreepsWsClient {
         this.authenticated = false;
         if (!this.disconnectedSince) this.disconnectedSince = new Date().toISOString();
         this.emitState();
-        if (!this.stopped && !this.paused) this.scheduleReconnect();
+        if (!this.stopped && !this.paused && !this.authFailed && !this.recoveringAuth) {
+          this.scheduleReconnect();
+        }
       };
 
       const handleError = (err: any) => {
@@ -745,7 +859,15 @@ export class ScreepsWsClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.stopped || this.paused || this.reconnectTimer) return;
+    if (
+      this.stopped ||
+      this.paused ||
+      this.authFailed ||
+      this.recoveringAuth ||
+      this.reconnectTimer
+    ) {
+      return;
+    }
     const idx = Math.min(this.reconnectAttempts, this.reconnectDelaysMs.length - 1);
     const delayMs = this.reconnectDelaysMs[idx] || 5000;
     this.reconnectAttempts++;

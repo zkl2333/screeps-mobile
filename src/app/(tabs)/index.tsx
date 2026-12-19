@@ -44,6 +44,7 @@ import {
 } from '@core/shard-palette';
 import {ShortcutPicker} from '@/components/WebShortcutControls';
 import {AppIcon} from '@/components/AppIcon';
+import {AuthExpiredBanner} from '@/components/AuthExpiredBanner';
 import {OverviewStatsChart, type OverviewChartStyle} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
@@ -640,6 +641,8 @@ export default function OverviewScreen() {
           </Pressable>
         </View>
       ) : null}
+
+      <AuthExpiredBanner />
 
       {error ? (
         <View style={[styles.errorCard, {backgroundColor: palette.dangerSoft}]}>

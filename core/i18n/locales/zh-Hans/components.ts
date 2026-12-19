@@ -28,6 +28,12 @@ export const components: DeepStringRecord<typeof enComponents> = {
     dismissA11y: '稍后应用更新',
     restartA11y: '立即重启应用以应用更新',
   },
+  authExpiredBanner: {
+    title: '会话已过期',
+    subtitle: '当前会话 Token 已失效，请重新登录以恢复实时同步。',
+    actionSignIn: '重新登录',
+    actionSignInA11y: '重新登录以刷新会话 Token',
+  },
   inspectorSheet: {
     terrainWall: '天然墙壁',
     terrainSwamp: '沼泽地形（移动消耗 5 倍）',

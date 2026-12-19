@@ -12,6 +12,10 @@ import {getActiveLocale, t} from '@core/i18n';
 import type {OfficialBadgeParams} from '@core/badge';
 import {ScreepsApiClient} from '@core/screeps-api';
 import {
+  clearActiveTokenSession,
+  registerActiveTokenSession,
+} from '@core/screeps-token-session';
+import {
   formatServerDisplayHost,
   normalizeServerUrl,
   resolveServerDefaultShard,
@@ -20,13 +24,17 @@ import {
 } from '@core/screeps-routing';
 import {
   createProfileId,
+  deleteProfileCredentials,
   deleteProfileToken,
   loadAccountProfilesStore,
+  loadProfileCredentials,
   loadProfileToken,
   saveAccountProfilesStore,
+  saveProfileCredentials,
   saveProfileToken,
   type AccountProfile,
   type ProfileAuthMode,
+  type StoredProfileCredentials,
 } from '@/storage/secure-storage';
 import {
   clearCachedOverviewForProfile,
@@ -50,6 +58,27 @@ const switches = createSwitchGuard();
 let writes = Promise.resolve();
 // Demo and the login screen leave the last saved live selection intact.
 let savedProfileId: string | null = null;
+const TOKEN_PERSIST_DEBOUNCE_MS = 2000;
+let tokenPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTokenPersist: {profileId: string; token: string; seq: number; sessionGen: number} | null = null;
+let unregisterActiveTokenSession: (() => void) | null = null;
+
+function cancelPendingTokenPersist() {
+  if (tokenPersistTimer) {
+    clearTimeout(tokenPersistTimer);
+    tokenPersistTimer = null;
+  }
+  pendingTokenPersist = null;
+}
+
+function clearRegisteredTokenSession() {
+  cancelPendingTokenPersist();
+  if (unregisterActiveTokenSession) {
+    unregisterActiveTokenSession();
+    unregisterActiveTokenSession = null;
+  }
+  clearActiveTokenSession();
+}
 
 function enqueue<T>(job: () => Promise<T>): Promise<T> {
   const result = writes.then(job);
@@ -102,6 +131,7 @@ interface AuthState {
   username: string | null;
   badge: OfficialBadgeParams | null;
   connecting: boolean;
+  authExpired: boolean;
   error: string | null;
 
   hydrateSession: () => Promise<void>;
@@ -209,8 +239,59 @@ export const useAuthStore = create<AuthState>((set, get) => {
   }
 
   function activate(seq: number, profile: AccountProfile, token: string, profiles: AccountProfile[]) {
-    const {id, serverUrl, userId, defaultShard, serverPreset, username, badge} = profile;
+    const {id, serverUrl, userId, defaultShard, serverPreset, username, badge, authMode} = profile;
     savedProfileId = id;
+    clearRegisteredTokenSession();
+    let sessionActive = true;
+    const unregister = registerActiveTokenSession({
+      serverUrl,
+      initialToken: token,
+      onTokenRotated: (nextToken, {sessionGen}) => {
+        if (!sessionActive || !switches.isCurrent(seq)) return;
+        const current = get();
+        if (current.mode !== 'live' || current.activeProfileId !== id) return;
+        pendingTokenPersist = {profileId: id, token: nextToken, seq, sessionGen};
+        if (tokenPersistTimer) clearTimeout(tokenPersistTimer);
+        tokenPersistTimer = setTimeout(() => {
+          const pending = pendingTokenPersist;
+          tokenPersistTimer = null;
+          pendingTokenPersist = null;
+          if (!pending || !sessionActive || pending.seq !== seq || !switches.isCurrent(seq)) return;
+          const now = get();
+          if (now.mode !== 'live' || now.activeProfileId !== pending.profileId) return;
+          void enqueue(async () => {
+            if (!sessionActive || pending.seq !== seq || !switches.isCurrent(seq)) return;
+            const latest = get();
+            if (latest.mode !== 'live' || latest.activeProfileId !== pending.profileId) return;
+            await saveProfileToken(pending.profileId, pending.token);
+          });
+        }, TOKEN_PERSIST_DEBOUNCE_MS);
+      },
+      reauthenticate:
+        authMode === 'password'
+          ? async () => {
+              const credentials = await loadProfileCredentials(id);
+              if (!credentials) return null;
+              const authApi = new ScreepsApiClient({serverUrl});
+              const signInRes = await authApi.signInWithPassword(
+                credentials.email,
+                credentials.password,
+              );
+              const nextToken = typeof signInRes?.token === 'string' ? signInRes.token.trim() : '';
+              return nextToken || null;
+            }
+          : undefined,
+      onAuthExpired: () => {
+        if (!sessionActive || !switches.isCurrent(seq)) return;
+        const current = get();
+        if (current.mode !== 'live' || current.activeProfileId !== id) return;
+        set({authExpired: true});
+      },
+    });
+    unregisterActiveTokenSession = () => {
+      sessionActive = false;
+      unregister();
+    };
     activateStores(id, defaultShard, serverUrl, serverPreset);
     useOverviewStore.getState().seedFromCache({
       serverUrl,
@@ -227,6 +308,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       editingProfileId: null,
       serverPreset, serverUrl, defaultShard, token, userId, username, badge,
       connecting: false,
+      authExpired: false,
       error: null,
     });
     activateLiveConnections(seq, {
@@ -243,7 +325,13 @@ export const useAuthStore = create<AuthState>((set, get) => {
   // Serialize the native write and its in-memory commit together. If a new
   // selection arrives during I/O, restore the last committed pointer before
   // releasing the queue (the next selection might have no token).
-  function commitSelection(seq: number, profile: AccountProfile, token: string, login: boolean) {
+  function commitSelection(
+    seq: number,
+    profile: AccountProfile,
+    token: string,
+    login: boolean,
+    credentials?: StoredProfileCredentials | null,
+  ) {
     const {id} = profile;
     const previous = get().profiles.find(p => p.id === id);
     return enqueue(async () => {
@@ -251,6 +339,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         ((!previous && login) || get().profiles.some(p => p.id === id));
       if (!valid()) return false;
       const previousToken = login ? await loadProfileToken(id) : null;
+      const previousCredentials = login ? await loadProfileCredentials(id) : null;
       if (!valid()) return false;
       const merge = () => login
         ? [profile, ...get().profiles.filter(p => p.id !== id)]
@@ -260,7 +349,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
           } : p);
       let committed = false;
       try {
-        if (login) await saveProfileToken(id, token);
+        if (login) {
+          await saveProfileToken(id, token);
+          if (profile.authMode === 'password' && credentials) {
+            await saveProfileCredentials(id, credentials);
+          } else {
+            await deleteProfileCredentials(id);
+          }
+        }
         if (!valid()) return false;
         await saveAccountProfilesStore({activeProfileId: id, profiles: merge()});
         if (!valid()) {
@@ -278,6 +374,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
         if (login && !committed) {
           if (previousToken) await saveProfileToken(id, previousToken);
           else await deleteProfileToken(id);
+          if (previousCredentials) await saveProfileCredentials(id, previousCredentials);
+          else await deleteProfileCredentials(id);
         }
       }
     });
@@ -298,6 +396,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     username: null,
     badge: null,
     connecting: false,
+    authExpired: false,
     error: null,
 
     clearError: () => set({error: null}),
@@ -519,7 +618,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           lastUsedAt: nowIso,
         };
 
-        return await commitSelection(seq, nextProfile, token, true);
+        return await commitSelection(seq, nextProfile, token, true, {email, password});
       } catch (err: any) {
         if (!switches.isCurrent(seq)) return false;
         set({
@@ -611,6 +710,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const wasActive = get().activeProfileId === profileId && get().mode === 'live';
       if (wasActive) {
         switches.begin();
+        clearRegisteredTokenSession();
         activateStores(null);
       }
       if (get().editingProfileId === profileId) {
@@ -624,7 +724,10 @@ export const useAuthStore = create<AuthState>((set, get) => {
         profiles: get().profiles.filter(p => p.id !== profileId),
       });
       await enqueue(async () => {
-        await deleteProfileToken(profileId);
+        await Promise.all([
+          deleteProfileToken(profileId),
+          deleteProfileCredentials(profileId),
+        ]);
         await saveLatest();
       });
       await Promise.all([dropped, sppRemoved]);
@@ -632,6 +735,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     enterDemoMode: () => {
       switches.begin();
+      clearRegisteredTokenSession();
       activateStores('demo');
       set(createEnterDemoSessionPatch());
       useOverviewStore.getState().loadDemoOverview();
@@ -646,6 +750,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     switchServerOrAccount: () => {
       switches.begin();
+      clearRegisteredTokenSession();
       activateStores(null);
       set({...createUnauthenticatedSessionPatch(), hydrated: true});
     },
@@ -654,13 +759,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
       switches.begin();
       const {mode, activeProfileId} = get();
       const key = resolveAccountBucketKey(mode, activeProfileId);
+      clearRegisteredTokenSession();
       activateStores(null);
       const dropped = key ? dropAccount(key) : undefined;
       set({...createUnauthenticatedSessionPatch(), hydrated: true});
       if (mode === 'live' && activeProfileId) {
         savedProfileId = null;
         await enqueue(async () => {
-          await deleteProfileToken(activeProfileId);
+          await Promise.all([
+            deleteProfileToken(activeProfileId),
+            deleteProfileCredentials(activeProfileId),
+          ]);
           await saveLatest();
         });
       }

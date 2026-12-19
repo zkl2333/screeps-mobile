@@ -17,6 +17,7 @@ export interface DemoSessionPatch {
   username: string;
   badge: OfficialBadgeParams;
   connecting: false;
+  authExpired: false;
   error: null;
 }
 
@@ -30,6 +31,7 @@ export interface UnauthenticatedSessionPatch {
   username: null;
   badge: null;
   connecting: false;
+  authExpired: false;
   error: null;
 }
 
@@ -55,6 +57,7 @@ export function createEnterDemoSessionPatch(): DemoSessionPatch {
       flip: false,
     },
     connecting: false,
+    authExpired: false,
     error: null,
   };
 }
@@ -70,6 +73,7 @@ export function createUnauthenticatedSessionPatch(): UnauthenticatedSessionPatch
     username: null,
     badge: null,
     connecting: false,
+    authExpired: false,
     error: null,
   };
 }

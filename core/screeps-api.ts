@@ -16,6 +16,11 @@ import {
 } from './room-history.ts';
 import type {RawRoomDecorationItem} from './room-decorations.ts';
 import {inferServerPreset, resolveApiRoot} from './screeps-routing.ts';
+import {
+  recoverSessionToken,
+  reportSessionTokenRotation,
+  resolveSessionToken,
+} from './screeps-token-session.ts';
 import {normalizeSppSegmentNumber} from './spp-panel.ts';
 import type {MapStatName} from './world-map.ts';
 import {normalizeMapTileBaseUrl} from './world-map.ts';
@@ -703,17 +708,59 @@ export interface ScreepsUserCodeResponse {
   modules?: Record<string, ScreepsCodeModuleRaw>;
 }
 
+function isAuthRecoveryExcludedEndpoint(endpoint: string): boolean {
+  const normalized = endpoint.trim().replace(/\/+$/, '');
+  return normalized === '/api/auth/signin' || normalized === '/api/auth/steam-ticket';
+}
+
+function readResponseHeader(
+  headers: Response['headers'] | Record<string, unknown> | null | undefined,
+  name: string,
+): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  const target = name.toLowerCase();
+  const maybeGet = (headers as {get?: unknown}).get;
+  if (typeof maybeGet === 'function') {
+    const value = (maybeGet as (key: string) => unknown).call(headers, name)
+      ?? (maybeGet as (key: string) => unknown).call(headers, target);
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+  }
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() !== target) continue;
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (Array.isArray(value)) {
+      const first = value.find(item => typeof item === 'string' && item.trim());
+      if (typeof first === 'string') return first.trim();
+    }
+  }
+  return null;
+}
+
 export class ScreepsApiClient {
   readonly serverUrl: string;
   readonly token?: string;
   readonly fetchFn: FetchLike;
   readonly timeoutMs: number;
+  private rotatedToken?: string;
 
   constructor({serverUrl, token, fetch = globalThis.fetch, timeoutMs = 20_000}: ScreepsApiClientOptions) {
     this.serverUrl = String(serverUrl).replace(/\/+$/, '');
     this.token = token;
     this.fetchFn = fetch;
     this.timeoutMs = timeoutMs;
+  }
+
+  private resolveEffectiveToken(): string | undefined {
+    if (!this.token) return undefined;
+    return resolveSessionToken(this.serverUrl, this.token, this.rotatedToken) ?? this.token;
+  }
+
+  private captureRotatedToken(headers: Response['headers'] | Record<string, unknown> | null | undefined): void {
+    if (!this.token) return;
+    const headerToken = readResponseHeader(headers, 'X-Token');
+    if (!headerToken) return;
+    this.rotatedToken = headerToken;
+    reportSessionTokenRotation(this.serverUrl, this.token, headerToken);
   }
 
   private async send(endpoint: string, url: string, init: RequestInit, options: RequestOptions) {
@@ -757,6 +804,17 @@ export class ScreepsApiClient {
     body?: unknown,
     options: RequestOptions = {},
   ): Promise<T> {
+    return this.requestInternal<T>(method, endpoint, query, body, options, false);
+  }
+
+  private async requestInternal<T = any>(
+    method: 'GET' | 'POST',
+    endpoint: string,
+    query: Record<string, string | number | boolean | null | undefined> = {},
+    body?: unknown,
+    options: RequestOptions = {},
+    retried = false,
+  ): Promise<T> {
     const url = endpoint.startsWith('/api/')
       ? new URL(`${resolveApiRoot(this.serverUrl)}${endpoint.slice(4)}`)
       : new URL(endpoint, `${this.serverUrl}/`);
@@ -770,9 +828,10 @@ export class ScreepsApiClient {
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
-    if (this.token) {
-      headers['X-Token'] = this.token;
-      headers['X-Username'] = this.token;
+    const effectiveToken = this.resolveEffectiveToken();
+    if (effectiveToken) {
+      headers['X-Token'] = effectiveToken;
+      headers['X-Username'] = effectiveToken;
     }
 
     const init: RequestInit = {
@@ -800,6 +859,7 @@ export class ScreepsApiClient {
     options.signal?.addEventListener('abort', cancel, {once: true});
     try {
       const response = await this.send(endpoint, url.toString(), init, options);
+      this.captureRotatedToken(response.headers);
       const {data, rawText} = await readJsonOrTextResponse(response);
       const nowMs = Date.now();
       const rateLimit = parseRateLimitHeaders(
@@ -820,6 +880,24 @@ export class ScreepsApiClient {
       }
       if (!response.ok || data?.error) {
         const msg = formatApiErrorMessage(response.status, data?.error || rawText || response.statusText);
+        if (
+          response.status === 401 &&
+          effectiveToken &&
+          this.token &&
+          !retried &&
+          !isAuthRecoveryExcludedEndpoint(endpoint)
+        ) {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          options.signal?.removeEventListener('abort', cancel);
+          const recovered = await recoverSessionToken(this.serverUrl, this.token, effectiveToken);
+          if (recovered && !options.signal?.aborted) {
+            this.rotatedToken = recovered;
+            return this.requestInternal<T>(method, endpoint, query, body, options, true);
+          }
+        }
         throw new ScreepsApiError(response.status, endpoint, msg, rateLimit, data?.error ? String(data.error) : undefined);
       }
       return data as T;
@@ -1021,13 +1099,14 @@ export class ScreepsApiClient {
     const safeBase = Math.floor(Number(baseTick) || 0);
     const primaryUrl = buildRoomHistoryUrl(this.serverUrl, cleanRoom, safeBase, shard);
 
-    const fetchChunkFromUrl = async (targetUrl: string): Promise<ScreepsHistoryChunk> => {
+    const fetchChunkFromUrl = async (targetUrl: string, retried = false): Promise<ScreepsHistoryChunk> => {
       const headers: Record<string, string> = {
         Accept: 'application/json',
       };
-      if (this.token) {
-        headers['X-Token'] = this.token;
-        headers['X-Username'] = this.token;
+      const effectiveToken = this.resolveEffectiveToken();
+      if (effectiveToken) {
+        headers['X-Token'] = effectiveToken;
+        headers['X-Username'] = effectiveToken;
       }
 
       const timeoutMs = options.timeoutMs ?? this.timeoutMs;
@@ -1043,6 +1122,7 @@ export class ScreepsApiClient {
 
       try {
         const response = await this.send('/history', targetUrl, init, options);
+        this.captureRotatedToken(response.headers);
         const nowMs = Date.now();
         if (!response.ok) {
           const {data, rawText} = await readJsonOrTextResponse(response);
@@ -1063,6 +1143,17 @@ export class ScreepsApiClient {
             });
           }
           const msg = formatApiErrorMessage(response.status, data?.error || rawText || response.statusText);
+          if (response.status === 401 && effectiveToken && this.token && !retried) {
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            const recovered = await recoverSessionToken(this.serverUrl, this.token, effectiveToken);
+            if (recovered && !options.signal?.aborted) {
+              this.rotatedToken = recovered;
+              return fetchChunkFromUrl(targetUrl, true);
+            }
+          }
           throw new ScreepsApiError(response.status, targetUrl, msg, rateLimit);
         }
         const okRateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);

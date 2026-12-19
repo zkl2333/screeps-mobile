@@ -9,6 +9,12 @@ import {
   parseScreepsWsFrame,
   resolveWsChannelShard,
 } from '../screeps-ws.ts';
+import {
+  clearActiveTokenSession,
+  registerActiveTokenSession,
+  reportSessionTokenRotation,
+  resolveSessionToken,
+} from '../screeps-token-session.ts';
 
 test('buildScreepsWsUrl builds correct WebSocket endpoints', () => {
   assert.equal(buildScreepsWsUrl('https://screeps.com'), 'wss://screeps.com/socket/websocket');
@@ -19,7 +25,8 @@ test('buildScreepsWsUrl builds correct WebSocket endpoints', () => {
 test('parseScreepsWsFrame parses SockJS, auth, time, console, cpu, and error frames', () => {
   assert.deepEqual(parseScreepsWsFrame('o'), [{type: 'sockjs_open'}]);
   assert.deepEqual(parseScreepsWsFrame('h'), [{type: 'heartbeat'}]);
-  assert.deepEqual(parseScreepsWsFrame('auth ok token'), [{type: 'auth_ok'}]);
+  assert.deepEqual(parseScreepsWsFrame('auth ok token'), [{type: 'auth_ok', token: 'token'}]);
+  assert.deepEqual(parseScreepsWsFrame('auth ok'), [{type: 'auth_ok'}]);
   assert.deepEqual(parseScreepsWsFrame('auth failed'), [{type: 'auth_failed'}]);
   assert.deepEqual(parseScreepsWsFrame('time 68421904'), [{type: 'server_time', time: 68421904}]);
 
@@ -447,5 +454,272 @@ test('createWsChannelShardMode starts shardless on custom servers with one-shot 
       fallbackWsChannelShardMode(roomFallback, 'shard3', {allowOfficialShardlessFallback: true}),
       null,
     );
+  }
+});
+
+test('ScreepsWsClient rotates token on auth ok <newToken> and silently recovers once on auth failed', async () => {
+  class FakeWebSocket {
+    readyState = 1;
+    sent: string[] = [];
+    closedCount = 0;
+    listeners = new Map<string, Array<(e: any) => void>>();
+    static instances: FakeWebSocket[] = [];
+    constructor(_url: string) {
+      FakeWebSocket.instances.push(this);
+    }
+    addEventListener(type: string, fn: (e: any) => void) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(msg: string) {
+      this.sent.push(msg);
+    }
+    close() {
+      this.closedCount += 1;
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+    emit(type: string, event: any) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+  }
+
+  FakeWebSocket.instances = [];
+  clearActiveTokenSession();
+  let reauthCalls = 0;
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'tok-initial',
+    reauthenticate: async () => {
+      reauthCalls += 1;
+      return 'tok-reauthed';
+    },
+  });
+
+  const authFailedSeen: boolean[] = [];
+  const wsClient = new ScreepsWsClient({
+    serverUrl: 'http://priv.local:21025',
+    token: 'tok-initial',
+    userId: 'u-priv',
+    autoManageLifecycle: false,
+    WebSocketImpl: FakeWebSocket as any,
+    pingIntervalMs: 0,
+    reconnectDelaysMs: [10, 20],
+    onStateChange: status => {
+      authFailedSeen.push(Boolean(status.authFailed));
+    },
+  });
+
+  try {
+    await wsClient.start();
+    const s1 = FakeWebSocket.instances[0];
+    s1.emit('open', {});
+    assert.deepEqual(s1.sent, ['auth tok-initial']);
+
+    // Server rotates token on auth ok
+    s1.emit('message', {data: 'auth ok tok-rotated-1'});
+    assert.equal(resolveSessionToken('http://priv.local:21025', 'tok-initial'), 'tok-rotated-1');
+
+    // Simulate drop -> reconnect sends rotated token
+    s1.close();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const s2 = FakeWebSocket.instances[1];
+    assert.ok(s2);
+    s2.emit('open', {});
+    assert.deepEqual(s2.sent, ['auth tok-rotated-1']);
+
+    // Server replies auth failed -> silent reauth recovers once without flipping authFailed true
+    authFailedSeen.length = 0;
+    s2.emit('message', {data: 'auth failed'});
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(reauthCalls, 1);
+    assert.equal(authFailedSeen.includes(true), false);
+
+    const s3 = FakeWebSocket.instances[2];
+    assert.ok(s3);
+    s3.emit('open', {});
+    assert.deepEqual(s3.sent, ['auth tok-reauthed']);
+    s3.emit('message', {data: 'auth ok tok-final'});
+    assert.equal(wsClient.getStatus().authenticated, true);
+    assert.equal(resolveSessionToken('http://priv.local:21025', 'tok-initial'), 'tok-final');
+  } finally {
+    wsClient.stop();
+    clearActiveTokenSession();
+  }
+});
+
+test('ScreepsWsClient stops reconnect loop when auth failed recovery fails or repeats, and wakes on external token rotation', async () => {
+  class FakeWebSocket {
+    readyState = 1;
+    sent: string[] = [];
+    listeners = new Map<string, Array<(e: any) => void>>();
+    static instances: FakeWebSocket[] = [];
+    constructor(_url: string) {
+      FakeWebSocket.instances.push(this);
+    }
+    addEventListener(type: string, fn: (e: any) => void) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(msg: string) {
+      this.sent.push(msg);
+    }
+    close() {
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+    emit(type: string, event: any) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+  }
+
+  FakeWebSocket.instances = [];
+  clearActiveTokenSession();
+  let reauthCalls = 0;
+  let reauthResult: string | null = 'tok-still-bad';
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'tok-start',
+    reauthenticate: async () => {
+      reauthCalls += 1;
+      return reauthResult;
+    },
+  });
+
+  const wsClient = new ScreepsWsClient({
+    serverUrl: 'http://priv.local:21025',
+    token: 'tok-start',
+    userId: 'u-stop',
+    autoManageLifecycle: false,
+    WebSocketImpl: FakeWebSocket as any,
+    pingIntervalMs: 0,
+    reconnectDelaysMs: [10, 20],
+  });
+
+  try {
+    await wsClient.start();
+    const s1 = FakeWebSocket.instances[0];
+    s1.emit('open', {});
+    s1.emit('message', {data: 'auth failed'});
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(reauthCalls, 1);
+
+    // Reconnect with tok-still-bad still gets auth failed -> stops immediately, no infinite loop
+    const s2 = FakeWebSocket.instances[1];
+    assert.ok(s2);
+    s2.emit('open', {});
+    assert.deepEqual(s2.sent, ['auth tok-still-bad']);
+    s2.emit('message', {data: 'auth failed'});
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    assert.equal(wsClient.getStatus().authFailed, true);
+    assert.equal(FakeWebSocket.instances.length, 2, 'must not schedule reconnect after repeated auth failed');
+    assert.equal(reauthCalls, 1);
+
+    // External rotation wakes the stopped WS once with the fresh token
+    reportSessionTokenRotation('http://priv.local:21025', 'tok-start', 'tok-recovered-ext');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const s3 = FakeWebSocket.instances[2];
+    assert.ok(s3);
+    s3.emit('open', {});
+    assert.deepEqual(s3.sent, ['auth tok-recovered-ext']);
+    s3.emit('message', {data: 'auth ok tok-recovered-ext-2'});
+    assert.equal(wsClient.getStatus().authenticated, true);
+    assert.equal(wsClient.getStatus().authFailed, false);
+  } finally {
+    wsClient.stop();
+    clearActiveTokenSession();
+  }
+
+  // Case where reauthenticate returns null -> stops immediately with authFailed = true
+  FakeWebSocket.instances = [];
+  clearActiveTokenSession();
+  reauthResult = null;
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'tok-no-creds',
+    reauthenticate: async () => null,
+  });
+  const stoppedClient = new ScreepsWsClient({
+    serverUrl: 'http://priv.local:21025',
+    token: 'tok-no-creds',
+    userId: 'u-nocreds',
+    autoManageLifecycle: false,
+    WebSocketImpl: FakeWebSocket as any,
+    pingIntervalMs: 0,
+    reconnectDelaysMs: [10, 20],
+  });
+  try {
+    await stoppedClient.start();
+    const s1 = FakeWebSocket.instances[0];
+    s1.emit('open', {});
+    s1.emit('message', {data: 'auth failed'});
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(stoppedClient.getStatus().authFailed, true);
+    assert.equal(FakeWebSocket.instances.length, 1, 'must not reconnect when reauth returns null');
+  } finally {
+    stoppedClient.stop();
+    clearActiveTokenSession();
+  }
+});
+
+test('standalone ScreepsWsClient reuses auth ok rotated token on reconnect without an active session', async () => {
+  class StandaloneFakeWebSocket {
+    readyState = 1;
+    sent: string[] = [];
+    listeners = new Map<string, Array<(event: any) => void>>();
+    static instances: StandaloneFakeWebSocket[] = [];
+
+    constructor(_url: string) {
+      StandaloneFakeWebSocket.instances.push(this);
+    }
+
+    addEventListener(type: string, cb: (event: any) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(cb);
+      this.listeners.set(type, list);
+    }
+
+    send(data: string) {
+      this.sent.push(data);
+    }
+
+    close() {
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+
+    emit(type: string, event: any) {
+      for (const cb of this.listeners.get(type) ?? []) cb(event);
+    }
+  }
+
+  clearActiveTokenSession();
+  const wsClient = new ScreepsWsClient({
+    serverUrl: 'http://standalone.local:21025',
+    token: 'solo-ws-1',
+    userId: 'u-solo',
+    autoManageLifecycle: false,
+    WebSocketImpl: StandaloneFakeWebSocket as any,
+    pingIntervalMs: 0,
+    reconnectDelaysMs: [10],
+  });
+
+  try {
+    await wsClient.start();
+    const s1 = StandaloneFakeWebSocket.instances[0];
+    s1.emit('open', {});
+    assert.equal(s1.sent[0], 'auth solo-ws-1');
+    s1.emit('message', {data: 'auth ok solo-ws-2'});
+    s1.close();
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.equal(StandaloneFakeWebSocket.instances.length, 2);
+    const s2 = StandaloneFakeWebSocket.instances[1];
+    s2.emit('open', {});
+    assert.equal(s2.sent[0], 'auth solo-ws-2');
+  } finally {
+    wsClient.stop();
   }
 });

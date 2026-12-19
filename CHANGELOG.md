@@ -80,6 +80,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
 #### Account, Power Creeps & General
+- Added `@screeps/backend` and `screepsmod-auth` rolling session Token support for private servers: continuously refreshes active tokens from HTTP `X-Token` response headers and WebSocket `auth ok <token>` frames through an isolated core session broker (with debounced Keychain/Keystore persistence and zero React/WebSocket identity churn), securely stores password-login credentials on-device for single-flight silent `/api/auth/signin` recovery on HTTP `401` or WebSocket `auth failed`, halts infinite WebSocket reconnect loops when credentials are missing or rejected, and displays an actionable bilingual **Session Expired** banner when manual re-authentication is required.
 - Eliminated the short freeze when opening the Account tab: preserved serialized byte counts across clean cold-start cache hydration (`PersistentJsonCache` and `OfficialBadgeCacheStore`), switched storage measurement to lazy byte fallback so known disk sizes skip redundant `JSON.stringify` passes, replaced synchronous image-cache directory recursion with chunked async traversal and a 20 s TTL cache (invalidated on clear/scope reset), added a lightweight `measureStorageTotalBytesFast()` path that avoids forcing full cache hydration/flush on Account focus, and deferred storage probes on Account and Storage screens until after navigation frames settle.
 - Guarded `Appearance.setColorScheme` in the root navigator so runtimes that do not expose the method do not throw on startup.
 - Fixed iOS status bar contrast (dark text on dark background) by syncing `statusBarStyle` (`light` / `dark`) on the root navigation `<Stack>` with the active theme.
@@ -182,6 +183,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 
 #### 账号、Power 与通用界面
+- 补齐私服（`@screeps/backend` 与 `screepsmod-auth`）60 秒滚动会话 Token 兼容与断连自愈能力：通过核心层独立会话协调器持续从 HTTP 响应头 `X-Token` 与 WebSocket 握手帧 `auth ok <token>` 滚动刷新活跃 Token 并防抖落盘（保持 React 与 WebSocket 会话句柄稳定，不触发页面与连接反复重建）；密码登录账号在设备原生安全存储（Keychain / Keystore）加密保存凭据，遇 HTTP `401` 或 WebSocket `auth failed` 时以单飞锁静默重签并透明重试一次；凭据缺失或服务端拒绝时彻底停止 WebSocket 无限「重连中」死循环，并在总览与账号页展示可一键重新登录的双语「会话已过期」提示条。
 - 消除切入账户页时的短暂卡死与无响应：修复 `PersistentJsonCache` 与 `OfficialBadgeCacheStore` 冷启动 `hydrate()` 误清字节数缓存的问题；将存储统计改为惰性回退，磁盘已有文件体积时直接跳过全量 `JSON.stringify`；将图片磁盘缓存目录扫描改为按事件循环分片的异步非阻塞遍历并增加 20 秒 TTL 缓存（清理与换季重置时立即失效）；为账户页新增不强等全量 hydrate/flush 的轻量总体积直读路径，并将账户页与存储空间页的测量触发时机延后至页面切换动画/首帧空闲之后。
 - 为根导航器中的 `Appearance.setColorScheme` 补充函数可用性守卫，防止在未暴露该方法的运行环境下启动报错。
 - 修复 iOS 顶部状态栏在深色模式下出现黑底黑字的问题，为根导航 `<Stack>` 补齐随主题同步的 `statusBarStyle`（`light` / `dark`）。

@@ -25,6 +25,12 @@ export const components = {
     dismissA11y: 'Dismiss update banner',
     restartA11y: 'Restart app to apply update',
   },
+  authExpiredBanner: {
+    title: 'Session Expired',
+    subtitle: 'Your session Token is no longer valid. Sign in again to resume live sync.',
+    actionSignIn: 'Sign In',
+    actionSignInA11y: 'Sign in again to refresh session Token',
+  },
   inspectorSheet: {
     terrainWall: 'Natural Wall',
     terrainSwamp: 'Swamp (5× fatigue)',

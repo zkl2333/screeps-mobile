@@ -15,6 +15,11 @@ import {
   ScreepsApiError,
   type ApiRateLimitEvent,
 } from '../screeps-api.ts';
+import {
+  clearActiveTokenSession,
+  registerActiveTokenSession,
+  reportSessionTokenRotation,
+} from '../screeps-token-session.ts';
 
 test('ScreepsApiClient attaches X-Token and X-Username headers and routes shards', async () => {
   const calls: Array<{url: string; init: RequestInit}> = [];
@@ -1246,4 +1251,201 @@ test('ScreepsApiClient.getRoomsTerrainBatch sends POST /api/game/rooms with enco
   await authClient.getRoomsTerrainBatch(['W20N20'], {shard: 'shard0'});
   assert.equal(calls[1].url, 'http://nas.local:21025/api/game/rooms?encoded=true&shard=shard0');
   assert.equal(calls[1].init.body, JSON.stringify({rooms: ['W20N20']}));
+});
+
+test('ScreepsApiClient shares rotated X-Token headers across clients and keeps rate-limit bucket on session handle', async () => {
+  clearActiveTokenSession();
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'handle-tok',
+  });
+  const seenTokens: string[] = [];
+  const rateLimitMatches: boolean[] = [];
+  const unsubRate = registerApiRateLimitObserver((_event, matchesToken) => {
+    rateLimitMatches.push(matchesToken('handle-tok'));
+  });
+
+  try {
+    let step = 0;
+    const fakeFetch: typeof fetch = async (_input, init = {}) => {
+      const headers = init.headers as Record<string, string>;
+      seenTokens.push(headers['X-Token']);
+      step += 1;
+      if (step === 1) {
+        return new Response(JSON.stringify({_id: 'u1', username: 'Alice'}), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Token': 'rotated-1',
+            'X-RateLimit-Limit': '120',
+            'X-RateLimit-Remaining': '119',
+          },
+        });
+      }
+      // Plain-object response headers with lowercase x-token
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: {'x-token': 'rotated-2'},
+        text: async () => JSON.stringify({time: 100}),
+      } as unknown as Response;
+    };
+
+    const clientA = new ScreepsApiClient({
+      serverUrl: 'http://priv.local:21025',
+      token: 'handle-tok',
+      fetch: fakeFetch,
+    });
+    const clientB = new ScreepsApiClient({
+      serverUrl: 'http://priv.local:21025',
+      token: 'handle-tok',
+      fetch: fakeFetch,
+    });
+
+    await clientA.getMe();
+    await clientB.getGameTime();
+    await clientA.getGameTime();
+
+    assert.deepEqual(seenTokens, ['handle-tok', 'rotated-1', 'rotated-2']);
+    assert.deepEqual(rateLimitMatches, [true]);
+  } finally {
+    unsubRate();
+    clearActiveTokenSession();
+  }
+});
+
+test('ScreepsApiClient retries 401 once using already-rotated token or single-flight reauth, and never recurses on signin/steam-ticket', async () => {
+  clearActiveTokenSession();
+  let reauthCalls = 0;
+  let resolveReauth!: (token: string | null) => void;
+
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'handle-tok',
+    reauthenticate: () => {
+      reauthCalls += 1;
+      return new Promise<string | null>(resolve => {
+        resolveReauth = resolve;
+      });
+    },
+  });
+
+  try {
+    // 1) Already rotated before 401 recovery runs -> retry directly without calling reauthenticate
+    const directRetryTokens: string[] = [];
+    const directClient = new ScreepsApiClient({
+      serverUrl: 'http://priv.local:21025',
+      token: 'handle-tok',
+      fetch: async (_input, init = {}) => {
+        const sent = (init.headers as Record<string, string>)['X-Token'];
+        directRetryTokens.push(sent);
+        if (directRetryTokens.length === 1) {
+          reportSessionTokenRotation('http://priv.local:21025', 'handle-tok', 'fresh-before-retry');
+          return new Response(JSON.stringify({error: 'Unauthorized'}), {status: 401});
+        }
+        return new Response(JSON.stringify({time: 200}), {status: 200});
+      },
+    });
+    assert.deepEqual(await directClient.getGameTime(), {time: 200});
+    assert.deepEqual(directRetryTokens, ['handle-tok', 'fresh-before-retry']);
+    assert.equal(reauthCalls, 0);
+
+    // 2) Concurrent 401s share one reauthenticate call and each retries once
+    const sentTokens: string[] = [];
+    const sharedClient = new ScreepsApiClient({
+      serverUrl: 'http://priv.local:21025',
+      token: 'handle-tok',
+      fetch: async (_input, init = {}) => {
+        const sent = (init.headers as Record<string, string>)['X-Token'];
+        sentTokens.push(sent);
+        if (sent === 'fresh-before-retry') {
+          return new Response(JSON.stringify({error: 'Unauthorized'}), {status: 401});
+        }
+        return new Response(JSON.stringify({ok: 1, token: sent}), {status: 200});
+      },
+    });
+
+    const p1 = sharedClient.getGameTime();
+    const p2 = sharedClient.getMe();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(reauthCalls, 1);
+    resolveReauth('reauthed-tok');
+    await Promise.all([p1, p2]);
+    assert.equal(sentTokens.filter(t => t === 'fresh-before-retry').length, 2);
+    assert.equal(sentTokens.filter(t => t === 'reauthed-tok').length, 2);
+  } finally {
+    clearActiveTokenSession();
+  }
+
+  // 3) Retry that still returns 401 stops after one retry; signin and steam-ticket never recover
+  let excludedReauthCalls = 0;
+  registerActiveTokenSession({
+    serverUrl: 'http://priv.local:21025',
+    initialToken: 'handle-tok',
+    reauthenticate: async () => {
+      excludedReauthCalls += 1;
+      return 'still-bad-tok';
+    },
+  });
+  try {
+    let attempts = 0;
+    const always401Client = new ScreepsApiClient({
+      serverUrl: 'http://priv.local:21025',
+      token: 'handle-tok',
+      fetch: async () => {
+        attempts += 1;
+        return new Response(JSON.stringify({error: 'Unauthorized'}), {status: 401});
+      },
+    });
+
+    await assert.rejects(
+      () => always401Client.getMe(),
+      err => err instanceof ScreepsApiError && err.status === 401,
+    );
+    assert.equal(attempts, 2);
+    assert.equal(excludedReauthCalls, 1);
+
+    attempts = 0;
+    await assert.rejects(
+      () => always401Client.signInWithPassword('u@example.com', 'pw'),
+      err => err instanceof ScreepsApiError && err.status === 401,
+    );
+    assert.equal(attempts, 1);
+    assert.equal(excludedReauthCalls, 1);
+
+    attempts = 0;
+    await assert.rejects(
+      () => always401Client.post('/api/auth/steam-ticket', {ticket: 'abc'}),
+      err => err instanceof ScreepsApiError && err.status === 401,
+    );
+    assert.equal(attempts, 1);
+    assert.equal(excludedReauthCalls, 1);
+  } finally {
+    clearActiveTokenSession();
+  }
+});
+
+test('standalone ScreepsApiClient rotates X-Token locally even without a registered active session', async () => {
+  clearActiveTokenSession();
+  const seenTokens: string[] = [];
+  const client = new ScreepsApiClient({
+    serverUrl: 'http://standalone.local:21025',
+    token: 'solo-tok-1',
+    fetch: async (_input, init = {}) => {
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      seenTokens.push(headers['X-Token']);
+      if (seenTokens.length === 1) {
+        return new Response(JSON.stringify({time: 10}), {
+          status: 200,
+          headers: {'X-Token': 'solo-tok-2'},
+        });
+      }
+      return new Response(JSON.stringify({time: 11}), {status: 200});
+    },
+  });
+
+  assert.deepEqual(await client.getGameTime(), {time: 10});
+  assert.deepEqual(await client.getGameTime(), {time: 11});
+  assert.deepEqual(seenTokens, ['solo-tok-1', 'solo-tok-2']);
 });

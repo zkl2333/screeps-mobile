@@ -38,6 +38,7 @@ import {
 } from '@core/screeps-routing';
 import {formatByteSize} from '@core/storage-stats';
 import {AppIcon} from '@/components/AppIcon';
+import {AuthExpiredBanner} from '@/components/AuthExpiredBanner';
 import {GroupedRow} from '@/components/GroupedRow';
 import {GroupedSection} from '@/components/GroupedSection';
 import {PlayerBadge} from '@/components/PlayerBadge';
@@ -540,6 +541,8 @@ export default function AccountScreen() {
             <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
           </View>
         </View>
+
+        <AuthExpiredBanner />
 
         <View style={[styles.profileHeroCard, {backgroundColor: palette.bgCard}]}>
           <View style={styles.profileHeroTop}>

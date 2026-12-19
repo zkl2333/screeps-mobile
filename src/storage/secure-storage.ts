@@ -26,6 +26,7 @@ const LEGACY_TOKEN_KEY = 'screeps_mobile_auth_token_v1';
 const LEGACY_META_KEY = 'screeps_mobile_session_meta_v1';
 const PROFILES_KEY = 'screeps_mobile_profiles_v2';
 const PROFILE_TOKEN_PREFIX = 'screeps_profile_token_';
+const PROFILE_CREDENTIALS_PREFIX = 'screeps_profile_creds_';
 const THEME_KEY = 'screeps_mobile_theme_pref_v1';
 const COMPACT_NUMBER_STYLE_KEY = 'screeps_mobile_compact_number_style_v1';
 const LANGUAGE_KEY = 'screeps_mobile_language_pref_v1';
@@ -67,6 +68,15 @@ function sanitizeKeySuffix(id: string): string {
 
 function getProfileTokenKey(profileId: string): string {
   return `${PROFILE_TOKEN_PREFIX}${sanitizeKeySuffix(profileId)}`;
+}
+
+function getProfileCredentialsKey(profileId: string): string {
+  return `${PROFILE_CREDENTIALS_PREFIX}${sanitizeKeySuffix(profileId)}`;
+}
+
+export interface StoredProfileCredentials {
+  email: string;
+  password: string;
 }
 
 async function readItem(key: string): Promise<string | null> {
@@ -124,6 +134,41 @@ export async function loadProfileToken(profileId: string): Promise<string | null
 
 export async function deleteProfileToken(profileId: string): Promise<void> {
   await deleteItem(getProfileTokenKey(profileId));
+}
+
+export async function saveProfileCredentials(
+  profileId: string,
+  credentials: StoredProfileCredentials,
+): Promise<void> {
+  await writeItem(
+    getProfileCredentialsKey(profileId),
+    JSON.stringify({email: credentials.email, password: credentials.password}),
+  );
+}
+
+export async function loadProfileCredentials(
+  profileId: string,
+): Promise<StoredProfileCredentials | null> {
+  const raw = await readItem(getProfileCredentialsKey(profileId));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredProfileCredentials>;
+    if (
+      typeof parsed?.email === 'string' &&
+      parsed.email.length > 0 &&
+      typeof parsed?.password === 'string' &&
+      parsed.password.length > 0
+    ) {
+      return {email: parsed.email, password: parsed.password};
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteProfileCredentials(profileId: string): Promise<void> {
+  await deleteItem(getProfileCredentialsKey(profileId));
 }
 
 function normalizeAccountProfile(profile: AccountProfile): AccountProfile {
