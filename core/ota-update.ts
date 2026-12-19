@@ -82,9 +82,9 @@ function padTwo(value: number): string {
 }
 
 /**
- * Format an update creation date into a compact, deterministic local date string:
- * - Same calendar year as `now`: `MM-DD` (e.g. `12-11`)
- * - Different calendar year from `now`: `YYYY-MM-DD` (e.g. `2025-12-11`)
+ * Format an update creation date into a compact, deterministic local timestamp string:
+ * - Same calendar year as `now`: `MM-DD HH:mm` (e.g. `12-11 20:05`)
+ * - Different calendar year from `now`: `YYYY-MM-DD HH:mm` (e.g. `2025-12-11 20:05`)
  * Returns `null` for missing or invalid dates.
  */
 export function formatOtaDate(
@@ -110,10 +110,12 @@ export function formatOtaDate(
   const year = date.getFullYear();
   const month = padTwo(date.getMonth() + 1);
   const day = padTwo(date.getDate());
+  const hours = padTwo(date.getHours());
+  const minutes = padTwo(date.getMinutes());
   if (year === referenceYear) {
-    return `${month}-${day}`;
+    return `${month}-${day} ${hours}:${minutes}`;
   }
-  return `${year}-${month}-${day}`;
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
 
 export interface ExpoConfigRuntimeLike {
@@ -153,7 +155,7 @@ export function resolveConfiguredRuntimeVersion(
 
 /**
  * Normalize runtime metadata from `expo-updates` and derive the optional sibling Patch display
- * label (`01a26557 · 12-11`, or `01a26557` when date is unavailable) only when an OTA patch
+ * label (`01a26557 · 12-11 21:40`, or `01a26557` when date is unavailable) only when an OTA patch
  * bundle is actively running.
  */
 export function formatOtaRuntimeInfo(

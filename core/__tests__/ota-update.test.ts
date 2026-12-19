@@ -21,16 +21,16 @@ test('formatOtaShortId extracts lowercase compact prefix from UUIDs and rejects 
   assert.equal(formatOtaShortId(undefined), null);
 });
 
-test('formatOtaDate omits year within the same calendar year and keeps year across years', () => {
+test('formatOtaDate omits year within the same calendar year and includes HH:mm precision', () => {
   const now2026 = new Date(2026, 11, 11, 22, 0, 0);
   const sameYearDate = new Date(2026, 11, 11, 20, 5, 0);
   const prevYearDate = new Date(2025, 11, 11, 20, 5, 0);
   const nextYearDate = new Date(2027, 0, 2, 8, 15, 0);
 
-  assert.equal(formatOtaDate(sameYearDate, now2026), '12-11');
-  assert.equal(formatOtaDate(sameYearDate.getTime(), now2026), '12-11');
-  assert.equal(formatOtaDate(prevYearDate, now2026), '2025-12-11');
-  assert.equal(formatOtaDate(nextYearDate, now2026), '2027-01-02');
+  assert.equal(formatOtaDate(sameYearDate, now2026), '12-11 20:05');
+  assert.equal(formatOtaDate(sameYearDate.getTime(), now2026), '12-11 20:05');
+  assert.equal(formatOtaDate(prevYearDate, now2026), '2025-12-11 20:05');
+  assert.equal(formatOtaDate(nextYearDate, now2026), '2027-01-02 08:15');
   assert.equal(formatOtaDate('not-a-date', now2026), null);
   assert.equal(formatOtaDate(null, now2026), null);
   assert.equal(formatOtaDate(undefined, now2026), null);
@@ -113,7 +113,7 @@ test('formatOtaRuntimeInfo exposes patchDisplayLabel only when an OTA patch is a
   assert.deepEqual(embedded, {
     mode: 'embedded',
     shortUpdateId: '0f7fea1b',
-    formattedDate: '12-11',
+    formattedDate: '12-11 21:00',
     patchDisplayLabel: null,
   });
 
@@ -130,11 +130,11 @@ test('formatOtaRuntimeInfo exposes patchDisplayLabel only when an OTA patch is a
   assert.deepEqual(missingId, {
     mode: 'embedded',
     shortUpdateId: null,
-    formattedDate: '12-11',
+    formattedDate: '12-11 21:40',
     patchDisplayLabel: null,
   });
 
-  // Active OTA patch within same year -> `<shortId> · MM-DD`
+  // Active OTA patch within same year -> `<shortId> · MM-DD HH:mm`
   const otaSameYear = formatOtaRuntimeInfo(
     {
       isEnabled: true,
@@ -147,11 +147,11 @@ test('formatOtaRuntimeInfo exposes patchDisplayLabel only when an OTA patch is a
   assert.deepEqual(otaSameYear, {
     mode: 'ota',
     shortUpdateId: '01a26557',
-    formattedDate: '12-11',
-    patchDisplayLabel: '01a26557 · 12-11',
+    formattedDate: '12-11 21:40',
+    patchDisplayLabel: '01a26557 · 12-11 21:40',
   });
 
-  // Active OTA patch across calendar years -> `<shortId> · YYYY-MM-DD`
+  // Active OTA patch across calendar years -> `<shortId> · YYYY-MM-DD HH:mm`
   const otaCrossYear = formatOtaRuntimeInfo(
     {
       isEnabled: true,
@@ -164,8 +164,8 @@ test('formatOtaRuntimeInfo exposes patchDisplayLabel only when an OTA patch is a
   assert.deepEqual(otaCrossYear, {
     mode: 'ota',
     shortUpdateId: '01a26557',
-    formattedDate: '2025-12-11',
-    patchDisplayLabel: '01a26557 · 2025-12-11',
+    formattedDate: '2025-12-11 21:40',
+    patchDisplayLabel: '01a26557 · 2025-12-11 21:40',
   });
 
   // Active OTA patch with missing or invalid createdAt -> `<shortId>`
