@@ -7,12 +7,16 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
-- **Market manual refresh syncs account balance**: Pulling to refresh on Market, or manually refreshing the Order Book and Resource Detail views, now also fetches `/api/auth/me` (with in-flight deduplication and 1.5 s throttling) to update Credits and account-level resource balances (`Pixel`, `CPU Unlock`, `Access Key`, `token`) in place without waiting for the 3-minute Overview cache.
-- **Android HTTP private server support**: Enabled `android:usesCleartextTraffic="true"` via an Expo Config Plugin so Android release builds can connect to self-hosted HTTP Screeps private servers (LAN IP or public HTTP endpoints) instead of failing with `CLEARTEXT communication not permitted`.
+- **Compact Credits ledger grouped by date**: Market → Credits ledger rows are now 2 lines, grouped under local date headers (`Today` / `Yesterday` / date). Line 1 shows the resource name × quantity and the signed amount; line 2 shows the counterparty (player avatar + username, `NPC`, or the fee room) with the time, plus the unit price as `xxx Cr/u` (price changes show `old → new Cr`). The `@` prefix is removed, and the full exact balance is now shown in the detail sheet.
+- **Transaction detail sheet**: Tap any ledger entry to open a receipt-style detail sheet with the resource icon, signed amount, unit price (up to 8 decimals), exact post-trade balance, full timestamp with Tick, Owner / Dealer / `NPC` counterparties with avatars and shortcuts to player profiles and rooms, Order Book and Resource Guide shortcuts, and a collapsible "More info" section with copyable entry ID, order ID, user IDs, and resource code. Listing-fee refunds are labelled as refunds.
+- **Counterparty avatars without 429 bursts**: Usernames and avatars are resolved through the persistent user directory cache with at most 2 concurrent requests, at least 250 ms between requests, up to 16 prefetches per page, and a 60 s cool-down after HTTP 429. Demo Mode resolves them locally with zero network requests.
+- Fixed duplicated parentheses in Simplified Chinese resource names on the detail sheet (e.g. `氧 (Oxygen) (O)`).
 
 ### 简体中文
-- **市场手动刷新同步更新余额**：在市场主页下拉刷新，或手动刷新订单簿与资源详情页时，现在会顺带轻量拉取 `/api/auth/me`（带并发复用与 1.5 秒节流），原地更新信用点与账号级资源余额（`Pixel`、`CPU Unlock`、`Access Key`、`Subscription Token`），无需再等待总览 3 分钟缓存过期。
-- **修复 Android 正式版连接 HTTP 明文私服受阻**：通过 Expo Config Plugin 为 Android 安装包开启 `android:usesCleartextTraffic="true"`，解决正式版连局域网或自建 HTTP 私服时触发 `CLEARTEXT communication not permitted` 报错的问题。
+- **资金流水改为两行并按日期分组**：市场 → 资金流水每条改成 2 行，并按本地日期分组（「今天」「昨天」或日期标题）。第 1 行为资源名 × 数量与红绿变动额；第 2 行为交易方（玩家头像 + 用户名、`NPC` 或手续费房间）加时间，右侧为单价 `xxx Cr/个`（改价显示 `旧价 → 新价 Cr`）。去掉了容易误读的 `@` 前缀，完整精确余额改到详情页查看。
+- **新增交易详情页**：点任意一条流水即可打开收据式详情页，展示资源图标与变动额、最多 8 位小数的单价、成交后精确余额、完整时间与 Tick、Owner / Dealer / `NPC` 交易方（带头像，可跳转玩家档案与房间）、查看盘口与资源图鉴入口，以及可折叠的「更多信息」（可复制流水 ID、订单 ID、用户 ID 与资源代码）；挂单手续费退还单独标注为「退费」。
+- **交易方头像防 429 限流**：用户名与头像通过持久化用户目录缓存解析，最多 2 个并发、请求间隔不少于 250 ms、每页最多预取 16 个，遇到 HTTP 429 自动冷却 60 秒；演示模式本地解析，零网络请求。
+- 修复详情页资源名在简体中文下重复括号的问题（如 `氧 (Oxygen) (O)`）。
 
 ## [0.3.0] - 2026-12-19
 
@@ -59,6 +63,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Browse the full virtualized order book beyond the previous 60-order limit. Prices use thousands separators and cumulative bars show depth. Sort by price in either direction, freight-adjusted price, quantity or distance, and filter by room or order ID.
 - Overview snapshots show global holdings and individual Terminal inventories for energy freight estimates. The market caches 14-day average price statistics for 30 minutes without background polling.
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
+- **Market manual refresh syncs account balance**: Pulling to refresh on Market, or manually refreshing the Order Book and Resource Detail views, now also fetches `/api/auth/me` (with in-flight deduplication and 1.5 s throttling) to update Credits and account-level resource balances (`Pixel`, `CPU Unlock`, `Access Key`, `token`) in place without waiting for the 3-minute Overview cache.
+- **Android HTTP private server support**: Enabled `android:usesCleartextTraffic="true"` via an Expo Config Plugin so Android release builds can connect to self-hosted HTTP Screeps private servers (LAN IP or public HTTP endpoints) instead of failing with `CLEARTEXT communication not permitted`.
 
 #### Room view
 - Fixed the Live Room Inspector showing a meaningless `Hits 0` card and hiding the RCL 1–7 upgrade progress bar when servers send `hits: 0`, `hitsMax: 0`, and `progressTotal: 0` on a `controller` (also suppressing generic `0/0` hits cards while keeping valid `0 / max` durability states such as regrowing `terminalNode` objects), removed the duplicate `Upgrade Progress` row from Controller Details for RCL 1–7 (keeping `Max Level (RCL 8)` for RCL 8), passed the active locale to progress-bar number formatting, and added narrow-screen auto-scaling so large RCL 7 progress values fit cleanly on a single line.
@@ -179,6 +185,8 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 全量虚拟化盘口移除 60 条上限，显示精确千分位单价与累计深度条。支持单价升降序、含路费单价、数量和距离排序，可按房间名或订单 ID 筛选。
 - 复用总览快照展示跨服资产与单房 Terminal 库存，预估能量路费。14 天均价统计缓存 30 分钟，无后台轮询。
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
+- **市场手动刷新同步更新余额**：在市场主页下拉刷新，或手动刷新订单簿与资源详情页时，现在会顺带轻量拉取 `/api/auth/me`（带并发复用与 1.5 秒节流），原地更新信用点与账号级资源余额（`Pixel`、`CPU Unlock`、`Access Key`、`Subscription Token`），无需再等待总览 3 分钟缓存过期。
+- **修复 Android 正式版连接 HTTP 明文私服受阻**：通过 Expo Config Plugin 为 Android 安装包开启 `android:usesCleartextTraffic="true"`，解决正式版连局域网或自建 HTTP 私服时触发 `CLEARTEXT communication not permitted` 报错的问题。
 
 #### 房间视图
 - 修复实时房间检查器在服务端对控制器返回 `hits: 0`、`hitsMax: 0`、`progressTotal: 0` 时错误展示无意义 `Hits 0` 卡片并吞掉 RCL 1–7 升级进度条的问题（同时过滤通用 `0/0` 无效血量卡片，保留 `terminalNode` 再生期等合法 `0 / max` 状态）；移除 RCL 1–7 控制器详情区重复的「升级进度」文本行（RCL 8 保留「已满级 (RCL 8)」）；补齐进度条大数格式化的语言参数透传，并加固窄屏单行防溢出与自动缩字。
