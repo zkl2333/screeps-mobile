@@ -10,7 +10,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  MapPin,
   Minus,
   Percent,
   Plus,
@@ -40,8 +39,11 @@ import {
   formatCompactCredits,
   formatExactCreditPrice,
   formatMarketCatalogSubtitle,
+  formatMoneyHistoryRowUnitPrice,
   formatMoneyHistoryShortId,
+  formatMoneyHistoryTime,
   formatOrdersCountLabel,
+  groupMoneyHistoryByDate,
   isIntershardOrderGroup,
   isAccountMarketResource,
   OFFICIAL_ACCOUNT_CATALOG,
@@ -51,6 +53,7 @@ import {
   getMoneyHistoryTypeLabel,
   isSeasonShard,
   matchesMarketResourceSearch,
+  parseMoneyHistoryDate,
   resolveAccountResourceOwnedCount,
   resolveMarketDetailShard,
   resolveMoneyHistoryCounterparty,
@@ -58,6 +61,7 @@ import {
   type MarketOrderEntry,
   type MarketResourceIndexItem,
   type MoneyHistoryEntry,
+  type MoneyHistoryListItem,
 } from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
@@ -93,10 +97,11 @@ type PendingHistoryAction =
   | {kind: 'room'; roomName: string; shard: string}
   | {kind: 'playerProfile'; userId: string};
 
-function formatHistoryDateTime(iso: string): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+function formatHistoryDateTime(
+  entry: Pick<MoneyHistoryEntry, 'date' | 'timestamp'>,
+): string {
+  const d = parseMoneyHistoryDate(entry);
+  if (!d) return '—';
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
@@ -763,21 +768,44 @@ function AccountMarket() {
     setSelectedHistoryItem(item);
   }, []);
 
+  const moneyHistoryListItems = useMemo(
+    () => groupMoneyHistoryByDate(moneyHistory, {locale}),
+    [locale, moneyHistory],
+  );
+
   const renderMoneyHistoryItem = useCallback(
-    ({item, index}: {item: MoneyHistoryEntry; index: number}) => (
-      <MoneyHistoryRow
-        item={item}
-        isFirst={index === 0}
-        isLast={index === moneyHistory.length - 1}
-        currentUserId={userId}
-        serverUrl={serverUrl}
-        token={token}
-        mode={mode}
-        profileId={profileId}
-        onPress={handleSelectHistoryItem}
-      />
-    ),
-    [handleSelectHistoryItem, mode, moneyHistory.length, profileId, serverUrl, token, userId],
+    ({item, index}: {item: MoneyHistoryListItem; index: number}) => {
+      if (item.kind === 'header') {
+        return (
+          <View
+            accessibilityRole="header"
+            style={[
+              styles.historyDateHeader,
+              index > 0 && styles.historyDateHeaderSpaced,
+            ]}>
+            <Text
+              style={[styles.historyDateHeaderText, {color: palette.textMuted}]}
+              numberOfLines={1}>
+              {item.label}
+            </Text>
+          </View>
+        );
+      }
+      return (
+        <MoneyHistoryRow
+          item={item.entry}
+          isFirst={item.isFirst}
+          isLast={item.isLast}
+          currentUserId={userId}
+          serverUrl={serverUrl}
+          token={token}
+          mode={mode}
+          profileId={profileId}
+          onPress={handleSelectHistoryItem}
+        />
+      );
+    },
+    [handleSelectHistoryItem, mode, palette.textMuted, profileId, serverUrl, token, userId],
   );
 
   const indexErrorHeader = useMemo(
@@ -1191,9 +1219,10 @@ function AccountMarket() {
         </ScrollView>
       ) : (
         <FlashList
-          data={moneyHistory}
+          data={moneyHistoryListItems}
+          getItemType={item => item.kind}
           extraData={`${appearance}:${locale}:${compactNumberStylePreference}`}
-          keyExtractor={item => item.id}
+          keyExtractor={item => item.key}
           renderItem={renderMoneyHistoryItem}
           ListHeaderComponent={historyErrorHeader}
           ListEmptyComponent={
@@ -1448,11 +1477,6 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
   const isRefund = item.feeKind === 'refund';
   const isFee = item.type === 'market.fee' || (item.feeKind !== null && !isRefund);
   const resourceInfo = item.resourceType ? getMarketResourceInfo(item.resourceType, locale) : null;
-  const showCodeInline = Boolean(
-    item.resourceType &&
-      resourceInfo &&
-      shouldShowMarketCodeInline(resourceInfo.shortName, item.resourceType),
-  );
 
   const counterparty = resolveMoneyHistoryCounterparty(item, currentUserId);
   const counterpartyPlayerId = counterparty.kind === 'player' ? counterparty.userId : null;
@@ -1464,39 +1488,6 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
     userId: counterpartyPlayerId,
     fetchOnDemand: false,
   });
-
-  let typeTag: {label: string; color: string; bg: string} | null = null;
-  if (isRefund) {
-    typeTag = {
-      label: t('screens.market.historyTags.refund'),
-      color: palette.success,
-      bg: palette.successSoft,
-    };
-  } else if (item.type === 'market.sell') {
-    typeTag = {
-      label: t('screens.market.historyTags.sell'),
-      color: palette.success,
-      bg: palette.successSoft,
-    };
-  } else if (item.type === 'market.buy') {
-    typeTag = {
-      label: t('screens.market.historyTags.buy'),
-      color: palette.danger,
-      bg: palette.dangerSoft,
-    };
-  } else if (isFee) {
-    typeTag = {
-      label: t('screens.market.historyTags.fee'),
-      color: sellTint,
-      bg: palette.warningSoft,
-    };
-  } else if (item.type === 'market' && item.resourceType) {
-    typeTag = {
-      label: t('screens.market.historyTags.trade'),
-      color: deltaColor,
-      bg: isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted,
-    };
-  }
 
   let primaryTitle: string;
   if (resourceInfo) {
@@ -1517,14 +1508,9 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
   } else if (item.feeKind === 'create') {
     primaryTitle = t('market.moneyFeeActions.create');
   } else {
-    typeTag = null;
     primaryTitle = getMoneyHistoryTypeLabel(item.type, locale);
   }
 
-  const orderSideTagLabel =
-    (isFee || isRefund) && item.orderSide ? t(`market.orderSides.${item.orderSide}`) : null;
-
-  const neutralChipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.07)';
   const fallbackIconBg = isRefund
     ? palette.successSoft
     : isFee
@@ -1538,22 +1524,13 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
   const route = [item.roomName, item.targetRoomName]
     .filter((room): room is string => Boolean(room))
     .join(' → ');
-  const shortOrderId = formatMoneyHistoryShortId(item.orderId);
   const shortCounterpartyId = formatMoneyHistoryShortId(counterpartyPlayerId);
-
-  let priceLabel: string | null = null;
-  if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
-    priceLabel = `@ ${formatCreditPrice(item.oldPrice, locale, compactNumberStylePreference)} → ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`;
-  } else if (item.price !== null) {
-    priceLabel = `@ ${formatCreditPrice(item.price, locale, compactNumberStylePreference)} Cr`;
-  }
-
-  const hasLeftMeta =
-    counterparty.kind === 'player' ||
-    counterparty.kind === 'npc' ||
-    Boolean(route) ||
-    Boolean(shortOrderId);
-  const hasMetaRow = hasLeftMeta || Boolean(priceLabel);
+  const timeLabel = formatMoneyHistoryTime(item);
+  const priceLabel = formatMoneyHistoryRowUnitPrice(
+    item,
+    locale,
+    compactNumberStylePreference,
+  );
 
   return (
     <Pressable
@@ -1561,6 +1538,7 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
       accessibilityLabel={t('screens.market.historyItemA11y', {
         title: primaryTitle,
         delta: item.formattedChange,
+        time: formatHistoryDateTime(item),
       })}
       onPress={() => onPress(item)}
       style={({pressed}) => [
@@ -1616,148 +1594,134 @@ const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
 
         <View style={styles.historyContentCol}>
           <View style={styles.historyTopRow}>
-            <View style={styles.historyBadgesWrap}>
-              {typeTag ? (
-                <View style={[styles.sideTag, {backgroundColor: typeTag.bg}]}>
-                  <Text style={[styles.sideTagText, {color: typeTag.color}]} numberOfLines={1}>
-                    {typeTag.label}
-                  </Text>
-                </View>
-              ) : null}
-              {orderSideTagLabel ? (
-                <View style={[styles.sideTag, {backgroundColor: neutralChipBg}]}>
-                  <Text
-                    style={[styles.sideTagText, {color: palette.textSecondary}]}
-                    numberOfLines={1}>
-                    {orderSideTagLabel}
-                  </Text>
-                </View>
-              ) : null}
-              {item.shard ? (
-                <View style={[styles.shardMicroTag, {backgroundColor: neutralChipBg}]}>
-                  <Text
-                    style={[styles.shardMicroTagText, {color: palette.textSecondary}]}
-                    numberOfLines={1}>
-                    {item.shard}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
+            <Text
+              style={[styles.historyMainTitle, {color: palette.textPrimary}]}
+              numberOfLines={1}
+              ellipsizeMode="tail">
+              {primaryTitle}
+            </Text>
             <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
               {item.formattedChange}
             </Text>
           </View>
 
-          <Text
-            style={[styles.historyMainTitle, {color: palette.textPrimary}]}
-            numberOfLines={2}>
-            {primaryTitle}
-            {showCodeInline && item.resourceType ? (
-              <Text style={[styles.historyMainCode, {color: palette.textMuted}]}>
-                {`  ${item.resourceType}`}
-              </Text>
-            ) : null}
-          </Text>
-
-          {hasMetaRow ? (
-            <View style={styles.historyMetaRow}>
-              <View style={styles.historyMetaLeft}>
-                {counterparty.kind === 'player' ? (
-                  resolvedCounterparty?.username ? (
-                    <>
-                      <PlayerBadge
-                        username={resolvedCounterparty.username}
-                        badge={resolvedCounterparty.badge}
-                        serverUrl={serverUrl}
-                        token={token}
-                        mode={mode}
-                        size={18}
-                      />
-                      <Text
-                        style={[styles.historyPartyName, {color: palette.textSecondary}]}
-                        numberOfLines={1}>
-                        {resolvedCounterparty.username}
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <View
-                        style={[
-                          styles.historyAvatarPlaceholder,
-                          {
-                            backgroundColor: isDark
-                              ? 'rgba(255, 255, 255, 0.08)'
-                              : 'rgba(60, 60, 67, 0.08)',
-                            borderColor: isDark
-                              ? 'rgba(255, 255, 255, 0.14)'
-                              : 'rgba(60, 60, 67, 0.12)',
-                          },
-                        ]}>
-                        <AppIcon
-                          sf="person.fill"
-                          size={9}
-                          color={palette.textMuted}
-                          fallback={<User size={10} color={palette.textMuted} />}
-                        />
-                      </View>
-                      {shortCounterpartyId ? (
-                        <Text
-                          style={[styles.historyMetaMono, {color: palette.textMuted}]}
-                          numberOfLines={1}>
-                          {shortCounterpartyId}
-                        </Text>
-                      ) : null}
-                    </>
-                  )
-                ) : counterparty.kind === 'npc' ? (
-                  <View style={[styles.sideTag, {backgroundColor: neutralChipBg}]}>
+          <View style={styles.historySubRow}>
+            <View style={styles.historySubLeft}>
+              {isFee || isRefund ? (
+                <>
+                  <Text
+                    style={[
+                      styles.historySubTextStrong,
+                      {color: isRefund ? palette.success : sellTint},
+                    ]}
+                    numberOfLines={1}>
+                    {isRefund
+                      ? t('screens.market.historyTags.refund')
+                      : t('screens.market.historyTags.fee')}
+                  </Text>
+                  {route ? (
                     <Text
-                      style={[styles.sideTagText, {color: palette.textSecondary}]}
-                      numberOfLines={1}>
-                      {t('market.npc')}
+                      style={[styles.historySubTextShrink, {color: palette.textSecondary}]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail">
+                      {`· ${route}`}
                     </Text>
-                  </View>
-                ) : route ? (
+                  ) : null}
+                  <Text
+                    style={[styles.historySubTextFixed, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {`· ${timeLabel}`}
+                  </Text>
+                </>
+              ) : counterparty.kind === 'player' ? (
+                resolvedCounterparty?.username ? (
                   <>
-                    <AppIcon
-                      sf="mappin"
-                      size={11}
-                      color={palette.textMuted}
-                      fallback={<MapPin size={12} color={palette.textMuted} />}
+                    <PlayerBadge
+                      username={resolvedCounterparty.username}
+                      badge={resolvedCounterparty.badge}
+                      serverUrl={serverUrl}
+                      token={token}
+                      mode={mode}
+                      size={14}
                     />
                     <Text
-                      style={[styles.historyMetaMono, {color: palette.textSecondary}]}
+                      style={[styles.historySubTextShrink, {color: palette.textSecondary}]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail">
+                      {resolvedCounterparty.username}
+                    </Text>
+                    <Text
+                      style={[styles.historySubTextFixed, {color: palette.textSecondary}]}
                       numberOfLines={1}>
-                      {route}
+                      {`· ${timeLabel}`}
                     </Text>
                   </>
-                ) : shortOrderId ? (
+                ) : (
+                  <>
+                    <View
+                      style={[
+                        styles.historyAvatarPlaceholder,
+                        {
+                          backgroundColor: isDark
+                            ? 'rgba(255, 255, 255, 0.08)'
+                            : 'rgba(60, 60, 67, 0.08)',
+                          borderColor: isDark
+                            ? 'rgba(255, 255, 255, 0.14)'
+                            : 'rgba(60, 60, 67, 0.12)',
+                        },
+                      ]}>
+                      <AppIcon
+                        sf="person.fill"
+                        size={7}
+                        color={palette.textMuted}
+                        fallback={<User size={8} color={palette.textMuted} />}
+                      />
+                    </View>
+                    {shortCounterpartyId ? (
+                      <Text
+                        style={[styles.historySubTextShrink, {color: palette.textMuted}]}
+                        numberOfLines={1}
+                        ellipsizeMode="tail">
+                        {shortCounterpartyId}
+                      </Text>
+                    ) : null}
+                    <Text
+                      style={[styles.historySubTextFixed, {color: palette.textMuted}]}
+                      numberOfLines={1}>
+                      {shortCounterpartyId ? `· ${timeLabel}` : timeLabel}
+                    </Text>
+                  </>
+                )
+              ) : counterparty.kind === 'npc' ? (
+                <>
                   <Text
-                    style={[styles.historyMetaMono, {color: palette.textMuted}]}
+                    style={[styles.historySubTextStrong, {color: palette.textSecondary}]}
                     numberOfLines={1}>
-                    {shortOrderId}
+                    {t('market.npc')}
                   </Text>
-                ) : null}
-              </View>
-
-              {priceLabel ? (
+                  <Text
+                    style={[styles.historySubTextFixed, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {item.shard ? `· ${item.shard} · ${timeLabel}` : `· ${timeLabel}`}
+                  </Text>
+                </>
+              ) : (
                 <Text
-                  style={[styles.historyUnitPrice, {color: palette.textSecondary}]}
-                  numberOfLines={1}>
-                  {priceLabel}
+                  style={[styles.historySubTextShrink, {color: palette.textSecondary}]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {item.shard ? `${item.shard} · ${timeLabel}` : timeLabel}
                 </Text>
-              ) : null}
+              )}
             </View>
-          ) : null}
 
-          <View style={styles.historyBottomRow}>
-            <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
-              {formatHistoryDateTime(item.date)}
-            </Text>
-            <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
-              {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
-            </Text>
+            {priceLabel ? (
+              <Text
+                style={[styles.historyUnitPrice, {color: palette.textSecondary}]}
+                numberOfLines={1}>
+                {priceLabel}
+              </Text>
+            ) : null}
           </View>
         </View>
 
@@ -2180,21 +2144,35 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     marginLeft: 59,
   },
+  historyDateHeader: {
+    paddingHorizontal: 4,
+    paddingTop: 6,
+    paddingBottom: 5,
+  },
+  historyDateHeaderSpaced: {
+    paddingTop: 12,
+  },
+  historyDateHeaderText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.1,
+  },
   historyRow: {
     overflow: 'hidden',
   },
   historyRowInner: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingLeft: 12,
+    alignItems: 'center',
+    minHeight: 58,
+    paddingLeft: 14,
     paddingRight: 10,
-    paddingVertical: 11,
+    paddingVertical: 10,
     gap: 10,
   },
   historyIconCol: {
     width: 32,
     alignItems: 'center',
-    paddingTop: 1,
+    justifyContent: 'center',
     flexShrink: 0,
   },
   historyFallbackIcon: {
@@ -2213,120 +2191,88 @@ const styles = StyleSheet.create({
   historyContentCol: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 3,
   },
   historyTopRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
     gap: 8,
   },
-  historyBadgesWrap: {
-    flex: 1,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 5,
-    minWidth: 0,
-  },
-  shardMicroTag: {
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
-    borderRadius: 4,
-    borderCurve: 'continuous',
-    flexShrink: 0,
-  },
-  shardMicroTagText: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    fontFamily: MONO_FONT,
-  },
   historyMainTitle: {
-    fontSize: 15,
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14.5,
     fontWeight: '600',
-    lineHeight: 20,
-  },
-  historyMainCode: {
-    fontSize: 11.5,
-    fontWeight: '500',
-    fontFamily: MONO_FONT,
+    lineHeight: 19,
   },
   historyDelta: {
     fontSize: 14.5,
     fontWeight: '700',
-    fontFamily: MONO_FONT,
+    lineHeight: 19,
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
-  historyMetaRow: {
+  historySubRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    minHeight: 18,
   },
-  historyMetaLeft: {
+  historySubLeft: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
   },
   historyAvatarPlaceholder: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  historyPartyName: {
-    fontSize: 12,
-    fontWeight: '500',
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  historyMetaMono: {
+  historySubTextStrong: {
     fontSize: 11.5,
-    fontFamily: MONO_FONT,
+    fontWeight: '600',
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  historySubTextShrink: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    lineHeight: 16,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
     minWidth: 0,
+  },
+  historySubTextFixed: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   historyUnitPrice: {
     fontSize: 11.5,
-    fontFamily: MONO_FONT,
+    fontWeight: '500',
+    lineHeight: 16,
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
-  },
-  historyBottomRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginTop: 1,
-  },
-  historyTime: {
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 0,
-  },
-  historyBalance: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
-    textAlign: 'right',
   },
   historyChevronCol: {
-    alignSelf: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
     paddingLeft: 2,
   },
   historyRowSeparator: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 54,
+    marginLeft: 56,
   },
   footerWrap: {
     paddingTop: SPACING.md,

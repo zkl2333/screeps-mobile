@@ -1094,6 +1094,250 @@ export function formatMoneyHistoryUnitPrice(
   }).format(price);
 }
 
+/**
+ * Format compact unit price for a money history row or summary without an `@` prefix.
+ * Preserves `compactStyle` for large prices (e.g. `662.42万 Cr/个` / `6.62M Cr/u`).
+ */
+export function formatMoneyHistoryRowUnitPrice(
+  item: Pick<MoneyHistoryEntry, 'feeKind' | 'oldPrice' | 'price'>,
+  locale?: SupportedLocale,
+  compactStyle?: CompactNumberStylePreference,
+): string | null {
+  if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
+    const fromPrice = formatCreditPrice(item.oldPrice, locale, compactStyle);
+    const toPrice = formatCreditPrice(item.price, locale, compactStyle);
+    return `${fromPrice} → ${toPrice} Cr`;
+  }
+  if (item.price !== null) {
+    const activeLocale = locale ?? getActiveLocale();
+    const formatted = formatCreditPrice(item.price, activeLocale, compactStyle);
+    return t('screens.market.historyUnitPrice', {
+      price: formatted,
+      lng: activeLocale,
+    });
+  }
+  return null;
+}
+
+export interface MoneyHistoryDateParts {
+  year: number;
+  month: number;
+  day: number;
+}
+
+export type MoneyHistoryDateGroupKind =
+  | 'today'
+  | 'yesterday'
+  | 'sameYear'
+  | 'otherYear'
+  | 'unknown';
+
+export type MoneyHistoryListItem =
+  | {
+      kind: 'header';
+      key: string;
+      dateKey: string;
+      label: string;
+      groupKind: MoneyHistoryDateGroupKind;
+    }
+  | {
+      kind: 'row';
+      key: string;
+      entry: MoneyHistoryEntry;
+      isFirst: boolean;
+      isLast: boolean;
+    };
+
+export interface GroupMoneyHistoryOptions {
+  nowMs?: number;
+  locale?: SupportedLocale;
+  /** Optional local calendar extractor (defaults to JS local Date getters) for cross-timezone tests. */
+  getDateParts?: (date: Date) => MoneyHistoryDateParts;
+  /** Optional formatter override for section header labels. */
+  formatHeaderLabel?: (info: {
+    groupKind: MoneyHistoryDateGroupKind;
+    parts: MoneyHistoryDateParts | null;
+    locale: SupportedLocale;
+  }) => string;
+}
+
+const EN_SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+export function parseMoneyHistoryDate(
+  entry: Pick<MoneyHistoryEntry, 'date' | 'timestamp'>,
+): Date | null {
+  const rawDate: unknown = entry.date;
+  if (typeof rawDate === 'number' && Number.isFinite(rawDate)) {
+    const d = new Date(rawDate);
+    if (!Number.isNaN(d.getTime())) return d;
+  } else if (typeof rawDate === 'string') {
+    const trimmed = rawDate.trim();
+    if (trimmed) {
+      const parsed = /^\d+$/.test(trimmed) ? new Date(Number(trimmed)) : new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+  }
+  if (typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) && entry.timestamp > 0) {
+    const fallback = new Date(entry.timestamp);
+    if (!Number.isNaN(fallback.getTime())) return fallback;
+  }
+  return null;
+}
+
+export function formatMoneyHistoryTime(
+  entry: Pick<MoneyHistoryEntry, 'date' | 'timestamp'>,
+): string {
+  const d = parseMoneyHistoryDate(entry);
+  if (!d) return '—';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${min}`;
+}
+
+function defaultLocalDateParts(date: Date): MoneyHistoryDateParts {
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+  };
+}
+
+function formatMoneyHistoryDateKey(parts: MoneyHistoryDateParts): string {
+  const mm = String(parts.month).padStart(2, '0');
+  const dd = String(parts.day).padStart(2, '0');
+  return `${parts.year}-${mm}-${dd}`;
+}
+
+function defaultFormatMoneyHistoryHeader({
+  groupKind,
+  parts,
+  locale,
+}: {
+  groupKind: MoneyHistoryDateGroupKind;
+  parts: MoneyHistoryDateParts | null;
+  locale: SupportedLocale;
+}): string {
+  if (groupKind === 'unknown' || !parts) return '—';
+  const mm = String(parts.month).padStart(2, '0');
+  const dd = String(parts.day).padStart(2, '0');
+  const shortDate =
+    locale === 'zh-Hans'
+      ? `${mm}-${dd}`
+      : `${EN_SHORT_MONTHS[parts.month - 1] ?? mm} ${parts.day}`;
+
+  if (groupKind === 'today') {
+    return t('screens.market.historyDateToday', {date: shortDate, lng: locale});
+  }
+  if (groupKind === 'yesterday') {
+    return t('screens.market.historyDateYesterday', {date: shortDate, lng: locale});
+  }
+  if (groupKind === 'sameYear') {
+    return shortDate;
+  }
+  return locale === 'zh-Hans'
+    ? `${parts.year}-${mm}-${dd}`
+    : `${shortDate}, ${parts.year}`;
+}
+
+/**
+ * Flatten money history entries into alternating section headers and card rows
+ * grouped by consecutive local calendar days without re-sorting.
+ */
+export function groupMoneyHistoryByDate(
+  entries: readonly MoneyHistoryEntry[],
+  options: GroupMoneyHistoryOptions = {},
+): MoneyHistoryListItem[] {
+  if (entries.length === 0) return [];
+  const locale = options.locale ?? getActiveLocale();
+  const extractParts = options.getDateParts ?? defaultLocalDateParts;
+  const formatHeader = options.formatHeaderLabel ?? defaultFormatMoneyHistoryHeader;
+
+  const nowParts = extractParts(new Date(options.nowMs ?? Date.now()));
+  const todayKey = formatMoneyHistoryDateKey(nowParts);
+  const yesterdayUtc = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day - 1));
+  const yesterdayKey = formatMoneyHistoryDateKey({
+    year: yesterdayUtc.getUTCFullYear(),
+    month: yesterdayUtc.getUTCMonth() + 1,
+    day: yesterdayUtc.getUTCDate(),
+  });
+
+  const result: MoneyHistoryListItem[] = [];
+  const seenHeaderCounts = new Map<string, number>();
+  let currentDateKey: string | null = null;
+  let lastRowIndex = -1;
+
+  for (const entry of entries) {
+    const parsedDate = parseMoneyHistoryDate(entry);
+    const parts = parsedDate ? extractParts(parsedDate) : null;
+    const dateKey = parts ? formatMoneyHistoryDateKey(parts) : 'unknown';
+
+    if (dateKey !== currentDateKey) {
+      if (lastRowIndex >= 0) {
+        const prev = result[lastRowIndex];
+        if (prev.kind === 'row') {
+          prev.isLast = true;
+        }
+      }
+
+      let groupKind: MoneyHistoryDateGroupKind;
+      if (!parts) {
+        groupKind = 'unknown';
+      } else if (dateKey === todayKey) {
+        groupKind = 'today';
+      } else if (dateKey === yesterdayKey) {
+        groupKind = 'yesterday';
+      } else if (parts.year === nowParts.year) {
+        groupKind = 'sameYear';
+      } else {
+        groupKind = 'otherYear';
+      }
+
+      const occurrence = seenHeaderCounts.get(dateKey) ?? 0;
+      seenHeaderCounts.set(dateKey, occurrence + 1);
+      const headerKey = occurrence === 0 ? `header:${dateKey}` : `header:${dateKey}:${occurrence}`;
+
+      result.push({
+        kind: 'header',
+        key: headerKey,
+        dateKey,
+        label: formatHeader({groupKind, parts, locale}),
+        groupKind,
+      });
+
+      currentDateKey = dateKey;
+      result.push({
+        kind: 'row',
+        key: entry.id,
+        entry,
+        isFirst: true,
+        isLast: false,
+      });
+      lastRowIndex = result.length - 1;
+    } else {
+      result.push({
+        kind: 'row',
+        key: entry.id,
+        entry,
+        isFirst: false,
+        isLast: false,
+      });
+      lastRowIndex = result.length - 1;
+    }
+  }
+
+  if (lastRowIndex >= 0) {
+    const last = result[lastRowIndex];
+    if (last.kind === 'row') {
+      last.isLast = true;
+    }
+  }
+
+  return result;
+}
+
 export type MoneyHistoryCounterparty =
   | {kind: 'player'; userId: string}
   | {kind: 'npc'}
@@ -1338,12 +1582,13 @@ function formatMoneyItemDetail(
     );
   }
 
-  if (fields.feeKind === 'change_price' && fields.oldPrice !== null && fields.price !== null) {
-    parts.push(
-      `@ ${formatCreditPrice(fields.oldPrice, locale, compactStyle)} → ${formatCreditPrice(fields.price, locale, compactStyle)}`,
-    );
-  } else if (fields.price !== null) {
-    parts.push(`@ ${formatCreditPrice(fields.price, locale, compactStyle)}`);
+  const formattedUnitPrice = formatMoneyHistoryRowUnitPrice(
+    {feeKind: fields.feeKind, oldPrice: fields.oldPrice, price: fields.price},
+    locale,
+    compactStyle,
+  );
+  if (formattedUnitPrice) {
+    parts.push(formattedUnitPrice);
   }
 
   const route = [fields.roomName, fields.targetRoomName]

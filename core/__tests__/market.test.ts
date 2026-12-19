@@ -34,11 +34,13 @@ import {
   formatMarketCatalogSubtitle,
   formatMarketOwnedLabel,
   formatMoneyHistoryDetailResourceName,
+  formatMoneyHistoryRowUnitPrice,
   formatMoneyHistoryShortId,
   formatMoneyHistoryUnitPrice,
   formatOrdersCountLabel,
   getMarketResourceInfo,
   getResourceVisualBadge,
+  groupMoneyHistoryByDate,
   isNpcMarketRoom,
   isSeasonShard,
   matchesMarketResourceSearch,
@@ -46,6 +48,7 @@ import {
   normalizeMarketStats,
   normalizeMoneyHistory,
   normalizeMyMarketOrders,
+  parseMoneyHistoryDate,
   resolveAccountResourceOwnedCount,
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
@@ -578,7 +581,7 @@ test('cached history updates unit prices independently from exact deltas and bal
       assert.equal(formatCompactCredits(raw[0].balance, 'zh-Hans', pref), credits);
       assert.equal(formatCreditPrice(raw[0].market.price, 'zh-Hans', pref), price);
       const [entry] = normalizeMoneyHistory(raw, 'zh-Hans', pref);
-      assert.equal(entry.detail, `@ ${price}`);
+      assert.equal(entry.detail, `${price} Cr/个`);
       setActiveCompactNumberStylePreference(pref);
       assert.equal(cached.detail, entry.detail);
       assert.equal(formatCompactCredits(raw[0].balance, 'zh-Hans'), credits);
@@ -1050,9 +1053,9 @@ test('normalizeMoneyHistory omits dirty or account-item room names from detail',
     'en',
   );
 
-  assert.equal(entries[0].detail, 'energy × 100 · @ 5');
-  assert.equal(entries[1].detail, 'energy × 100 · @ 5 · W2N2');
-  assert.equal(entries[2].detail, 'pixel × 1 · @ 20,000');
+  assert.equal(entries[0].detail, 'energy × 100 · 5 Cr/u');
+  assert.equal(entries[1].detail, 'energy × 100 · 5 Cr/u · W2N2');
+  assert.equal(entries[2].detail, 'pixel × 1 · 20,000 Cr/u');
 });
 
 test('formatCompactOrExactCreditPrice preserves exact sub-million prices and switches to high-precision compact units at 1M+', () => {
@@ -1194,7 +1197,7 @@ test('normalizeMoneyHistory extracts nested order fee fields, preserves exact ba
     assert.equal(createFee.targetRoomName, null);
     assert.equal(createFee.orderId, null);
     assert.equal(createFee.formattedBalance, '627,820,830.2');
-    assert.equal(createFee.detail, 'XUH2O × 20,000 · 卖单 · @ 24.8 · W14N23');
+    assert.equal(createFee.detail, 'XUH2O × 20,000 · 卖单 · 24.8 Cr/个 · W14N23');
 
     // 2. Nested extendOrder fee
     const extendFee = entries[1];
@@ -1218,7 +1221,7 @@ test('normalizeMoneyHistory extracts nested order fee fields, preserves exact ba
     assert.equal(repriceFee.price, 24.8);
     assert.equal(repriceFee.orderId, '65a1b2c3d4e5f6');
     assert.equal(repriceFee.formattedBalance, '627,851,830.2');
-    assert.equal(repriceFee.detail, '改价 · @ 20.5 → 24.8 · #d4e5f6');
+    assert.equal(repriceFee.detail, '改价 · 20.5 → 24.8 Cr · #d4e5f6');
 
     // 4. Legacy top-level market entry + dirty roomName sanitization
     const legacy = entries[3];
@@ -1232,7 +1235,7 @@ test('normalizeMoneyHistory extracts nested order fee fields, preserves exact ba
     assert.equal(legacy.targetRoomName, 'E43N29');
     assert.equal(legacy.dealer, 'Alice');
     assert.equal(legacy.formattedBalance, '627,856,130.2');
-    assert.equal(legacy.detail, 'H × 600 · @ 363.56 · E43N29 · 对手 Alice');
+    assert.equal(legacy.detail, 'H × 600 · 363.56 Cr/个 · E43N29 · 对手 Alice');
 
     // English locale check for nested fee details
     const enEntries = normalizeMoneyHistory(
@@ -1260,7 +1263,7 @@ test('normalizeMoneyHistory extracts nested order fee fields, preserves exact ba
       'en',
     );
     assert.equal(enEntries[0].roomName, null);
-    assert.equal(enEntries[0].detail, 'pixel × 1 · Buy Order · @ 20,000');
+    assert.equal(enEntries[0].detail, 'pixel × 1 · Buy Order · 20,000 Cr/u');
   } finally {
     setActiveLocale(prevLocale);
   }
@@ -1387,15 +1390,15 @@ test('normalizeMoneyHistory extracts shard across top-level, market, and order f
 
     assert.equal(entries[0].id, 'top-shard-priority');
     assert.equal(entries[0].shard, 'shard3');
-    assert.equal(entries[0].detail, 'shard3 · energy × 1,000 · @ 170.9 · E1N1 → E2N2');
+    assert.equal(entries[0].detail, 'shard3 · energy × 1,000 · 170.9 Cr/个 · E1N1 → E2N2');
 
     assert.equal(entries[1].id, 'market-shard');
     assert.equal(entries[1].shard, 'shard1');
-    assert.equal(entries[1].detail, 'shard1 · U × 5,000 · @ 10 · E23S11');
+    assert.equal(entries[1].detail, 'shard1 · U × 5,000 · 10 Cr/个 · E23S11');
 
     assert.equal(entries[2].id, 'order-shard');
     assert.equal(entries[2].shard, 'shard2');
-    assert.equal(entries[2].detail, 'shard2 · H × 2,000 · 买单 · @ 12 · W8S4');
+    assert.equal(entries[2].detail, 'shard2 · H × 2,000 · 买单 · 12 Cr/个 · W8S4');
 
     assert.equal(entries[3].id, 'top-shard-no-market');
     assert.equal(entries[3].shard, 'shard0');
@@ -2014,4 +2017,149 @@ test('formatMoneyHistoryDetailResourceName avoids double parentheses across en a
   assert.equal(formatMoneyHistoryShortId('xy'), '#xy');
   assert.equal(formatMoneyHistoryShortId('   '), null);
   assert.equal(formatMoneyHistoryShortId(null), null);
+});
+
+test('groupMoneyHistoryByDate groups consecutive days with localized headers and preserves order', () => {
+  const fixedOffsetParts = (offsetHours: number) => (date: Date) => {
+    const shifted = new Date(date.getTime() + offsetHours * 3_600_000);
+    return {
+      year: shifted.getUTCFullYear(),
+      month: shifted.getUTCMonth() + 1,
+      day: shifted.getUTCDate(),
+    };
+  };
+
+  assert.deepEqual(groupMoneyHistoryByDate([]), []);
+
+  const makeEntry = (id: string, date: string, timestamp = 0) =>
+    normalizeMoneyHistory([{_id: id, date, type: 'market.sell', change: 100, balance: 1000}], 'zh-Hans').map(
+      entry => ({...entry, timestamp: entry.timestamp || timestamp}),
+    )[0];
+
+  const nowMs = Date.parse('2026-12-19T13:00:00.000Z'); // 21:00 CST (+8)
+  const entries = [
+    makeEntry('today-1', '2026-12-19T12:14:00.000Z'),
+    makeEntry('today-2', '2026-12-19T08:05:00.000Z'),
+    makeEntry('yesterday-1', '2026-12-18T15:30:00.000Z'),
+    makeEntry('same-year-1', '2026-12-15T01:00:00.000Z'),
+    makeEntry('prev-year-1', '2025-07-10T06:00:00.000Z'),
+  ];
+
+  // zh-Hans labels in UTC+8
+  const zhGrouped = groupMoneyHistoryByDate(entries, {
+    nowMs,
+    locale: 'zh-Hans',
+    getDateParts: fixedOffsetParts(8),
+  });
+  assert.deepEqual(
+    zhGrouped.map(item =>
+      item.kind === 'header'
+        ? {kind: item.kind, label: item.label, groupKind: item.groupKind}
+        : {kind: item.kind, id: item.entry.id, isFirst: item.isFirst, isLast: item.isLast},
+    ),
+    [
+      {kind: 'header', label: '今天 · 12-19', groupKind: 'today'},
+      {kind: 'row', id: 'today-1', isFirst: true, isLast: false},
+      {kind: 'row', id: 'today-2', isFirst: false, isLast: true},
+      {kind: 'header', label: '昨天 · 12-18', groupKind: 'yesterday'},
+      {kind: 'row', id: 'yesterday-1', isFirst: true, isLast: true},
+      {kind: 'header', label: '12-15', groupKind: 'sameYear'},
+      {kind: 'row', id: 'same-year-1', isFirst: true, isLast: true},
+      {kind: 'header', label: '2025-07-10', groupKind: 'otherYear'},
+      {kind: 'row', id: 'prev-year-1', isFirst: true, isLast: true},
+    ],
+  );
+
+  // en labels in UTC+8
+  const enGrouped = groupMoneyHistoryByDate(entries, {
+    nowMs,
+    locale: 'en',
+    getDateParts: fixedOffsetParts(8),
+  });
+  assert.deepEqual(
+    enGrouped.filter(item => item.kind === 'header').map(item => item.label),
+    ['Today · Dec 19', 'Yesterday · Dec 18', 'Dec 15', 'Jul 10, 2025'],
+  );
+
+  // Cross-timezone flip: 2026-12-18T20:00:00Z is Dec 19 in UTC+8 but Dec 18 in UTC-5
+  const boundaryEntry = makeEntry('tz-edge', '2026-12-18T20:00:00.000Z');
+  const utcPlus8 = groupMoneyHistoryByDate([boundaryEntry], {
+    nowMs,
+    locale: 'zh-Hans',
+    getDateParts: fixedOffsetParts(8),
+  });
+  assert.equal(utcPlus8[0].kind === 'header' ? utcPlus8[0].label : '', '今天 · 12-19');
+
+  const utcMinus5 = groupMoneyHistoryByDate([boundaryEntry], {
+    nowMs,
+    locale: 'en',
+    getDateParts: fixedOffsetParts(-5),
+  });
+  assert.equal(utcMinus5[0].kind === 'header' ? utcMinus5[0].label : '', 'Yesterday · Dec 18');
+
+  // Preserves non-monotonic descending input order without re-sorting
+  const outOfOrder = [
+    makeEntry('a', '2026-12-15T10:00:00.000Z'),
+    makeEntry('b', '2026-12-19T10:00:00.000Z'),
+    makeEntry('c', '2026-12-15T09:00:00.000Z'),
+  ];
+  const preserved = groupMoneyHistoryByDate(outOfOrder, {
+    nowMs,
+    locale: 'zh-Hans',
+    getDateParts: fixedOffsetParts(0),
+  });
+  assert.deepEqual(
+    preserved.filter(i => i.kind === 'row').map(i => i.entry.id),
+    ['a', 'b', 'c'],
+  );
+  const headerKeys = preserved.filter(i => i.kind === 'header').map(i => i.key);
+  assert.equal(new Set(headerKeys).size, 3);
+
+  // Parses numeric timestamp strings and invalid fallback dates safely
+  const tsEntry = {
+    ...makeEntry('ts-num', ''),
+    date: String(Date.parse('2026-12-19T04:00:00.000Z')),
+    timestamp: 0,
+  };
+  assert.equal(parseMoneyHistoryDate(tsEntry)?.toISOString(), '2026-12-19T04:00:00.000Z');
+  const unknownGrouped = groupMoneyHistoryByDate(
+    [{...makeEntry('bad', ''), date: 'not-a-date', timestamp: 0}],
+    {nowMs, locale: 'zh-Hans', getDateParts: fixedOffsetParts(0)},
+  );
+  assert.equal(unknownGrouped[0].kind === 'header' ? unknownGrouped[0].label : '', '—');
+});
+
+test('formatMoneyHistoryRowUnitPrice formats regular, compact, and change_price entries without @', () => {
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: null, oldPrice: null, price: 1817.8}, 'zh-Hans', 'zh'),
+    '1,817.8 Cr/个',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: null, oldPrice: null, price: 1817.8}, 'en', 'en'),
+    '1,817.8 Cr/u',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: null, oldPrice: null, price: 6_624_196.85}, 'zh-Hans', 'zh'),
+    '662.42万 Cr/个',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: null, oldPrice: null, price: 6_624_196.85}, 'en', 'en'),
+    '6.62M Cr/u',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: 'change_price', oldPrice: 590, price: 607.55}, 'zh-Hans', 'zh'),
+    '590 → 607.55 Cr',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: 'change_price', oldPrice: 590, price: 607.55}, 'en', 'en'),
+    '590 → 607.55 Cr',
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: 'extend', oldPrice: null, price: null}, 'zh-Hans', 'zh'),
+    null,
+  );
+  assert.equal(
+    formatMoneyHistoryRowUnitPrice({feeKind: 'change_price', oldPrice: null, price: 12}, 'zh-Hans', 'zh'),
+    '12 Cr/个',
+  );
 });
