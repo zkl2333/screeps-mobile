@@ -1546,9 +1546,10 @@ export default function OverviewScreen() {
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
       <FlashList
         ref={listRef}
-        key={`${roomsSectionTab}-${roomViewMode}-${gridColumns}`}
+        key={`${roomViewMode}-${gridColumns}`}
         data={panelActive ? [] : sectionItems}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
+        getItemType={entry => entry.kind}
         maintainVisibleContentPosition={{disabled: true}}
         extraData={`${roomsSectionTab}:${selectedShard}:${roomViewMode}:${sectionItems.length}:${bookmarks.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
         keyExtractor={entry =>
