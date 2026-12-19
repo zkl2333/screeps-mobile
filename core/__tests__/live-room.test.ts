@@ -1108,16 +1108,17 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     nowMs,
   );
   assert.ok(ctrlRcl5.progress);
+  assert.equal(ctrlRcl5.hits, null);
   assert.equal(ctrlRcl5.progress?.total, CONTROLLER_LEVEL_PROGRESS_TOTAL[5]);
   assert.equal(ctrlRcl5.progress?.current, 607_500);
   assert.equal(ctrlRcl5.progress?.percent, 50);
   const ctrlSection = ctrlRcl5.sections.find(s => s.id === 'controller');
   assert.ok(ctrlSection);
-  assert.ok(ctrlSection?.rows.some(r => r.label === '升级进度' && r.value.includes('607,500 / 1,215,000') && r.value.includes('50.0%')));
+  assert.equal(ctrlSection?.rows.some(r => r.label === '升级进度'), false);
   assert.ok(ctrlSection?.rows.some(r => r.label === 'Power 状态' && r.value === '已启用'));
   assert.ok(ctrlSection?.rows.some(r => r.label === '升级封锁' && r.value.includes('450')));
 
-  // Controller RCL 7 downgrade edge (progress > progressTotal) keeps full text ratio & clamps bar to 100
+  // Controller RCL 7 downgrade edge (progress > progressTotal) keeps raw current/total & clamps bar to 100 without duplicating row
   const ctrlOverflow = buildObjectInspectSections(
     {_id: 'ctrl7', type: 'controller', x: 25, y: 25, user: 'u1', level: 7, progress: 12_000_000},
     users,
@@ -1125,9 +1126,12 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     'u1',
     nowMs,
   );
+  assert.equal(ctrlOverflow.hits, null);
+  assert.equal(ctrlOverflow.progress?.current, 12_000_000);
+  assert.equal(ctrlOverflow.progress?.total, CONTROLLER_LEVEL_PROGRESS_TOTAL[7]);
   assert.equal(ctrlOverflow.progress?.percent, 100);
   const ctrlOverflowSec = ctrlOverflow.sections.find(s => s.id === 'controller');
-  assert.ok(ctrlOverflowSec?.rows.some(r => r.label === '升级进度' && r.value.includes('109.7%')));
+  assert.equal(ctrlOverflowSec?.rows.some(r => r.label === '升级进度'), false);
 
   // 2. nextDecayTime compatibility (road, container, rampart)
   for (const type of ['road', 'container', 'rampart'] as const) {
@@ -1424,6 +1428,196 @@ test('buildObjectInspectSections covers controller RCL thresholds, nextDecayTime
     getObjectsAtTile(remoteState.objects, 25, 25).map(o => o.type),
     ['terminalNode', 'road'],
   );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+});
+
+test('buildObjectInspectSections suppresses 0/0 and controller hits while falling back on progressTotal=0', () => {
+  const prevLocale = getActiveLocale();
+  setActiveLocale('zh-Hans');
+  try {
+    const nowTick = 500_000;
+    const nowMs = 1_750_000_000_000;
+    const users = {u1: {username: 'SeasonAce'}};
+
+    // RCL 0 reserved controller carrying hits: 0, hitsMax: 0, progressTotal: 0
+    const rcl0 = buildObjectInspectSections(
+      {
+        _id: 'ctrl0',
+        type: 'controller',
+        x: 20,
+        y: 20,
+        level: 0,
+        hits: 0,
+        hitsMax: 0,
+        progress: 0,
+        progressTotal: 0,
+        reservation: {user: 'u1', endTime: nowTick + 2_500},
+        sign: {text: 'Outpost', user: 'u1'},
+      },
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(rcl0.hits, null);
+    assert.equal(rcl0.progress, undefined);
+    const rcl0Rows = rcl0.sections.find(s => s.id === 'controller')?.rows ?? [];
+    assert.ok(rcl0Rows.some(r => r.label === 'RCL 等级' && r.value === 'RCL 0'));
+    assert.ok(rcl0Rows.some(r => r.label === '预订状态' && r.value.includes('SeasonAce')));
+    assert.ok(rcl0Rows.some(r => r.label === '控制器签名' && r.value.includes('Outpost')));
+    assert.equal(rcl0Rows.some(r => r.label === '升级进度'), false);
+
+    // RCL 5 carrying hits: 0, hitsMax: 0, progressTotal: 0 -> falls back to level table, no duplicate detail row
+    const rcl5 = buildObjectInspectSections(
+      {
+        _id: 'ctrl5_zero',
+        type: 'controller',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        level: 5,
+        hits: 0,
+        hitsMax: 0,
+        progress: 607_500,
+        progressTotal: 0,
+      },
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(rcl5.hits, null);
+    assert.deepEqual(rcl5.progress, {
+      label: '升级进度',
+      current: 607_500,
+      total: CONTROLLER_LEVEL_PROGRESS_TOTAL[5],
+      percent: 50,
+      tone: 'accent',
+    });
+    assert.equal(
+      rcl5.sections.find(s => s.id === 'controller')?.rows.some(r => r.label === '升级进度'),
+      false,
+    );
+
+    // Positive progressTotal from server is respected instead of table fallback
+    const rcl5CustomTotal = buildObjectInspectSections(
+      {
+        _id: 'ctrl5_custom',
+        type: 'controller',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        level: 5,
+        progress: 125_000,
+        progressTotal: 500_000,
+      },
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(rcl5CustomTotal.progress?.total, 500_000);
+    assert.equal(rcl5CustomTotal.progress?.percent, 25);
+
+    // RCL 7 overflow with progressTotal: 0 -> keeps raw values, clamps percent to 100, no duplicate detail row
+    const rcl7 = buildObjectInspectSections(
+      {
+        _id: 'ctrl7_zero',
+        type: 'controller',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        level: 7,
+        hits: 0,
+        hitsMax: 0,
+        progress: 12_000_000,
+        progressTotal: 0,
+      },
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(rcl7.hits, null);
+    assert.equal(rcl7.progress?.current, 12_000_000);
+    assert.equal(rcl7.progress?.total, CONTROLLER_LEVEL_PROGRESS_TOTAL[7]);
+    assert.equal(rcl7.progress?.percent, 100);
+    assert.equal(
+      rcl7.sections.find(s => s.id === 'controller')?.rows.some(r => r.label === '升级进度'),
+      false,
+    );
+
+    // RCL 8 with hits: 0, hitsMax: 0, progressTotal: 0 -> no progress card, keeps Max Level row in details
+    const rcl8 = buildObjectInspectSections(
+      {
+        _id: 'ctrl8_zero',
+        type: 'controller',
+        x: 20,
+        y: 20,
+        user: 'u1',
+        level: 8,
+        hits: 0,
+        hitsMax: 0,
+        progress: 0,
+        progressTotal: 0,
+      },
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(rcl8.hits, null);
+    assert.equal(rcl8.progress, undefined);
+    assert.ok(
+      rcl8.sections
+        .find(s => s.id === 'controller')
+        ?.rows.some(r => r.label === '升级进度' && r.value === '已满级 (RCL 8)' && r.tone === 'success'),
+    );
+
+    // Controller never shows hits even if positive values are supplied
+    const ctrlPositiveHits = buildObjectInspectSections(
+      {_id: 'ctrl_pos', type: 'controller', x: 20, y: 20, user: 'u1', level: 3, hits: 100, hitsMax: 100},
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(ctrlPositiveHits.hits, null);
+
+    // Generic object with 0/0 or 0/missing hits suppresses the hits card
+    const zeroMaxHits = buildObjectInspectSections(
+      {_id: 'obj_zero_0', type: 'portal', x: 12, y: 12, hits: 0, hitsMax: 0},
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(zeroMaxHits.hits, null);
+
+    const zeroMissingMaxHits = buildObjectInspectSections(
+      {_id: 'obj_zero_null', type: 'portal', x: 12, y: 12, hits: 0},
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.equal(zeroMissingMaxHits.hits, null);
+
+    // Regrowing terminalNode with hits: 0 and hitsMax: 2_000_000 keeps valid hits card
+    const regrowingZeroNode = buildObjectInspectSections(
+      {_id: 'tn_zero', type: 'terminalNode', x: 30, y: 30, active: false, hits: 0, hitsMax: 2_000_000},
+      users,
+      nowTick,
+      'u1',
+      nowMs,
+    );
+    assert.ok(regrowingZeroNode.hits);
+    assert.equal(regrowingZeroNode.hits?.current, 0);
+    assert.equal(regrowingZeroNode.hits?.max, 2_000_000);
+    assert.equal(regrowingZeroNode.hits?.percent, 0);
+    assert.equal(regrowingZeroNode.hits?.tone, 'danger');
   } finally {
     setActiveLocale(prevLocale);
   }

@@ -1342,16 +1342,20 @@ export function buildObjectInspectSections(
       ? t('inspector.hits.hp', opts)
       : t('inspector.hits.integrity', opts);
 
-  const hits: ObjectInspectHits | null =
-    hitsCurrent !== null
-      ? {
-          label: hitsLabel,
-          current: hitsCurrent,
-          max: hitsMax,
-          percent: hitsPercent,
-          tone: resolveHitsTone(),
-        }
-      : null;
+  const hasValidHits =
+    obj.type !== 'controller' &&
+    hitsCurrent !== null &&
+    !(hitsCurrent === 0 && (hitsMax === null || hitsMax <= 0));
+
+  const hits: ObjectInspectHits | null = hasValidHits
+    ? {
+        label: hitsLabel,
+        current: hitsCurrent,
+        max: hitsMax,
+        percent: hitsPercent,
+        tone: resolveHitsTone(),
+      }
+    : null;
 
   const fatigue =
     obj.type === 'creep' ? Math.max(0, Math.round(finiteNumber(obj.fatigue) ?? 0)) : null;
@@ -1499,10 +1503,13 @@ export function buildObjectInspectSections(
     });
 
     const ctrlProgress = finiteNumber(obj.progress) ?? 0;
+    const rawProgressTotal = finiteNumber(obj.progressTotal);
     const progressTotal =
-      finiteNumber(obj.progressTotal) ??
-      (level >= 1 && level <= 7 ? CONTROLLER_LEVEL_PROGRESS_TOTAL[level] : 0) ??
-      0;
+      rawProgressTotal !== null && rawProgressTotal > 0
+        ? rawProgressTotal
+        : level >= 1 && level <= 7
+          ? CONTROLLER_LEVEL_PROGRESS_TOTAL[level] ?? 0
+          : 0;
     if (level >= 8) {
       ctrlRows.push({
         label: t('inspector.fields.upgradeProgress', opts),
@@ -1518,11 +1525,6 @@ export function buildObjectInspectSections(
         percent: Math.max(0, Math.min(100, pct)),
         tone: 'accent',
       };
-      ctrlRows.push({
-        label: t('inspector.fields.upgradeProgress', opts),
-        value: `${formatNumber(ctrlProgress, 'full', activeLocale)} / ${formatNumber(progressTotal, 'full', activeLocale)} (${formatPercent(pct)})`,
-        tone: 'accent',
-      });
     }
 
     if (level > 0 || (typeof obj.user === 'string' && obj.user)) {

@@ -461,13 +461,18 @@ export function LiveRoomInspectorSheet({
               <Text
                 style={[
                   styles.blockLabel,
+                  styles.progressLabel,
                   {color: resolveToneColor(report.progress.tone, palette.accent)},
                 ]}>
                 {report.progress.label}
               </Text>
-              <Text style={[styles.blockMonoVal, {color: palette.textPrimary}]}>
-                {formatNumber(report.progress.current, 'full')} /{' '}
-                {formatNumber(report.progress.total, 'full')} (
+              <Text
+                style={[styles.blockMonoVal, styles.progressValue, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}>
+                {formatNumber(report.progress.current, 'full', locale)} /{' '}
+                {formatNumber(report.progress.total, 'full', locale)} (
                 {formatPercent(
                   report.progress.total > 0
                     ? (report.progress.current / report.progress.total) * 100
@@ -853,11 +858,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  progressLabel: {
+    flexShrink: 0,
+  },
   blockMonoVal: {
     fontSize: 12.5,
     fontWeight: '700',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+  },
+  progressValue: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: 'right',
   },
   vitalsStrip: {
     flexDirection: 'row',
