@@ -8,6 +8,7 @@ import {
 } from '@core/mock-data';
 import {
   collectOfficialOverview,
+  patchOverviewAccountFromMe,
   type OverviewSnapshot,
 } from '@core/overview';
 import {
@@ -72,6 +73,10 @@ export interface OverviewRoomMap2SyncParams {
 function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): string {
   return `${statName}:${interval}`;
 }
+
+const ACCOUNT_BALANCE_REFRESH_THROTTLE_MS = 1500;
+const inFlightBalanceRefreshByKey = new Map<string, Promise<OverviewSnapshot | null>>();
+const lastBalanceRefreshSuccessAtByKey = new Map<string, number>();
 
 // Dedicated multi-shard roomMap2 WebSocket state for Overview (isolated from WorldMapStore & LeaderboardStore)
 let overviewMap2Epoch = 0;
@@ -212,6 +217,14 @@ interface OverviewState extends AccountState<OverviewBucket> {
     },
     options?: {isPullToRefresh?: boolean; force?: boolean},
   ) => Promise<OverviewSnapshot | null>;
+  refreshAccountBalance: (params: {
+    profileId?: string | null;
+    userId?: string | null;
+    serverUrl: string;
+    token: string | null;
+    mode: 'live' | 'demo' | 'unauthenticated';
+    defaultShard?: string;
+  }) => Promise<OverviewSnapshot | null>;
   fetchStatsSeries: (
     params: {profileId?: string | null; serverUrl: string; token: string; mode: 'live' | 'demo'},
     statName?: OfficialStatKey,
@@ -295,12 +308,16 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
       initial.activateAccount(key, shard);
     },
     dropAccount: key => {
+      inFlightBalanceRefreshByKey.delete(key);
+      lastBalanceRefreshSuccessAtByKey.delete(key);
       if (key === read().activeAccountKey || key === activeOverviewMap2AccountKey) {
         teardownOverviewRoomMap2();
       }
       initial.dropAccount(key);
     },
     reset: shard => {
+      inFlightBalanceRefreshByKey.clear();
+      lastBalanceRefreshSuccessAtByKey.clear();
       teardownOverviewRoomMap2();
       initial.reset(shard);
     },
@@ -516,6 +533,63 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
         });
         return null;
       }
+    },
+
+    refreshAccountBalance: async params => {
+      if (params.mode !== 'live' || !params.token || !params.serverUrl) {
+        return read().overview;
+      }
+      const account = scope(params);
+      if (!account) return null;
+      const currentOverview = account.get().overview;
+      if (!currentOverview) return null;
+
+      const existing = inFlightBalanceRefreshByKey.get(account.key);
+      if (existing) {
+        return existing;
+      }
+
+      const lastSuccessAt = lastBalanceRefreshSuccessAtByKey.get(account.key);
+      if (
+        lastSuccessAt !== undefined &&
+        Date.now() - lastSuccessAt < ACCOUNT_BALANCE_REFRESH_THROTTLE_MS
+      ) {
+        return currentOverview;
+      }
+
+      const task = (async (): Promise<OverviewSnapshot | null> => {
+        try {
+          const api = new ScreepsApiClient({
+            serverUrl: params.serverUrl,
+            token: params.token!,
+          });
+          const me = await api.getMe();
+          if (!account.current()) return null;
+
+          const latestOverview = account.get().overview;
+          if (!latestOverview) return null;
+          if (!isOverviewMatchingAccount(latestOverview, params)) return null;
+          if (params.userId && me?._id && me._id !== params.userId) return null;
+
+          const patched = patchOverviewAccountFromMe(latestOverview, me);
+          if (!patched || patched === latestOverview) return null;
+
+          lastBalanceRefreshSuccessAtByKey.set(account.key, Date.now());
+          setCachedOverviewSnapshot(params.serverUrl, account.key, patched);
+          account.set({overview: patched});
+          return patched;
+        } catch {
+          return null;
+        }
+      })();
+
+      inFlightBalanceRefreshByKey.set(account.key, task);
+      void task.finally(() => {
+        if (inFlightBalanceRefreshByKey.get(account.key) === task) {
+          inFlightBalanceRefreshByKey.delete(account.key);
+        }
+      });
+      return task;
     },
 
     fetchStatsSeries: async (params, nextStatName, nextInterval, force = false) => {
@@ -943,6 +1017,8 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
 });
 
 registerCacheClearHook('snapshots', () => {
+  inFlightBalanceRefreshByKey.clear();
+  lastBalanceRefreshSuccessAtByKey.clear();
   teardownOverviewRoomMap2();
   useOverviewStore.setState(state => ({
     lastLiveContext: null,

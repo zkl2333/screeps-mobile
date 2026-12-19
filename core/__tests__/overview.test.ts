@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDemoOverviewSnapshot} from '../mock-data.ts';
-import {sanitizeAccount, summarizeRoom} from '../overview.ts';
+import {patchOverviewAccountFromMe, sanitizeAccount, summarizeRoom} from '../overview.ts';
 
 test('account assets retain finite nonnegative balances', () => {
   const me = {_id: 'u', username: 'A'};
@@ -47,4 +47,107 @@ test('demo terminals use only their own energy and balance capacity across all r
       terminal.storeCapacity);
   }
   assert.ok(rooms.filter(room => !room.structures.terminal).every(room => room.terminal === null));
+});
+
+test('patchOverviewAccountFromMe updates money and account resources while preserving snapshot fields', () => {
+  const base = createDemoOverviewSnapshot();
+  const snapshot = {
+    ...base,
+    account: {
+      ...base.account,
+      id: 'user-1',
+      username: 'Alice',
+      money: 1000,
+      gcl: 500,
+      power: 20,
+      cpu: 100,
+      resources: {pixel: 5, cpuUnlock: 2, accessKey: 1, token: 3},
+      cpuShard: {shard0: 100},
+      cpuShardUpdatedTime: 123456,
+    },
+    collectedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const patched = patchOverviewAccountFromMe(snapshot, {
+    _id: 'user-1',
+    username: 'Alice',
+    money: 12500.75,
+    gcl: 550,
+    resources: {
+      pixel: 0,
+      cpuUnlock: 4,
+      accessKey: 0,
+      token: 1,
+      ignoredNeg: -5,
+      ignoredInf: Infinity,
+      ignoredUndef: undefined,
+    },
+  });
+
+  assert.ok(patched);
+  assert.notEqual(patched, snapshot);
+  assert.equal(patched.account.money, 12500.75);
+  assert.deepEqual(patched.account.resources, {pixel: 0, cpuUnlock: 4, accessKey: 0, token: 1});
+  assert.equal(patched.account.gcl, 550);
+  assert.equal(patched.account.power, 20);
+  assert.equal(patched.account.cpu, 100);
+  assert.equal(patched.account.cpuShard, snapshot.account.cpuShard);
+  assert.equal(patched.account.cpuShardUpdatedTime, 123456);
+  assert.equal(patched.account.badge, snapshot.account.badge);
+  assert.equal(patched.rooms, snapshot.rooms);
+  assert.equal(patched.shards, snapshot.shards);
+  assert.equal(patched.shardInfos, snapshot.shardInfos);
+  assert.equal(patched.collectedAt, '2026-01-01T00:00:00.000Z');
+
+  const zeroed = patchOverviewAccountFromMe(patched, {
+    _id: 'user-1',
+    username: 'Alice',
+    money: 0,
+    resources: {},
+  });
+  assert.ok(zeroed);
+  assert.equal(zeroed.account.money, 0);
+  assert.deepEqual(zeroed.account.resources, {});
+  assert.equal(zeroed.collectedAt, '2026-01-01T00:00:00.000Z');
+});
+
+test('patchOverviewAccountFromMe rejects mismatched account ids or usernames', () => {
+  const base = createDemoOverviewSnapshot();
+  const withId = {
+    ...base,
+    account: {...base.account, id: 'user-1', username: 'Alice', money: 100},
+  };
+
+  assert.equal(
+    patchOverviewAccountFromMe(withId, {_id: 'user-2', username: 'Alice', money: 999}),
+    withId,
+  );
+
+  const withoutId = {
+    ...base,
+    account: {...base.account, id: '', username: 'Alice', money: 100},
+  };
+
+  assert.equal(
+    patchOverviewAccountFromMe(withoutId, {_id: '', username: 'Bob', money: 999}),
+    withoutId,
+  );
+
+  const matchedByName = patchOverviewAccountFromMe(withoutId, {
+    _id: '',
+    username: 'alice',
+    money: 250,
+    resources: {pixel: 1},
+  });
+  assert.ok(matchedByName);
+  assert.notEqual(matchedByName, withoutId);
+  assert.equal(matchedByName.account.money, 250);
+  assert.deepEqual(matchedByName.account.resources, {pixel: 1});
+});
+
+test('patchOverviewAccountFromMe handles null and undefined inputs safely', () => {
+  const snapshot = createDemoOverviewSnapshot();
+  assert.equal(patchOverviewAccountFromMe(null, {_id: 'u', username: 'A', money: 1}), null);
+  assert.equal(patchOverviewAccountFromMe(snapshot, null), snapshot);
+  assert.equal(patchOverviewAccountFromMe(snapshot, undefined), snapshot);
 });

@@ -122,11 +122,13 @@ export default function ResourceDetailScreen() {
   const rawAmount = resolveParamString(params.amount);
 
   const profileId = useAuthStore(s => s.activeProfileId);
+  const userId = useAuthStore(s => s.userId);
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
   const defaultShard = useAuthStore(s => s.defaultShard);
   const accountResources = useOverviewStore(s => s.overview?.account.resources);
+  const refreshAccountBalance = useOverviewStore(s => s.refreshAccountBalance);
 
   const marketSelectedShard = useMarketStore(s => s.selectedShard);
   const orderBookByKey = useMarketStore(s => s.orderBookByKey);
@@ -154,6 +156,11 @@ export default function ResourceDetailScreen() {
   const clientParams = useMemo(
     () => ({profileId, serverUrl, token, mode, defaultShard: effectiveShard}),
     [defaultShard, effectiveShard, mode, profileId, serverUrl, token],
+  );
+
+  const accountRefreshParams = useMemo(
+    () => ({...clientParams, userId}),
+    [clientParams, userId],
   );
 
   const [marketLoading, setMarketLoading] = useState(false);
@@ -446,6 +453,7 @@ export default function ResourceDetailScreen() {
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 void loadMarketSnapshot({forceStats: true});
+                void refreshAccountBalance(accountRefreshParams);
               }}
               style={({pressed}) => [
                 styles.navRightBtn,
@@ -476,7 +484,10 @@ export default function ResourceDetailScreen() {
           mode !== 'unauthenticated' && !seasonBlockedAccountItem ? (
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => void loadMarketSnapshot({forceStats: true, isPullToRefresh: true})}
+              onRefresh={() => {
+                void loadMarketSnapshot({forceStats: true, isPullToRefresh: true});
+                void refreshAccountBalance(accountRefreshParams);
+              }}
               tintColor={palette.accent}
             />
           ) : undefined

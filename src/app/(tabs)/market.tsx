@@ -116,11 +116,13 @@ function AccountMarket() {
   );
 
   const profileId = useAuthStore(s => s.activeProfileId);
+  const userId = useAuthStore(s => s.userId);
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
   const accountKey = resolveActiveShardAccountKey(mode, profileId);
   const overview = useOverviewStore(s => s.overview);
+  const refreshAccountBalance = useOverviewStore(s => s.refreshAccountBalance);
   const accountResources = overview?.account.resources;
 
   const activeTab = useMarketStore(s => s.activeTab);
@@ -180,6 +182,11 @@ function AccountMarket() {
     [activeShard, mode, profileId, serverUrl, token],
   );
 
+  const accountRefreshParams = useMemo(
+    () => ({...clientParams, userId}),
+    [clientParams, userId],
+  );
+
   useEffect(() => {
     if (mode === 'unauthenticated') return;
     if (activeTab === 'all') {
@@ -211,7 +218,18 @@ function AccountMarket() {
     } else {
       void fetchMoneyHistory(clientParams, {loadMore: false});
     }
-  }, [activeShard, activeTab, clientParams, fetchMarketIndex, fetchMoneyHistory, fetchMyOrders, mode]);
+    void refreshAccountBalance(accountRefreshParams);
+  }, [
+    accountRefreshParams,
+    activeShard,
+    activeTab,
+    clientParams,
+    fetchMarketIndex,
+    fetchMoneyHistory,
+    fetchMyOrders,
+    mode,
+    refreshAccountBalance,
+  ]);
 
   useEffect(() => {
     if (rateLimitUnlockEpoch === lastHandledUnlockEpochRef.current) return;
@@ -1393,6 +1411,7 @@ function AccountMarket() {
               selectedResource.resourceType,
               selectedResource.shard,
             );
+            void refreshAccountBalance(accountRefreshParams);
           }
         }}
       />

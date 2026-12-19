@@ -130,6 +130,44 @@ export function sanitizeAccount(account: ScreepsMeResponse): AccountSummary {
   };
 }
 
+export function patchOverviewAccountFromMe(
+  snapshot: OverviewSnapshot | null,
+  me: ScreepsMeResponse | null | undefined,
+): OverviewSnapshot | null {
+  if (!snapshot || !me || typeof me !== 'object') {
+    return snapshot;
+  }
+
+  const snapId = typeof snapshot.account.id === 'string' ? snapshot.account.id.trim() : '';
+  const meId = typeof me._id === 'string' ? me._id.trim() : '';
+  if (snapId && meId) {
+    if (snapId !== meId) return snapshot;
+  } else {
+    const snapName =
+      typeof snapshot.account.username === 'string'
+        ? snapshot.account.username.trim().toLowerCase()
+        : '';
+    const meName = typeof me.username === 'string' ? me.username.trim().toLowerCase() : '';
+    if (snapName && meName && snapName !== meName) return snapshot;
+  }
+
+  const normalized = sanitizeAccount(me);
+  const nextMoney = Number.isFinite(normalized.money) ? normalized.money : 0;
+
+  return {
+    ...snapshot,
+    account: {
+      ...snapshot.account,
+      id: snapId || meId || snapshot.account.id,
+      money: nextMoney,
+      resources: normalized.resources,
+      ...(typeof me.gcl === 'number' && Number.isFinite(me.gcl) ? {gcl: me.gcl} : {}),
+      ...(typeof me.power === 'number' && Number.isFinite(me.power) ? {power: me.power} : {}),
+      ...(typeof me.cpu === 'number' && Number.isFinite(me.cpu) ? {cpu: me.cpu} : {}),
+    },
+  };
+}
+
 const MINIMAP_STRUCTURE_TYPES = new Set([
   'extension',
   'storage',
