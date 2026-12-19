@@ -174,7 +174,15 @@ export function TradeNotice({
   );
 }
 
-export function CopyOrderId({id}: {id: string}) {
+export function CopyOrderId({
+  id,
+  idleLabel,
+  accessibilityLabel,
+}: {
+  id: string;
+  idleLabel?: string;
+  accessibilityLabel?: string;
+}) {
   const {palette} = useTheme();
   const {t} = useAppTranslation();
   const [status, setStatus] = useState<'copy' | 'copied' | 'copyFailed'>('copy');
@@ -185,9 +193,12 @@ export function CopyOrderId({id}: {id: string}) {
   }, [status]);
   const tint = status === 'copied' ? palette.success : palette.accent;
   const bg = status === 'copied' ? palette.successSoft : palette.accentSoft;
+  const label =
+    status === 'copy' && idleLabel ? idleLabel : t(`components.marketTrade.${status}`);
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       hitSlop={6}
       style={({pressed}) => [styles.copyBtn, {backgroundColor: bg, opacity: pressed ? 0.72 : 1}]}
       onPress={async event => {
@@ -207,7 +218,7 @@ export function CopyOrderId({id}: {id: string}) {
         color={tint}
         fallback={status === 'copied' ? <Check size={12} color={tint} /> : <Copy size={12} color={tint} />}
       />
-      <Text style={[styles.copyBtnText, {color: tint}]}>{t(`components.marketTrade.${status}`)}</Text>
+      <Text style={[styles.copyBtnText, {color: tint}]}>{label}</Text>
     </Pressable>
   );
 }

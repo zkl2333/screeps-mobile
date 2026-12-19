@@ -1197,6 +1197,39 @@ export function formatMoneyHistoryTime(
   return `${hh}:${min}`;
 }
 
+export function formatMoneyHistoryFullDateTime(
+  entry: Pick<MoneyHistoryEntry, 'date' | 'timestamp'>,
+): string {
+  const d = parseMoneyHistoryDate(entry);
+  if (!d) return '—';
+  const yyyy = String(d.getFullYear());
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+}
+
+/**
+ * Build the compact receipt-style hero subtitle: `typeLabel · NPC · shard · HH:mm`,
+ * skipping empty parts and omitting NPC on fee/refund records.
+ */
+export function formatMoneyHistoryDetailMeta(
+  item: Pick<MoneyHistoryEntry, 'type' | 'typeLabel' | 'feeKind' | 'npc' | 'shard' | 'date' | 'timestamp'>,
+  locale?: SupportedLocale,
+): string {
+  const activeLocale = locale ?? getActiveLocale();
+  const isFeeOrRefund = item.type === 'market.fee' || item.feeKind !== null;
+  const typeLabel = item.typeLabel?.trim() || null;
+  const npcLabel =
+    !isFeeOrRefund && item.npc === true ? t('market.npc', {lng: activeLocale}) : null;
+  const shard = item.shard?.trim() || null;
+  const time = formatMoneyHistoryTime(item);
+  const timeLabel = time !== '—' ? time : null;
+  return [typeLabel, npcLabel, shard, timeLabel].filter((part): part is string => Boolean(part)).join(' · ');
+}
+
 function defaultLocalDateParts(date: Date): MoneyHistoryDateParts {
   return {
     year: date.getFullYear(),
@@ -1370,6 +1403,147 @@ export function resolveMoneyHistoryCounterparty(
     return {kind: 'npc'};
   }
   return {kind: 'none'};
+}
+
+export type MoneyHistoryDetailCounterparty =
+  | {kind: 'player'; role: 'Owner' | 'Dealer'; userId: string; roomName: string | null}
+  | {kind: 'npc'; role: 'Owner' | 'Dealer'; roomName: string | null}
+  | {kind: 'room'; role: 'Owner' | 'Dealer'; roomName: string};
+
+export interface MoneyHistoryDetailParties {
+  counterparties: MoneyHistoryDetailCounterparty[];
+  myRoomName: string | null;
+  myRoomRole: 'trade' | 'fee' | 'refund';
+}
+
+/**
+ * Resolve the counterparty list and current user's room for the receipt-style
+ * detail sheet. Current user's owner/dealer entries are excluded from
+ * counterparties and routed to `myRoomName` instead.
+ */
+export function resolveMoneyHistoryDetailParties(
+  item: Pick<
+    MoneyHistoryEntry,
+    'type' | 'feeKind' | 'owner' | 'dealer' | 'npc' | 'roomName' | 'targetRoomName'
+  >,
+  currentUserId?: string | null,
+): MoneyHistoryDetailParties {
+  const selfId = currentUserId?.trim() || null;
+  const owner = item.owner?.trim() || null;
+  const dealer = item.dealer?.trim() || null;
+  const roomName = item.roomName?.trim() || null;
+  const targetRoomName = item.targetRoomName?.trim() || null;
+  const isRefund = item.feeKind === 'refund';
+  const isFee = item.type === 'market.fee' || (item.feeKind !== null && !isRefund);
+  const isFeeOrRefund = isFee || isRefund;
+  const myRoomRole: 'trade' | 'fee' | 'refund' = isRefund
+    ? 'refund'
+    : isFee
+      ? 'fee'
+      : 'trade';
+
+  const ownerIsSelf = Boolean(selfId && owner && owner === selfId);
+  const dealerIsSelf = Boolean(selfId && dealer && dealer === selfId);
+  const ownerIsNpc = !isFeeOrRefund && item.npc === true && !owner;
+  const dealerIsNpc = !isFeeOrRefund && item.npc === true && Boolean(owner) && !dealer;
+
+  const counterparties: MoneyHistoryDetailCounterparty[] = [];
+  let myRoomName: string | null = null;
+  let ownerRoomUsedByCounterparty = false;
+  let dealerRoomUsedByCounterparty = false;
+
+  if (owner && !ownerIsSelf) {
+    counterparties.push({kind: 'player', role: 'Owner', userId: owner, roomName});
+    ownerRoomUsedByCounterparty = Boolean(roomName);
+  } else if (ownerIsNpc) {
+    counterparties.push({kind: 'npc', role: 'Owner', roomName});
+    ownerRoomUsedByCounterparty = Boolean(roomName);
+  } else if (ownerIsSelf && roomName) {
+    myRoomName = roomName;
+  }
+
+  if (dealer && !dealerIsSelf) {
+    counterparties.push({kind: 'player', role: 'Dealer', userId: dealer, roomName: targetRoomName});
+    dealerRoomUsedByCounterparty = Boolean(targetRoomName);
+  } else if (dealerIsNpc) {
+    counterparties.push({kind: 'npc', role: 'Dealer', roomName: targetRoomName});
+    dealerRoomUsedByCounterparty = Boolean(targetRoomName);
+  } else if (dealerIsSelf && targetRoomName && !myRoomName) {
+    myRoomName = targetRoomName;
+  }
+
+  if (!myRoomName) {
+    if (roomName && !ownerRoomUsedByCounterparty && (isFeeOrRefund || !owner)) {
+      myRoomName = roomName;
+    } else if (targetRoomName && !dealerRoomUsedByCounterparty && !dealer) {
+      myRoomName = targetRoomName;
+    }
+  }
+
+  if (
+    !isFeeOrRefund &&
+    !owner &&
+    !dealer &&
+    !ownerIsNpc &&
+    !dealerIsNpc &&
+    targetRoomName &&
+    !dealerRoomUsedByCounterparty &&
+    targetRoomName !== myRoomName
+  ) {
+    counterparties.push({kind: 'room', role: 'Dealer', roomName: targetRoomName});
+  }
+
+  return {counterparties, myRoomName, myRoomRole};
+}
+
+export interface MoneyHistoryMoreInfoRow {
+  key: 'recordId' | 'orderId' | 'owner' | 'dealer' | 'resourceCode';
+  value: string;
+  copyValue: string;
+  mono: boolean;
+}
+
+/**
+ * Build the collapsible "More info" rows for the receipt-style detail sheet.
+ */
+export function buildMoneyHistoryMoreInfoRows(
+  item: Pick<MoneyHistoryEntry, 'id' | 'orderId' | 'owner' | 'dealer' | 'resourceType'>,
+  options?: {ownerUsername?: string | null; dealerUsername?: string | null},
+): MoneyHistoryMoreInfoRow[] {
+  const rows: MoneyHistoryMoreInfoRow[] = [];
+  const recordId = item.id?.trim();
+  if (recordId) {
+    rows.push({key: 'recordId', value: recordId, copyValue: recordId, mono: true});
+  }
+  const orderId = item.orderId?.trim();
+  if (orderId) {
+    rows.push({key: 'orderId', value: orderId, copyValue: orderId, mono: true});
+  }
+  const owner = item.owner?.trim();
+  if (owner) {
+    const ownerName = options?.ownerUsername?.trim() || null;
+    rows.push({
+      key: 'owner',
+      value: ownerName ? `${ownerName} · ${owner}` : owner,
+      copyValue: owner,
+      mono: true,
+    });
+  }
+  const dealer = item.dealer?.trim();
+  if (dealer) {
+    const dealerName = options?.dealerUsername?.trim() || null;
+    rows.push({
+      key: 'dealer',
+      value: dealerName ? `${dealerName} · ${dealer}` : dealer,
+      copyValue: dealer,
+      mono: true,
+    });
+  }
+  const resourceType = item.resourceType?.trim();
+  if (resourceType) {
+    rows.push({key: 'resourceCode', value: resourceType, copyValue: resourceType, mono: true});
+  }
+  return rows;
 }
 
 /**

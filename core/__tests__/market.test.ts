@@ -31,9 +31,12 @@ import {
   formatCompactOrExactCreditPrice,
   formatCreditPrice,
   formatCreditsDelta,
+  buildMoneyHistoryMoreInfoRows,
   formatMarketCatalogSubtitle,
   formatMarketOwnedLabel,
+  formatMoneyHistoryDetailMeta,
   formatMoneyHistoryDetailResourceName,
+  formatMoneyHistoryFullDateTime,
   formatMoneyHistoryRowUnitPrice,
   formatMoneyHistoryShortId,
   formatMoneyHistoryUnitPrice,
@@ -53,6 +56,7 @@ import {
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
   resolveMoneyHistoryCounterparty,
+  resolveMoneyHistoryDetailParties,
   resolveResourceDetailHeldAmount,
   sanitizeMarketRoomName,
   shouldShowMarketCodeInline,
@@ -2161,5 +2165,347 @@ test('formatMoneyHistoryRowUnitPrice formats regular, compact, and change_price 
   assert.equal(
     formatMoneyHistoryRowUnitPrice({feeKind: 'change_price', oldPrice: null, price: 12}, 'zh-Hans', 'zh'),
     '12 Cr/个',
+  );
+});
+
+test('formatMoneyHistoryFullDateTime formats local timestamps and handles invalid dates', () => {
+  const sample = new Date(2026, 11, 19, 9, 5, 4);
+  assert.equal(
+    formatMoneyHistoryFullDateTime({date: sample.toISOString(), timestamp: sample.getTime()}),
+    '2026-12-19 09:05:04',
+  );
+  assert.equal(
+    formatMoneyHistoryFullDateTime({date: String(sample.getTime()), timestamp: 0}),
+    '2026-12-19 09:05:04',
+  );
+  assert.equal(formatMoneyHistoryFullDateTime({date: '', timestamp: 0}), '—');
+});
+
+test('formatMoneyHistoryDetailMeta joins present parts and skips NPC on fee/refund entries', () => {
+  const sample = new Date(2026, 11, 19, 21, 6, 42);
+  const iso = sample.toISOString();
+
+  assert.equal(
+    formatMoneyHistoryDetailMeta(
+      {
+        type: 'market.buy',
+        typeLabel: '市场买入',
+        feeKind: null,
+        npc: true,
+        shard: 'shard2',
+        date: iso,
+        timestamp: sample.getTime(),
+      },
+      'zh-Hans',
+    ),
+    '市场买入 · NPC · shard2 · 21:06',
+  );
+
+  assert.equal(
+    formatMoneyHistoryDetailMeta(
+      {
+        type: 'market.sell',
+        typeLabel: 'Market Sell',
+        feeKind: null,
+        npc: false,
+        shard: null,
+        date: iso,
+        timestamp: sample.getTime(),
+      },
+      'en',
+    ),
+    'Market Sell · 21:06',
+  );
+
+  assert.equal(
+    formatMoneyHistoryDetailMeta(
+      {
+        type: 'market.fee',
+        typeLabel: '挂单手续费',
+        feeKind: 'create',
+        npc: true,
+        shard: 'shard2',
+        date: '',
+        timestamp: 0,
+      },
+      'zh-Hans',
+    ),
+    '挂单手续费 · shard2',
+  );
+});
+
+test('resolveMoneyHistoryDetailParties keeps only counterparties and assigns myRoomName by scenario', () => {
+  const selfId = '5dac32ae8cf7c431637c7567';
+  const otherId = '5de39acd58c184751e9294d3';
+
+  // Player trade where self is Owner and counterparty is Dealer
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.sell',
+        feeKind: null,
+        owner: selfId,
+        dealer: otherId,
+        npc: false,
+        roomName: 'E45N33',
+        targetRoomName: 'E49N19',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'player', role: 'Dealer', userId: otherId, roomName: 'E49N19'}],
+      myRoomName: 'E45N33',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Player trade where counterparty is Owner and self is Dealer
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.buy',
+        feeKind: null,
+        owner: otherId,
+        dealer: selfId,
+        npc: false,
+        roomName: 'W15N22',
+        targetRoomName: 'W21N4',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'player', role: 'Owner', userId: otherId, roomName: 'W15N22'}],
+      myRoomName: 'W21N4',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Live NPC trade shape (owner null, dealer self, npc true)
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.buy',
+        feeKind: null,
+        owner: null,
+        dealer: selfId,
+        npc: true,
+        roomName: 'W20N20',
+        targetRoomName: 'E43N31',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'npc', role: 'Owner', roomName: 'W20N20'}],
+      myRoomName: 'E43N31',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Demo NPC trade shape (owner null, dealer null, npc true)
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.buy',
+        feeKind: null,
+        owner: null,
+        dealer: null,
+        npc: true,
+        roomName: 'W10N20',
+        targetRoomName: 'W14N23',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'npc', role: 'Owner', roomName: 'W10N20'}],
+      myRoomName: 'W14N23',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Reverse NPC trade (self is owner, dealer null, npc true)
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.sell',
+        feeKind: null,
+        owner: selfId,
+        dealer: null,
+        npc: true,
+        roomName: 'E43N31',
+        targetRoomName: 'W20N20',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'npc', role: 'Dealer', roomName: 'W20N20'}],
+      myRoomName: 'E43N31',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Fee entry with room only
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.fee',
+        feeKind: 'create',
+        owner: null,
+        dealer: null,
+        npc: true,
+        roomName: 'E43N29',
+        targetRoomName: null,
+      },
+      selfId,
+    ),
+    {
+      counterparties: [],
+      myRoomName: 'E43N29',
+      myRoomRole: 'fee',
+    },
+  );
+
+  // Refund entry with room only
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.fee',
+        feeKind: 'refund',
+        owner: null,
+        dealer: null,
+        npc: false,
+        roomName: 'E23S11',
+        targetRoomName: null,
+      },
+      selfId,
+    ),
+    {
+      counterparties: [],
+      myRoomName: 'E23S11',
+      myRoomRole: 'refund',
+    },
+  );
+
+  // Change-price fee with no rooms
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.fee',
+        feeKind: 'change_price',
+        owner: null,
+        dealer: null,
+        npc: false,
+        roomName: null,
+        targetRoomName: null,
+      },
+      selfId,
+    ),
+    {
+      counterparties: [],
+      myRoomName: null,
+      myRoomRole: 'fee',
+    },
+  );
+
+  // Legacy trade record with rooms but no owner/dealer/npc
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.sell',
+        feeKind: null,
+        owner: null,
+        dealer: null,
+        npc: false,
+        roomName: 'E23S11',
+        targetRoomName: 'E14S19',
+      },
+      selfId,
+    ),
+    {
+      counterparties: [{kind: 'room', role: 'Dealer', roomName: 'E14S19'}],
+      myRoomName: 'E23S11',
+      myRoomRole: 'trade',
+    },
+  );
+
+  // Missing currentUserId retains both sides without guessing
+  assert.deepEqual(
+    resolveMoneyHistoryDetailParties(
+      {
+        type: 'market.sell',
+        feeKind: null,
+        owner: selfId,
+        dealer: otherId,
+        npc: false,
+        roomName: 'E45N33',
+        targetRoomName: 'E49N19',
+      },
+      null,
+    ),
+    {
+      counterparties: [
+        {kind: 'player', role: 'Owner', userId: selfId, roomName: 'E45N33'},
+        {kind: 'player', role: 'Dealer', userId: otherId, roomName: 'E49N19'},
+      ],
+      myRoomName: null,
+      myRoomRole: 'trade',
+    },
+  );
+});
+
+test('buildMoneyHistoryMoreInfoRows orders present identifiers and formats resolved usernames', () => {
+  assert.deepEqual(
+    buildMoneyHistoryMoreInfoRows(
+      {
+        id: '6b26831c46df5e00137242c4',
+        orderId: '6b2682a7c46df5e0013723f1',
+        owner: '5dac32ae8cf7c431637c7567',
+        dealer: '5de39acd58c184751e9294d3',
+        resourceType: 'utrium_bar',
+      },
+      {ownerUsername: 'zkl2333', dealerUsername: null},
+    ),
+    [
+      {
+        key: 'recordId',
+        value: '6b26831c46df5e00137242c4',
+        copyValue: '6b26831c46df5e00137242c4',
+        mono: true,
+      },
+      {
+        key: 'orderId',
+        value: '6b2682a7c46df5e0013723f1',
+        copyValue: '6b2682a7c46df5e0013723f1',
+        mono: true,
+      },
+      {
+        key: 'owner',
+        value: 'zkl2333 · 5dac32ae8cf7c431637c7567',
+        copyValue: '5dac32ae8cf7c431637c7567',
+        mono: true,
+      },
+      {
+        key: 'dealer',
+        value: '5de39acd58c184751e9294d3',
+        copyValue: '5de39acd58c184751e9294d3',
+        mono: true,
+      },
+      {
+        key: 'resourceCode',
+        value: 'utrium_bar',
+        copyValue: 'utrium_bar',
+        mono: true,
+      },
+    ],
+  );
+
+  assert.deepEqual(
+    buildMoneyHistoryMoreInfoRows({
+      id: 'rec_1',
+      orderId: null,
+      owner: '   ',
+      dealer: null,
+      resourceType: null,
+    }),
+    [{key: 'recordId', value: 'rec_1', copyValue: 'rec_1', mono: true}],
   );
 });

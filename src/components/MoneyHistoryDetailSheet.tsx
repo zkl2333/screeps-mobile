@@ -1,7 +1,9 @@
 import * as Haptics from 'expo-haptics';
 import {
   BookOpen,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   MapPin,
   Minus,
   Percent,
@@ -26,11 +28,16 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {formatNumber} from '@core/format';
 import {
-  formatMoneyHistoryDetailResourceName,
+  buildMoneyHistoryMoreInfoRows,
+  formatMoneyHistoryDetailMeta,
+  formatMoneyHistoryFullDateTime,
+  formatMoneyHistoryShortId,
   formatMoneyHistoryUnitPrice,
   getMarketResourceInfo,
-  shouldShowMarketCodeInline,
+  resolveMoneyHistoryDetailParties,
+  type MoneyHistoryDetailCounterparty,
   type MoneyHistoryEntry,
+  type MoneyHistoryMoreInfoRow,
 } from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
 import {CopyOrderId} from '@/components/MarketTradeSheets';
@@ -48,6 +55,7 @@ export interface MoneyHistoryDetailSheetProps {
   visible: boolean;
   item: MoneyHistoryEntry | null;
   fallbackShard: string;
+  currentUserId?: string | null;
   serverUrl?: string;
   token?: string | null;
   mode?: 'live' | 'demo' | 'unauthenticated';
@@ -60,23 +68,11 @@ export interface MoneyHistoryDetailSheetProps {
   onOpenResourceGuide: (resourceType: string, shard: string) => void;
 }
 
-function formatFullDateTime(iso: string): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  const yyyy = String(d.getFullYear());
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
-}
-
 export function MoneyHistoryDetailSheet({
   visible,
   item,
   fallbackShard,
+  currentUserId,
   serverUrl,
   token,
   mode,
@@ -94,6 +90,7 @@ export function MoneyHistoryDetailSheet({
 
   const slideAnim = useRef(new Animated.Value(120)).current;
   const [retainedItem, setRetainedItem] = useState<MoneyHistoryEntry | null>(null);
+  const [moreExpanded, setMoreExpanded] = useState(false);
   const dismissSeqRef = useRef(0);
   const dismissFiredSeqRef = useRef(-1);
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -153,6 +150,10 @@ export function MoneyHistoryDetailSheet({
   }, [clearFallbackTimer, finalizeDismiss, item, retainedItem, slideAnim, visible]);
 
   useEffect(() => {
+    setMoreExpanded(false);
+  }, [item?.id, visible]);
+
+  useEffect(() => {
     return () => {
       clearFallbackTimer();
     };
@@ -170,44 +171,17 @@ export function MoneyHistoryDetailSheet({
   const isOut = activeItem.direction === 'out';
   const isRefund = activeItem.feeKind === 'refund';
   const isFee = activeItem.type === 'market.fee' || (activeItem.feeKind !== null && !isRefund);
-  const deltaColor = isIn ? palette.success : isOut ? palette.danger : palette.textSecondary;
+  const deltaColor = isFee
+    ? sellTint
+    : isIn
+      ? palette.success
+      : isOut
+        ? palette.danger
+        : palette.textSecondary;
   const resourceInfo = activeItem.resourceType
     ? getMarketResourceInfo(activeItem.resourceType, locale)
     : null;
   const effectiveShard = activeItem.shard ?? fallbackShard;
-
-  let badge: {label: string; color: string; bg: string} | null = null;
-  if (isRefund) {
-    badge = {
-      label: t('screens.market.historyTags.refund'),
-      color: palette.success,
-      bg: palette.successSoft,
-    };
-  } else if (activeItem.type === 'market.sell') {
-    badge = {
-      label: t('screens.market.historyTags.sell'),
-      color: palette.success,
-      bg: palette.successSoft,
-    };
-  } else if (activeItem.type === 'market.buy') {
-    badge = {
-      label: t('screens.market.historyTags.buy'),
-      color: palette.danger,
-      bg: palette.dangerSoft,
-    };
-  } else if (isFee) {
-    badge = {
-      label: t('screens.market.historyTags.fee'),
-      color: sellTint,
-      bg: palette.warningSoft,
-    };
-  } else if (activeItem.type === 'market' && activeItem.resourceType) {
-    badge = {
-      label: t('screens.market.historyTags.trade'),
-      color: deltaColor,
-      bg: isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted,
-    };
-  }
 
   let primaryTitle: string;
   if (resourceInfo) {
@@ -231,10 +205,6 @@ export function MoneyHistoryDetailSheet({
     primaryTitle = activeItem.typeLabel;
   }
 
-  const feeActionLabel = activeItem.feeKind
-    ? t(`market.moneyFeeActions.${activeItem.feeKind}`)
-    : null;
-
   const fallbackIconBg = isRefund
     ? palette.successSoft
     : isFee
@@ -245,29 +215,44 @@ export function MoneyHistoryDetailSheet({
           ? palette.dangerSoft
           : palette.bgMuted;
 
-  const hasOrderInfo = Boolean(
-    activeItem.resourceType ||
-      activeItem.orderSide ||
-      activeItem.amount !== null ||
-      activeItem.price !== null ||
-      activeItem.oldPrice !== null,
-  );
+  const heroMeta = formatMoneyHistoryDetailMeta(activeItem, locale);
 
-  const ownerIsNpc = activeItem.npc && !activeItem.owner;
-  const dealerIsNpc = activeItem.npc && Boolean(activeItem.owner) && !activeItem.dealer;
-  const showOwnerBlock = Boolean(activeItem.owner || activeItem.roomName || ownerIsNpc);
-  const showDealerBlock = Boolean(activeItem.dealer || activeItem.targetRoomName || dealerIsNpc);
-  const hasParties = showOwnerBlock || showDealerBlock;
+  const feeActionLabel = activeItem.feeKind
+    ? t(`market.moneyFeeActions.${activeItem.feeKind}`)
+    : null;
+  const orderSideLabel = activeItem.orderSide
+    ? t(`market.orderSides.${activeItem.orderSide}`)
+    : null;
+  // Avoid duplicating the hero title when a non-resource fee entry already shows feeActionLabel there.
+  const actionRowValue =
+    feeActionLabel && activeItem.resourceType
+      ? [feeActionLabel, orderSideLabel].filter(Boolean).join(' · ')
+      : null;
+  const standaloneOrderSide = !actionRowValue ? orderSideLabel : null;
 
-  const showResourceCodeInline = Boolean(
-    activeItem.resourceType &&
-      resourceInfo &&
-      shouldShowMarketCodeInline(resourceInfo.shortName, activeItem.resourceType),
+  const isPriceChange =
+    activeItem.feeKind === 'change_price' &&
+    activeItem.oldPrice !== null &&
+    activeItem.price !== null;
+  const hasUnitPrice = !isPriceChange && activeItem.price !== null;
+  const hasPriceRow = isPriceChange || hasUnitPrice;
+
+  const {counterparties, myRoomName, myRoomRole} = resolveMoneyHistoryDetailParties(
+    activeItem,
+    currentUserId,
   );
+  const hasPartiesCard = counterparties.length > 0 || Boolean(myRoomName);
 
   const handleClose = () => {
     void Haptics.selectionAsync();
     onClose();
+  };
+
+  let transactionRowCount = 0;
+  const nextSeparator = () => {
+    const show = transactionRowCount > 0;
+    transactionRowCount += 1;
+    return show;
   };
 
   return (
@@ -325,303 +310,143 @@ export function MoneyHistoryDetailSheet({
             ]}
             showsVerticalScrollIndicator={false}>
             {/* Hero Summary */}
+            <View style={styles.hero}>
+              {activeItem.resourceType ? (
+                <ResourceIcon resourceType={activeItem.resourceType} size={44} />
+              ) : (
+                <View style={[styles.heroFallbackIcon, {backgroundColor: fallbackIconBg}]}>
+                  {isRefund ? (
+                    <AppIcon
+                      sf="arrow.uturn.backward"
+                      size={20}
+                      weight="bold"
+                      color={palette.success}
+                      fallback={<RotateCcw size={20} strokeWidth={2.4} color={palette.success} />}
+                    />
+                  ) : isFee ? (
+                    <AppIcon
+                      sf="percent"
+                      size={20}
+                      weight="bold"
+                      color={sellTint}
+                      fallback={<Percent size={20} strokeWidth={2.4} color={sellTint} />}
+                    />
+                  ) : isIn ? (
+                    <AppIcon
+                      sf="plus"
+                      size={20}
+                      weight="bold"
+                      color={palette.success}
+                      fallback={<Plus size={22} strokeWidth={2.6} color={palette.success} />}
+                    />
+                  ) : isOut ? (
+                    <AppIcon
+                      sf="minus"
+                      size={20}
+                      weight="bold"
+                      color={palette.danger}
+                      fallback={<Minus size={22} strokeWidth={2.6} color={palette.danger} />}
+                    />
+                  ) : (
+                    <View
+                      style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]}
+                    />
+                  )}
+                </View>
+              )}
+
+              <Text selectable style={[styles.heroTitle, {color: palette.textPrimary}]}>
+                {primaryTitle}
+              </Text>
+
+              <Text selectable style={[styles.heroAmount, {color: deltaColor}]}>
+                {activeItem.formattedChange}
+                <Text style={[styles.heroAmountUnit, {color: palette.textSecondary}]}> Cr</Text>
+              </Text>
+
+              {heroMeta ? (
+                <Text selectable style={[styles.heroMeta, {color: palette.textSecondary}]}>
+                  {heroMeta}
+                </Text>
+              ) : null}
+            </View>
+
+            {/* Transaction Card */}
             <View
               style={[
-                styles.heroCard,
+                styles.groupCard,
+                styles.transactionCard,
                 {backgroundColor: groupBg, borderColor: palette.separator},
               ]}>
-              <View style={styles.heroTop}>
-                {activeItem.resourceType ? (
-                  <ResourceIcon resourceType={activeItem.resourceType} size={42} />
-                ) : (
-                  <View style={[styles.heroFallbackIcon, {backgroundColor: fallbackIconBg}]}>
-                    {isRefund ? (
-                      <AppIcon
-                        sf="arrow.uturn.backward"
-                        size={18}
-                        weight="bold"
-                        color={palette.success}
-                        fallback={<RotateCcw size={18} strokeWidth={2.4} color={palette.success} />}
-                      />
-                    ) : isFee ? (
-                      <AppIcon
-                        sf="percent"
-                        size={18}
-                        weight="bold"
-                        color={sellTint}
-                        fallback={<Percent size={18} strokeWidth={2.4} color={sellTint} />}
-                      />
-                    ) : isIn ? (
-                      <AppIcon
-                        sf="plus"
-                        size={18}
-                        weight="bold"
-                        color={palette.success}
-                        fallback={<Plus size={20} strokeWidth={2.6} color={palette.success} />}
-                      />
-                    ) : isOut ? (
-                      <AppIcon
-                        sf="minus"
-                        size={18}
-                        weight="bold"
-                        color={palette.danger}
-                        fallback={<Minus size={20} strokeWidth={2.6} color={palette.danger} />}
-                      />
-                    ) : (
-                      <View
-                        style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]}
-                      />
-                    )}
-                  </View>
-                )}
-
-                <View style={styles.heroMeta}>
-                  <View style={styles.badgeRow}>
-                    {badge ? (
-                      <View style={[styles.tag, {backgroundColor: badge.bg}]}>
-                        <Text style={[styles.tagText, {color: badge.color}]}>{badge.label}</Text>
-                      </View>
-                    ) : null}
-                    {activeItem.npc ? (
-                      <View
-                        style={[
-                          styles.tag,
-                          {
-                            backgroundColor: isDark
-                              ? 'rgba(255, 255, 255, 0.1)'
-                              : 'rgba(60, 60, 67, 0.08)',
-                          },
-                        ]}>
-                        <Text style={[styles.tagText, {color: palette.textSecondary}]}>
-                          {t('market.npc')}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {activeItem.shard ? (
-                      <View style={[styles.tag, {backgroundColor: palette.accentSoft}]}>
-                        <Text style={[styles.tagText, styles.monoText, {color: palette.accent}]}>
-                          {activeItem.shard}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  <Text
-                    selectable
-                    style={[styles.heroTitle, {color: palette.textPrimary}]}>
-                    {primaryTitle}
-                  </Text>
-                  {showResourceCodeInline ? (
-                    <Text
-                      selectable
-                      style={[styles.heroCode, {color: palette.textMuted}]}>
-                      {activeItem.resourceType}
-                    </Text>
-                  ) : null}
-                </View>
-              </View>
-
-              <View style={[styles.heroDivider, {backgroundColor: palette.separator}]} />
-
-              <View style={styles.heroAmountRow}>
-                <Text style={[styles.heroAmountLabel, {color: palette.textSecondary}]}>
-                  {t('components.moneyHistoryDetail.changeLabel')}
-                </Text>
-                <Text selectable style={[styles.heroDelta, {color: deltaColor}]}>
-                  {activeItem.formattedChange}
-                  <Text style={[styles.heroUnit, {color: palette.textMuted}]}> Cr</Text>
-                </Text>
-              </View>
-            </View>
-
-            {/* Ledger Section */}
-            <View style={styles.sectionBlock}>
-              <Text style={[styles.sectionHeader, {color: palette.textMuted}]}>
-                {t('components.moneyHistoryDetail.sectionSummary')}
-              </Text>
-              <View
-                style={[
-                  styles.groupCard,
-                  {backgroundColor: groupBg, borderColor: palette.separator},
-                ]}>
+              {actionRowValue ? (
                 <DetailRow
-                  label={t('components.moneyHistoryDetail.balanceAfterLabel')}
-                  value={`${activeItem.formattedBalance} Cr`}
-                  mono
-                  emphasis
-                  separator={false}
+                  label={t('components.moneyHistoryDetail.actionLabel')}
+                  value={actionRowValue}
+                  separator={nextSeparator()}
                 />
-                <DetailRow
-                  label={t('components.moneyHistoryDetail.typeLabel')}
-                  value={activeItem.typeLabel}
-                  separator
-                />
-                {feeActionLabel ? (
-                  <DetailRow
-                    label={t('components.moneyHistoryDetail.actionLabel')}
-                    value={feeActionLabel}
-                    separator
-                  />
-                ) : null}
-                {activeItem.shard ? (
-                  <DetailRow
-                    label={t('components.moneyHistoryDetail.shardLabel')}
-                    value={activeItem.shard}
-                    mono
-                    separator
-                  />
-                ) : null}
-                <DetailRow
-                  label={t('components.moneyHistoryDetail.timeLabel')}
-                  value={formatFullDateTime(activeItem.date)}
-                  mono
-                  separator
-                />
-                {activeItem.tick !== null ? (
-                  <DetailRow
-                    label={t('components.moneyHistoryDetail.tickLabel')}
-                    value={formatNumber(activeItem.tick, 'full', locale)}
-                    mono
-                    separator
-                  />
-                ) : null}
-              </View>
-            </View>
+              ) : null}
 
-            {/* Order Info Section */}
-            {hasOrderInfo ? (
-              <View style={styles.sectionBlock}>
-                <Text style={[styles.sectionHeader, {color: palette.textMuted}]}>
-                  {t('components.moneyHistoryDetail.sectionOrder')}
-                </Text>
-                <View
-                  style={[
-                    styles.groupCard,
-                    {backgroundColor: groupBg, borderColor: palette.separator},
-                  ]}>
-                  {resourceInfo ? (
-                    <DetailRow
-                      label={t('components.moneyHistoryDetail.resourceLabel')}
-                      value={formatMoneyHistoryDetailResourceName(
-                        resourceInfo,
-                        showResourceCodeInline,
-                      )}
-                      separator={false}
-                    />
-                  ) : null}
-                  {activeItem.orderSide ? (
-                    <DetailRow
-                      label={t('components.moneyHistoryDetail.orderSideLabel')}
-                      value={t(`market.orderSides.${activeItem.orderSide}`)}
-                      separator={Boolean(resourceInfo)}
-                    />
-                  ) : null}
-                  {activeItem.amount !== null ? (
-                    <DetailRow
-                      label={
-                        activeItem.feeKind === 'extend'
-                          ? t('components.moneyHistoryDetail.addAmountLabel')
-                          : t('components.moneyHistoryDetail.quantityLabel')
-                      }
-                      value={`${activeItem.feeKind === 'extend' ? '+' : ''}${formatNumber(
-                        activeItem.amount,
-                        'full',
-                        locale,
-                      )}`}
-                      mono
-                      separator={Boolean(resourceInfo || activeItem.orderSide)}
-                    />
-                  ) : null}
-                  {activeItem.feeKind === 'change_price' &&
-                  activeItem.oldPrice !== null &&
-                  activeItem.price !== null ? (
-                    <DetailRow
-                      label={t('components.moneyHistoryDetail.priceChangeLabel')}
-                      value={`${formatMoneyHistoryUnitPrice(
+              {standaloneOrderSide ? (
+                <DetailRow
+                  label={t('components.moneyHistoryDetail.orderSideLabel')}
+                  value={standaloneOrderSide}
+                  separator={nextSeparator()}
+                />
+              ) : null}
+
+              {hasPriceRow ? (
+                <DetailRow
+                  label={
+                    isPriceChange
+                      ? t('components.moneyHistoryDetail.priceChangeLabel')
+                      : t('components.moneyHistoryDetail.unitPriceLabel')
+                  }
+                  separator={nextSeparator()}>
+                  {isPriceChange ? (
+                    <Text selectable style={[styles.detailValue, {color: palette.textPrimary}]}>
+                      {`${formatMoneyHistoryUnitPrice(
                         activeItem.oldPrice,
                         locale,
                       )} → ${formatMoneyHistoryUnitPrice(activeItem.price, locale)} Cr`}
-                      mono
-                      separator={Boolean(
-                        resourceInfo || activeItem.orderSide || activeItem.amount !== null,
-                      )}
-                    />
-                  ) : activeItem.price !== null ? (
-                    <DetailRow
-                      label={t('components.moneyHistoryDetail.unitPriceLabel')}
-                      value={`${formatMoneyHistoryUnitPrice(activeItem.price, locale)} Cr`}
-                      mono
-                      separator={Boolean(
-                        resourceInfo || activeItem.orderSide || activeItem.amount !== null,
-                      )}
-                    />
+                    </Text>
+                  ) : (
+                    <Text selectable style={[styles.detailValue, {color: palette.textPrimary}]}>
+                      {`${formatMoneyHistoryUnitPrice(activeItem.price, locale)} Cr`}
+                      <Text style={{color: palette.textSecondary}}>
+                        {t('components.moneyHistoryDetail.perUnitSuffix')}
+                      </Text>
+                    </Text>
+                  )}
+                </DetailRow>
+              ) : null}
+
+              <DetailRow
+                label={t('components.moneyHistoryDetail.balanceAfterLabel')}
+                value={`${activeItem.formattedBalance} Cr`}
+                separator={nextSeparator()}
+              />
+
+              <DetailRow
+                label={t('components.moneyHistoryDetail.timeLabel')}
+                separator={nextSeparator()}
+                alignTop={activeItem.tick !== null}>
+                <View style={styles.timeValueWrap}>
+                  <Text selectable style={[styles.detailValue, {color: palette.textPrimary}]}>
+                    {formatMoneyHistoryFullDateTime(activeItem)}
+                  </Text>
+                  {activeItem.tick !== null ? (
+                    <Text selectable style={[styles.tickSubText, {color: palette.textMuted}]}>
+                      {`Tick ${formatNumber(activeItem.tick, 'full', locale)}`}
+                    </Text>
                   ) : null}
                 </View>
+              </DetailRow>
+            </View>
 
-                {activeItem.resourceType ? (
-                  <View style={styles.resourceActionRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        onOpenOrderBook(activeItem.resourceType!, effectiveShard);
-                      }}
-                      style={({pressed}) => [
-                        styles.resourceActionBtn,
-                        {
-                          backgroundColor: palette.accentSoft,
-                          opacity: pressed ? 0.72 : 1,
-                        },
-                      ]}>
-                      <AppIcon
-                        sf="chart.bar.xaxis"
-                        size={14}
-                        weight="semibold"
-                        color={palette.accent}
-                        fallback={<TrendingUp size={15} color={palette.accent} />}
-                      />
-                      <Text
-                        style={[styles.resourceActionBtnText, {color: palette.accent}]}
-                        numberOfLines={1}>
-                        {t('components.moneyHistoryDetail.viewOrderBook')}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        onOpenResourceGuide(activeItem.resourceType!, effectiveShard);
-                      }}
-                      style={({pressed}) => [
-                        styles.resourceActionBtn,
-                        {
-                          backgroundColor: isDark ? palette.bgTertiary : palette.bgMuted,
-                          opacity: pressed ? 0.72 : 1,
-                        },
-                      ]}>
-                      <AppIcon
-                        sf="book"
-                        size={14}
-                        weight="semibold"
-                        color={palette.textPrimary}
-                        fallback={<BookOpen size={15} color={palette.textPrimary} />}
-                      />
-                      <Text
-                        style={[styles.resourceActionBtnText, {color: palette.textPrimary}]}
-                        numberOfLines={1}>
-                        {t('components.moneyHistoryDetail.viewResourceGuide')}
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            {/* Counterparties Section */}
-            {hasParties ? (
+            {/* Counterparty Card */}
+            {hasPartiesCard ? (
               <View style={styles.sectionBlock}>
-                <Text style={[styles.sectionHeader, {color: palette.textMuted}]}>
+                <Text style={[styles.sectionHeader, {color: palette.textSecondary}]}>
                   {t('components.moneyHistoryDetail.sectionParties')}
                 </Text>
                 <View
@@ -629,37 +454,34 @@ export function MoneyHistoryDetailSheet({
                     styles.groupCard,
                     {backgroundColor: groupBg, borderColor: palette.separator},
                   ]}>
-                  {showOwnerBlock ? (
-                    <PartySection
-                      roleLabel={t('components.moneyHistoryDetail.ownerLabel')}
-                      userId={activeItem.owner}
-                      isNpc={ownerIsNpc}
-                      roomName={activeItem.roomName}
+                  {counterparties.map((party, index) => (
+                    <CounterpartyRow
+                      key={
+                        party.kind === 'player'
+                          ? `player:${party.role}:${party.userId}`
+                          : party.kind === 'npc'
+                            ? `npc:${party.role}`
+                            : `room:${party.role}:${party.roomName}`
+                      }
+                      party={party}
                       shard={effectiveShard}
                       serverUrl={serverUrl}
                       token={token}
                       mode={mode}
                       profileId={profileId}
                       fetchOnDemand={visible}
-                      separator={false}
+                      separator={index > 0}
                       onOpenPlayer={onOpenPlayer}
                       onOpenRoom={onOpenRoom}
                     />
-                  ) : null}
-                  {showDealerBlock ? (
-                    <PartySection
-                      roleLabel={t('components.moneyHistoryDetail.dealerLabel')}
-                      userId={activeItem.dealer}
-                      isNpc={dealerIsNpc}
-                      roomName={activeItem.targetRoomName}
+                  ))}
+
+                  {myRoomName ? (
+                    <MyRoomRow
+                      roomName={myRoomName}
                       shard={effectiveShard}
-                      serverUrl={serverUrl}
-                      token={token}
-                      mode={mode}
-                      profileId={profileId}
-                      fetchOnDemand={visible}
-                      separator={showOwnerBlock}
-                      onOpenPlayer={onOpenPlayer}
+                      role={myRoomRole}
+                      separator={counterparties.length > 0}
                       onOpenRoom={onOpenRoom}
                     />
                   ) : null}
@@ -667,30 +489,112 @@ export function MoneyHistoryDetailSheet({
               </View>
             ) : null}
 
-            {/* Identifiers Section */}
-            <View style={styles.sectionBlock}>
-              <Text style={[styles.sectionHeader, {color: palette.textMuted}]}>
-                {t('components.moneyHistoryDetail.sectionIds')}
-              </Text>
-              <View
-                style={[
-                  styles.groupCard,
-                  {backgroundColor: groupBg, borderColor: palette.separator},
-                ]}>
-                {activeItem.orderId ? (
-                  <>
-                    <IdCopyRow
-                      label={t('components.moneyHistoryDetail.orderIdLabel')}
-                      id={activeItem.orderId}
-                    />
-                    <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
-                  </>
-                ) : null}
-                <IdCopyRow
-                  label={t('components.moneyHistoryDetail.recordIdLabel')}
-                  id={activeItem.id}
-                />
+            {/* Equal Secondary Resource Actions */}
+            {activeItem.resourceType ? (
+              <View style={styles.resourceActionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onOpenOrderBook(activeItem.resourceType!, effectiveShard);
+                  }}
+                  style={({pressed}) => [
+                    styles.resourceActionBtn,
+                    {
+                      backgroundColor: groupBg,
+                      borderColor: palette.separator,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <AppIcon
+                    sf="chart.bar.xaxis"
+                    size={15}
+                    weight="semibold"
+                    color={palette.textPrimary}
+                    fallback={<TrendingUp size={15} color={palette.textPrimary} />}
+                  />
+                  <Text
+                    style={[styles.resourceActionBtnText, {color: palette.textPrimary}]}
+                    numberOfLines={1}>
+                    {t('components.moneyHistoryDetail.viewOrderBook')}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onOpenResourceGuide(activeItem.resourceType!, effectiveShard);
+                  }}
+                  style={({pressed}) => [
+                    styles.resourceActionBtn,
+                    {
+                      backgroundColor: groupBg,
+                      borderColor: palette.separator,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}>
+                  <AppIcon
+                    sf="book"
+                    size={15}
+                    weight="semibold"
+                    color={palette.textPrimary}
+                    fallback={<BookOpen size={15} color={palette.textPrimary} />}
+                  />
+                  <Text
+                    style={[styles.resourceActionBtnText, {color: palette.textPrimary}]}
+                    numberOfLines={1}>
+                    {t('components.moneyHistoryDetail.viewResourceGuide')}
+                  </Text>
+                </Pressable>
               </View>
+            ) : null}
+
+            {/* Collapsible More Info Card */}
+            <View
+              style={[
+                styles.groupCard,
+                {backgroundColor: groupBg, borderColor: palette.separator},
+              ]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{expanded: moreExpanded}}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setMoreExpanded(prev => !prev);
+                }}
+                style={({pressed}) => [
+                  styles.moreHeaderRow,
+                  pressed && {backgroundColor: palette.bgPressed},
+                ]}>
+                <Text style={[styles.moreHeaderLabel, {color: palette.textSecondary}]}>
+                  {t('components.moneyHistoryDetail.moreInfoTitle')}
+                </Text>
+                <AppIcon
+                  sf={moreExpanded ? 'chevron.up' : 'chevron.down'}
+                  size={13}
+                  weight="semibold"
+                  color={palette.textMuted}
+                  fallback={
+                    moreExpanded ? (
+                      <ChevronUp size={16} color={palette.textMuted} />
+                    ) : (
+                      <ChevronDown size={16} color={palette.textMuted} />
+                    )
+                  }
+                />
+              </Pressable>
+
+              {moreExpanded ? (
+                <MoreInfoRows
+                  item={activeItem}
+                  serverUrl={serverUrl}
+                  token={token}
+                  mode={mode}
+                  profileId={profileId}
+                  fetchOnDemand={visible && moreExpanded}
+                />
+              ) : null}
             </View>
           </ScrollView>
         </Animated.View>
@@ -702,41 +606,136 @@ export function MoneyHistoryDetailSheet({
 function DetailRow({
   label,
   value,
-  mono = false,
-  emphasis = false,
   separator,
+  alignTop = false,
+  children,
 }: {
   label: string;
-  value: string;
-  mono?: boolean;
-  emphasis?: boolean;
+  value?: string;
   separator: boolean;
+  alignTop?: boolean;
+  children?: React.ReactNode;
 }) {
   const {palette} = useTheme();
   return (
     <>
       {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
-      <View style={styles.detailRow}>
+      <View style={[styles.detailRow, alignTop && styles.detailRowTop]}>
         <Text style={[styles.detailLabel, {color: palette.textSecondary}]}>{label}</Text>
-        <Text
-          selectable
-          style={[
-            styles.detailValue,
-            mono && styles.monoText,
-            emphasis && styles.detailValueEmphasis,
-            {color: palette.textPrimary},
-          ]}>
-          {value}
-        </Text>
+        {children ?? (
+          <Text selectable style={[styles.detailValue, {color: palette.textPrimary}]}>
+            {value}
+          </Text>
+        )}
       </View>
     </>
   );
 }
 
-function PartySection({
-  roleLabel,
+function RoomChip({
+  roomName,
+  onPress,
+}: {
+  roomName: string;
+  onPress?: () => void;
+}) {
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  if (!onPress) {
+    return (
+      <View style={[styles.roomChip, {backgroundColor: palette.accentSoft}]}>
+        <Text style={[styles.roomChipText, {color: palette.accent}]} numberOfLines={1}>
+          {roomName}
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
+      hitSlop={6}
+      onPress={event => {
+        event.stopPropagation();
+        void Haptics.selectionAsync();
+        onPress();
+      }}
+      style={({pressed}) => [
+        styles.roomChip,
+        {backgroundColor: palette.accentSoft, opacity: pressed ? 0.7 : 1},
+      ]}>
+      <Text style={[styles.roomChipText, {color: palette.accent}]} numberOfLines={1}>
+        {roomName}
+      </Text>
+    </Pressable>
+  );
+}
+
+function CounterpartyRow({
+  party,
+  shard,
+  serverUrl,
+  token,
+  mode,
+  profileId,
+  fetchOnDemand,
+  separator,
+  onOpenPlayer,
+  onOpenRoom,
+}: {
+  party: MoneyHistoryDetailCounterparty;
+  shard: string;
+  serverUrl?: string;
+  token?: string | null;
+  mode?: 'live' | 'demo' | 'unauthenticated';
+  profileId?: string | null;
+  fetchOnDemand: boolean;
+  separator: boolean;
+  onOpenPlayer: (userId: string) => void;
+  onOpenRoom: (roomName: string, shard: string) => void;
+}) {
+  if (party.kind === 'player') {
+    return (
+      <PlayerPartyRow
+        role={party.role}
+        userId={party.userId}
+        roomName={party.roomName}
+        shard={shard}
+        serverUrl={serverUrl}
+        token={token}
+        mode={mode}
+        profileId={profileId}
+        fetchOnDemand={fetchOnDemand}
+        separator={separator}
+        onOpenPlayer={onOpenPlayer}
+        onOpenRoom={onOpenRoom}
+      />
+    );
+  }
+  if (party.kind === 'npc') {
+    return (
+      <NpcPartyRow
+        roomName={party.roomName}
+        shard={shard}
+        separator={separator}
+        onOpenRoom={onOpenRoom}
+      />
+    );
+  }
+  return (
+    <UnattributedRoomRow
+      role={party.role}
+      roomName={party.roomName}
+      shard={shard}
+      separator={separator}
+      onOpenRoom={onOpenRoom}
+    />
+  );
+}
+
+function PlayerPartyRow({
+  role,
   userId,
-  isNpc,
   roomName,
   shard,
   serverUrl,
@@ -748,9 +747,8 @@ function PartySection({
   onOpenPlayer,
   onOpenRoom,
 }: {
-  roleLabel: string;
-  userId: string | null;
-  isNpc: boolean;
+  role: 'Owner' | 'Dealer';
+  userId: string;
   roomName: string | null;
   shard: string;
   serverUrl?: string;
@@ -764,180 +762,347 @@ function PartySection({
 }) {
   const {palette, isDark} = useTheme();
   const {t} = useAppTranslation();
-  const hasActorRow = Boolean(userId || isNpc);
+  const roleLabel =
+    role === 'Owner'
+      ? t('components.moneyHistoryDetail.ownerLabel')
+      : t('components.moneyHistoryDetail.dealerLabel');
   const resolvedUser = useResolvedUserDirectoryEntry({
     serverUrl,
     token,
     mode,
     profileId,
     userId,
-    fetchOnDemand: Boolean(fetchOnDemand && userId),
+    fetchOnDemand,
   });
   const hasUsername = Boolean(resolvedUser?.username);
+  const displayName =
+    hasUsername && resolvedUser
+      ? resolvedUser.username
+      : formatMoneyHistoryShortId(userId) ?? userId;
 
   return (
     <>
       {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
-      {userId ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('components.moneyHistoryDetail.viewProfileA11y', {
-            role: roleLabel,
-          })}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            onOpenPlayer(userId);
-          }}
-          style={({pressed}) => [
-            styles.partyRow,
-            pressed && {backgroundColor: palette.bgPressed},
-          ]}>
-          <View style={styles.partyIconWrap}>
-            {hasUsername && resolvedUser ? (
-              <PlayerBadge
-                username={resolvedUser.username}
-                badge={resolvedUser.badge}
-                serverUrl={serverUrl}
-                token={token}
-                mode={mode}
-                size={20}
-              />
-            ) : (
-              <AppIcon
-                sf="person.crop.circle"
-                size={16}
-                color={palette.accent}
-                fallback={<User size={16} color={palette.accent} />}
-              />
-            )}
-          </View>
-          <View style={styles.partyContent}>
-            <View style={styles.partyTopLine}>
-              <Text style={[styles.partyRole, {color: palette.textSecondary}]}>{roleLabel}</Text>
-              <Text style={[styles.partyActionHint, {color: palette.accent}]}>
-                {t('components.moneyHistoryDetail.viewProfileHint')}
-              </Text>
-            </View>
-            {hasUsername && resolvedUser ? (
-              <>
-                <Text
-                  selectable
-                  style={[styles.partyUsernameText, {color: palette.textPrimary}]}
-                  numberOfLines={1}>
-                  {resolvedUser.username}
-                </Text>
-                <Text
-                  selectable
-                  style={[styles.partyIdSubText, {color: palette.textMuted}]}
-                  numberOfLines={1}>
-                  {userId}
-                </Text>
-              </>
-            ) : (
-              <Text selectable style={[styles.partyIdText, {color: palette.textPrimary}]}>
-                {userId}
-              </Text>
-            )}
-          </View>
-          <AppIcon
-            sf="chevron.right"
-            size={12}
-            weight="semibold"
-            color={palette.textMuted}
-            fallback={<ChevronRight size={15} color={palette.textMuted} />}
-          />
-        </Pressable>
-      ) : isNpc ? (
-        <View style={styles.partyRow}>
-          <View style={styles.partyIconWrap}>
-            <AppIcon
-              sf="person.crop.circle"
-              size={16}
-              color={palette.textMuted}
-              fallback={<User size={16} color={palette.textMuted} />}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('components.moneyHistoryDetail.viewProfileA11y', {
+          role: roleLabel,
+        })}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onOpenPlayer(userId);
+        }}
+        style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
+        <View style={styles.partyAvatarWrap}>
+          {hasUsername && resolvedUser ? (
+            <PlayerBadge
+              username={resolvedUser.username}
+              badge={resolvedUser.badge}
+              serverUrl={serverUrl}
+              token={token}
+              mode={mode}
+              size={30}
             />
-          </View>
-          <View style={styles.partyContent}>
-            <Text style={[styles.partyRole, {color: palette.textSecondary}]}>{roleLabel}</Text>
-          </View>
-          <View
-            style={[
-              styles.tag,
-              {
-                backgroundColor: isDark
-                  ? 'rgba(255, 255, 255, 0.1)'
-                  : 'rgba(60, 60, 67, 0.08)',
-              },
-            ]}>
-            <Text style={[styles.tagText, {color: palette.textSecondary}]}>
-              {t('components.moneyHistoryDetail.npcLabel')}
-            </Text>
-          </View>
+          ) : (
+            <View
+              style={[
+                styles.partyAvatarCircle,
+                {backgroundColor: isDark ? palette.bgMuted : palette.accentSoft},
+              ]}>
+              <AppIcon
+                sf="person.fill"
+                size={14}
+                color={isDark ? palette.textSecondary : palette.accent}
+                fallback={
+                  <User size={15} color={isDark ? palette.textSecondary : palette.accent} />
+                }
+              />
+            </View>
+          )}
         </View>
-      ) : null}
 
-      {roomName ? (
-        <>
-          {hasActorRow ? (
-            <View style={[styles.subHairline, {backgroundColor: palette.separator}]} />
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {
-              roomName,
-            })}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onOpenRoom(roomName, shard);
-            }}
-            style={({pressed}) => [
-              styles.roomRow,
-              pressed && {backgroundColor: palette.bgPressed},
-            ]}>
-            <View style={styles.partyIconWrap}>
-              <AppIcon
-                sf="mappin.and.ellipse"
-                size={15}
-                color={palette.accent}
-                fallback={<MapPin size={15} color={palette.accent} />}
-              />
-            </View>
-            <View style={styles.roomTextWrap}>
-              <Text style={[styles.partyRole, {color: palette.textSecondary}]}>
-                {hasActorRow
-                  ? t('components.moneyHistoryDetail.roomLabel')
-                  : `${roleLabel} · ${t('components.moneyHistoryDetail.roomLabel')}`}
-              </Text>
-              <Text selectable style={[styles.roomNameText, {color: palette.accent}]}>
-                {roomName}
-              </Text>
-            </View>
-            <AppIcon
-              sf="chevron.right"
-              size={12}
-              weight="semibold"
-              color={palette.textMuted}
-              fallback={<ChevronRight size={15} color={palette.textMuted} />}
-            />
-          </Pressable>
-        </>
-      ) : null}
+        <View style={styles.partyContent}>
+          <Text
+            style={[styles.partyName, {color: palette.textPrimary}]}
+            numberOfLines={1}
+            ellipsizeMode="tail">
+            {displayName}
+          </Text>
+          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+            {`${t('components.moneyHistoryDetail.counterpartyLabel')} · ${roleLabel}`}
+          </Text>
+        </View>
+
+        {roomName ? (
+          <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
+        ) : null}
+
+        <AppIcon
+          sf="chevron.right"
+          size={13}
+          weight="semibold"
+          color={palette.textMuted}
+          fallback={<ChevronRight size={16} color={palette.textMuted} />}
+        />
+      </Pressable>
     </>
   );
 }
 
-function IdCopyRow({label, id}: {label: string; id: string}) {
-  const {palette} = useTheme();
+function NpcPartyRow({
+  roomName,
+  shard,
+  separator,
+  onOpenRoom,
+}: {
+  roomName: string | null;
+  shard: string;
+  separator: boolean;
+  onOpenRoom: (roomName: string, shard: string) => void;
+}) {
+  const {palette, isDark} = useTheme();
+  const {t} = useAppTranslation();
   return (
-    <View style={styles.idBlock}>
-      <View style={styles.idTopLine}>
-        <Text style={[styles.detailLabel, {color: palette.textSecondary}]}>{label}</Text>
-        <CopyOrderId id={id} />
+    <>
+      {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
+      <View style={styles.partyRow}>
+        <View
+          style={[
+            styles.partyAvatarCircle,
+            {
+              backgroundColor: isDark
+                ? 'rgba(255, 255, 255, 0.12)'
+                : 'rgba(60, 60, 67, 0.1)',
+            },
+          ]}>
+          <Text style={[styles.npcAvatarText, {color: palette.textSecondary}]}>
+            {t('market.npc')}
+          </Text>
+        </View>
+
+        <View style={styles.partyContent}>
+          <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
+            {t('components.moneyHistoryDetail.npcTerminalTitle')}
+          </Text>
+          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+            {t('components.moneyHistoryDetail.npcTerminalSubtitle')}
+          </Text>
+        </View>
+
+        {roomName ? (
+          <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
+        ) : null}
       </View>
-      <Text selectable style={[styles.idFullText, {color: palette.textPrimary}]}>
-        {id}
-      </Text>
-    </View>
+    </>
+  );
+}
+
+function UnattributedRoomRow({
+  role,
+  roomName,
+  shard,
+  separator,
+  onOpenRoom,
+}: {
+  role: 'Owner' | 'Dealer';
+  roomName: string;
+  shard: string;
+  separator: boolean;
+  onOpenRoom: (roomName: string, shard: string) => void;
+}) {
+  const {palette, isDark} = useTheme();
+  const {t} = useAppTranslation();
+  const roleLabel =
+    role === 'Owner'
+      ? t('components.moneyHistoryDetail.ownerLabel')
+      : t('components.moneyHistoryDetail.dealerLabel');
+  return (
+    <>
+      {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onOpenRoom(roomName, shard);
+        }}
+        style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
+        <View
+          style={[
+            styles.partyAvatarCircle,
+            {backgroundColor: isDark ? palette.bgMuted : palette.bgMuted},
+          ]}>
+          <AppIcon
+            sf="mappin.and.ellipse"
+            size={14}
+            color={palette.textSecondary}
+            fallback={<MapPin size={15} color={palette.textSecondary} />}
+          />
+        </View>
+
+        <View style={styles.partyContent}>
+          <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
+            {t('components.moneyHistoryDetail.otherRoomTitle')}
+          </Text>
+          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+            {roleLabel}
+          </Text>
+        </View>
+
+        <RoomChip roomName={roomName} />
+      </Pressable>
+    </>
+  );
+}
+
+function MyRoomRow({
+  roomName,
+  shard,
+  role,
+  separator,
+  onOpenRoom,
+}: {
+  roomName: string;
+  shard: string;
+  role: 'trade' | 'fee' | 'refund';
+  separator: boolean;
+  onOpenRoom: (roomName: string, shard: string) => void;
+}) {
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  const subtitle =
+    role === 'refund'
+      ? t('components.moneyHistoryDetail.myRoomRefundSubtitle')
+      : role === 'fee'
+        ? t('components.moneyHistoryDetail.myRoomFeeSubtitle')
+        : t('components.moneyHistoryDetail.myRoomTradeSubtitle');
+
+  return (
+    <>
+      {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onOpenRoom(roomName, shard);
+        }}
+        style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
+        <View style={[styles.partyAvatarCircle, {backgroundColor: palette.accentSoft}]}>
+          <AppIcon
+            sf="mappin.and.ellipse"
+            size={15}
+            color={palette.accent}
+            fallback={<MapPin size={15} color={palette.accent} />}
+          />
+        </View>
+
+        <View style={styles.partyContent}>
+          <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
+            {t('components.moneyHistoryDetail.myRoomTitle')}
+          </Text>
+          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+
+        <RoomChip roomName={roomName} />
+      </Pressable>
+    </>
+  );
+}
+
+function getMoreInfoRowLabel(
+  key: MoneyHistoryMoreInfoRow['key'],
+  t: (key: string) => string,
+): string {
+  switch (key) {
+    case 'recordId':
+      return t('components.moneyHistoryDetail.recordIdLabel');
+    case 'orderId':
+      return t('components.moneyHistoryDetail.orderIdLabel');
+    case 'owner':
+      return t('components.moneyHistoryDetail.ownerLabel');
+    case 'dealer':
+      return t('components.moneyHistoryDetail.dealerLabel');
+    case 'resourceCode':
+      return t('components.moneyHistoryDetail.resourceCodeLabel');
+  }
+}
+
+function MoreInfoRows({
+  item,
+  serverUrl,
+  token,
+  mode,
+  profileId,
+  fetchOnDemand,
+}: {
+  item: MoneyHistoryEntry;
+  serverUrl?: string;
+  token?: string | null;
+  mode?: 'live' | 'demo' | 'unauthenticated';
+  profileId?: string | null;
+  fetchOnDemand: boolean;
+}) {
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  const resolvedOwner = useResolvedUserDirectoryEntry({
+    serverUrl,
+    token,
+    mode,
+    profileId,
+    userId: item.owner,
+    fetchOnDemand: Boolean(fetchOnDemand && item.owner),
+  });
+  const resolvedDealer = useResolvedUserDirectoryEntry({
+    serverUrl,
+    token,
+    mode,
+    profileId,
+    userId: item.dealer,
+    fetchOnDemand: Boolean(fetchOnDemand && item.dealer),
+  });
+
+  const rows = buildMoneyHistoryMoreInfoRows(item, {
+    ownerUsername: resolvedOwner?.username ?? null,
+    dealerUsername: resolvedDealer?.username ?? null,
+  });
+
+  const copyIdleLabel = t('components.moneyHistoryDetail.copy');
+
+  return (
+    <>
+      {rows.map(row => {
+        const label = getMoreInfoRowLabel(row.key, key =>
+          t(key as 'components.moneyHistoryDetail.recordIdLabel'),
+        );
+        return (
+          <React.Fragment key={row.key}>
+            <View style={[styles.hairline, {backgroundColor: palette.separator}]} />
+            <View style={styles.moreRow}>
+              <View style={styles.moreRowContent}>
+                <Text style={[styles.moreRowLabel, {color: palette.textSecondary}]}>{label}</Text>
+                <Text
+                  selectable
+                  style={[
+                    styles.moreRowValue,
+                    row.mono && styles.monoText,
+                    {color: palette.textSecondary},
+                  ]}>
+                  {row.value}
+                </Text>
+              </View>
+              <CopyOrderId
+                id={row.copyValue}
+                idleLabel={copyIdleLabel}
+                accessibilityLabel={t('components.moneyHistoryDetail.copyValueA11y', {label})}
+              />
+            </View>
+          </React.Fragment>
+        );
+      })}
+    </>
   );
 }
 
@@ -969,7 +1134,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: SPACING.lg,
     paddingTop: 4,
-    paddingBottom: SPACING.md,
+    paddingBottom: SPACING.sm,
     gap: 10,
   },
   sheetTitle: {
@@ -981,8 +1146,7 @@ const styles = StyleSheet.create({
   closeIconBtn: {
     width: 30,
     height: 30,
-    borderRadius: 8,
-    borderCurve: 'continuous',
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -991,96 +1155,61 @@ const styles = StyleSheet.create({
   },
   scrollBody: {
     paddingHorizontal: SPACING.lg,
-    gap: SPACING.md,
+    gap: 14,
   },
-  heroCard: {
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
-    gap: 12,
-  },
-  heroTop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
+  hero: {
+    alignItems: 'center',
+    paddingTop: 6,
+    paddingBottom: 2,
   },
   heroFallbackIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    borderCurve: 'continuous',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 0,
   },
   neutralDotInner: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
-  },
-  heroMeta: {
-    flex: 1,
-    minWidth: 0,
-    gap: 5,
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-  },
-  tag: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    width: 10,
+    height: 10,
     borderRadius: 5,
-    borderCurve: 'continuous',
-  },
-  tagText: {
-    fontSize: 11,
-    fontWeight: '700',
   },
   heroTitle: {
+    marginTop: 10,
     fontSize: 17,
-    fontWeight: '700',
+    fontWeight: '600',
     lineHeight: 22,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
-  heroCode: {
-    fontSize: 12,
-    fontFamily: MONO_FONT,
+  heroAmount: {
+    marginTop: 2,
+    fontSize: 34,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+    lineHeight: 40,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
-  heroDivider: {
-    height: StyleSheet.hairlineWidth,
-  },
-  heroAmountRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  heroAmountLabel: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 12.5,
+  heroAmountUnit: {
+    fontSize: 15,
     fontWeight: '500',
   },
-  heroDelta: {
-    fontSize: 21,
-    fontWeight: '700',
-    fontFamily: MONO_FONT,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 0,
-  },
-  heroUnit: {
+  heroMeta: {
+    marginTop: 4,
     fontSize: 13,
-    fontWeight: '600',
+    lineHeight: 18,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  transactionCard: {
+    marginTop: 2,
   },
   sectionBlock: {
     gap: 6,
   },
   sectionHeader: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     paddingHorizontal: 4,
   },
@@ -1094,140 +1223,152 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     marginLeft: 14,
   },
-  subHairline: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 40,
-  },
   detailRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 11,
     gap: 10,
   },
+  detailRowTop: {
+    alignItems: 'flex-start',
+  },
   detailLabel: {
-    fontSize: 13,
+    fontSize: 15,
     flexShrink: 0,
   },
   detailValue: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13.5,
-    fontWeight: '500',
+    fontSize: 15,
+    fontWeight: '400',
     fontVariant: ['tabular-nums'],
     textAlign: 'right',
   },
-  detailValueEmphasis: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  monoText: {
-    fontFamily: MONO_FONT,
-  },
-  resourceActionRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 2,
-  },
-  resourceActionBtn: {
+  timeValueWrap: {
     flex: 1,
-    minHeight: 40,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-    gap: 6,
+    minWidth: 0,
+    alignItems: 'flex-end',
+    gap: 2,
   },
-  resourceActionBtnText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    flexShrink: 1,
+  tickSubText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
   },
   partyRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 54,
     paddingHorizontal: 14,
-    paddingVertical: 11,
-    gap: 10,
+    paddingVertical: 10,
+    gap: 11,
   },
-  partyIconWrap: {
-    width: 22,
+  partyAvatarWrap: {
+    width: 30,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
+  partyAvatarCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  npcAvatarText: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
   partyContent: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 1,
   },
-  partyTopLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+  partyName: {
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
   },
-  partyRole: {
+  partySub: {
     fontSize: 12.5,
-    fontWeight: '600',
-  },
-  partyActionHint: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  partyUsernameText: {
-    fontSize: 14,
-    fontWeight: '600',
-    lineHeight: 19,
-  },
-  partyIdText: {
-    fontSize: 12.5,
-    fontFamily: MONO_FONT,
     lineHeight: 17,
   },
-  partyIdSubText: {
-    fontSize: 11,
-    fontFamily: MONO_FONT,
-    lineHeight: 15,
+  roomChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    flexShrink: 0,
   },
-  roomRow: {
+  roomChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  resourceActionRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
     gap: 10,
   },
-  roomTextWrap: {
+  resourceActionBtn: {
     flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    minWidth: 0,
-  },
-  roomNameText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    fontFamily: MONO_FONT,
-  },
-  idBlock: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
     gap: 6,
   },
-  idTopLine: {
+  resourceActionBtnText: {
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  moreHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 10,
   },
-  idFullText: {
-    fontSize: 12,
-    fontFamily: MONO_FONT,
+  moreHeaderLabel: {
+    fontSize: 15,
+  },
+  moreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  moreRowContent: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  moreRowLabel: {
+    fontSize: 13,
     lineHeight: 17,
+  },
+  moreRowValue: {
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  monoText: {
+    fontFamily: MONO_FONT,
   },
 });

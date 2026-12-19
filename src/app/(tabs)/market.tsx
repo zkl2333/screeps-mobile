@@ -1403,6 +1403,7 @@ function AccountMarket() {
         }
         item={selectedHistoryItem}
         fallbackShard={activeShard}
+        currentUserId={userId}
         serverUrl={serverUrl}
         token={token}
         mode={mode}
