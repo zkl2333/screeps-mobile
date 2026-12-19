@@ -567,7 +567,7 @@ export function MoneyHistoryDetailSheet({
                   styles.moreHeaderRow,
                   pressed && {backgroundColor: palette.bgPressed},
                 ]}>
-                <Text style={[styles.moreHeaderLabel, {color: palette.textSecondary}]}>
+                <Text style={[styles.moreHeaderLabel, {color: palette.textPrimary}]}>
                   {t('components.moneyHistoryDetail.moreInfoTitle')}
                 </Text>
                 <AppIcon
@@ -837,13 +837,15 @@ function PlayerPartyRow({
           <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
         ) : null}
 
-        <AppIcon
-          sf="chevron.right"
-          size={13}
-          weight="semibold"
-          color={palette.textMuted}
-          fallback={<ChevronRight size={16} color={palette.textMuted} />}
-        />
+        <View style={styles.trailingSlot}>
+          <AppIcon
+            sf="chevron.right"
+            size={13}
+            weight="semibold"
+            color={palette.textMuted}
+            fallback={<ChevronRight size={16} color={palette.textMuted} />}
+          />
+        </View>
       </Pressable>
     </>
   );
@@ -892,6 +894,7 @@ function NpcPartyRow({
         {roomName ? (
           <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
         ) : null}
+        <View style={styles.trailingSlot} />
       </View>
     </>
   );
@@ -950,6 +953,7 @@ function UnattributedRoomRow({
         </View>
 
         <RoomChip roomName={roomName} />
+        <View style={styles.trailingSlot} />
       </Pressable>
     </>
   );
@@ -1007,6 +1011,7 @@ function MyRoomRow({
         </View>
 
         <RoomChip roomName={roomName} />
+        <View style={styles.trailingSlot} />
       </Pressable>
     </>
   );
@@ -1300,6 +1305,11 @@ const styles = StyleSheet.create({
   partySub: {
     fontSize: 12.5,
     lineHeight: 17,
+  },
+  trailingSlot: {
+    width: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   roomChip: {
     paddingHorizontal: 9,
