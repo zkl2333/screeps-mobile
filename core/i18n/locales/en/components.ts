@@ -195,6 +195,7 @@ export const components = {
     latestAvgPrice: 'Latest Avg Price',
     referencePrice: 'Reference Price',
     globalMarket: 'Global Market',
+    ownedCount: 'Owned {{amount}}',
     resourceDetailA11y: 'View resource recipe and boost details',
     resourceDetailPill: 'Guide',
     refreshA11y: 'Refresh order book',

@@ -1318,6 +1318,125 @@ export function isAccountMarketResource(resourceType: string): boolean {
   return ACCOUNT_RESOURCES.has(resourceType.trim());
 }
 
+export function resolveAccountResourceOwnedCount({
+  resourceType,
+  accountResources,
+  isSeason = false,
+}: {
+  resourceType: string | null | undefined;
+  accountResources: Record<string, number | undefined> | null | undefined;
+  isSeason?: boolean;
+}): number | null {
+  if (isSeason || !accountResources) return null;
+  const code = String(resourceType ?? '').trim();
+  if (!code || !isAccountMarketResource(code)) return null;
+  const raw = accountResources[code];
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return raw;
+  }
+  return 0;
+}
+
+export function resolveResourceDetailHeldAmount({
+  rawAmount,
+  resourceType,
+  accountResources,
+  isSeason = false,
+}: {
+  rawAmount?: string | null;
+  resourceType: string | null | undefined;
+  accountResources: Record<string, number | undefined> | null | undefined;
+  isSeason?: boolean;
+}): number | null {
+  const trimmed = typeof rawAmount === 'string' ? rawAmount.trim() : '';
+  if (trimmed) {
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return resolveAccountResourceOwnedCount({resourceType, accountResources, isSeason});
+}
+
+export function formatMarketOwnedLabel(
+  count: number,
+  locale?: SupportedLocale,
+  scope: 'market' | 'orderBook' = 'market',
+): string {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  const activeLocale = locale ?? getActiveLocale();
+  const formattedCount = getMarketNumberFormatter(activeLocale).format(normalized);
+  const key = scope === 'orderBook' ? 'components.orderBook.ownedCount' : 'screens.market.ownedCount';
+  return t(key, {amount: formattedCount, lng: activeLocale});
+}
+
+export function formatMarketCatalogSubtitle({
+  indexSource,
+  categoryLabel,
+  showCategory,
+  volumeText,
+  orderCount,
+  buyingCount,
+  sellingCount,
+  ownedCount = null,
+  locale,
+}: {
+  indexSource: MarketIndexSource;
+  categoryLabel: string;
+  showCategory: boolean;
+  volumeText?: string;
+  orderCount: number;
+  buyingCount: number | null;
+  sellingCount: number | null;
+  ownedCount?: number | null;
+  locale?: SupportedLocale;
+}): string {
+  const activeLocale = locale ?? getActiveLocale();
+  const opts = {lng: activeLocale};
+  const hasOwned = ownedCount !== null && Number.isFinite(ownedCount) && ownedCount >= 0;
+
+  if (!hasOwned) {
+    if (indexSource === 'mmo') {
+      return showCategory
+        ? t('screens.market.volume14d', {category: categoryLabel, volume: volumeText ?? '0', ...opts})
+        : t('screens.market.volume14dOnly', {volume: volumeText ?? '0', ...opts});
+    }
+    if (indexSource === 'pserver') {
+      const splitLabel =
+        buyingCount !== null && sellingCount !== null
+          ? t('screens.market.pserverSplit', {buy: buyingCount, sell: sellingCount, ...opts})
+          : '';
+      return showCategory
+        ? t('screens.market.pserverSub', {category: categoryLabel, count: orderCount, split: splitLabel, ...opts})
+        : t('screens.market.pserverSubOnly', {count: orderCount, split: splitLabel, ...opts});
+    }
+    if (indexSource === 'count') {
+      return showCategory
+        ? t('screens.market.countSub', {category: categoryLabel, count: orderCount, ...opts})
+        : t('screens.market.countSubOnly', {count: orderCount, ...opts});
+    }
+    return showCategory
+      ? t('screens.market.noRecentSub', {category: categoryLabel, ...opts})
+      : t('screens.market.noRecentSubOnly', opts);
+  }
+
+  const parts: string[] = [];
+  if (showCategory && categoryLabel) {
+    parts.push(categoryLabel);
+  }
+  parts.push(formatMarketOwnedLabel(ownedCount, activeLocale, 'market'));
+  if (indexSource === 'mmo') {
+    parts.push(t('screens.market.volume14dOnly', {volume: volumeText ?? '0', ...opts}));
+  } else if (indexSource === 'pserver') {
+    const splitLabel =
+      buyingCount !== null && sellingCount !== null
+        ? t('screens.market.pserverSplit', {buy: buyingCount, sell: sellingCount, ...opts})
+        : '';
+    parts.push(t('screens.market.pserverSubOnly', {count: orderCount, split: splitLabel, ...opts}));
+  } else if (indexSource === 'count') {
+    parts.push(t('screens.market.countSubOnly', {count: orderCount, ...opts}));
+  }
+  return parts.join(' · ');
+}
+
 export function isIntershardOrderGroup(shard: string | null | undefined): boolean {
   return String(shard ?? '').trim().toLowerCase() === 'intershard';
 }

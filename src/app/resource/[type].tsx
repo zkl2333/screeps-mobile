@@ -6,6 +6,7 @@ import {
   getResourceVisualBadge,
   isAccountMarketResource,
   isSeasonShard,
+  resolveResourceDetailHeldAmount,
 } from '@core/market';
 import {
   getResourceBoostDetail,
@@ -42,6 +43,7 @@ import {ResourceIcon} from '@/components/ResourceIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useMarketStore} from '@/stores/useMarketStore';
+import {useOverviewStore} from '@/stores/useOverviewStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -118,17 +120,13 @@ export default function ResourceDetailScreen() {
   const code = normalizeResourceCode(rawType) ?? rawType;
 
   const rawAmount = resolveParamString(params.amount);
-  const heldAmount = useMemo(() => {
-    if (!rawAmount) return null;
-    const parsed = Number(rawAmount);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-  }, [rawAmount]);
 
   const profileId = useAuthStore(s => s.activeProfileId);
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
   const token = useAuthStore(s => s.token);
   const defaultShard = useAuthStore(s => s.defaultShard);
+  const accountResources = useOverviewStore(s => s.overview?.account.resources);
 
   const marketSelectedShard = useMarketStore(s => s.selectedShard);
   const orderBookByKey = useMarketStore(s => s.orderBookByKey);
@@ -140,6 +138,18 @@ export default function ResourceDetailScreen() {
 
   const paramShard = resolveParamString(params.shard);
   const effectiveShard = paramShard || marketSelectedShard || defaultShard || 'shard0';
+
+  const isSeason = isSeasonShard(effectiveShard) || isSeasonServerConfig({serverUrl});
+  const heldAmount = useMemo(
+    () =>
+      resolveResourceDetailHeldAmount({
+        rawAmount,
+        resourceType: code,
+        accountResources,
+        isSeason,
+      }),
+    [accountResources, code, isSeason, rawAmount],
+  );
 
   const clientParams = useMemo(
     () => ({profileId, serverUrl, token, mode, defaultShard: effectiveShard}),
@@ -169,9 +179,7 @@ export default function ResourceDetailScreen() {
   const recipe = useMemo(() => getResourceRecipe(code), [code]);
   const usedIn = useMemo(() => getResourceUsedIn(code), [code]);
 
-  const seasonBlockedAccountItem =
-    isAccountMarketResource(code) &&
-    (isSeasonShard(effectiveShard) || isSeasonServerConfig({serverUrl}));
+  const seasonBlockedAccountItem = isAccountMarketResource(code) && isSeason;
 
   const marketKey = marketCacheKey(clientParams, effectiveShard, code);
   const indexKey = marketCacheKey(clientParams, effectiveShard);

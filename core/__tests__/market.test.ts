@@ -31,6 +31,8 @@ import {
   formatCompactOrExactCreditPrice,
   formatCreditPrice,
   formatCreditsDelta,
+  formatMarketCatalogSubtitle,
+  formatMarketOwnedLabel,
   formatOrdersCountLabel,
   getMarketResourceInfo,
   getResourceVisualBadge,
@@ -41,8 +43,10 @@ import {
   normalizeMarketStats,
   normalizeMoneyHistory,
   normalizeMyMarketOrders,
+  resolveAccountResourceOwnedCount,
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
+  resolveResourceDetailHeldAmount,
   sanitizeMarketRoomName,
   shouldShowMarketCodeInline,
 } from '../market.ts';
@@ -1406,4 +1410,325 @@ test('formatOrdersCountLabel handles English singular/plural and keeps Chinese c
   assert.equal(formatOrdersCountLabel(0, 'zh-Hans'), '0 笔挂单');
   assert.equal(formatOrdersCountLabel(1, 'zh-Hans'), '1 笔挂单');
   assert.equal(formatOrdersCountLabel(5, 'zh-Hans'), '5 笔挂单');
+});
+
+test('resolveAccountResourceOwnedCount handles positive, zero, unloaded, season, and non-account resources', () => {
+  const resources = {pixel: 200, cpuUnlock: 0, accessKey: 2};
+
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'pixel', accountResources: resources}),
+    200,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: ' pixel ', accountResources: resources}),
+    200,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'cpuUnlock', accountResources: resources}),
+    0,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'accessKey', accountResources: resources}),
+    2,
+  );
+  // Loaded resources map omitting a key means the account holds 0 of it.
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'token', accountResources: resources}),
+    0,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'pixel', accountResources: {}}),
+    0,
+  );
+  // Invalid negative / non-finite values fall back safely to 0 when the map is loaded.
+  assert.equal(
+    resolveAccountResourceOwnedCount({
+      resourceType: 'pixel',
+      accountResources: {pixel: -3},
+    }),
+    0,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({
+      resourceType: 'pixel',
+      accountResources: {pixel: Number.NaN},
+    }),
+    0,
+  );
+  // Unloaded overview resources must never produce a fake 0.
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'pixel', accountResources: undefined}),
+    null,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'pixel', accountResources: null}),
+    null,
+  );
+  // Season shards / servers hide account items.
+  assert.equal(
+    resolveAccountResourceOwnedCount({
+      resourceType: 'pixel',
+      accountResources: resources,
+      isSeason: true,
+    }),
+    null,
+  );
+  // Non-account resources must never read from account.resources.
+  assert.equal(
+    resolveAccountResourceOwnedCount({
+      resourceType: 'energy',
+      accountResources: {...resources, energy: 999},
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: 'XLH2O', accountResources: resources}),
+    null,
+  );
+  assert.equal(
+    resolveAccountResourceOwnedCount({resourceType: '', accountResources: resources}),
+    null,
+  );
+});
+
+test('resolveResourceDetailHeldAmount prefers route param and falls back to account resources', () => {
+  const resources = {pixel: 12, cpuUnlock: 0};
+
+  // Explicit route param always wins over accountResources.
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: '15',
+      resourceType: 'pixel',
+      accountResources: resources,
+    }),
+    15,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: '0',
+      resourceType: 'pixel',
+      accountResources: resources,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: '5000',
+      resourceType: 'energy',
+      accountResources: resources,
+    }),
+    5000,
+  );
+  // Missing / blank / invalid route param falls back for non-season account items.
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: undefined,
+      resourceType: 'pixel',
+      accountResources: resources,
+    }),
+    12,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: '   ',
+      resourceType: 'cpuUnlock',
+      accountResources: resources,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: 'invalid',
+      resourceType: 'accessKey',
+      accountResources: resources,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: '-5',
+      resourceType: 'pixel',
+      accountResources: resources,
+    }),
+    12,
+  );
+  // No fallback when unloaded, season, or non-account resource.
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: undefined,
+      resourceType: 'pixel',
+      accountResources: undefined,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: undefined,
+      resourceType: 'pixel',
+      accountResources: resources,
+      isSeason: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveResourceDetailHeldAmount({
+      rawAmount: undefined,
+      resourceType: 'energy',
+      accountResources: {...resources, energy: 100},
+    }),
+    null,
+  );
+});
+
+test('formatMarketOwnedLabel formats integer counts in both locales and scopes', () => {
+  assert.equal(formatMarketOwnedLabel(0, 'en', 'market'), 'Owned 0');
+  assert.equal(formatMarketOwnedLabel(12, 'en', 'market'), 'Owned 12');
+  assert.equal(formatMarketOwnedLabel(1234, 'en', 'orderBook'), 'Owned 1,234');
+  assert.equal(formatMarketOwnedLabel(12.9, 'en', 'market'), 'Owned 12');
+  assert.equal(formatMarketOwnedLabel(-4, 'en', 'market'), 'Owned 0');
+  assert.equal(formatMarketOwnedLabel(Number.NaN, 'en', 'orderBook'), 'Owned 0');
+
+  assert.equal(formatMarketOwnedLabel(0, 'zh-Hans', 'market'), '持有 0');
+  assert.equal(formatMarketOwnedLabel(12, 'zh-Hans', 'market'), '持有 12');
+  assert.equal(formatMarketOwnedLabel(1234, 'zh-Hans', 'orderBook'), '持有 1,234');
+});
+
+test('formatMarketCatalogSubtitle integrates owned counts cleanly across sources and locales', () => {
+  // Account resource with no recent trades omits "No recent trades" redundancy.
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'none',
+      categoryLabel: 'Account',
+      showCategory: true,
+      orderCount: 0,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 12,
+      locale: 'en',
+    }),
+    'Account · Owned 12',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'none',
+      categoryLabel: 'Account',
+      showCategory: false,
+      orderCount: 0,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 0,
+      locale: 'en',
+    }),
+    'Owned 0',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'none',
+      categoryLabel: '账号',
+      showCategory: true,
+      orderCount: 0,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 12,
+      locale: 'zh-Hans',
+    }),
+    '账号 · 持有 12',
+  );
+
+  // Account resource with order counts / MMO volume / private server split.
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'count',
+      categoryLabel: 'Account',
+      showCategory: true,
+      orderCount: 28,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 12,
+      locale: 'en',
+    }),
+    'Account · Owned 12 · 28 orders',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'count',
+      categoryLabel: '账号',
+      showCategory: false,
+      orderCount: 28,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 12,
+      locale: 'zh-Hans',
+    }),
+    '持有 12 · 28 笔挂单',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'mmo',
+      categoryLabel: 'Account',
+      showCategory: false,
+      volumeText: '4.2K',
+      orderCount: 4200,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: 0,
+      locale: 'en',
+    }),
+    'Owned 0 · 14d Vol 4.2K',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'pserver',
+      categoryLabel: 'Account',
+      showCategory: true,
+      orderCount: 10,
+      buyingCount: 4,
+      sellingCount: 6,
+      ownedCount: 2,
+      locale: 'en',
+    }),
+    'Account · Owned 2 · 10 orders (Buy 4 / Sell 6)',
+  );
+
+  // When ownedCount is null, existing subtitle wording is preserved unchanged.
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'none',
+      categoryLabel: 'Account',
+      showCategory: true,
+      orderCount: 0,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: null,
+      locale: 'en',
+    }),
+    'Account · No recent trades',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'mmo',
+      categoryLabel: 'Base',
+      showCategory: true,
+      volumeText: '12.5M',
+      orderCount: 12_500_000,
+      buyingCount: null,
+      sellingCount: null,
+      ownedCount: null,
+      locale: 'en',
+    }),
+    'Base · 14d Vol 12.5M',
+  );
+  assert.equal(
+    formatMarketCatalogSubtitle({
+      indexSource: 'pserver',
+      categoryLabel: '基础',
+      showCategory: false,
+      orderCount: 20,
+      buyingCount: 8,
+      sellingCount: 12,
+      ownedCount: null,
+      locale: 'zh-Hans',
+    }),
+    '20 笔挂单（买 8 / 卖 12）',
+  );
 });

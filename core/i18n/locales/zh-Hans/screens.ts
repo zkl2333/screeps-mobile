@@ -219,6 +219,8 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     noRecentSub: '{{category}} · 暂无近期成交',
     noRecentSubOnly: '暂无近期成交',
     noRecentA11y: '{{name}}，暂无近期成交，点击查看实时盘口',
+    ownedCount: '持有 {{amount}}',
+    ownedA11ySuffix: '，持有 {{amount}}',
     ordersPill: '{{count}} 单',
     viewBookPill: '查盘口',
     delta14d: '{{delta}}% · 14日',

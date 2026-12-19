@@ -1,6 +1,8 @@
 import {FlashList} from '@shopify/flash-list';
 import {marketCacheKey} from '@core/cache-keys';
+import {isSeasonServerConfig} from '@core/screeps-routing';
 import {useMarketStore, type MarketClientParams} from '@/stores/useMarketStore';
+import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {
   Chips, MarketTradeSheet, NewOrderButton, TerminalPicker, TradeNotice,
@@ -36,12 +38,15 @@ import {
   buildMarketPricePaths,
   formatCompactOrExactCreditPrice,
   formatExactCreditPrice,
+  formatMarketOwnedLabel,
   buildOrderBookRows,
   type MarketOrderBookRow,
   type OrderBookSortMode,
   getMarketResourceInfo,
   getResourceVisualBadge,
   isAccountMarketResource,
+  isSeasonShard,
+  resolveAccountResourceOwnedCount,
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
   type MarketOrderBookSummary,
@@ -100,7 +105,9 @@ export function MarketOrderBookModal({
     shard: string;
     orderBook: MarketOrderBookSummary | null;
     history: NormalizedMarketHistory | null;
+    accountOwned: number | null;
   } | null>(null);
+  const accountResources = useOverviewStore(s => s.overview?.account.resources);
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
 
@@ -187,11 +194,6 @@ export function MarketOrderBookModal({
     }
   }, [clearDismissFallbackTimer, resourceType, scheduleDismissFallback, shard, visible]);
 
-  useEffect(() => {
-    if (!visible || !resourceType) return;
-    setRetainedSnapshot({resourceType, shard, orderBook, history});
-  }, [history, orderBook, resourceType, shard, visible]);
-
   const displayTarget = useMemo<ResourceDetailNavTarget | null>(() => {
     if (visible && resourceType) {
       return {resourceType, shard};
@@ -201,6 +203,46 @@ export function MarketOrderBookModal({
 
   const effectiveResourceType = displayTarget?.resourceType ?? null;
   const effectiveShard = displayTarget?.shard ?? shard;
+  const effectiveIsSeason =
+    isSeasonShard(effectiveShard) || isSeasonServerConfig({serverUrl: params.serverUrl});
+  const currentAccountOwned = useMemo(
+    () =>
+      resolveAccountResourceOwnedCount({
+        resourceType: resourceType ?? effectiveResourceType,
+        accountResources,
+        isSeason: isSeasonShard(shard) || isSeasonServerConfig({serverUrl: params.serverUrl}),
+      }),
+    [accountResources, effectiveResourceType, params.serverUrl, resourceType, shard],
+  );
+  const liveAccountOwned = useMemo(
+    () =>
+      resolveAccountResourceOwnedCount({
+        resourceType: effectiveResourceType,
+        accountResources,
+        isSeason: effectiveIsSeason,
+      }),
+    [accountResources, effectiveIsSeason, effectiveResourceType],
+  );
+
+  useEffect(() => {
+    if (!visible || !resourceType) return;
+    setRetainedSnapshot({
+      resourceType,
+      shard,
+      orderBook,
+      history,
+      accountOwned: currentAccountOwned,
+    });
+  }, [currentAccountOwned, history, orderBook, resourceType, shard, visible]);
+
+  const effectiveAccountOwned =
+    visible && resourceType
+      ? liveAccountOwned
+      : retainedSnapshot &&
+          retainedSnapshot.resourceType === effectiveResourceType &&
+          retainedSnapshot.shard === effectiveShard
+        ? retainedSnapshot.accountOwned
+        : liveAccountOwned;
   const effectiveOrderBook =
     visible && resourceType
       ? orderBook
@@ -687,6 +729,15 @@ export function MarketOrderBookModal({
                   />
                 </Pressable>
               </View>
+              {effectiveAccountOwned !== null ? (
+                <View style={[styles.ownedBadge, {backgroundColor: actionBtnBg}]}>
+                  <Text
+                    style={[styles.ownedBadgeText, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {formatMarketOwnedLabel(effectiveAccountOwned, locale, 'orderBook')}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           </View>
 
@@ -898,13 +949,23 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
     columnGap: 6,
-    rowGap: 4,
   },
   subtitle: {
     ...TYPOGRAPHY.footnote,
-    flexShrink: 1,
+    flex: 1,
+    minWidth: 0,
+  },
+  ownedBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  ownedBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   detailPillBtn: {
     flexDirection: 'row',

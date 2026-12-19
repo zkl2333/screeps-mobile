@@ -198,6 +198,7 @@ export const components: DeepStringRecord<typeof enComponents> = {
     latestAvgPrice: '最新均价',
     referencePrice: '盘口参考价',
     globalMarket: '全局市场',
+    ownedCount: '持有 {{amount}}',
     resourceDetailA11y: '查看资源配方与强化详情',
     resourceDetailPill: '图鉴',
     refreshA11y: '刷新盘口',

@@ -217,6 +217,8 @@ export const screens = {
     noRecentSub: '{{category}} · No recent trades',
     noRecentSubOnly: 'No recent trades',
     noRecentA11y: '{{name}}, no recent trades, tap to view live order book',
+    ownedCount: 'Owned {{amount}}',
+    ownedA11ySuffix: ', owned {{amount}}',
     ordersPill: '{{count}} ord',
     viewBookPill: 'Orders',
     delta14d: '{{delta}}% · 14d',

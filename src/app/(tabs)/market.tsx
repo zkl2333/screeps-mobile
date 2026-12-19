@@ -35,6 +35,7 @@ import {formatNumber} from '@core/format';
 import {
   formatCompactCredits,
   formatExactCreditPrice,
+  formatMarketCatalogSubtitle,
   formatOrdersCountLabel,
   isIntershardOrderGroup,
   isAccountMarketResource,
@@ -45,6 +46,7 @@ import {
   getMoneyHistoryTypeLabel,
   isSeasonShard,
   matchesMarketResourceSearch,
+  resolveAccountResourceOwnedCount,
   shouldShowMarketCodeInline,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
@@ -119,6 +121,7 @@ function AccountMarket() {
   const token = useAuthStore(s => s.token);
   const accountKey = resolveActiveShardAccountKey(mode, profileId);
   const overview = useOverviewStore(s => s.overview);
+  const accountResources = overview?.account.resources;
 
   const activeTab = useMarketStore(s => s.activeTab);
   const activeShard = useMarketStore(s => s.selectedShard);
@@ -314,6 +317,10 @@ function AccountMarket() {
   const neutralPricePillBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.06)';
   const sellTint = isDark ? palette.warning : '#C2610C';
   const creditsAmount = overview?.account.money ?? 0;
+  const accountResourcesSignature = useMemo(() => {
+    if (season || !accountResources) return 'none';
+    return `${accountResources.cpuUnlock ?? 0}:${accountResources.pixel ?? 0}:${accountResources.accessKey ?? 0}:${accountResources.token ?? 0}`;
+  }, [accountResources, season]);
 
   const handleOpenResourceGuide = useCallback(
     (code: string, amount?: number) => {
@@ -342,44 +349,44 @@ function AccountMarket() {
     const showCodeInline = shouldShowMarketCodeInline(info.shortName, item.code);
     const categoryLabel = categoryLabelMap[item.category] ?? item.category;
     const showCategoryInSubtitle = selectedCategory === 'all';
+    const ownedCount = resolveAccountResourceOwnedCount({
+      resourceType: item.code,
+      accountResources,
+      isSeason: season,
+    });
+    const volumeText =
+      item.indexSource === 'mmo'
+        ? formatNumber(item.volume14d ?? item.orderCount, 'compact', locale, compactNumberStylePreference)
+        : undefined;
+    const subtitleText = formatMarketCatalogSubtitle({
+      indexSource: item.indexSource,
+      categoryLabel,
+      showCategory: showCategoryInSubtitle,
+      volumeText,
+      orderCount: item.orderCount,
+      buyingCount: item.buyingCount,
+      sellingCount: item.sellingCount,
+      ownedCount,
+      locale,
+    });
+    const ownedA11ySuffix =
+      ownedCount !== null
+        ? t('screens.market.ownedA11ySuffix', {amount: formatNumber(ownedCount, 'full', locale)})
+        : '';
 
-    let subtitleText: string;
     let accessibilityLabel: string;
     if (item.indexSource === 'mmo') {
-      const volumeText = formatNumber(item.volume14d ?? item.orderCount, 'compact', locale, compactNumberStylePreference);
-      subtitleText = showCategoryInSubtitle
-        ? t('screens.market.volume14d', {
-            category: categoryLabel,
-            volume: volumeText,
-          })
-        : t('screens.market.volume14dOnly', {
-            volume: volumeText,
-          });
       accessibilityLabel = t('screens.market.mmoA11y', {
         name: info.name,
-        volume: volumeText,
+        volume: volumeText ?? '0',
         pricePart:
           displayPrice !== null
             ? t('screens.market.mmoA11yPrice', {
                 price: formatCreditPrice(displayPrice, locale, compactNumberStylePreference),
               })
             : '',
-      });
+      }) + ownedA11ySuffix;
     } else if (item.indexSource === 'pserver') {
-      const splitLabel =
-        item.buyingCount !== null && item.sellingCount !== null
-          ? t('screens.market.pserverSplit', {buy: item.buyingCount, sell: item.sellingCount})
-          : '';
-      subtitleText = showCategoryInSubtitle
-        ? t('screens.market.pserverSub', {
-            category: categoryLabel,
-            count: item.orderCount,
-            split: splitLabel,
-          })
-        : t('screens.market.pserverSubOnly', {
-            count: item.orderCount,
-            split: splitLabel,
-          });
       accessibilityLabel = t('screens.market.pserverA11y', {
         name: info.name,
         count: item.orderCount,
@@ -390,25 +397,14 @@ function AccountMarket() {
                 sell: item.sellingCount,
               })
             : '',
-      });
+      }) + ownedA11ySuffix;
     } else if (item.indexSource === 'count') {
-      subtitleText = showCategoryInSubtitle
-        ? t('screens.market.countSub', {
-            category: categoryLabel,
-            count: item.orderCount,
-          })
-        : t('screens.market.countSubOnly', {
-            count: item.orderCount,
-          });
       accessibilityLabel = t('screens.market.countA11y', {
         name: info.name,
         count: item.orderCount,
-      });
+      }) + ownedA11ySuffix;
     } else {
-      subtitleText = showCategoryInSubtitle
-        ? t('screens.market.noRecentSub', {category: categoryLabel})
-        : t('screens.market.noRecentSubOnly');
-      accessibilityLabel = t('screens.market.noRecentA11y', {name: info.name});
+      accessibilityLabel = t('screens.market.noRecentA11y', {name: info.name}) + ownedA11ySuffix;
     }
 
     const isOrderCountSource = item.indexSource === 'pserver' || item.indexSource === 'count';
@@ -1043,7 +1039,7 @@ function AccountMarket() {
         <FlashList
           data={filteredIndexItems}
           maintainVisibleContentPosition={{disabled: true}}
-          extraData={`${activeShard}:${selectedCategory}:${searchQuery}:${appearance}:${Object.keys(statsByKey).length}:${locale}:${compactNumberStylePreference}`}
+          extraData={`${activeShard}:${selectedCategory}:${searchQuery}:${appearance}:${Object.keys(statsByKey).length}:${locale}:${compactNumberStylePreference}:${accountResourcesSignature}`}
           keyExtractor={item => `${activeShard}:${item.code}`}
           renderItem={renderIndexItem}
           ListHeaderComponent={indexErrorHeader}
