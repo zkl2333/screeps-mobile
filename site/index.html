@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-i18n="home.title">Terminal for Screeps · 独立开源 Screeps 移动客户端</title>
-  <meta name="description" content="面向 Screeps 开发者的原生移动客户端，支持多 Shard 总览、Bot Panel（SPP v1）、离线房间渲染与操作、新版世界地图、实时控制台、市场配方树与私服直连。" data-i18n-attr="content:home.description">
+  <meta name="description" content="面向 Screeps 开发者的原生移动客户端，支持多 Shard 总览与房间收藏、交互式生产链配方树、市场订单簿走势、离线房间渲染与检视、新版世界地图、实时控制台与私服直连。" data-i18n-attr="content:home.description">
   <link rel="icon" type="image/png" href="./assets/favicon.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -39,24 +39,24 @@
           <div class="hero-top">
             <img class="hero-icon" src="./assets/app-icon.png" alt="Terminal for Screeps Icon">
             <div>
-              <div class="eyebrow" data-i18n="home.eyebrow">OPEN-SOURCE · iOS / iPadOS / ANDROID · v0.2.0</div>
+              <div class="eyebrow" data-i18n="home.eyebrow">OPEN-SOURCE · iOS / ANDROID · v0.3.0</div>
               <h1 data-i18n="home.heading">随身掌控你的 Screeps 帝国</h1>
             </div>
           </div>
 
           <p class="hero-lead" data-i18n="home.lead">
-            Terminal for Screeps 是一款专为 Screeps 玩家与开发者打造的独立开源第三方原生客户端。直连官方服、赛季服与自建私服，在手机与 iPad 上实时监控 CPU、Bucket、房间战况、世界地图、控制台与市场挂单。
+            Terminal for Screeps 是一款专为 Screeps 玩家与开发者打造的独立开源第三方原生客户端。直连官方服、赛季服与自建私服，在手机上实时监控 CPU、Bucket、房间战况、世界地图、控制台与市场挂单。
           </p>
 
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://apps.apple.com/app/id6845443325" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaAppStore">App Store 下载（iOS / iPadOS）</a>
+            <a class="btn btn-primary" href="https://apps.apple.com/app/id6845443325" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaAppStore">App Store 下载（iOS）</a>
             <a class="btn btn-primary" href="https://github.com/zkl2333/screeps-mobile/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaAndroid">Android APK 下载</a>
             <a class="btn btn-secondary" href="https://github.com/zkl2333/screeps-mobile" target="_blank" rel="noopener noreferrer" data-i18n="home.ctaRepo">浏览 GitHub 源码</a>
             <a class="btn btn-secondary" href="./support.html" data-i18n="home.ctaSupport">查看技术支持</a>
             <a class="btn btn-secondary" href="./privacy.html" data-i18n="home.ctaPrivacy">阅读隐私政策</a>
           </div>
 
-          <p class="cta-note" data-i18n="home.ctaNote">App Store 已覆盖 174 个国家/地区（不含中国大陆区）；Android 提供 GitHub Releases 签名 arm64-v8a APK（内置 SHA-256 校验更新器）；双端均通过 Expo Updates 自动同步 0.2.0 补丁。</p>
+          <p class="cta-note" data-i18n="home.ctaNote">App Store 已覆盖 174 个国家/地区（不含中国大陆区）；Android 提供 GitHub Releases 签名 arm64-v8a APK（内置 SHA-256 校验更新器）；双端均通过 Expo Updates 自动同步 0.3.0 补丁。</p>
 
           <div class="badge-row">
             <span class="pill" data-i18n="home.pill1">无开发者后端</span>
@@ -78,51 +78,61 @@
         <div class="screens-grid">
           <figure class="screen-card">
             <div class="screen-frame">
-              <img src="./assets/screenshots/overview.png" alt="多 Shard 总览与指标监控" loading="lazy" data-i18n-attr="alt:home.s1Title">
+              <img src="./assets/screenshots/overview.png" alt="多 Shard 总览与房间收藏" loading="lazy" data-i18n-attr="alt:home.s1Title">
             </div>
             <figcaption class="screen-caption">
-              <span class="screen-title" data-i18n="home.s1Title">多 Shard 总览</span>
-              <span class="screen-desc" data-i18n="home.s1Desc">GCL / GPL、CPU 配额条与分时段统计</span>
+              <span class="screen-title" data-i18n="home.s1Title">多 Shard 总览与收藏</span>
+              <span class="screen-desc" data-i18n="home.s1Desc">GCL / GPL、CPU 配额条与 roomMap2 点阵</span>
             </figcaption>
           </figure>
 
           <figure class="screen-card">
             <div class="screen-frame">
-              <img src="./assets/screenshots/live-room.png" alt="实时房间渲染与操作工具" loading="lazy" data-i18n-attr="alt:home.s2Title">
+              <img src="./assets/screenshots/recipes.png" alt="交互式生产链配方树" loading="lazy" data-i18n-attr="alt:home.s2Title">
             </div>
             <figcaption class="screen-caption">
-              <span class="screen-title" data-i18n="home.s2Title">实时房间与工具</span>
-              <span class="screen-desc" data-i18n="home.s2Desc">离线渲染、插旗建工地与 Creep 检视</span>
+              <span class="screen-title" data-i18n="home.s2Title">生产链配方树</span>
+              <span class="screen-desc" data-i18n="home.s2Desc">Lab / Factory 多级树、批次倍率与原料汇总</span>
             </figcaption>
           </figure>
 
           <figure class="screen-card">
             <div class="screen-frame">
-              <img src="./assets/screenshots/world-map.png" alt="新版世界大地图与房间皮肤" loading="lazy" data-i18n-attr="alt:home.s3Title">
+              <img src="./assets/screenshots/market.png" alt="市场订单簿与 14 日走势" loading="lazy" data-i18n-attr="alt:home.s3Title">
             </div>
             <figcaption class="screen-caption">
-              <span class="screen-title" data-i18n="home.s3Title">世界地图与皮肤</span>
-              <span class="screen-desc" data-i18n="home.s3Desc">房间皮肤合成、矿物与 Terminal Nodes</span>
+              <span class="screen-title" data-i18n="home.s3Title">市场盘口与走势</span>
+              <span class="screen-desc" data-i18n="home.s3Desc">14 天均价走势图、卖一买一与含运费比价</span>
             </figcaption>
           </figure>
 
           <figure class="screen-card">
             <div class="screen-frame">
-              <img src="./assets/screenshots/market.png" alt="跨 Shard 市场与资源配方树" loading="lazy" data-i18n-attr="alt:home.s4Title">
+              <img src="./assets/screenshots/live-room.png" alt="实时房间渲染与对象检视" loading="lazy" data-i18n-attr="alt:home.s4Title">
             </div>
             <figcaption class="screen-caption">
-              <span class="screen-title" data-i18n="home.s4Title">市场与资源配方</span>
-              <span class="screen-desc" data-i18n="home.s4Desc">跨 Shard 盘口、账单流水与配方树</span>
+              <span class="screen-title" data-i18n="home.s4Title">实时房间与检视</span>
+              <span class="screen-desc" data-i18n="home.s4Desc">离线渲染、插旗建工地与 Creep / Controller 检视</span>
             </figcaption>
           </figure>
 
           <figure class="screen-card">
             <div class="screen-frame">
-              <img src="./assets/screenshots/console.png" alt="多 Shard 实时交互控制台" loading="lazy" data-i18n-attr="alt:home.s5Title">
+              <img src="./assets/screenshots/world-map.png" alt="新版世界大地图与房间皮肤" loading="lazy" data-i18n-attr="alt:home.s5Title">
             </div>
             <figcaption class="screen-caption">
-              <span class="screen-title" data-i18n="home.s5Title">实时交互控制台</span>
-              <span class="screen-desc" data-i18n="home.s5Desc">按 Shard 流式日志与远程指令执行</span>
+              <span class="screen-title" data-i18n="home.s5Title">世界地图与皮肤</span>
+              <span class="screen-desc" data-i18n="home.s5Desc">房间皮肤合成、矿物与 Terminal Nodes</span>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-card">
+            <div class="screen-frame">
+              <img src="./assets/screenshots/console.png" alt="多 Shard 实时交互控制台" loading="lazy" data-i18n-attr="alt:home.s6Title">
+            </div>
+            <figcaption class="screen-caption">
+              <span class="screen-title" data-i18n="home.s6Title">实时交互控制台</span>
+              <span class="screen-desc" data-i18n="home.s6Desc">按 Shard 流式日志与远程指令执行</span>
             </figcaption>
           </figure>
         </div>
@@ -138,9 +148,9 @@
 
         <div class="feature-grid">
           <article class="feature-card">
-            <span class="feature-tag" data-i18n="home.f1Tag">OVERVIEW &amp; SPP</span>
-            <h3 data-i18n="home.f1Title">多 Shard 总览、Bot Panel 与网页快捷方式</h3>
-            <p data-i18n="home.f1Body">一屏查看 GCL / GPL、CPU 配额条与多 Shard 趋势图；支持可选的 SPP v1 自定义 Bot Panel（读取私有 Segment）与跨账号网页快捷方式内嵌查看。</p>
+            <span class="feature-tag" data-i18n="home.f1Tag">OVERVIEW</span>
+            <h3 data-i18n="home.f1Title">多 Shard 总览、房间收藏与网页快捷方式</h3>
+            <p data-i18n="home.f1Body">一屏查看 GCL / GPL、CPU 配额条与多 Shard 趋势图；支持 roomMap2 实时房间点阵、按账号房间收藏与跨账号网页快捷方式内嵌查看。</p>
           </article>
 
           <article class="feature-card">
@@ -199,7 +209,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div data-i18n="common.footerMeta">Terminal for Screeps · iOS / iPadOS / Android · AGPL-3.0 开源</div>
+      <div data-i18n="common.footerMeta">Terminal for Screeps · iOS / Android · AGPL-3.0 开源</div>
       <div class="footer-links">
         <a href="./privacy.html" data-i18n="common.privacy">隐私政策</a>
         <a href="./support.html" data-i18n="common.support">技术支持</a>

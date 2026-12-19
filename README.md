@@ -2,32 +2,35 @@
 
 # Terminal for Screeps
 
-**Links:** [Website](https://zkl2333.github.io/screeps-mobile/) · [App Store (iOS / iPadOS)](https://apps.apple.com/app/id6845443325) · [Android APK (GitHub Releases)](https://github.com/zkl2333/screeps-mobile/releases/latest) · [Privacy Policy](https://zkl2333.github.io/screeps-mobile/privacy.html) · [Support & FAQ](https://zkl2333.github.io/screeps-mobile/support.html)
+**Links:** [Website](https://zkl2333.github.io/screeps-mobile/) · [App Store (iOS)](https://apps.apple.com/app/id6845443325) · [Android APK (GitHub Releases)](https://github.com/zkl2333/screeps-mobile/releases/latest) · [Privacy Policy](https://zkl2333.github.io/screeps-mobile/privacy.html) · [Support & FAQ](https://zkl2333.github.io/screeps-mobile/support.html)
 
-An independent, open-source **iOS, iPadOS, and Android third-party mobile client for Screeps**, built with Expo 58, React Native 0.88, React 19, and TypeScript. It bundles an offline build of the open-source `@screeps/renderer` engine and connects directly from your device to the Official server, Season server, or custom private servers—with zero developer backend and zero third-party tracking.
+An independent, open-source **iOS and Android third-party mobile client for Screeps**, built with Expo 58, React Native 0.88, React 19, and TypeScript. It bundles an offline build of the open-source `@screeps/renderer` engine and connects directly from your device to the Official server, Season server, or custom private servers—with zero developer backend and zero third-party tracking.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td align="center"><img src="./site/assets/screenshots/overview.png" width="160" alt="Multi-Shard Overview" /><br /><sub><b>Overview & Telemetry</b></sub></td>
-    <td align="center"><img src="./site/assets/screenshots/live-room.png" width="160" alt="Live Room Renderer" /><br /><sub><b>Live Room & Tools</b></sub></td>
-    <td align="center"><img src="./site/assets/screenshots/world-map.png" width="160" alt="World Map with Room Skins" /><br /><sub><b>World Map & Skins</b></sub></td>
-    <td align="center"><img src="./site/assets/screenshots/market.png" width="160" alt="Cross-Shard Market" /><br /><sub><b>Market & Recipes</b></sub></td>
-    <td align="center"><img src="./site/assets/screenshots/console.png" width="160" alt="Real-Time Console" /><br /><sub><b>Live Console</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/overview.png" width="230" alt="Multi-Shard Overview & Bookmarks" /><br /><sub><b>Overview &amp; Bookmarks</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/recipes.png" width="230" alt="Interactive Production Chains & Recipe Tree" /><br /><sub><b>Production Chains &amp; Recipes</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/market.png" width="230" alt="Market Order Book & 14-Day Trends" /><br /><sub><b>Market Order Book &amp; Trends</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="./site/assets/screenshots/live-room.png" width="230" alt="Live Room Renderer & Inspector" /><br /><sub><b>Live Room &amp; Inspector</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/world-map.png" width="230" alt="World Map with Room Skins" /><br /><sub><b>World Map &amp; Skins</b></sub></td>
+    <td align="center"><img src="./site/assets/screenshots/console.png" width="230" alt="Real-Time Console" /><br /><sub><b>Live Console</b></sub></td>
   </tr>
 </table>
 
 ## Downloads & Updates
 
-- **iOS & iPadOS**: Available on the **[App Store](https://apps.apple.com/app/id6845443325)** across 174 countries and regions (excluding Mainland China / `CHN`).
+- **iOS**: Available on the **[App Store](https://apps.apple.com/app/id6845443325)** across 174 countries and regions (excluding Mainland China / `CHN`).
 - **Android**: Download the signed `arm64-v8a` APK from **[GitHub Releases](https://github.com/zkl2333/screeps-mobile/releases/latest)** for fresh installation or in-place upgrades. Includes a zero-GMS in-app updater that checks `android-latest.json`, verifies the APK `SHA-256` locally, and launches system installation.
 - **Demo Mode**: No Screeps account required—tap **Explore with Demo Data** on the Sign In screen to explore every tab and tool offline with bundled sample data.
-- **OTA Updates**: Both iOS and Android automatically sync `0.2.0` JS/UI/renderer patches over the `production` Expo Updates channel (silent background sync on next launch for iOS; in-app updater + OTA patches for Android).
+- **OTA Updates**: Both iOS and Android automatically sync `0.3.0` JS/UI/renderer patches over the `production` Expo Updates channel (silent background sync on next launch for iOS; in-app updater + OTA patches for Android).
 
 ## Features
 
-- **Multi-Shard Overview, Bot Panel (SPP v1) & Web Shortcuts**: Aggregated GCL / GPL progress, CPU allocation bar, bucket telemetry, and multi-shard interval charts (`1h / 24h / 7d`), plus an optional **Bot Panel (SPP v1)** reading a private RawMemory `Segment` (`0–99`, default `98`) with native `stat / bar / list / table / text` primitives, and global **Web Shortcuts** with an embedded cookie-retaining WebView.
+- **Multi-Shard Overview, Room Bookmarks & Web Shortcuts**: Aggregated GCL / GPL progress, CPU allocation bar, bucket telemetry, multi-shard interval charts (`1h / 24h / 7d`), real-time `roomMap2` previews with per-account **Room Bookmarks**, and global **Web Shortcuts** with an embedded cookie-retaining WebView.
 - **Live Room Rendering, Tools & History Replay**: Offline-bundled `@screeps/renderer` pipeline supporting room decorations, interactive object & Creep body-part inspection (`T1 / T2 / T3` boost tiers), flag placement/editing, 16-structure construction placement, structure/unit actions, and tick history replay with independent DPR (`1×–3×`) and FPS (`20 / 30 / 60 / Native`) controls.
 - **Seamless World Map & Terminal Nodes Topology**: Pan and zoom across Official MMO, Season, and private-server world maps with 512×512 room skins, Owner/Minerals/Terminal Network (`terminal0`) topology, Novice & Respawn zones, MapVisual overlays, 21 statistical heatmaps, player/random room search, and persistent tile caching.
 - **Market, Resource Recipe Tree & Console**: Cross-shard virtualized order books, freight-adjusted pricing, Credits ledger receipts, standalone **Resource Detail** pages with interactive `×1 / ×10 / ×100` Lab & Factory recipe trees, and a real-time multi-shard Console with command execution.

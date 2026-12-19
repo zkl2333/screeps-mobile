@@ -6,7 +6,17 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### English
+#### Highlights
+- **Market redesign & interactive Production Chains**: Overhauled Market headers, virtualized order books, full-width 3-row Credits ledger receipts, and unit-aware large-number trade inputs; added standalone **Resource Detail** pages with interactive `×1 / ×10 / ×100` Lab & Factory recipe trees and Boost breakdowns.
+- **Per-account Room Bookmarks & live `roomMap2` previews**: Bookmark favorite rooms with optional notes across Overview, World Map, Live Room, and History Replay; unified Overview room thumbnails to real-time `roomMap2` dot rendering without losing scroll position when switching tabs.
+- **Faster cold start, Overview trends & Web Shortcuts**: Eliminated post-splash cold-start spinners; added global **Web Shortcuts** with an embedded WebView, multi-Shard interval trend lines, and configurable compact number units (`万/亿` or `K/M/B`).
+- **Live Room tools, Boosted Creep panel & Controller progress**: Added flag placement/editing, 16-structure construction placement, structure/unit actions, `T1 / T2 / T3` Creep body-part tiers, independent DPR (`1×–3×`) and FPS (`20 / 30 / 60 / Native`) controls, and proper Controller upgrade progress bars (suppressing `Hits 0`).
+- **World Map topology, skins & badge loading**: Added the **Terminal Network** topology layer, 512×512 room skins, 21 statistical overlays, player/random search, persistent tile caching, center-out batched badge prefetching, and per-server isolated WebView badge caches.
+- **Private servers & performance**: Added rolling session Token refresh and silent re-auth recovery for private servers, fixed custom-server live-room sync and world-bounds probing, eliminated Account tab storage-probe freezes, streamlined the Sign In screen, and added `HH:mm` precision to the read-only Account patch label.
+
 #### Startup & Overview
 - Fixed switching between **My Rooms** and **Bookmarks** on Overview jumping back to the top of the screen by removing the active section tab from the `FlashList` remount key and separating owned/bookmark item recycling via `getItemType`.
 - Added per-account **Room Bookmarks** stored in isolated user-data storage (`screeps-user-data-v1`), completely separate from cache clearing and SecureStore limits, with automatic Demo Mode sample bookmarks, a **My Rooms / Bookmarks** segmented toggle in Overview sharing Shard filters and Grid/List layouts, on-demand `roomMap2` dot-preview subscriptions for the active tab only, optional single-line notes (up to 40 characters), and a bilingual empty state linking to the World Map.
@@ -23,6 +33,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Surfaced owned account-level resource balances (`CPU Unlock`, `Pixel`, `Access Key`, and `token`) directly in Market **All / Account** catalog row subtitles, the Order Book modal header, and standalone Resource Detail pages (falling back to `overview.account.resources` when no route amount is passed) with zero extra network requests.
 - Fixed the **Guide** button inside the Market order-book sheet failing to navigate on iOS: retained the last displayed resource across the modal exit animation so native `onDismiss` fires reliably, with an idempotent 450 ms fallback timer and clean teardown on normal dismissal.
 - Changed the Market category tab bar to content-sized horizontal scrolling so `Commodities` and neighbor tabs render without truncation across locales, enabled clean wrapping for the Order Book sheet subtitle row beside the `Guide >` pill, and fixed English singular/plural formatting in My Orders group counts (`1 order` vs `N orders`).
 - Updated market room-distance and energy-freight estimates to use flat planar room distance without world-edge wraparound, and added dedicated bilingual error messages when a trade fails due to a broken Terminal Node relay chain (`ERR_NO_PATH`).
@@ -118,6 +129,14 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - **Seamless world-to-room transition handoff & empty-room baseline fixes**: Rebuilt room transition state management around object versions, connection generations, and main-screen draw confirmation across both WebView paths, added shared prewarm/lease/rate-limit coordination and decoration decode budgets, and fixed empty-room baseline handling and first-frame fallback timeout false positives.
 
 ### 简体中文
+#### 重点更新
+- **市场全面翻新与交互式生产链配方树**：重构市场顶栏、全量虚拟化订单簿、全宽三行资金流水账单卡与大数单位直选输入；新增独立**资源详情页**，支持交互式 `×1 / ×10 / ×100` Lab / Factory 纵向配方树与 Boost 消耗速查。
+- **全链路房间收藏与总览 `roomMap2` 实时点阵预览**：支持按账号独立收藏房间与填写短备注，打通总览分段切换、世界地图、实时房间与历史回放快切；总览房间缩略图统一为 `roomMap2` 实时点阵渲染，并修复切换分段跳顶问题。
+- **冷启动加速、总览趋势与网页快捷入口**：消除冷启动开屏后转圈；新增通用网页快捷入口（内嵌持久化 Cookie 浏览器）、分时段多 Shard 趋势线及可自定义大数单位（`万/亿` 或 `K/M/B`）。
+- **实时房间交互工具、Creep 部件升级与控制器进度**：新增插旗、16 种建筑工地放置、拆除与单位自毁工具；升级 Creep 身体部件面板（`T1 / T2 / T3` 强化分级与实战数值折算）；拆分独立分辨率（DPR `1×–3×`）与帧率（FPS `20 / 30 / 60 / Native`）设置；修复 Controller 详情页顶部显示 `Hits 0` 并恢复 RCL 1–7 升级进度条。
+- **世界大地图拓扑、皮肤与徽章优化**：新增**终端节点网络（Terminal Network）**拓扑层、512×512 房间皮肤渲染、21 项统计热力层、玩家与随机房搜索、持久化瓦片缓存、视口中心优先分批预取徽章与按服务器隔离的 WebView 徽章缓存池。
+- **私服协议兼容与性能打磨**：支持私服 60 秒滚动会话 Token 自动续期与防 WS 断连死循环、修复私服实时同步与边界探测、消除账号页切换卡顿、精简登录页体验，并在账号页只读补丁号中精确展示本地时分（`HH:mm`）。
+
 #### 启动与总览
 - 修复总览页切换**「我的房间 / 收藏」**分段时列表整棵重建并跳回顶部的问题：移除 `FlashList` `key` 中的分段状态，并通过 `getItemType` 将两类卡片分池复用以保持当前滚动位置。
 - 新增按账号隔离的**房间收藏**功能：用户数据独立持久化于 `screeps-user-data-v1`（不受「清理缓存」与 SecureStore 容量限制影响），演示模式首次进入预置示例收藏；总览页房间区新增**「我的房间 / 收藏」**分段切换并复用 Shard 筛选与网格/列表布局，仅对当前激活分段按需订阅 `roomMap2` 实时点阵预览，支持可选单行短备注（最长 40 字）与一键前往大地图的空态引导。
@@ -134,6 +153,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 在市场「全部 / 账号」目录行副标题、订单簿弹窗顶部及账号级资源详情页直接展示当前持有的账号级资源余额（`CPU Unlock`、`Pixel`、`Access Key`、`token`），无需再切到特定分类或进入交易弹窗查看，且不增加额外网络请求。
 - 修复市场订单簿弹窗点击「图鉴」按钮在 iOS 下无响应的问题：关闭动画期间保留最后展示的资源数据以免 `<Modal>` 提前卸载吞掉原生 `onDismiss` 回调，并补充幂等去重与 450 ms 兜底清理/跳转定时器，确保正常关闭与跳图鉴互不干扰。
 - 将市场分类标签栏改为自适应内容宽度的横向滚动排版，确保中英文下 5 项分类完整展示无截断；为盘口抽屉副标题行补充自然折行排版以防被右侧 `Guide >` 胶囊挤占；并修正英文「我的挂单」分组数量的单复数显示（`1 order` 与 `N orders`）。
 - 将市场房距与能量运费估算改为平面直线距离（移除世界边界绕边折算），并在交易因终端节点链路中断失败（`ERR_NO_PATH`）时展示清晰的中英双语断链提示。

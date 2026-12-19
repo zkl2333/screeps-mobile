@@ -176,8 +176,8 @@ function makeBaseRemote(overrides = {}) {
 
 test('repo store/appstore/metadata.json passes full validation with zero errors', () => {
   const {metadata, stats} = loadStoreMetadata(DEFAULT_METADATA_PATH);
-  assert.equal(metadata.appId, '6845443325');
-  assert.equal(metadata.version, '0.2.0');
+  assert.match(metadata.appId, /^\d+$/);
+  assert.match(metadata.version, /^\d+\.\d+\.\d+$/);
   assert.ok(stats['zh-Hans'].nameChars <= 30);
   assert.ok(stats['zh-Hans'].subtitleChars <= 30);
   assert.ok(stats['zh-Hans'].keywordsChars <= 100);
@@ -207,7 +207,7 @@ test('validateStoreMetadata rejects char-limit overflows, forbidden copy, and em
   assert.ok(result.errors.some(e => e.includes('contactPhone')));
 });
 
-test('buildSyncPlan generates complete idempotent dry-run plan for initial 1.0 -> 0.2.0 setup', () => {
+test('buildSyncPlan generates complete idempotent dry-run plan for initial 1.0 -> target setup', () => {
   const {metadata} = loadStoreMetadata(DEFAULT_METADATA_PATH);
   const remote = makeBaseRemote();
 
@@ -234,12 +234,12 @@ test('buildSyncPlan generates complete idempotent dry-run plan for initial 1.0 -
     'availability-create',
   ]);
 
-  // Verify rename payload changes 1.0 -> 0.2.0 with copyright
+  // Verify rename payload changes 1.0 -> target metadata.version with copyright
   const renameOp = plan.operations.find(o => o.id === 'version-rename');
   assert.equal(renameOp.method, 'PATCH');
   assert.equal(renameOp.path, '/appStoreVersions/ver-1');
-  assert.equal(renameOp.body.data.attributes.versionString, '0.2.0');
-  assert.equal(renameOp.body.data.attributes.copyright, '© 2026 zkl2333');
+  assert.equal(renameOp.body.data.attributes.versionString, metadata.version);
+  assert.equal(renameOp.body.data.attributes.copyright, metadata.copyright);
 
   // Verify build attachment uses relationship endpoint
   const buildOp = plan.operations.find(o => o.id === 'version-attach-build');
