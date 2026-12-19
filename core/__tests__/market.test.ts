@@ -33,6 +33,8 @@ import {
   formatCreditsDelta,
   formatMarketCatalogSubtitle,
   formatMarketOwnedLabel,
+  formatMoneyHistoryDetailResourceName,
+  formatMoneyHistoryShortId,
   formatMoneyHistoryUnitPrice,
   formatOrdersCountLabel,
   getMarketResourceInfo,
@@ -47,11 +49,18 @@ import {
   resolveAccountResourceOwnedCount,
   resolveDefaultOrderBookSide,
   resolveHeroPriceFontSize,
+  resolveMoneyHistoryCounterparty,
   resolveResourceDetailHeldAmount,
   sanitizeMarketRoomName,
   shouldShowMarketCodeInline,
 } from '../market.ts';
-import {createDemoMarketOrderBook, createDemoMarketOrdersIndex, createDemoMoneyHistory} from '../mock-data.ts';
+import {resources as glossaryResources} from 'screeps-glossary';
+import {
+  createDemoMarketOrderBook,
+  createDemoMarketOrdersIndex,
+  createDemoMoneyHistory,
+  lookupDemoPlayerDirectoryEntry,
+} from '../mock-data.ts';
 
 test('classifyMarketResource categorizes base, compound, commodity, and account resources', () => {
   assert.equal(classifyMarketResource('energy'), 'base');
@@ -1884,4 +1893,125 @@ test('normalizeMoneyHistory extracts owner, npc, refund feeKind, and orderId fal
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('resolveMoneyHistoryCounterparty identifies foreign players, real NPC trades, and excludes self or fee entries', () => {
+  const selfId = 'self_user_id';
+
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.buy', feeKind: null, owner: 'other_owner', dealer: selfId, npc: false},
+      selfId,
+    ),
+    {kind: 'player', userId: 'other_owner'},
+  );
+
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.sell', feeKind: null, owner: selfId, dealer: 'other_dealer', npc: false},
+      selfId,
+    ),
+    {kind: 'player', userId: 'other_dealer'},
+  );
+
+  // Real NPC trade: owner is empty, dealer is current user, npc is true
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.buy', feeKind: null, owner: null, dealer: selfId, npc: true},
+      selfId,
+    ),
+    {kind: 'npc'},
+  );
+
+  // Both empty with npc true
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.sell', feeKind: null, owner: null, dealer: null, npc: true},
+      selfId,
+    ),
+    {kind: 'npc'},
+  );
+
+  // Self-only non-NPC trade
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.sell', feeKind: null, owner: selfId, dealer: selfId, npc: false},
+      selfId,
+    ),
+    {kind: 'none'},
+  );
+
+  // Fee / refund entries never label NPC as counterparty when no foreign player exists
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.fee', feeKind: 'create', owner: null, dealer: null, npc: true},
+      selfId,
+    ),
+    {kind: 'none'},
+  );
+  assert.deepEqual(
+    resolveMoneyHistoryCounterparty(
+      {type: 'market.fee', feeKind: 'refund', owner: selfId, dealer: null, npc: false},
+      selfId,
+    ),
+    {kind: 'none'},
+  );
+
+  // Demo directory exact lookup resolves seeded players & self, returns null for unknown IDs
+  assert.equal(lookupDemoPlayerDirectoryEntry('demo_p_09')?.username, 'NovaRelay');
+  assert.equal(lookupDemoPlayerDirectoryEntry('demo_user_001')?.username, 'DemoCommander');
+  assert.equal(lookupDemoPlayerDirectoryEntry('nonexistent_user_id'), null);
+});
+
+test('formatMoneyHistoryDetailResourceName avoids double parentheses across en and zh-Hans', () => {
+  const cases: Array<{code: string; locale: 'en' | 'zh-Hans'; expected: string}> = [
+    {code: 'O', locale: 'zh-Hans', expected: '氧 (Oxygen)'},
+    {code: 'O', locale: 'en', expected: 'Oxygen (O)'},
+    {code: 'H', locale: 'zh-Hans', expected: '氢 (Hydrogen)'},
+    {code: 'H', locale: 'en', expected: 'Hydrogen (H)'},
+    {code: 'alloy', locale: 'zh-Hans', expected: '合金 (Alloy)'},
+    {code: 'alloy', locale: 'en', expected: 'Alloy'},
+    {code: 'XLH2O', locale: 'zh-Hans', expected: 'T3 建造/维修强化 (XLH2O)'},
+    {code: 'XLH2O', locale: 'en', expected: 'T3 Build/Repair Boost (XLH2O)'},
+    {code: 'pixel', locale: 'zh-Hans', expected: 'Pixel'},
+    {code: 'pixel', locale: 'en', expected: 'Pixel'},
+    {code: 'cpuUnlock', locale: 'zh-Hans', expected: 'CPU 解锁卡 (cpuUnlock)'},
+    {code: 'cpuUnlock', locale: 'en', expected: 'CPU Unlock'},
+    {code: 'energy', locale: 'zh-Hans', expected: '能量 (energy)'},
+    {code: 'energy', locale: 'en', expected: 'Energy'},
+  ];
+
+  for (const {code, locale, expected} of cases) {
+    const info = getMarketResourceInfo(code, locale);
+    const showCodeInline = shouldShowMarketCodeInline(info.shortName, code);
+    assert.equal(
+      formatMoneyHistoryDetailResourceName(info, showCodeInline),
+      expected,
+      `${locale}:${code}`,
+    );
+  }
+
+  // Case-insensitive suffix check for custom labels ending with (CODE)
+  assert.equal(
+    formatMoneyHistoryDetailResourceName({code: 'alloy', name: 'Alloy (ALLOY)', shortName: 'Alloy'}, true),
+    'Alloy (ALLOY)',
+  );
+
+  // Invariant: no glossary resource in either locale ever renders multiple parenthesized groups
+  for (const locale of ['en', 'zh-Hans'] as const) {
+    for (const code of Object.keys(glossaryResources)) {
+      const info = getMarketResourceInfo(code, locale);
+      const showCodeInline = shouldShowMarketCodeInline(info.shortName, code);
+      const formatted = formatMoneyHistoryDetailResourceName(info, showCodeInline);
+      const openCount = (formatted.match(/[（(]/g) ?? []).length;
+      assert.ok(openCount <= 1, `Duplicate parentheses in ${locale}:${code} -> ${formatted}`);
+    }
+  }
+
+  // Compact tail formatter
+  assert.equal(formatMoneyHistoryShortId('67a1b2c3d4e5f67890243cfd'), '#243cfd');
+  assert.equal(formatMoneyHistoryShortId('abc123'), '#abc123');
+  assert.equal(formatMoneyHistoryShortId('xy'), '#xy');
+  assert.equal(formatMoneyHistoryShortId('   '), null);
+  assert.equal(formatMoneyHistoryShortId(null), null);
 });

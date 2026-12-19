@@ -1505,6 +1505,35 @@ export function createDemoLeaderboardData(
   };
 }
 
+export interface DemoUserDirectoryEntry {
+  _id: string;
+  username: string;
+  badge: OfficialBadgeParams | null;
+}
+
+let demoPlayerDirectoryMap: Map<string, DemoUserDirectoryEntry> | null = null;
+
+/** Exact lookup for demo player directory entries (including the demo self account). */
+export function lookupDemoPlayerDirectoryEntry(
+  userId: string | null | undefined,
+): DemoUserDirectoryEntry | null {
+  const cleanId = userId?.trim();
+  if (!cleanId) return null;
+  if (!demoPlayerDirectoryMap) {
+    demoPlayerDirectoryMap = new Map(
+      DEMO_PLAYERS.map(player => [
+        player.userId,
+        {
+          _id: player.userId,
+          username: player.username,
+          badge: player.badge ?? null,
+        },
+      ]),
+    );
+  }
+  return demoPlayerDirectoryMap.get(cleanId) ?? null;
+}
+
 export function createDemoPlayerProfile(query: string, season?: string | null): PlayerProfileSummary | null {
   const cleaned = query.trim().toLowerCase();
   if (!cleaned) return null;

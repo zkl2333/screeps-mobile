@@ -1094,6 +1094,72 @@ export function formatMoneyHistoryUnitPrice(
   }).format(price);
 }
 
+export type MoneyHistoryCounterparty =
+  | {kind: 'player'; userId: string}
+  | {kind: 'npc'}
+  | {kind: 'none'};
+
+/**
+ * Resolve the counterparty to display for a money history row.
+ * Checks owner and dealer against currentUserId before falling back to npc,
+ * so real NPC trades (where owner is empty and dealer is self) resolve to npc.
+ */
+export function resolveMoneyHistoryCounterparty(
+  item: Pick<MoneyHistoryEntry, 'owner' | 'dealer' | 'npc'> & {
+    type?: string | null;
+    feeKind?: MoneyHistoryFeeKind | null;
+  },
+  currentUserId?: string | null,
+): MoneyHistoryCounterparty {
+  const selfId = currentUserId?.trim() || null;
+  const owner = item.owner?.trim() || null;
+  const dealer = item.dealer?.trim() || null;
+  if (owner && owner !== selfId) {
+    return {kind: 'player', userId: owner};
+  }
+  if (dealer && dealer !== selfId) {
+    return {kind: 'player', userId: dealer};
+  }
+  const isFeeEntry =
+    item.type === 'market.fee' || (item.feeKind !== null && item.feeKind !== undefined);
+  if (!isFeeEntry && item.npc === true) {
+    return {kind: 'npc'};
+  }
+  return {kind: 'none'};
+}
+
+/**
+ * Format the resource row value for money history detail without duplicating
+ * parenthesized labels (e.g. `氧 (Oxygen)` stays as-is instead of `氧 (Oxygen) (O)`).
+ */
+export function formatMoneyHistoryDetailResourceName(
+  resourceInfo: Pick<MarketResourceInfo, 'code' | 'name' | 'shortName'>,
+  showCodeInline: boolean,
+): string {
+  const name = resourceInfo.name.trim();
+  const code = resourceInfo.code.trim();
+  if (!showCodeInline || !code) {
+    return name || code;
+  }
+  const lowerName = name.toLowerCase();
+  const lowerCodeSuffix = `(${code.toLowerCase()})`;
+  if (/[()（）]/.test(name) || lowerName.endsWith(lowerCodeSuffix)) {
+    return name;
+  }
+  return `${name} (${code})`;
+}
+
+/** Format a long opaque identifier into a compact `#xxxxxx` tail label. */
+export function formatMoneyHistoryShortId(
+  id: string | null | undefined,
+  tailLength = 6,
+): string | null {
+  const trimmed = id?.trim();
+  if (!trimmed) return null;
+  const len = Math.max(1, Math.trunc(tailLength));
+  return `#${trimmed.length > len ? trimmed.slice(-len) : trimmed}`;
+}
+
 interface ExtractedMoneyMarketFields {
   shard: string | null;
   resourceType: string | null;

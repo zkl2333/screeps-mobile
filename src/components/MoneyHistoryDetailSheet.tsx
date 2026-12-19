@@ -26,6 +26,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {formatNumber} from '@core/format';
 import {
+  formatMoneyHistoryDetailResourceName,
   formatMoneyHistoryUnitPrice,
   getMarketResourceInfo,
   shouldShowMarketCodeInline,
@@ -33,10 +34,12 @@ import {
 } from '@core/market';
 import {AppIcon} from '@/components/AppIcon';
 import {CopyOrderId} from '@/components/MarketTradeSheets';
+import {PlayerBadge} from '@/components/PlayerBadge';
 import {ResourceIcon} from '@/components/ResourceIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {RADIUS, SPACING} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+import {useResolvedUserDirectoryEntry} from '@/utils/market-counterparty-cache';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const DISMISS_FALLBACK_MS = 450;
@@ -45,6 +48,10 @@ export interface MoneyHistoryDetailSheetProps {
   visible: boolean;
   item: MoneyHistoryEntry | null;
   fallbackShard: string;
+  serverUrl?: string;
+  token?: string | null;
+  mode?: 'live' | 'demo' | 'unauthenticated';
+  profileId?: string | null;
   onClose: () => void;
   onDismiss?: () => void;
   onOpenPlayer: (userId: string) => void;
@@ -70,6 +77,10 @@ export function MoneyHistoryDetailSheet({
   visible,
   item,
   fallbackShard,
+  serverUrl,
+  token,
+  mode,
+  profileId,
   onClose,
   onDismiss,
   onOpenPlayer,
@@ -491,11 +502,10 @@ export function MoneyHistoryDetailSheet({
                   {resourceInfo ? (
                     <DetailRow
                       label={t('components.moneyHistoryDetail.resourceLabel')}
-                      value={
-                        showResourceCodeInline
-                          ? `${resourceInfo.name} (${resourceInfo.code})`
-                          : resourceInfo.name
-                      }
+                      value={formatMoneyHistoryDetailResourceName(
+                        resourceInfo,
+                        showResourceCodeInline,
+                      )}
                       separator={false}
                     />
                   ) : null}
@@ -626,6 +636,11 @@ export function MoneyHistoryDetailSheet({
                       isNpc={ownerIsNpc}
                       roomName={activeItem.roomName}
                       shard={effectiveShard}
+                      serverUrl={serverUrl}
+                      token={token}
+                      mode={mode}
+                      profileId={profileId}
+                      fetchOnDemand={visible}
                       separator={false}
                       onOpenPlayer={onOpenPlayer}
                       onOpenRoom={onOpenRoom}
@@ -638,6 +653,11 @@ export function MoneyHistoryDetailSheet({
                       isNpc={dealerIsNpc}
                       roomName={activeItem.targetRoomName}
                       shard={effectiveShard}
+                      serverUrl={serverUrl}
+                      token={token}
+                      mode={mode}
+                      profileId={profileId}
+                      fetchOnDemand={visible}
                       separator={showOwnerBlock}
                       onOpenPlayer={onOpenPlayer}
                       onOpenRoom={onOpenRoom}
@@ -719,6 +739,11 @@ function PartySection({
   isNpc,
   roomName,
   shard,
+  serverUrl,
+  token,
+  mode,
+  profileId,
+  fetchOnDemand,
   separator,
   onOpenPlayer,
   onOpenRoom,
@@ -728,6 +753,11 @@ function PartySection({
   isNpc: boolean;
   roomName: string | null;
   shard: string;
+  serverUrl?: string;
+  token?: string | null;
+  mode?: 'live' | 'demo' | 'unauthenticated';
+  profileId?: string | null;
+  fetchOnDemand: boolean;
   separator: boolean;
   onOpenPlayer: (userId: string) => void;
   onOpenRoom: (roomName: string, shard: string) => void;
@@ -735,6 +765,15 @@ function PartySection({
   const {palette, isDark} = useTheme();
   const {t} = useAppTranslation();
   const hasActorRow = Boolean(userId || isNpc);
+  const resolvedUser = useResolvedUserDirectoryEntry({
+    serverUrl,
+    token,
+    mode,
+    profileId,
+    userId,
+    fetchOnDemand: Boolean(fetchOnDemand && userId),
+  });
+  const hasUsername = Boolean(resolvedUser?.username);
 
   return (
     <>
@@ -754,12 +793,23 @@ function PartySection({
             pressed && {backgroundColor: palette.bgPressed},
           ]}>
           <View style={styles.partyIconWrap}>
-            <AppIcon
-              sf="person.crop.circle"
-              size={16}
-              color={palette.accent}
-              fallback={<User size={16} color={palette.accent} />}
-            />
+            {hasUsername && resolvedUser ? (
+              <PlayerBadge
+                username={resolvedUser.username}
+                badge={resolvedUser.badge}
+                serverUrl={serverUrl}
+                token={token}
+                mode={mode}
+                size={20}
+              />
+            ) : (
+              <AppIcon
+                sf="person.crop.circle"
+                size={16}
+                color={palette.accent}
+                fallback={<User size={16} color={palette.accent} />}
+              />
+            )}
           </View>
           <View style={styles.partyContent}>
             <View style={styles.partyTopLine}>
@@ -768,9 +818,26 @@ function PartySection({
                 {t('components.moneyHistoryDetail.viewProfileHint')}
               </Text>
             </View>
-            <Text selectable style={[styles.partyIdText, {color: palette.textPrimary}]}>
-              {userId}
-            </Text>
+            {hasUsername && resolvedUser ? (
+              <>
+                <Text
+                  selectable
+                  style={[styles.partyUsernameText, {color: palette.textPrimary}]}
+                  numberOfLines={1}>
+                  {resolvedUser.username}
+                </Text>
+                <Text
+                  selectable
+                  style={[styles.partyIdSubText, {color: palette.textMuted}]}
+                  numberOfLines={1}>
+                  {userId}
+                </Text>
+              </>
+            ) : (
+              <Text selectable style={[styles.partyIdText, {color: palette.textPrimary}]}>
+                {userId}
+              </Text>
+            )}
           </View>
           <AppIcon
             sf="chevron.right"
@@ -1088,14 +1155,15 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   partyIconWrap: {
-    width: 18,
+    width: 22,
     alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   partyContent: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    gap: 2,
   },
   partyTopLine: {
     flexDirection: 'row',
@@ -1111,10 +1179,20 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '600',
   },
+  partyUsernameText: {
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 19,
+  },
   partyIdText: {
     fontSize: 12.5,
     fontFamily: MONO_FONT,
     lineHeight: 17,
+  },
+  partyIdSubText: {
+    fontSize: 11,
+    fontFamily: MONO_FONT,
+    lineHeight: 15,
   },
   roomRow: {
     flexDirection: 'row',

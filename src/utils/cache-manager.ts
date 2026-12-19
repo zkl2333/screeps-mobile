@@ -413,6 +413,10 @@ export function getCachedUserDirectoryEntry(
   return userDirectoryCache.get(key);
 }
 
+export function subscribeUserDirectoryCache(listener: () => void): () => void {
+  return userDirectoryCache.subscribe(listener);
+}
+
 export function getCachedUsersForServer(
   serverUrl: string | null | undefined,
 ): Record<string, CachedUserDirectoryEntry> {

@@ -10,11 +10,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  MapPin,
   Minus,
   Percent,
   Plus,
   RotateCcw,
   Search,
+  User,
   X,
 } from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -38,6 +40,7 @@ import {
   formatCompactCredits,
   formatExactCreditPrice,
   formatMarketCatalogSubtitle,
+  formatMoneyHistoryShortId,
   formatOrdersCountLabel,
   isIntershardOrderGroup,
   isAccountMarketResource,
@@ -50,6 +53,7 @@ import {
   matchesMarketResourceSearch,
   resolveAccountResourceOwnedCount,
   resolveMarketDetailShard,
+  resolveMoneyHistoryCounterparty,
   shouldShowMarketCodeInline,
   type MarketOrderEntry,
   type MarketResourceIndexItem,
@@ -59,6 +63,7 @@ import {AppIcon} from '@/components/AppIcon';
 import {GroupedSection} from '@/components/GroupedSection';
 import {MarketOrderBookModal} from '@/components/MarketOrderBookModal';
 import {MoneyHistoryDetailSheet} from '@/components/MoneyHistoryDetailSheet';
+import {PlayerBadge} from '@/components/PlayerBadge';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
 import {ProgressBar} from '@/components/ProgressBar';
 import {RateLimitPill} from '@/components/RateLimitPill';
@@ -75,6 +80,10 @@ import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+import {
+  prefetchMarketCounterparties,
+  useResolvedUserDirectoryEntry,
+} from '@/utils/market-counterparty-cache';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
@@ -219,6 +228,21 @@ function AccountMarket() {
       void fetchMoneyHistory(clientParams);
     }
   }, [activeShard, activeTab, clientParams, fetchMarketIndex, fetchMoneyHistory, fetchMyOrders, mode, moneyHistoryLoaded]);
+
+  useEffect(() => {
+    if (activeTab !== 'history' || mode !== 'live' || moneyHistory.length === 0) return;
+    const candidateIds: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of moneyHistory) {
+      const counterparty = resolveMoneyHistoryCounterparty(entry, userId);
+      if (counterparty.kind !== 'player' || seen.has(counterparty.userId)) continue;
+      seen.add(counterparty.userId);
+      candidateIds.push(counterparty.userId);
+    }
+    if (candidateIds.length === 0) return;
+    const roundKey = `${serverUrl ?? ''}|${profileId ?? ''}|${moneyHistory[0]?.id ?? ''}:${moneyHistory.length}`;
+    prefetchMarketCounterparties({serverUrl, token, mode, profileId}, candidateIds, {roundKey});
+  }, [activeTab, mode, moneyHistory, profileId, serverUrl, token, userId]);
 
   const handleSelectShard = useCallback(
     (shard: string) => {
@@ -734,247 +758,27 @@ function AccountMarket() {
     );
   };
 
-  const renderMoneyHistoryItem = ({item, index}: {item: MoneyHistoryEntry; index: number}) => {
-    const isFirst = index === 0;
-    const isLast = index === moneyHistory.length - 1;
-    const isIn = item.direction === 'in';
-    const isOut = item.direction === 'out';
-    const deltaColor = isIn ? palette.success : isOut ? palette.danger : palette.textSecondary;
-    const isRefund = item.feeKind === 'refund';
-    const isFee = item.type === 'market.fee' || (item.feeKind !== null && !isRefund);
-    const resourceInfo = item.resourceType ? getMarketResourceInfo(item.resourceType, locale) : null;
+  const handleSelectHistoryItem = useCallback((item: MoneyHistoryEntry) => {
+    void Haptics.selectionAsync();
+    setSelectedHistoryItem(item);
+  }, []);
 
-    let typeTag: {label: string; color: string; bg: string} | null = null;
-    if (isRefund) {
-      typeTag = {
-        label: t('screens.market.historyTags.refund'),
-        color: palette.success,
-        bg: palette.successSoft,
-      };
-    } else if (item.type === 'market.sell') {
-      typeTag = {
-        label: t('screens.market.historyTags.sell'),
-        color: palette.success,
-        bg: palette.successSoft,
-      };
-    } else if (item.type === 'market.buy') {
-      typeTag = {
-        label: t('screens.market.historyTags.buy'),
-        color: palette.danger,
-        bg: palette.dangerSoft,
-      };
-    } else if (isFee) {
-      typeTag = {
-        label: t('screens.market.historyTags.fee'),
-        color: sellTint,
-        bg: palette.warningSoft,
-      };
-    } else if (item.type === 'market' && item.resourceType) {
-      typeTag = {
-        label: t('screens.market.historyTags.trade'),
-        color: deltaColor,
-        bg: isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted,
-      };
-    }
-
-    let primaryTitle: string;
-    if (resourceInfo) {
-      const amountSuffix =
-        item.amount !== null ? ` × ${formatNumber(item.amount, 'full', locale)}` : '';
-      primaryTitle = `${resourceInfo.shortName}${amountSuffix}`;
-    } else if (item.feeKind === 'refund') {
-      primaryTitle = t('market.moneyFeeActions.refund');
-    } else if (item.feeKind === 'extend') {
-      primaryTitle =
-        item.amount !== null
-          ? t('market.moneyFeeActions.extendWithAmount', {
-              amount: formatNumber(item.amount, 'full', locale),
-            })
-          : t('market.moneyFeeActions.extend');
-    } else if (item.feeKind === 'change_price') {
-      primaryTitle = t('market.moneyFeeActions.change_price');
-    } else if (item.feeKind === 'create') {
-      primaryTitle = t('market.moneyFeeActions.create');
-    } else {
-      typeTag = null;
-      primaryTitle = getMoneyHistoryTypeLabel(item.type, locale);
-    }
-
-    const detailParts: string[] = [];
-    if (item.shard) {
-      detailParts.push(item.shard);
-    }
-    if (
-      item.resourceType &&
-      resourceInfo &&
-      shouldShowMarketCodeInline(resourceInfo.shortName, item.resourceType)
-    ) {
-      detailParts.push(item.resourceType);
-    }
-    if ((item.feeKind === 'create' || item.feeKind === 'refund') && item.orderSide) {
-      detailParts.push(t(`market.orderSides.${item.orderSide}`));
-    }
-    if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
-      detailParts.push(
-        `@ ${formatCreditPrice(item.oldPrice, locale, compactNumberStylePreference)} → ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`,
-      );
-    } else if (item.price !== null) {
-      detailParts.push(
-        `@ ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`,
-      );
-    }
-    const route = [item.roomName, item.targetRoomName]
-      .filter((room): room is string => Boolean(room))
-      .join(' → ');
-    if (route) {
-      detailParts.push(route);
-    }
-    if (!item.resourceType && item.orderId) {
-      detailParts.push(`#${item.orderId.slice(-6)}`);
-    }
-    if (item.tick !== null) {
-      detailParts.push(`t:${item.tick}`);
-    }
-    const detailText = detailParts.length > 0 ? detailParts.join(' · ') : null;
-
-    const fallbackIconBg = isRefund
-      ? palette.successSoft
-      : isFee
-        ? palette.warningSoft
-        : isIn
-          ? palette.successSoft
-          : isOut
-            ? palette.dangerSoft
-            : palette.bgMuted;
-
-    const npcTagBg = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(60, 60, 67, 0.08)';
-
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('screens.market.historyItemA11y', {
-          title: primaryTitle,
-          delta: item.formattedChange,
-        })}
-        onPress={() => {
-          void Haptics.selectionAsync();
-          setSelectedHistoryItem(item);
-        }}
-        style={({pressed}) => [
-          styles.historyRow,
-          {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
-          isFirst && styles.rowFirst,
-          isLast && styles.rowLast,
-        ]}>
-        <View style={styles.historyRowInner}>
-          <View style={styles.historyIconCol}>
-            {item.resourceType ? (
-              <ResourceIcon resourceType={item.resourceType} size={30} />
-            ) : (
-              <View style={[styles.historyFallbackIcon, {backgroundColor: fallbackIconBg}]}>
-                {isRefund ? (
-                  <AppIcon
-                    sf="arrow.uturn.backward"
-                    size={14}
-                    weight="bold"
-                    color={palette.success}
-                    fallback={<RotateCcw size={14} strokeWidth={2.4} color={palette.success} />}
-                  />
-                ) : isFee ? (
-                  <AppIcon
-                    sf="percent"
-                    size={14}
-                    weight="bold"
-                    color={sellTint}
-                    fallback={<Percent size={14} strokeWidth={2.4} color={sellTint} />}
-                  />
-                ) : isIn ? (
-                  <AppIcon
-                    sf="plus"
-                    size={14}
-                    weight="bold"
-                    color={palette.success}
-                    fallback={<Plus size={15} strokeWidth={2.6} color={palette.success} />}
-                  />
-                ) : isOut ? (
-                  <AppIcon
-                    sf="minus"
-                    size={14}
-                    weight="bold"
-                    color={palette.danger}
-                    fallback={<Minus size={15} strokeWidth={2.6} color={palette.danger} />}
-                  />
-                ) : (
-                  <View style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]} />
-                )}
-              </View>
-            )}
-          </View>
-
-          <View style={styles.historyContentCol}>
-            <View style={styles.historyTopRow}>
-              <View style={styles.historyBadgesWrap}>
-                {typeTag ? (
-                  <View style={[styles.sideTag, {backgroundColor: typeTag.bg}]}>
-                    <Text style={[styles.sideTagText, {color: typeTag.color}]} numberOfLines={1}>
-                      {typeTag.label}
-                    </Text>
-                  </View>
-                ) : null}
-                {item.npc ? (
-                  <View style={[styles.sideTag, {backgroundColor: npcTagBg}]}>
-                    <Text
-                      style={[styles.sideTagText, {color: palette.textSecondary}]}
-                      numberOfLines={1}>
-                      {t('market.npc')}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
-                {item.formattedChange}
-              </Text>
-            </View>
-
-            <Text
-              style={[styles.historyMainTitle, {color: palette.textPrimary}]}
-              numberOfLines={2}>
-              {primaryTitle}
-            </Text>
-
-            {detailText ? (
-              <Text style={[styles.historyDetail, {color: palette.textSecondary}]} numberOfLines={2}>
-                {detailText}
-              </Text>
-            ) : null}
-
-            <View style={styles.historyBottomRow}>
-              <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
-                {formatHistoryDateTime(item.date)}
-              </Text>
-              <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
-                {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.historyChevronCol}>
-            <AppIcon
-              sf="chevron.right"
-              size={11}
-              weight="semibold"
-              color={palette.textMuted}
-              fallback={<ChevronRight size={14} color={palette.textMuted} />}
-            />
-          </View>
-        </View>
-        {!isLast ? (
-          <View style={[styles.historyRowSeparator, {backgroundColor: palette.separator}]} />
-        ) : null}
-      </Pressable>
-    );
-  };
+  const renderMoneyHistoryItem = useCallback(
+    ({item, index}: {item: MoneyHistoryEntry; index: number}) => (
+      <MoneyHistoryRow
+        item={item}
+        isFirst={index === 0}
+        isLast={index === moneyHistory.length - 1}
+        currentUserId={userId}
+        serverUrl={serverUrl}
+        token={token}
+        mode={mode}
+        profileId={profileId}
+        onPress={handleSelectHistoryItem}
+      />
+    ),
+    [handleSelectHistoryItem, mode, moneyHistory.length, profileId, serverUrl, token, userId],
+  );
 
   const indexErrorHeader = useMemo(
     () =>
@@ -1570,6 +1374,10 @@ function AccountMarket() {
         }
         item={selectedHistoryItem}
         fallbackShard={activeShard}
+        serverUrl={serverUrl}
+        token={token}
+        mode={mode}
+        profileId={profileId}
         onClose={handleCloseHistoryDetail}
         onDismiss={flushPendingHistoryAction}
         onOpenPlayer={targetUserId =>
@@ -1609,6 +1417,366 @@ function AccountMarket() {
     </SafeAreaView>
   );
 }
+
+const MoneyHistoryRow = React.memo(function MoneyHistoryRow({
+  item,
+  isFirst,
+  isLast,
+  currentUserId,
+  serverUrl,
+  token,
+  mode,
+  profileId,
+  onPress,
+}: {
+  item: MoneyHistoryEntry;
+  isFirst: boolean;
+  isLast: boolean;
+  currentUserId: string | null;
+  serverUrl: string;
+  token: string | null;
+  mode: 'live' | 'demo' | 'unauthenticated';
+  profileId: string | null;
+  onPress: (item: MoneyHistoryEntry) => void;
+}) {
+  const {palette, isDark} = useTheme();
+  const {t, locale, compactNumberStylePreference} = useAppTranslation();
+  const sellTint = isDark ? palette.warning : '#C2610C';
+  const isIn = item.direction === 'in';
+  const isOut = item.direction === 'out';
+  const deltaColor = isIn ? palette.success : isOut ? palette.danger : palette.textSecondary;
+  const isRefund = item.feeKind === 'refund';
+  const isFee = item.type === 'market.fee' || (item.feeKind !== null && !isRefund);
+  const resourceInfo = item.resourceType ? getMarketResourceInfo(item.resourceType, locale) : null;
+  const showCodeInline = Boolean(
+    item.resourceType &&
+      resourceInfo &&
+      shouldShowMarketCodeInline(resourceInfo.shortName, item.resourceType),
+  );
+
+  const counterparty = resolveMoneyHistoryCounterparty(item, currentUserId);
+  const counterpartyPlayerId = counterparty.kind === 'player' ? counterparty.userId : null;
+  const resolvedCounterparty = useResolvedUserDirectoryEntry({
+    serverUrl,
+    token,
+    mode,
+    profileId,
+    userId: counterpartyPlayerId,
+    fetchOnDemand: false,
+  });
+
+  let typeTag: {label: string; color: string; bg: string} | null = null;
+  if (isRefund) {
+    typeTag = {
+      label: t('screens.market.historyTags.refund'),
+      color: palette.success,
+      bg: palette.successSoft,
+    };
+  } else if (item.type === 'market.sell') {
+    typeTag = {
+      label: t('screens.market.historyTags.sell'),
+      color: palette.success,
+      bg: palette.successSoft,
+    };
+  } else if (item.type === 'market.buy') {
+    typeTag = {
+      label: t('screens.market.historyTags.buy'),
+      color: palette.danger,
+      bg: palette.dangerSoft,
+    };
+  } else if (isFee) {
+    typeTag = {
+      label: t('screens.market.historyTags.fee'),
+      color: sellTint,
+      bg: palette.warningSoft,
+    };
+  } else if (item.type === 'market' && item.resourceType) {
+    typeTag = {
+      label: t('screens.market.historyTags.trade'),
+      color: deltaColor,
+      bg: isIn ? palette.successSoft : isOut ? palette.dangerSoft : palette.bgMuted,
+    };
+  }
+
+  let primaryTitle: string;
+  if (resourceInfo) {
+    const amountSuffix =
+      item.amount !== null ? ` × ${formatNumber(item.amount, 'full', locale)}` : '';
+    primaryTitle = `${resourceInfo.shortName}${amountSuffix}`;
+  } else if (item.feeKind === 'refund') {
+    primaryTitle = t('market.moneyFeeActions.refund');
+  } else if (item.feeKind === 'extend') {
+    primaryTitle =
+      item.amount !== null
+        ? t('market.moneyFeeActions.extendWithAmount', {
+            amount: formatNumber(item.amount, 'full', locale),
+          })
+        : t('market.moneyFeeActions.extend');
+  } else if (item.feeKind === 'change_price') {
+    primaryTitle = t('market.moneyFeeActions.change_price');
+  } else if (item.feeKind === 'create') {
+    primaryTitle = t('market.moneyFeeActions.create');
+  } else {
+    typeTag = null;
+    primaryTitle = getMoneyHistoryTypeLabel(item.type, locale);
+  }
+
+  const orderSideTagLabel =
+    (isFee || isRefund) && item.orderSide ? t(`market.orderSides.${item.orderSide}`) : null;
+
+  const neutralChipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(60, 60, 67, 0.07)';
+  const fallbackIconBg = isRefund
+    ? palette.successSoft
+    : isFee
+      ? palette.warningSoft
+      : isIn
+        ? palette.successSoft
+        : isOut
+          ? palette.dangerSoft
+          : palette.bgMuted;
+
+  const route = [item.roomName, item.targetRoomName]
+    .filter((room): room is string => Boolean(room))
+    .join(' → ');
+  const shortOrderId = formatMoneyHistoryShortId(item.orderId);
+  const shortCounterpartyId = formatMoneyHistoryShortId(counterpartyPlayerId);
+
+  let priceLabel: string | null = null;
+  if (item.feeKind === 'change_price' && item.oldPrice !== null && item.price !== null) {
+    priceLabel = `@ ${formatCreditPrice(item.oldPrice, locale, compactNumberStylePreference)} → ${formatCreditPrice(item.price, locale, compactNumberStylePreference)}`;
+  } else if (item.price !== null) {
+    priceLabel = `@ ${formatCreditPrice(item.price, locale, compactNumberStylePreference)} Cr`;
+  }
+
+  const hasLeftMeta =
+    counterparty.kind === 'player' ||
+    counterparty.kind === 'npc' ||
+    Boolean(route) ||
+    Boolean(shortOrderId);
+  const hasMetaRow = hasLeftMeta || Boolean(priceLabel);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('screens.market.historyItemA11y', {
+        title: primaryTitle,
+        delta: item.formattedChange,
+      })}
+      onPress={() => onPress(item)}
+      style={({pressed}) => [
+        styles.historyRow,
+        {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
+        isFirst && styles.rowFirst,
+        isLast && styles.rowLast,
+      ]}>
+      <View style={styles.historyRowInner}>
+        <View style={styles.historyIconCol}>
+          {item.resourceType ? (
+            <ResourceIcon resourceType={item.resourceType} size={32} />
+          ) : (
+            <View style={[styles.historyFallbackIcon, {backgroundColor: fallbackIconBg}]}>
+              {isRefund ? (
+                <AppIcon
+                  sf="arrow.uturn.backward"
+                  size={14}
+                  weight="bold"
+                  color={palette.success}
+                  fallback={<RotateCcw size={14} strokeWidth={2.4} color={palette.success} />}
+                />
+              ) : isFee ? (
+                <AppIcon
+                  sf="percent"
+                  size={14}
+                  weight="bold"
+                  color={sellTint}
+                  fallback={<Percent size={14} strokeWidth={2.4} color={sellTint} />}
+                />
+              ) : isIn ? (
+                <AppIcon
+                  sf="plus"
+                  size={14}
+                  weight="bold"
+                  color={palette.success}
+                  fallback={<Plus size={15} strokeWidth={2.6} color={palette.success} />}
+                />
+              ) : isOut ? (
+                <AppIcon
+                  sf="minus"
+                  size={14}
+                  weight="bold"
+                  color={palette.danger}
+                  fallback={<Minus size={15} strokeWidth={2.6} color={palette.danger} />}
+                />
+              ) : (
+                <View style={[styles.neutralDotInner, {backgroundColor: palette.textMuted}]} />
+              )}
+            </View>
+          )}
+        </View>
+
+        <View style={styles.historyContentCol}>
+          <View style={styles.historyTopRow}>
+            <View style={styles.historyBadgesWrap}>
+              {typeTag ? (
+                <View style={[styles.sideTag, {backgroundColor: typeTag.bg}]}>
+                  <Text style={[styles.sideTagText, {color: typeTag.color}]} numberOfLines={1}>
+                    {typeTag.label}
+                  </Text>
+                </View>
+              ) : null}
+              {orderSideTagLabel ? (
+                <View style={[styles.sideTag, {backgroundColor: neutralChipBg}]}>
+                  <Text
+                    style={[styles.sideTagText, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {orderSideTagLabel}
+                  </Text>
+                </View>
+              ) : null}
+              {item.shard ? (
+                <View style={[styles.shardMicroTag, {backgroundColor: neutralChipBg}]}>
+                  <Text
+                    style={[styles.shardMicroTagText, {color: palette.textSecondary}]}
+                    numberOfLines={1}>
+                    {item.shard}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Text style={[styles.historyDelta, {color: deltaColor}]} numberOfLines={1}>
+              {item.formattedChange}
+            </Text>
+          </View>
+
+          <Text
+            style={[styles.historyMainTitle, {color: palette.textPrimary}]}
+            numberOfLines={2}>
+            {primaryTitle}
+            {showCodeInline && item.resourceType ? (
+              <Text style={[styles.historyMainCode, {color: palette.textMuted}]}>
+                {`  ${item.resourceType}`}
+              </Text>
+            ) : null}
+          </Text>
+
+          {hasMetaRow ? (
+            <View style={styles.historyMetaRow}>
+              <View style={styles.historyMetaLeft}>
+                {counterparty.kind === 'player' ? (
+                  resolvedCounterparty?.username ? (
+                    <>
+                      <PlayerBadge
+                        username={resolvedCounterparty.username}
+                        badge={resolvedCounterparty.badge}
+                        serverUrl={serverUrl}
+                        token={token}
+                        mode={mode}
+                        size={18}
+                      />
+                      <Text
+                        style={[styles.historyPartyName, {color: palette.textSecondary}]}
+                        numberOfLines={1}>
+                        {resolvedCounterparty.username}
+                      </Text>
+                    </>
+                  ) : (
+                    <>
+                      <View
+                        style={[
+                          styles.historyAvatarPlaceholder,
+                          {
+                            backgroundColor: isDark
+                              ? 'rgba(255, 255, 255, 0.08)'
+                              : 'rgba(60, 60, 67, 0.08)',
+                            borderColor: isDark
+                              ? 'rgba(255, 255, 255, 0.14)'
+                              : 'rgba(60, 60, 67, 0.12)',
+                          },
+                        ]}>
+                        <AppIcon
+                          sf="person.fill"
+                          size={9}
+                          color={palette.textMuted}
+                          fallback={<User size={10} color={palette.textMuted} />}
+                        />
+                      </View>
+                      {shortCounterpartyId ? (
+                        <Text
+                          style={[styles.historyMetaMono, {color: palette.textMuted}]}
+                          numberOfLines={1}>
+                          {shortCounterpartyId}
+                        </Text>
+                      ) : null}
+                    </>
+                  )
+                ) : counterparty.kind === 'npc' ? (
+                  <View style={[styles.sideTag, {backgroundColor: neutralChipBg}]}>
+                    <Text
+                      style={[styles.sideTagText, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {t('market.npc')}
+                    </Text>
+                  </View>
+                ) : route ? (
+                  <>
+                    <AppIcon
+                      sf="mappin"
+                      size={11}
+                      color={palette.textMuted}
+                      fallback={<MapPin size={12} color={palette.textMuted} />}
+                    />
+                    <Text
+                      style={[styles.historyMetaMono, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {route}
+                    </Text>
+                  </>
+                ) : shortOrderId ? (
+                  <Text
+                    style={[styles.historyMetaMono, {color: palette.textMuted}]}
+                    numberOfLines={1}>
+                    {shortOrderId}
+                  </Text>
+                ) : null}
+              </View>
+
+              {priceLabel ? (
+                <Text
+                  style={[styles.historyUnitPrice, {color: palette.textSecondary}]}
+                  numberOfLines={1}>
+                  {priceLabel}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={styles.historyBottomRow}>
+            <Text style={[styles.historyTime, {color: palette.textMuted}]} numberOfLines={1}>
+              {formatHistoryDateTime(item.date)}
+            </Text>
+            <Text style={[styles.historyBalance, {color: palette.textMuted}]} numberOfLines={1}>
+              {t('screens.market.balanceLabel', {balance: item.formattedBalance})}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.historyChevronCol}>
+          <AppIcon
+            sf="chevron.right"
+            size={11}
+            weight="semibold"
+            color={palette.textMuted}
+            fallback={<ChevronRight size={14} color={palette.textMuted} />}
+          />
+        </View>
+      </View>
+      {!isLast ? (
+        <View style={[styles.historyRowSeparator, {backgroundColor: palette.separator}]} />
+      ) : null}
+    </Pressable>
+  );
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -2030,8 +2198,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   historyFallbackIcon: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: 9,
     borderCurve: 'continuous',
     alignItems: 'center',
@@ -2045,7 +2213,7 @@ const styles = StyleSheet.create({
   historyContentCol: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    gap: 4,
   },
   historyTopRow: {
     flexDirection: 'row',
@@ -2061,10 +2229,27 @@ const styles = StyleSheet.create({
     gap: 5,
     minWidth: 0,
   },
+  shardMicroTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+    borderCurve: 'continuous',
+    flexShrink: 0,
+  },
+  shardMicroTagText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+  },
   historyMainTitle: {
     fontSize: 15,
     fontWeight: '600',
     lineHeight: 20,
+  },
+  historyMainCode: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    fontFamily: MONO_FONT,
   },
   historyDelta: {
     fontSize: 14.5,
@@ -2073,10 +2258,47 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
-  historyDetail: {
+  historyMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minHeight: 18,
+  },
+  historyMetaLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  historyAvatarPlaceholder: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  historyPartyName: {
     fontSize: 12,
-    lineHeight: 16.5,
+    fontWeight: '500',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  historyMetaMono: {
+    fontSize: 11.5,
+    fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  historyUnitPrice: {
+    fontSize: 11.5,
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   historyBottomRow: {
     flexDirection: 'row',
