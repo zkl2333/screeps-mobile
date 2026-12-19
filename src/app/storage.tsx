@@ -30,6 +30,7 @@ import {
   measureStorageOverview,
   type StorageOverviewReport,
 } from '@/utils/cache-manager';
+import {scheduleAfterFrameIdle} from '@/utils/schedule-idle';
 
 export default function StorageScreen() {
   const {palette, isDark} = useTheme();
@@ -44,7 +45,11 @@ export default function StorageScreen() {
   const measureSeqRef = useRef(0);
 
   const refreshMeasurement = useCallback(
-    async (options?: {isPullToRefresh?: boolean; showSpinner?: boolean}) => {
+    async (options?: {
+      isPullToRefresh?: boolean;
+      showSpinner?: boolean;
+      forceRefresh?: boolean;
+    }) => {
       const seq = ++measureSeqRef.current;
       if (options?.isPullToRefresh) {
         setRefreshing(true);
@@ -53,7 +58,9 @@ export default function StorageScreen() {
       }
 
       try {
-        const nextReport = await measureStorageOverview(isDark);
+        const nextReport = await measureStorageOverview(isDark, {
+          forceRefresh: options?.forceRefresh,
+        });
         if (seq !== measureSeqRef.current) return;
         setReport(nextReport);
       } finally {
@@ -67,14 +74,17 @@ export default function StorageScreen() {
   );
 
   useEffect(() => {
-    void refreshMeasurement({showSpinner: report === null});
+    const cancel = scheduleAfterFrameIdle(() => {
+      void refreshMeasurement({showSpinner: report === null});
+    });
+    return cancel;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDark, locale]);
 
   const handleManualRefresh = () => {
     if (clearingCategory !== null) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    void refreshMeasurement({showSpinner: true});
+    void refreshMeasurement({showSpinner: true, forceRefresh: true});
   };
 
   const handlePressCategory = (item: StorageCategorySummary) => {
@@ -194,7 +204,7 @@ export default function StorageScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => void refreshMeasurement({isPullToRefresh: true})}
+            onRefresh={() => void refreshMeasurement({isPullToRefresh: true, forceRefresh: true})}
             tintColor={palette.accent}
           />
         }>

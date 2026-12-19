@@ -210,3 +210,46 @@ export function buildStorageOverviewSummary(
 
   return t('tools.storage.noLocalCache', opts);
 }
+
+/**
+ * Resolves a managed cache domain's byte size lazily:
+ * - Returns `0` immediately when `entryCount <= 0` without invoking fallback serialization.
+ * - Returns positive `diskBytes` directly without invoking fallback serialization.
+ * - Calls `getFallbackMemoryBytes()` only when entries exist in memory and no positive disk size is available.
+ */
+export function resolveManagedBytes(
+  entryCount: number,
+  diskBytes: number | null,
+  getFallbackMemoryBytes: () => number,
+): number {
+  if (!Number.isFinite(entryCount) || entryCount <= 0) {
+    return 0;
+  }
+  if (diskBytes !== null && Number.isFinite(diskBytes) && diskBytes > 0) {
+    return diskBytes;
+  }
+  const fallback = getFallbackMemoryBytes();
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+}
+
+/**
+ * Resolves a managed cache domain's byte size without forcing hydration or flush:
+ * - When not hydrated and a positive disk file size is available, returns `diskBytes` immediately
+ *   without touching entry counts or serialization.
+ * - Otherwise delegates to lazy `resolveManagedBytes(...)` using the current in-memory count.
+ */
+export function resolveFastManagedBytes(params: {
+  hydrated: boolean;
+  diskBytes: number | null;
+  getEntryCount: () => number;
+  getFallbackMemoryBytes: () => number;
+}): number {
+  const safeDisk =
+    params.diskBytes !== null && Number.isFinite(params.diskBytes) && params.diskBytes > 0
+      ? params.diskBytes
+      : null;
+  if (!params.hydrated && safeDisk !== null) {
+    return safeDisk;
+  }
+  return resolveManagedBytes(params.getEntryCount(), safeDisk, params.getFallbackMemoryBytes);
+}

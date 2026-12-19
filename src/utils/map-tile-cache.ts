@@ -124,6 +124,10 @@ export function pruneStaleMapTilesForServer(
   return mapTileStore.pruneServerOtherScopes(serverUrl, activeScope);
 }
 
+export function getMapTileCacheEntryCount(): number {
+  return mapTileStore.getEntryCount();
+}
+
 export function getMapTileCacheStats(): PersistentCacheStats {
   return mapTileStore.getStats();
 }

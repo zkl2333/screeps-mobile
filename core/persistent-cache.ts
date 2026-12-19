@@ -383,6 +383,7 @@ export class PersistentJsonCache<TValue> {
             validateValue: this.validateValue,
           });
 
+          const hadEntriesBeforeHydrate = this.entries.size > 0;
           let latestFetchedAt = this.updatedAt ?? 0;
           for (const [key, loaded] of entries) {
             const existing = this.entries.get(key);
@@ -404,8 +405,9 @@ export class PersistentJsonCache<TValue> {
           if (corrupted) {
             this.invalidateBytesCache();
             this.schedulePersist();
-          } else if (!changed && this.entries.size === entries.length) {
-            this.cachedSerializedBytes = estimateUtf8ByteLength(raw);
+          } else if (!hadEntriesBeforeHydrate && this.entries.size === entries.length) {
+            this.cachedSerializedBytes =
+              this.entries.size === 0 ? 0 : estimateUtf8ByteLength(raw);
           } else {
             this.invalidateBytesCache();
           }
@@ -598,6 +600,11 @@ export class PersistentJsonCache<TValue> {
       ]);
     }
     return out;
+  }
+
+  public getEntryCount(): number {
+    this.pruneExpiredNonSwr(this.now());
+    return this.entries.size;
   }
 
   public getStats(): PersistentCacheStats {

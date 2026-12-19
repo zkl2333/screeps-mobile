@@ -226,3 +226,107 @@ test('PersistentJsonCache getStats reports accurate UTF-8 serialized byte size i
   assert.equal(stats.bytes, estimateUtf8ByteLength(storage.value));
   assert.ok(stats.updatedAt !== null && stats.updatedAt > 0);
 });
+
+test('PersistentJsonCache cold hydrate preserves serialized byte cache and skips JSON.stringify on getStats', async () => {
+  const payload = JSON.stringify({
+    version: PERSISTENT_CACHE_SCHEMA_VERSION,
+    entries: {
+      'W1N1': {value: '母巢地形-0001', fetchedAt: 1_000, accessedAt: 1_000},
+      'W2N2': {value: '沼泽地形-0002', fetchedAt: 2_000, accessedAt: 2_000},
+    },
+  });
+  const storage = createMemoryStorage(payload);
+  const cache = new PersistentJsonCache<string>({
+    storage,
+    now: () => 5_000,
+    persistDebounceMs: 0,
+  });
+
+  await cache.hydrate();
+
+  const origStringify = JSON.stringify;
+  let stringifyCalls = 0;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+  try {
+    assert.equal(cache.getEntryCount(), 2);
+    const stats = cache.getStats();
+    assert.equal(stats.entryCount, 2);
+    assert.equal(stats.bytes, Buffer.byteLength(payload, 'utf8'));
+    assert.equal(stringifyCalls, 0);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});
+
+test('PersistentJsonCache invalidates cached byte count when hydrate merges with existing entries or truncates via LRU, and syncs on flushPersistence', async () => {
+  // Merge with pre-existing in-memory entry
+  const diskPayload = JSON.stringify({
+    version: PERSISTENT_CACHE_SCHEMA_VERSION,
+    entries: {
+      'k1': {value: 'from-disk', fetchedAt: 1_000, accessedAt: 1_000},
+      'k2': {value: 'extra-disk', fetchedAt: 1_500, accessedAt: 1_500},
+    },
+  });
+  const mergeStorage = createMemoryStorage(diskPayload);
+  const mergedCache = new PersistentJsonCache<string>({
+    storage: mergeStorage,
+    now: () => 2_000,
+    persistDebounceMs: 1_000,
+  });
+  mergedCache.set('k1', 'newer-mem', 1_800);
+  await mergedCache.hydrate();
+
+  const mergedStats = mergedCache.getStats();
+  assert.equal(mergedStats.entryCount, 2);
+  await mergedCache.flushPersistence();
+  assert.ok(mergeStorage.value);
+  assert.equal(mergedStats.bytes, Buffer.byteLength(mergeStorage.value, 'utf8'));
+
+  // flushPersistence updates cachedSerializedBytes so subsequent getStats avoids JSON.stringify
+  mergedCache.set('k3', '中文内容', 2_100);
+  await mergedCache.flushPersistence();
+  const flushedPayload = mergeStorage.value!;
+
+  const origStringify = JSON.stringify;
+  let stringifyCalls = 0;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+  try {
+    const afterFlush = mergedCache.getStats();
+    assert.equal(afterFlush.entryCount, 3);
+    assert.equal(afterFlush.bytes, Buffer.byteLength(flushedPayload, 'utf8'));
+    assert.equal(stringifyCalls, 0);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+
+  // LRU truncation during hydrate invalidates raw byte cache and recomputes accurately
+  const truncatedStorage = createMemoryStorage(diskPayload);
+  const truncatedCache = new PersistentJsonCache<string>({
+    storage: truncatedStorage,
+    now: () => 2_000,
+    maxEntries: 1,
+    persistDebounceMs: 0,
+  });
+  await truncatedCache.hydrate();
+  await truncatedCache.flushPersistence();
+  assert.equal(truncatedCache.getEntryCount(), 1);
+  assert.ok(truncatedStorage.value);
+  assert.equal(truncatedCache.getStats().bytes, Buffer.byteLength(truncatedStorage.value, 'utf8'));
+
+  // getEntryCount prunes expired non-SWR entries without serializing
+  let nowMs = 1_000;
+  const expiring = new PersistentJsonCache<string>({
+    now: () => nowMs,
+    ttlMs: 500,
+    staleWhileRevalidate: false,
+  });
+  expiring.set('a', '1');
+  nowMs += 600;
+  assert.equal(expiring.getEntryCount(), 0);
+});

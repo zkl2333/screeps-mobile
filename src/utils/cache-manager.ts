@@ -25,6 +25,8 @@ import type {OfficialStatKey, OverviewInterval} from '@core/stats-chart';
 import {
   buildStorageOverviewSummary,
   computeStorageSegments,
+  resolveFastManagedBytes,
+  resolveManagedBytes,
   type StorageCategoryId,
   type StorageCategorySummary,
   type StorageSegment,
@@ -36,9 +38,11 @@ import {
 import {
   clearOfficialBadgeCache,
   flushOfficialBadgeCachePersistence,
+  getOfficialBadgeCacheEntryCount,
   getOfficialBadgeCacheStats,
   getOfficialBadgeDiskBytes,
   hydrateOfficialBadgeCache,
+  isOfficialBadgeCacheHydrated,
 } from '@/utils/official-badge-cache';
 import {
   clearOfficialDecorationCache,
@@ -48,6 +52,7 @@ import {
 import {
   clearMapTileCache,
   flushMapTileCachePersistence,
+  getMapTileCacheEntryCount,
   getMapTileCacheStats,
   getMapTileDiskBytes,
   hydrateMapTileCache,
@@ -380,6 +385,7 @@ registerServerMapScopeChangeHook(async event => {
     ExpoImage.clearDiskCache().catch(() => false),
     ExpoImage.clearMemoryCache().catch(() => false),
   ]);
+  invalidateImageDiskCacheMeasurement();
   clearCachedTerrainsForServer(event.serverUrl);
   runClearHooks('tiles');
 });
@@ -682,39 +688,104 @@ const IMAGE_CACHE_DIR_MATCHERS = [
   'expo-image',
 ];
 
-function accumulateDirectorySizeSafe(
-  dir: ExpoDirectory,
-  depth: number,
-  acc: {bytes: number; fileCount: number},
-): void {
-  if (depth > 6) return;
-  let items: Array<ExpoDirectory | ExpoFile>;
-  try {
-    if (!dir.exists) return;
-    items = dir.list();
-  } catch {
-    return;
-  }
+const IMAGE_SCAN_CHUNK_SIZE = 24;
+const IMAGE_SCAN_MAX_DEPTH = 6;
+const IMAGE_DISK_CACHE_TTL_MS = 20_000;
 
-  for (const item of items) {
-    try {
-      if (item instanceof ExpoDirectory) {
-        if (item.name === CACHE_ROOT_DIR_NAME) continue;
-        accumulateDirectorySizeSafe(item, depth + 1, acc);
-      } else if (item instanceof ExpoFile) {
-        const size = Number(item.size);
-        if (Number.isFinite(size) && size > 0) {
-          acc.bytes += size;
-        }
-        acc.fileCount += 1;
-      }
-    } catch {
-      // Skip unreadable entries gracefully
-    }
-  }
+let imageDiskCacheEpoch = 0;
+let imageDiskCacheSnapshot: {value: ImageDiskMeasurement; measuredAt: number} | null = null;
+let inFlightImageDiskProbe: {epoch: number; promise: Promise<ImageDiskMeasurement>} | null = null;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
 }
 
-function measureExpoImageDiskCache(): ImageDiskMeasurement {
+function invalidateImageDiskCacheMeasurement(): void {
+  imageDiskCacheEpoch += 1;
+  imageDiskCacheSnapshot = null;
+  inFlightImageDiskProbe = null;
+}
+
+/**
+ * Asynchronously traverses expo-image cache directories in small event-loop chunks
+ * so large caches never freeze the JS thread.
+ *
+ * Note: `expo-file-system@58.0.17` exposes `Directory.size`, but both native
+ * implementations (`FileSystemDirectory.swift` and `FileSystemDirectory.kt`)
+ * walk subdirectories synchronously on the calling (JS) thread and iOS also sums
+ * directory inode sizes. Chunked async traversal avoids blocking scroll/tap input
+ * and keeps byte counts identical across Account and Storage screens.
+ */
+async function scanImageCacheDirsChunked(
+  roots: readonly ExpoDirectory[],
+  epoch: number,
+): Promise<ImageDiskMeasurement> {
+  const stack: Array<{dir: ExpoDirectory; depth: number}> = roots.map(dir => ({dir, depth: 0}));
+  let bytes = 0;
+  let fileCount = 0;
+  let opsSinceYield = 0;
+
+  while (stack.length > 0) {
+    if (epoch !== imageDiskCacheEpoch) {
+      return {bytes: 0, fileCount: 0, measured: false};
+    }
+
+    const current = stack.pop()!;
+    if (current.depth > IMAGE_SCAN_MAX_DEPTH) {
+      continue;
+    }
+
+    let items: Array<ExpoDirectory | ExpoFile>;
+    try {
+      if (!current.dir.exists) {
+        continue;
+      }
+      items = current.dir.list();
+    } catch {
+      continue;
+    }
+
+    for (const item of items) {
+      if (epoch !== imageDiskCacheEpoch) {
+        return {bytes: 0, fileCount: 0, measured: false};
+      }
+
+      try {
+        if (item instanceof ExpoDirectory) {
+          if (item.name !== CACHE_ROOT_DIR_NAME && current.depth < IMAGE_SCAN_MAX_DEPTH) {
+            stack.push({dir: item, depth: current.depth + 1});
+          }
+        } else if (item instanceof ExpoFile) {
+          const size = Number(item.size);
+          if (Number.isFinite(size) && size > 0) {
+            bytes += size;
+          }
+          fileCount += 1;
+        }
+      } catch {
+        // Skip unreadable entries gracefully
+      }
+
+      opsSinceYield += 1;
+      if (opsSinceYield >= IMAGE_SCAN_CHUNK_SIZE) {
+        opsSinceYield = 0;
+        await yieldToEventLoop();
+      }
+    }
+
+    opsSinceYield += 1;
+    if (opsSinceYield >= IMAGE_SCAN_CHUNK_SIZE && stack.length > 0) {
+      opsSinceYield = 0;
+      await yieldToEventLoop();
+    }
+  }
+
+  return {bytes, fileCount, measured: true};
+}
+
+async function runExpoImageDiskCacheProbe(epoch: number): Promise<ImageDiskMeasurement> {
   if (Platform.OS === 'web') {
     return {bytes: 0, fileCount: 0, measured: false};
   }
@@ -757,35 +828,71 @@ function measureExpoImageDiskCache(): ImageDiskMeasurement {
       };
     }
 
-    const acc = {bytes: 0, fileCount: 0};
-    for (const dir of matchedDirs.values()) {
-      accumulateDirectorySizeSafe(dir, 0, acc);
+    await yieldToEventLoop();
+    if (epoch !== imageDiskCacheEpoch) {
+      return {bytes: 0, fileCount: 0, measured: false};
     }
-    if (acc.fileCount > 0 || acc.bytes > 0) {
+
+    const result = await scanImageCacheDirsChunked(Array.from(matchedDirs.values()), epoch);
+    if (epoch !== imageDiskCacheEpoch) {
+      return {bytes: 0, fileCount: 0, measured: false};
+    }
+
+    if (result.fileCount > 0 || result.bytes > 0) {
       tilesClearedInSession = false;
     }
 
-    return {
-      bytes: acc.bytes,
-      fileCount: acc.fileCount,
-      measured: true,
-    };
+    return result;
   } catch {
     return {bytes: 0, fileCount: 0, measured: false};
   }
 }
 
+async function measureExpoImageDiskCacheAsync(options?: {
+  forceRefresh?: boolean;
+}): Promise<ImageDiskMeasurement> {
+  if (Platform.OS === 'web') {
+    return {bytes: 0, fileCount: 0, measured: false};
+  }
+
+  const now = Date.now();
+  if (
+    !options?.forceRefresh &&
+    imageDiskCacheSnapshot &&
+    now - imageDiskCacheSnapshot.measuredAt < IMAGE_DISK_CACHE_TTL_MS
+  ) {
+    return imageDiskCacheSnapshot.value;
+  }
+
+  if (
+    !options?.forceRefresh &&
+    inFlightImageDiskProbe &&
+    inFlightImageDiskProbe.epoch === imageDiskCacheEpoch
+  ) {
+    return inFlightImageDiskProbe.promise;
+  }
+
+  const epoch = imageDiskCacheEpoch;
+  const promise = runExpoImageDiskCacheProbe(epoch)
+    .then(result => {
+      if (epoch === imageDiskCacheEpoch) {
+        imageDiskCacheSnapshot = {value: result, measuredAt: Date.now()};
+      }
+      return result;
+    })
+    .finally(() => {
+      if (inFlightImageDiskProbe?.promise === promise) {
+        inFlightImageDiskProbe = null;
+      }
+    });
+
+  inFlightImageDiskProbe = {epoch, promise};
+  return promise;
+}
+
 // ---------------------------------------------------------------------------
 // Unified Measurement & Cleanup API
 // ---------------------------------------------------------------------------
-
-function resolveManagedBytes(entryCount: number, memoryBytes: number, diskBytes: number | null): number {
-  if (entryCount <= 0) return 0;
-  if (diskBytes !== null && diskBytes > 0) {
-    return diskBytes;
-  }
-  return Math.max(0, memoryBytes);
-}
 
 function buildCategorySubtitle(
   id: StorageCategoryId,
@@ -850,75 +957,159 @@ function buildCategorySubtitle(
 }
 
 /**
- * Ensures all managed caches are hydrated & flushed, then measures real disk usage
- * across all 5 cache domains for the Storage management screen & Account entry.
+ * Lightweight total-byte measurement for the Account tab.
+ * Never forces `hydrateAllCaches()` or `flushAllCachePersistence()`, reads managed
+ * cache file sizes directly, falls back lazily only when entries exist in memory
+ * without a disk size, and probes the expo-image disk cache asynchronously with a
+ * short TTL cache.
  */
-export async function measureStorageOverview(isDark: boolean): Promise<StorageOverviewReport> {
+export async function measureStorageTotalBytesFast(options?: {
+  forceRefresh?: boolean;
+}): Promise<number> {
+  const terrainBytes = resolveFastManagedBytes({
+    hydrated: terrainCache.isHydrated(),
+    diskBytes: terrainStorage.getDiskBytes(),
+    getEntryCount: () => terrainCache.getEntryCount(),
+    getFallbackMemoryBytes: () => terrainCache.getStats().bytes,
+  });
+
+  const managedTilesBytes = resolveFastManagedBytes({
+    hydrated: isMapTileCacheHydrated(),
+    diskBytes: getMapTileDiskBytes(),
+    getEntryCount: () => getMapTileCacheEntryCount(),
+    getFallbackMemoryBytes: () => getMapTileCacheStats().bytes,
+  });
+
+  const badgeBytes = resolveFastManagedBytes({
+    hydrated: isOfficialBadgeCacheHydrated(),
+    diskBytes: getOfficialBadgeDiskBytes(),
+    getEntryCount: () => getOfficialBadgeCacheEntryCount(),
+    getFallbackMemoryBytes: () => getOfficialBadgeCacheStats().bytes,
+  });
+
+  const profilesBytes =
+    resolveFastManagedBytes({
+      hydrated: userDirectoryCache.isHydrated(),
+      diskBytes: userDirectoryStorage.getDiskBytes(),
+      getEntryCount: () => userDirectoryCache.getEntryCount(),
+      getFallbackMemoryBytes: () => userDirectoryCache.getStats().bytes,
+    }) +
+    resolveFastManagedBytes({
+      hydrated: playerProfileCache.isHydrated(),
+      diskBytes: playerProfileStorage.getDiskBytes(),
+      getEntryCount: () => playerProfileCache.getEntryCount(),
+      getFallbackMemoryBytes: () => playerProfileCache.getStats().bytes,
+    });
+
+  const snapshotsBytes =
+    resolveFastManagedBytes({
+      hydrated: historyChunkCache.isHydrated(),
+      diskBytes: historyChunkStorage.getDiskBytes(),
+      getEntryCount: () => historyChunkCache.getEntryCount(),
+      getFallbackMemoryBytes: () => historyChunkCache.getStats().bytes,
+    }) +
+    resolveFastManagedBytes({
+      hydrated: overviewSnapshotCache.isHydrated(),
+      diskBytes: overviewSnapshotStorage.getDiskBytes(),
+      getEntryCount: () => overviewSnapshotCache.getEntryCount(),
+      getFallbackMemoryBytes: () => overviewSnapshotCache.getStats().bytes,
+    }) +
+    resolveFastManagedBytes({
+      hydrated: overviewStatsCache.isHydrated(),
+      diskBytes: overviewStatsStorage.getDiskBytes(),
+      getEntryCount: () => overviewStatsCache.getEntryCount(),
+      getFallbackMemoryBytes: () => overviewStatsCache.getStats().bytes,
+    });
+
+  const tilesMeasurement = await measureExpoImageDiskCacheAsync({
+    forceRefresh: options?.forceRefresh,
+  });
+
+  return (
+    terrainBytes +
+    managedTilesBytes +
+    tilesMeasurement.bytes +
+    badgeBytes +
+    profilesBytes +
+    snapshotsBytes
+  );
+}
+
+/**
+ * Ensures all managed caches are hydrated & flushed, then measures real disk usage
+ * across all 5 cache domains for the Storage management screen.
+ */
+export async function measureStorageOverview(
+  isDark: boolean,
+  options?: {forceRefresh?: boolean},
+): Promise<StorageOverviewReport> {
   await hydrateAllCaches();
   await flushAllCachePersistence();
 
-  const terrainStats = terrainCache.getStats();
+  const terrainEntryCount = terrainCache.getEntryCount();
   const terrainBytes = resolveManagedBytes(
-    terrainStats.entryCount,
-    terrainStats.bytes,
+    terrainEntryCount,
     terrainStorage.getDiskBytes(),
+    () => terrainCache.getStats().bytes,
   );
 
-  const tilesMeasurement = measureExpoImageDiskCache();
-  const mapTileStats = getMapTileCacheStats();
+  const tilesMeasurement = await measureExpoImageDiskCacheAsync({
+    forceRefresh: options?.forceRefresh,
+  });
+  const mapTileEntryCount = getMapTileCacheEntryCount();
   const managedTilesBytes = resolveManagedBytes(
-    mapTileStats.entryCount,
-    mapTileStats.bytes,
+    mapTileEntryCount,
     getMapTileDiskBytes(),
+    () => getMapTileCacheStats().bytes,
   );
   const tilesBytes = managedTilesBytes + tilesMeasurement.bytes;
-  const tilesEntryCount = mapTileStats.entryCount + tilesMeasurement.fileCount;
+  const tilesEntryCount = mapTileEntryCount + tilesMeasurement.fileCount;
   const tilesMeasured =
-    isMapTileCacheHydrated() || mapTileStats.entryCount > 0 || tilesMeasurement.measured;
+    isMapTileCacheHydrated() || mapTileEntryCount > 0 || tilesMeasurement.measured;
 
-  const badgeStats = getOfficialBadgeCacheStats();
+  const badgeEntryCount = getOfficialBadgeCacheEntryCount();
   const badgeBytes = resolveManagedBytes(
-    badgeStats.entryCount,
-    badgeStats.bytes,
+    badgeEntryCount,
     getOfficialBadgeDiskBytes(),
+    () => getOfficialBadgeCacheStats().bytes,
   );
 
-  const userDirStats = userDirectoryCache.getStats();
-  const profileStats = playerProfileCache.getStats();
+  const userDirEntryCount = userDirectoryCache.getEntryCount();
+  const profileEntryCount = playerProfileCache.getEntryCount();
   const profilesBytes =
     resolveManagedBytes(
-      userDirStats.entryCount,
-      userDirStats.bytes,
+      userDirEntryCount,
       userDirectoryStorage.getDiskBytes(),
+      () => userDirectoryCache.getStats().bytes,
     ) +
     resolveManagedBytes(
-      profileStats.entryCount,
-      profileStats.bytes,
+      profileEntryCount,
       playerProfileStorage.getDiskBytes(),
+      () => playerProfileCache.getStats().bytes,
     );
-  const profilesEntryCount = userDirStats.entryCount + profileStats.entryCount;
+  const profilesEntryCount = userDirEntryCount + profileEntryCount;
 
-  const historyStats = historyChunkCache.getStats();
-  const overviewStats = overviewSnapshotCache.getStats();
-  const overviewSeriesStats = overviewStatsCache.getStats();
+  const historyEntryCount = historyChunkCache.getEntryCount();
+  const overviewEntryCount = overviewSnapshotCache.getEntryCount();
+  const overviewSeriesEntryCount = overviewStatsCache.getEntryCount();
   const snapshotsBytes =
     resolveManagedBytes(
-      historyStats.entryCount,
-      historyStats.bytes,
+      historyEntryCount,
       historyChunkStorage.getDiskBytes(),
+      () => historyChunkCache.getStats().bytes,
     ) +
     resolveManagedBytes(
-      overviewStats.entryCount,
-      overviewStats.bytes,
+      overviewEntryCount,
       overviewSnapshotStorage.getDiskBytes(),
+      () => overviewSnapshotCache.getStats().bytes,
     ) +
     resolveManagedBytes(
-      overviewSeriesStats.entryCount,
-      overviewSeriesStats.bytes,
+      overviewSeriesEntryCount,
       overviewStatsStorage.getDiskBytes(),
+      () => overviewStatsCache.getStats().bytes,
     );
-  const overviewSnapshotsCount = overviewStats.entryCount + overviewSeriesStats.entryCount;
-  const snapshotsEntryCount = historyStats.entryCount + overviewSnapshotsCount;
+  const overviewSnapshotsCount = overviewEntryCount + overviewSeriesEntryCount;
+  const snapshotsEntryCount = historyEntryCount + overviewSnapshotsCount;
 
   const pickColor = (id: StorageCategoryId) =>
     isDark ? CATEGORY_COLORS[id].darkColor : CATEGORY_COLORS[id].lightColor;
@@ -929,10 +1120,10 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       label: getStorageCategoryMeta('terrain').label,
       color: pickColor('terrain'),
       bytes: terrainBytes,
-      entryCount: terrainStats.entryCount,
+      entryCount: terrainEntryCount,
       measured: true,
       subtitle: buildCategorySubtitle('terrain', {
-        entryCount: terrainStats.entryCount,
+        entryCount: terrainEntryCount,
         measured: true,
       }),
     },
@@ -953,10 +1144,10 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       label: getStorageCategoryMeta('badges').label,
       color: pickColor('badges'),
       bytes: badgeBytes,
-      entryCount: badgeStats.entryCount,
+      entryCount: badgeEntryCount,
       measured: true,
       subtitle: buildCategorySubtitle('badges', {
-        entryCount: badgeStats.entryCount,
+        entryCount: badgeEntryCount,
         measured: true,
       }),
     },
@@ -968,9 +1159,9 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       entryCount: profilesEntryCount,
       measured: true,
       subtitle: buildCategorySubtitle('profiles', {
-        entryCount: profileStats.entryCount,
+        entryCount: profileEntryCount,
         measured: true,
-        secondaryCount: userDirStats.entryCount,
+        secondaryCount: userDirEntryCount,
       }),
     },
     {
@@ -981,7 +1172,7 @@ export async function measureStorageOverview(isDark: boolean): Promise<StorageOv
       entryCount: snapshotsEntryCount,
       measured: true,
       subtitle: buildCategorySubtitle('snapshots', {
-        entryCount: historyStats.entryCount,
+        entryCount: historyEntryCount,
         measured: true,
         secondaryCount: overviewSnapshotsCount,
       }),
@@ -1019,6 +1210,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
       runClearHooks('terrain');
       break;
     case 'tiles':
+      invalidateImageDiskCacheMeasurement();
       try {
         await Promise.all([
           clearMapTileCache().catch(() => undefined),
@@ -1033,6 +1225,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
       if (Platform.OS !== 'web') {
         tilesClearedInSession = true;
       }
+      invalidateImageDiskCacheMeasurement();
       runClearHooks('tiles');
       break;
     case 'badges':

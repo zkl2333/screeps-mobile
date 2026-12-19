@@ -78,6 +78,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
 #### Account, Power Creeps & General
+- Eliminated the short freeze when opening the Account tab: preserved serialized byte counts across clean cold-start cache hydration (`PersistentJsonCache` and `OfficialBadgeCacheStore`), switched storage measurement to lazy byte fallback so known disk sizes skip redundant `JSON.stringify` passes, replaced synchronous image-cache directory recursion with chunked async traversal and a 20 s TTL cache (invalidated on clear/scope reset), added a lightweight `measureStorageTotalBytesFast()` path that avoids forcing full cache hydration/flush on Account focus, and deferred storage probes on Account and Storage screens until after navigation frames settle.
 - Guarded `Appearance.setColorScheme` in the root navigator so runtimes that do not expose the method do not throw on startup.
 - Fixed iOS status bar contrast (dark text on dark background) by syncing `statusBarStyle` (`light` / `dark`) on the root navigation `<Stack>` with the active theme.
 - Integrated the shared `screeps-glossary` terminology source across resources, structures, Power Creep classes, and 19 powers, standardizing Simplified Chinese labels to retain English terms for `Power`, `Ops`, `Subscription Token`, `Pixel`, `Access Key`, `Power Spawn`, `Power Bank`, and `Power Creep`.
@@ -177,6 +178,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 
 #### 账号、Power 与通用界面
+- 消除切入账户页时的短暂卡死与无响应：修复 `PersistentJsonCache` 与 `OfficialBadgeCacheStore` 冷启动 `hydrate()` 误清字节数缓存的问题；将存储统计改为惰性回退，磁盘已有文件体积时直接跳过全量 `JSON.stringify`；将图片磁盘缓存目录扫描改为按事件循环分片的异步非阻塞遍历并增加 20 秒 TTL 缓存（清理与换季重置时立即失效）；为账户页新增不强等全量 hydrate/flush 的轻量总体积直读路径，并将账户页与存储空间页的测量触发时机延后至页面切换动画/首帧空闲之后。
 - 为根导航器中的 `Appearance.setColorScheme` 补充函数可用性守卫，防止在未暴露该方法的运行环境下启动报错。
 - 修复 iOS 顶部状态栏在深色模式下出现黑底黑字的问题，为根导航 `<Stack>` 补齐随主题同步的 `statusBarStyle`（`light` / `dark`）。
 - 接入统一的 `screeps-glossary` 术语词典（覆盖资源、建筑、Power Creep 职业与 19 项技能），并将简体中文文案中的 `Power`、`Ops`、`Subscription Token`、`Pixel`、`Access Key`、`Power Spawn`、`Power Bank` 与 `Power Creep` 统一保留英文原词口径。

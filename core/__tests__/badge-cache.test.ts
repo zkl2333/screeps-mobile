@@ -693,3 +693,106 @@ test('clear releases waiting badges and late completions leave newer requests in
   resolvers[1](SAMPLE_SVG_B);
   assert.equal(await second, SAMPLE_SVG_B);
 });
+
+test('OfficialBadgeCacheStore cold hydrate preserves serialized byte cache and skips JSON.stringify on getStats', async () => {
+  const payload = JSON.stringify({
+    version: BADGE_CACHE_SCHEMA_VERSION,
+    entries: {
+      'https://screeps.com|Alice': {
+        xml: SAMPLE_SVG_A,
+        fetchedAt: 1_000,
+        accessedAt: 1_000,
+      },
+      'https://screeps.com|Bob': {
+        xml: SAMPLE_SVG_B,
+        fetchedAt: 2_000,
+        accessedAt: 2_000,
+      },
+    },
+  });
+  const storage = createMemoryStorage(payload);
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    now: () => 5_000,
+    persistDebounceMs: 0,
+    fetcher: async () => null,
+  });
+
+  await store.hydrate();
+
+  const origStringify = JSON.stringify;
+  let stringifyCalls = 0;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+  try {
+    assert.equal(store.getEntryCount(), 2);
+    const stats = store.getStats();
+    assert.equal(stats.entryCount, 2);
+    assert.equal(stats.bytes, Buffer.byteLength(payload, 'utf8'));
+    assert.equal(stringifyCalls, 0);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});
+
+test('OfficialBadgeCacheStore recomputes bytes on truncated/corrupted hydrate and syncs byte cache on flushPersistence', async () => {
+  // Hydrate with LRU truncation (disk has 2 entries, maxEntries is 1)
+  const diskPayload = JSON.stringify({
+    version: BADGE_CACHE_SCHEMA_VERSION,
+    entries: {
+      'https://screeps.com|Alice': {
+        xml: SAMPLE_SVG_A,
+        fetchedAt: 1_000,
+        accessedAt: 1_000,
+      },
+      'https://screeps.com|Bob': {
+        xml: SAMPLE_SVG_B,
+        fetchedAt: 2_000,
+        accessedAt: 2_000,
+      },
+    },
+  });
+  const truncatedStorage = createMemoryStorage(diskPayload);
+  const truncatedStore = new OfficialBadgeCacheStore({
+    storage: truncatedStorage,
+    now: () => 5_000,
+    maxEntries: 1,
+    persistDebounceMs: 0,
+    fetcher: async () => null,
+  });
+  await truncatedStore.hydrate();
+  await truncatedStore.flushPersistence();
+  assert.ok(truncatedStorage.value);
+  assert.equal(truncatedStore.getEntryCount(), 1);
+  assert.equal(truncatedStore.getStats().bytes, Buffer.byteLength(truncatedStorage.value, 'utf8'));
+
+  // flushPersistence updates cachedSerializedBytes so subsequent getStats skips JSON.stringify
+  const flushStorage = createMemoryStorage(null);
+  const flushStore = new OfficialBadgeCacheStore({
+    storage: flushStorage,
+    now: () => 5_000,
+    persistDebounceMs: 0,
+    fetcher: async ({username}) => (username === 'Alice' ? SAMPLE_SVG_A : SAMPLE_SVG_B),
+  });
+  await flushStore.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await flushStore.ensureBadge({serverUrl: 'https://screeps.com', username: 'Bob'});
+  await flushStore.flushPersistence();
+
+  const flushedPayload = flushStorage.value!;
+  const origStringify = JSON.stringify;
+  let stringifyCalls = 0;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+  try {
+    const afterFlush = flushStore.getStats();
+    assert.equal(afterFlush.entryCount, 2);
+    assert.equal(afterFlush.bytes, Buffer.byteLength(flushedPayload, 'utf8'));
+    assert.equal(stringifyCalls, 0);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});

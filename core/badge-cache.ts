@@ -447,6 +447,7 @@ export class OfficialBadgeCacheStore {
             nowMs: this.now(),
           });
 
+          const hadEntriesBeforeHydrate = this.entries.size > 0;
           for (const [key, loaded] of entries) {
             const existing = this.entries.get(key);
             if (!existing || loaded.fetchedAt > existing.fetchedAt) {
@@ -462,10 +463,11 @@ export class OfficialBadgeCacheStore {
           if (corrupted) {
             this.cachedSerializedBytes = null;
             this.schedulePersist();
-          } else if (changed) {
+          } else if (!hadEntriesBeforeHydrate && this.entries.size === entries.length) {
+            this.cachedSerializedBytes =
+              this.entries.size === 0 ? 0 : estimateUtf8ByteLength(raw);
+          } else {
             this.cachedSerializedBytes = null;
-          } else if (this.entries.size === entries.length) {
-            this.cachedSerializedBytes = estimateUtf8ByteLength(raw);
           }
         }
       } catch {

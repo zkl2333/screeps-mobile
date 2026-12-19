@@ -271,6 +271,10 @@ export class MapTileCacheStore {
     return this.cache.flushPersistence();
   }
 
+  public getEntryCount(): number {
+    return this.cache.getEntryCount();
+  }
+
   public getStats(): PersistentCacheStats {
     return this.cache.getStats();
   }

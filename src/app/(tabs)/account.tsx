@@ -59,7 +59,8 @@ import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {RADIUS, SPACING, TYPOGRAPHY, type ThemePreference} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
-import {measureStorageOverview} from '@/utils/cache-manager';
+import {measureStorageTotalBytesFast} from '@/utils/cache-manager';
+import {scheduleAfterFrameIdle} from '@/utils/schedule-idle';
 
 export default function AccountScreen() {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
@@ -291,21 +292,24 @@ export default function AccountScreen() {
           profileId: activeProfileId,
         });
       }
-      void measureStorageOverview(isDark)
-        .then(report => {
-          if (active) {
-            setStorageTotalBytes(report.totalBytes);
-          }
-        })
-        .catch(() => {
-          // Ignore transient storage probe failure on account tab
-        });
+      const cancelStorageProbe = scheduleAfterFrameIdle(() => {
+        if (!active) return;
+        void measureStorageTotalBytesFast()
+          .then(totalBytes => {
+            if (active) {
+              setStorageTotalBytes(totalBytes);
+            }
+          })
+          .catch(() => {
+            // Ignore transient storage probe failure on account tab
+          });
+      });
       return () => {
         active = false;
+        cancelStorageProbe();
       };
     }, [
       activeProfileId,
-      isDark,
       isOfficialRateLimitEligible,
       mode,
       serverPreset,

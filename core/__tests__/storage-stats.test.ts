@@ -7,6 +7,8 @@ import {
   buildStorageOverviewSummary,
   computeStorageSegments,
   formatByteSize,
+  resolveFastManagedBytes,
+  resolveManagedBytes,
   type StorageCategorySummary,
 } from '../storage-stats.ts';
 
@@ -156,4 +158,105 @@ test('buildStorageOverviewSummary formats concise counts or empty fallback messa
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('resolveManagedBytes lazily skips fallback serialization when empty or disk size is available', () => {
+  let fallbackCalls = 0;
+  const fallback = () => {
+    fallbackCalls += 1;
+    return 4096;
+  };
+
+  assert.equal(resolveManagedBytes(0, 12_345, fallback), 0);
+  assert.equal(resolveManagedBytes(-2, null, fallback), 0);
+  assert.equal(resolveManagedBytes(10, 99_999, fallback), 99_999);
+  assert.equal(fallbackCalls, 0);
+
+  assert.equal(resolveManagedBytes(3, null, fallback), 4096);
+  assert.equal(resolveManagedBytes(3, 0, fallback), 4096);
+  assert.equal(fallbackCalls, 2);
+
+  assert.equal(resolveManagedBytes(2, 0, () => -50), 0);
+  assert.equal(resolveManagedBytes(2, null, () => Number.NaN), 0);
+});
+
+test('resolveFastManagedBytes avoids entry count and serialization on unhydrated caches with disk files', () => {
+  let countCalls = 0;
+  let fallbackCalls = 0;
+
+  // Unhydrated + positive disk bytes -> return disk bytes without reading count or serializing
+  const fastDisk = resolveFastManagedBytes({
+    hydrated: false,
+    diskBytes: 5_000_000,
+    getEntryCount: () => {
+      countCalls += 1;
+      return 0;
+    },
+    getFallbackMemoryBytes: () => {
+      fallbackCalls += 1;
+      return 123;
+    },
+  });
+  assert.equal(fastDisk, 5_000_000);
+  assert.equal(countCalls, 0);
+  assert.equal(fallbackCalls, 0);
+
+  // Hydrated + empty memory -> return 0 even if diskBytes is non-zero (cleared/expired)
+  assert.equal(
+    resolveFastManagedBytes({
+      hydrated: true,
+      diskBytes: 8_192,
+      getEntryCount: () => 0,
+      getFallbackMemoryBytes: () => {
+        fallbackCalls += 1;
+        return 8_192;
+      },
+    }),
+    0,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  // Hydrated + populated + diskBytes -> return diskBytes without fallback serialization
+  assert.equal(
+    resolveFastManagedBytes({
+      hydrated: true,
+      diskBytes: 20_480,
+      getEntryCount: () => 12,
+      getFallbackMemoryBytes: () => {
+        fallbackCalls += 1;
+        return 999;
+      },
+    }),
+    20_480,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  // Unhydrated + missing disk size -> falls back only when entries exist in memory
+  assert.equal(
+    resolveFastManagedBytes({
+      hydrated: false,
+      diskBytes: 0,
+      getEntryCount: () => 0,
+      getFallbackMemoryBytes: () => {
+        fallbackCalls += 1;
+        return 512;
+      },
+    }),
+    0,
+  );
+  assert.equal(fallbackCalls, 0);
+
+  assert.equal(
+    resolveFastManagedBytes({
+      hydrated: false,
+      diskBytes: null,
+      getEntryCount: () => 2,
+      getFallbackMemoryBytes: () => {
+        fallbackCalls += 1;
+        return 2_048;
+      },
+    }),
+    2_048,
+  );
+  assert.equal(fallbackCalls, 1);
 });

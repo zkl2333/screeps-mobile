@@ -112,6 +112,14 @@ export function getCachedOfficialBadgeMap(
   return sharedBadgeStore.getCachedDataUriMap(serverUrl, usernames);
 }
 
+export function isOfficialBadgeCacheHydrated(): boolean {
+  return sharedBadgeStore.isHydrated();
+}
+
+export function getOfficialBadgeCacheEntryCount(): number {
+  return sharedBadgeStore.getEntryCount();
+}
+
 export function getOfficialBadgeCacheStats(): OfficialBadgeCacheStats {
   return sharedBadgeStore.getStats();
 }
