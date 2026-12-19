@@ -1,7 +1,5 @@
 import {
   buildFallbackBadgeSvg,
-  buildInvaderFallbackBadgeSvg,
-  isInvaderUser,
   type OfficialBadgeParams,
 } from '@core/badge';
 import {
@@ -155,19 +153,14 @@ export function getFallbackBadgeDataUri(
 ): string | null {
   const cleanName = username.trim();
   if (!cleanName) return null;
-  const isInvader = isInvaderUser(null, cleanName);
-  const key = isInvader
-    ? 'Invader|npc'
-    : badge
-      ? `${cleanName}|${badge.type ?? ''}|${badge.color1 ?? ''}|${badge.color2 ?? ''}|${badge.color3 ?? ''}|${badge.param ?? ''}|${badge.flip ? 1 : 0}`
-      : `${cleanName}|default`;
+  const key = badge
+    ? `${cleanName}|${badge.type ?? ''}|${badge.color1 ?? ''}|${badge.color2 ?? ''}|${badge.color3 ?? ''}|${badge.param ?? ''}|${badge.flip ? 1 : 0}`
+    : `${cleanName}|default`;
 
   const cached = fallbackBadgeDataUriCache.get(key);
   if (cached) return cached;
 
-  const svg = isInvader
-    ? buildInvaderFallbackBadgeSvg()
-    : buildFallbackBadgeSvg(badge ?? null, cleanName);
+  const svg = buildFallbackBadgeSvg(badge ?? null, cleanName);
   const encoded = encodeOfficialBadgeSvgDataUri(svg);
   if (!encoded) return null;
 

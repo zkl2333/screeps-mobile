@@ -4,7 +4,7 @@ import test from 'node:test';
 import {getActiveLocale, setActiveLocale} from '../i18n/index.ts';
 import vm from 'node:vm';
 
-import {buildInvaderFallbackBadgeSvg} from '../badge.ts';
+import {buildFallbackBadgeSvg} from '../badge.ts';
 import {
   buildInjectBridgeScript,
   buildOfficialTerrainObjects,
@@ -190,9 +190,13 @@ test('encodeSvgToDataUri strips script tags and returns empty string on invalid 
   assert.doesNotMatch(decoded, /<script/i);
 });
 
-test('resolveUserBadgeDataUri returns official or fallback badge for Invader and undefined for Source Keeper', () => {
+test('resolveUserBadgeDataUri returns official or generic fallback badge for Invader and undefined for Source Keeper', () => {
   const officialInvaderUri = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDAiLz48L3N2Zz4=';
-  const expectedFallbackUri = encodeSvgToDataUri(buildInvaderFallbackBadgeSvg());
+  const expectedFallbackUri = encodeSvgToDataUri(buildFallbackBadgeSvg(null, 'Invader'));
+  const customBadgeParams = {type: 2, color1: '#123456', color2: '#abcdef', color3: '#fedcba'};
+  const expectedCustomFallbackUri = encodeSvgToDataUri(
+    buildFallbackBadgeSvg(customBadgeParams, 'Invader'),
+  );
 
   // Invader prefers official badge from ownerBadgeMap['Invader'] or ownerBadgeMap['2']
   assert.equal(
@@ -204,8 +208,12 @@ test('resolveUserBadgeDataUri returns official or fallback badge for Invader and
     officialInvaderUri,
   );
 
-  // Invader falls back to built-in Invader SVG when absent or when official SVG is empty
+  // Invader falls back to generic buildFallbackBadgeSvg when absent or when official SVG is empty
   assert.equal(resolveUserBadgeDataUri('2', 'Invader', null, undefined), expectedFallbackUri);
+  assert.equal(
+    resolveUserBadgeDataUri('2', 'Invader', customBadgeParams, undefined),
+    expectedCustomFallbackUri,
+  );
   assert.equal(
     resolveUserBadgeDataUri('2', 'Invader', null, {
       Invader: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',

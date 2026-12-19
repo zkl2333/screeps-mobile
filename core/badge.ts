@@ -83,29 +83,6 @@ export function shouldFetchOfficialBadge(
   return Boolean(cleanName);
 }
 
-/**
- * Built-in vector fallback badge for Invader (dark crimson serrated gear + glowing core eye)
- * used offline, in demo mode, or before the official `/api/user/badge-svg?username=Invader` SVG loads.
- */
-export function buildInvaderFallbackBadgeSvg(): string {
-  return [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">',
-    '<defs><clipPath id="invader_badge_clip"><circle cx="50" cy="50" r="48" /></clipPath></defs>',
-    '<circle cx="50" cy="50" r="48" fill="#1A060A" />',
-    '<g clip-path="url(#invader_badge_clip)">',
-    '<circle cx="50" cy="50" r="42" fill="#3B0A12" />',
-    '<polygon points="50,6 57,21 72,11 71,27 89,26 80,41 94,50 80,59 89,74 71,73 72,89 57,79 50,94 43,79 28,89 29,73 11,74 20,59 6,50 20,41 11,26 29,27 28,11 43,21" fill="#991B1B" />',
-    '<polygon points="50,15 56,28 69,21 67,35 81,35 73,47 85,50 73,53 81,65 67,65 69,79 56,72 50,85 44,72 31,79 33,65 19,65 27,53 15,50 27,47 19,35 33,35 31,21 44,28" fill="#DC2626" />',
-    '<circle cx="50" cy="50" r="24" fill="#120508" stroke="#7F1D1D" stroke-width="3" />',
-    '<path d="M31,50 Q50,33 69,50 Q50,67 31,50 Z" fill="#EF4444" />',
-    '<circle cx="50" cy="50" r="9" fill="#1A060A" />',
-    '<circle cx="50" cy="50" r="4.5" fill="#FCA5A5" />',
-    '</g>',
-    '<circle cx="50" cy="50" r="48" fill="none" stroke="rgba(248,113,113,0.45)" stroke-width="2" />',
-    '</svg>',
-  ].join('');
-}
-
 const OFFICIAL_COLOR_PALETTE = [
   '#2B2D42',
   '#8D99AE',
@@ -351,9 +328,6 @@ function buildPatternShapes(pattern: number, color2: string, color3: string, par
 }
 
 export function buildFallbackBadgeSvg(badge?: OfficialBadgeParams | null, seed = 'Commander'): string {
-  if (isInvaderUser(null, seed)) {
-    return buildInvaderFallbackBadgeSvg();
-  }
   const seedHash = hashString(seed || 'Commander');
   const bg = resolveBadgeColor(badge?.color1, seedHash);
   const c2 = resolveBadgeColor(badge?.color2, (seedHash >> 4) + 3);

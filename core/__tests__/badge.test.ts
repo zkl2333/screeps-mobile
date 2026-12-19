@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
   buildCustomPathBadgeSvg,
   buildFallbackBadgeSvg,
-  buildInvaderFallbackBadgeSvg,
   isInvaderUser,
   isNpcUserId,
   isSourceKeeperUser,
@@ -116,19 +115,21 @@ test('NPC predicates and badge fetch policy distinguish Invader, Source Keeper, 
   assert.equal(resolveOfficialBadgeUsername('u1', 'Alice'), 'Alice');
 });
 
-test('buildInvaderFallbackBadgeSvg produces valid SVG and buildFallbackBadgeSvg delegates Invader seed to it', () => {
-  const invaderSvg = buildInvaderFallbackBadgeSvg();
-  assert.ok(invaderSvg.startsWith('<svg '));
-  assert.ok(invaderSvg.endsWith('</svg>'));
-  assert.equal(sanitizeSvgXml(invaderSvg), invaderSvg);
+test('buildFallbackBadgeSvg treats Invader seed with the same generic SVG generator as normal users', () => {
+  const defaultInvader = buildFallbackBadgeSvg(null, 'Invader');
+  assert.ok(defaultInvader.startsWith('<svg '));
+  assert.ok(defaultInvader.endsWith('</svg>'));
+  assert.equal(sanitizeSvgXml(defaultInvader), defaultInvader);
 
-  // Invader seed always yields the dedicated Invader crest regardless of badge params
-  assert.equal(buildFallbackBadgeSvg(null, 'Invader'), invaderSvg);
-  assert.equal(
-    buildFallbackBadgeSvg({type: 1, color1: '#00ff00', color2: '#0000ff'}, ' invader '),
-    invaderSvg,
+  const customInvader = buildFallbackBadgeSvg(
+    {type: 1, color1: '#00ff00', color2: '#0000ff', color3: '#ff0000', flip: true},
+    'Invader',
   );
-  assert.notEqual(buildFallbackBadgeSvg(null, 'Alice'), invaderSvg);
+  assert.notEqual(customInvader, defaultInvader);
+  assert.ok(customInvader.includes('fill="#00ff00"'));
+  assert.ok(customInvader.includes('fill="#0000ff"'));
+  assert.ok(customInvader.includes('fill="#ff0000"'));
+  assert.ok(customInvader.includes('scale(-1 1)'));
 });
 
 test('custom paths retain coordinates and use background, first and second fills in order', () => {

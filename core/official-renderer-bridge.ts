@@ -10,7 +10,6 @@ import {
 import type {FrameRevision} from './room-transition.ts';
 import {
   buildFallbackBadgeSvg,
-  buildInvaderFallbackBadgeSvg,
   isInvaderUser,
   isSourceKeeperUser,
   sanitizeSvgXml,
@@ -585,7 +584,7 @@ export function resolveUserBadgeDataUri(
     }
 
     if (!allowFallback) return undefined;
-    return encodeSvgToDataUri(buildInvaderFallbackBadgeSvg()) || undefined;
+    return encodeSvgToDataUri(buildFallbackBadgeSvg(badgeParams ?? null, 'Invader')) || undefined;
   }
 
   const customRaw =

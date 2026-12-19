@@ -1,4 +1,5 @@
 import {
+  isSourceKeeperUser,
   resolveOfficialBadgeUsername,
   sanitizeSvgXml,
   shouldFetchOfficialBadge,
@@ -14,6 +15,7 @@ export const BADGE_STALE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 export const BADGE_CACHE_PERSIST_DEBOUNCE_MS = 400;
 export const BADGE_CACHE_DEFAULT_CONCURRENCY = 6;
 export const BADGE_CACHE_MAX_XML_LENGTH = 64 * 1024;
+export const MAX_WORLD_BADGE_PREFETCH_BATCH = 64;
 
 export type BadgeAuthMode = 'live' | 'demo' | 'unauthenticated';
 export type OfficialBadgeEntryStatus = 'idle' | 'loading' | 'ready' | 'failed';
@@ -112,6 +114,103 @@ export interface ResolveWebViewBadgeUriParams {
   cacheStatus: OfficialBadgeEntryStatus;
   officialDataUri: string | null;
   getFallbackUri: () => string | null;
+}
+
+export interface CollectWorldBadgePrefetchUsernamesParams {
+  shard: string;
+  roomsByKey: Record<string, {ownerUserId?: string | null} | undefined>;
+  usersById: Record<string, {username?: string | null} | undefined>;
+  visibleRooms: readonly string[];
+  selectedRoomName?: string | null;
+  viewportCenter?: {wx: number; wy: number} | null;
+  parseRoomCoord?: (roomName: string) => {wx: number; wy: number} | null;
+  shouldSkipUsername?: (username: string) => boolean;
+  maxCount?: number;
+  getRoomKey?: (shard: string, roomName: string) => string;
+}
+
+/**
+ * Collects fetchable owner badge usernames for the visible world window:
+ * 1. Selected room owner comes first (if fetchable and not skipped).
+ * 2. Remaining visible rooms are ordered by planar distance squared to `viewportCenter`
+ *    when both `viewportCenter` and `parseRoomCoord` are provided (ties and unparseable
+ *    room names preserve their original relative order).
+ * 3. Deduplicates usernames, excludes Source Keeper and invalid usernames, and skips any
+ *    username for which `shouldSkipUsername` returns `true` (without consuming `maxCount`).
+ * 4. Applies no special truncation exemption for `Invader`.
+ */
+export function collectWorldBadgePrefetchUsernames(
+  params: CollectWorldBadgePrefetchUsernamesParams,
+): string[] {
+  const {
+    shard,
+    roomsByKey,
+    usersById,
+    visibleRooms,
+    selectedRoomName,
+    viewportCenter,
+    parseRoomCoord,
+    shouldSkipUsername,
+    maxCount,
+  } = params;
+  const resolveRoomKey = params.getRoomKey ?? ((s: string, r: string) => `${s}:${r}`);
+  const limit =
+    typeof maxCount === 'number' && Number.isFinite(maxCount) && maxCount >= 0
+      ? Math.floor(maxCount)
+      : null;
+
+  if (limit === 0) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const tryAddRoomOwner = (roomName: string) => {
+    const stat = roomsByKey[resolveRoomKey(shard, roomName)];
+    if (!stat?.ownerUserId) return;
+    const uid = stat.ownerUserId;
+    const user = usersById[uid];
+    if (isSourceKeeperUser(uid, user?.username)) return;
+    const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
+    if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) return;
+    if (seen.has(badgeUsername)) return;
+    seen.add(badgeUsername);
+    if (shouldSkipUsername?.(badgeUsername) === true) return;
+    result.push(badgeUsername);
+  };
+
+  if (selectedRoomName) {
+    tryAddRoomOwner(selectedRoomName);
+    if (limit !== null && result.length >= limit) {
+      return result;
+    }
+  }
+
+  const orderedRooms =
+    viewportCenter && parseRoomCoord
+      ? visibleRooms
+          .map((roomName, index) => {
+            const coord = parseRoomCoord(roomName);
+            const distSq =
+              coord && Number.isFinite(coord.wx) && Number.isFinite(coord.wy)
+                ? (coord.wx - viewportCenter.wx) * (coord.wx - viewportCenter.wx) +
+                  (coord.wy - viewportCenter.wy) * (coord.wy - viewportCenter.wy)
+                : Number.POSITIVE_INFINITY;
+            return {roomName, index, distSq};
+          })
+          .sort((a, b) => (a.distSq !== b.distSq ? (a.distSq < b.distSq ? -1 : 1) : a.index - b.index))
+          .map(item => item.roomName)
+      : visibleRooms;
+
+  for (let i = 0; i < orderedRooms.length; i++) {
+    tryAddRoomOwner(orderedRooms[i]);
+    if (limit !== null && result.length >= limit) {
+      break;
+    }
+  }
+
+  return result;
 }
 
 export function normalizeBadgeServerUrl(serverUrl: string | null | undefined): string {

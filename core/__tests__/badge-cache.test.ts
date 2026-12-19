@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   BADGE_CACHE_SCHEMA_VERSION,
   buildOfficialBadgeCacheKey,
+  collectWorldBadgePrefetchUsernames,
   deserializeBadgeCachePayload,
   encodeOfficialBadgeSvgDataUri,
   normalizeBadgeServerUrl,
@@ -795,4 +796,146 @@ test('OfficialBadgeCacheStore recomputes bytes on truncated/corrupted hydrate an
   } finally {
     JSON.stringify = origStringify;
   }
+});
+
+test('collectWorldBadgePrefetchUsernames puts selected room owner first and orders remaining rooms center-first', () => {
+  const coords: Record<string, {wx: number; wy: number}> = {
+    R_FAR: {wx: 10, wy: 0},
+    R_TIE_A: {wx: 0, wy: 3},
+    R_NEAR: {wx: 1, wy: 1},
+    R_TIE_B: {wx: 3, wy: 0},
+    R_SELECTED: {wx: 50, wy: 50},
+  };
+  const roomsByKey: Record<string, {ownerUserId?: string | null}> = {
+    'shard0:R_FAR': {ownerUserId: 'u_far'},
+    'shard0:R_TIE_A': {ownerUserId: 'u_tie_a'},
+    'shard0:R_NEAR': {ownerUserId: 'u_near'},
+    'shard0:R_TIE_B': {ownerUserId: 'u_tie_b'},
+    'shard0:R_BAD_A': {ownerUserId: 'u_bad_a'},
+    'shard0:R_BAD_B': {ownerUserId: 'u_bad_b'},
+    'shard0:R_SELECTED': {ownerUserId: 'u_selected'},
+  };
+  const usersById: Record<string, {username?: string | null}> = {
+    u_far: {username: 'Far'},
+    u_tie_a: {username: 'TieA'},
+    u_near: {username: 'Near'},
+    u_tie_b: {username: 'TieB'},
+    u_bad_a: {username: 'BadA'},
+    u_bad_b: {username: 'BadB'},
+    u_selected: {username: 'Selected'},
+  };
+
+  const result = collectWorldBadgePrefetchUsernames({
+    shard: 'shard0',
+    roomsByKey,
+    usersById,
+    visibleRooms: ['R_BAD_A', 'R_FAR', 'R_TIE_A', 'R_NEAR', 'R_TIE_B', 'R_BAD_B', 'R_SELECTED'],
+    selectedRoomName: 'R_SELECTED',
+    viewportCenter: {wx: 0, wy: 0},
+    parseRoomCoord: name => coords[name] ?? null,
+  });
+
+  assert.deepEqual(result, ['Selected', 'Near', 'TieA', 'TieB', 'Far', 'BadA', 'BadB']);
+});
+
+test('collectWorldBadgePrefetchUsernames skips cached/cooldown accounts without consuming maxCount so tail players and Invader are included', () => {
+  const roomsByKey: Record<string, {ownerUserId?: string | null}> = {};
+  const usersById: Record<string, {username?: string | null}> = {};
+  const visibleRooms: string[] = [];
+  const cachedOrCooldown = new Set<string>();
+
+  for (let i = 0; i < 70; i++) {
+    const roomName = `R${i}`;
+    const uid = `u${i}`;
+    const username = `Player${i}`;
+    visibleRooms.push(roomName);
+    roomsByKey[`shard0:${roomName}`] = {ownerUserId: uid};
+    usersById[uid] = {username};
+    if (i < 65) {
+      cachedOrCooldown.add(username);
+    }
+  }
+  visibleRooms.push('R_INVADER');
+  roomsByKey['shard0:R_INVADER'] = {ownerUserId: '2'};
+  usersById['2'] = {username: 'Invader'};
+
+  const result = collectWorldBadgePrefetchUsernames({
+    shard: 'shard0',
+    roomsByKey,
+    usersById,
+    visibleRooms,
+    shouldSkipUsername: name => cachedOrCooldown.has(name),
+    maxCount: 64,
+  });
+
+  assert.deepEqual(result, [
+    'Player65',
+    'Player66',
+    'Player67',
+    'Player68',
+    'Player69',
+    'Invader',
+  ]);
+});
+
+test('collectWorldBadgePrefetchUsernames deduplicates owners, filters Source Keeper and invalid usernames, and gives Invader no cap exemption', () => {
+  const roomsByKey: Record<string, {ownerUserId?: string | null}> = {
+    'shard0:R1': {ownerUserId: 'u_alice'},
+    'shard0:R2': {ownerUserId: '3'},
+    'shard0:R3': {ownerUserId: 'u_numeric_2'},
+    'shard0:R4': {ownerUserId: 'u_numeric_3'},
+    'shard0:R5': {ownerUserId: 'u_empty'},
+    'shard0:R6': {ownerUserId: 'u_alice'},
+    'shard0:R7': {ownerUserId: 'u_bob'},
+    'shard0:R8': {ownerUserId: '2'},
+    'shard0:R9': {ownerUserId: 'u_none_room'},
+  };
+  const usersById: Record<string, {username?: string | null}> = {
+    u_alice: {username: 'Alice'},
+    '3': {username: 'Source Keeper'},
+    u_numeric_2: {username: '2'},
+    u_numeric_3: {username: '3'},
+    u_empty: {username: '   '},
+    u_bob: {username: 'Bob'},
+    '2': {username: 'Invader'},
+  };
+  const coords: Record<string, {wx: number; wy: number}> = {
+    R1: {wx: 0, wy: 0},
+    R7: {wx: 2, wy: 0},
+    R8: {wx: 5, wy: 0},
+  };
+
+  assert.deepEqual(
+    collectWorldBadgePrefetchUsernames({
+      shard: 'shard0',
+      roomsByKey,
+      usersById,
+      visibleRooms: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9'],
+    }),
+    ['Alice', 'Bob', 'Invader'],
+  );
+
+  assert.deepEqual(
+    collectWorldBadgePrefetchUsernames({
+      shard: 'shard0',
+      roomsByKey,
+      usersById,
+      visibleRooms: ['R8', 'R7', 'R1'],
+      viewportCenter: {wx: 0, wy: 0},
+      parseRoomCoord: name => coords[name] ?? null,
+      maxCount: 2,
+    }),
+    ['Alice', 'Bob'],
+  );
+
+  assert.deepEqual(
+    collectWorldBadgePrefetchUsernames({
+      shard: 'shard0',
+      roomsByKey,
+      usersById,
+      visibleRooms: ['R1', 'R7', 'R8'],
+      maxCount: 0,
+    }),
+    [],
+  );
 });

@@ -28,7 +28,11 @@ import {
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
 } from '@core/badge';
-import {resolveWebViewBadgeUri} from '@core/badge-cache';
+import {
+  collectWorldBadgePrefetchUsernames,
+  MAX_WORLD_BADGE_PREFETCH_BATCH,
+  resolveWebViewBadgeUri,
+} from '@core/badge-cache';
 import {t as tCore, type SupportedLocale} from '@core/i18n';
 import {
   createEmptyLiveRoomState,
@@ -87,6 +91,7 @@ import {
 import {
   getFallbackBadgeDataUri,
   getOfficialBadgeSnapshot,
+  isOfficialBadgeCacheHydrated,
   prefetchOfficialBadges,
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
@@ -96,7 +101,6 @@ import {useServerCapabilities} from '@/utils/server-capabilities';
 
 const INIT_TIMEOUT_MS = 12_000;
 const BASE_URL = 'https://screeps.local/';
-const MAX_BADGE_PREFETCH_PER_WINDOW = 64;
 const SEAMLESS_INLINE_BOOT_JS = [
   "window.__SCREEPS_HOST_MODE__ = 'seamlessWorld';",
   '(function(){',
@@ -608,29 +612,21 @@ export const SeamlessWorldWebView = forwardRef<
     });
   }, [overlayOpacity, worldReady]);
 
-  // Collect owner usernames for currently visible rooms (+ selected room) to throttle badge fetches
-  const visibleOwnerUsernames = useMemo(() => {
-    const names = new Set<string>();
-    const addRoomOwner = (roomName: string) => {
-      const stat = roomsByKey[mapRoomKey(shard, roomName)];
-      if (!stat?.ownerUserId) return;
-      const uid = stat.ownerUserId;
-      const user = usersById[uid];
-      if (isSourceKeeperUser(uid, user?.username)) return;
-      const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
-      if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
-        names.add(badgeUsername);
-      }
-    };
-
-    if (selectedRoomName) {
-      addRoomOwner(selectedRoomName);
-    }
-    for (let i = 0; i < visibleRooms.length && names.size < MAX_BADGE_PREFETCH_PER_WINDOW; i++) {
-      addRoomOwner(visibleRooms[i]);
-    }
-    return Array.from(names);
-  }, [roomsByKey, selectedRoomName, shard, usersById, visibleRooms]);
+  // Collect owner usernames for currently visible rooms (+ selected room) ordered center-first
+  const visibleOwnerUsernames = useMemo(
+    () =>
+      collectWorldBadgePrefetchUsernames({
+        shard,
+        roomsByKey,
+        usersById,
+        visibleRooms,
+        selectedRoomName,
+        viewportCenter: visibleWindowCenterRef.current,
+        parseRoomCoord: parseRoomName,
+        getRoomKey: mapRoomKey,
+      }),
+    [roomsByKey, selectedRoomName, shard, usersById, visibleRooms],
+  );
 
   // Subscribe to shared official badge cache so disk hydration & cross-screen loads refresh world/room badges
   useEffect(() => {
@@ -787,19 +783,56 @@ export const SeamlessWorldWebView = forwardRef<
     visibleRooms,
   ]);
 
-  // Prefetch official player badge SVGs for visible world owners in live mode (bounded concurrency)
+  // Prefetch official player badge SVGs for visible world owners in live mode
+  // (center-first, skip cached/cooldown, batched without dropping >64 owners;
+  // do NOT add `badgeRevision` to deps or each loaded badge would cancel the queued batch)
   useEffect(() => {
     if (engineError || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
       return;
     }
     let cancelled = false;
-    void prefetchOfficialBadges({
-      serverUrl,
-      token,
-      usernames: visibleOwnerUsernames,
-      concurrency: 4,
-      isCancelled: () => cancelled,
-    });
+    const isCancelled = () => cancelled;
+
+    const runBatches = async () => {
+      const processed = new Set<string>();
+      let cursor = 0;
+
+      while (!cancelled && cursor < visibleOwnerUsernames.length) {
+        const hydrated = isOfficialBadgeCacheHydrated();
+        const batch: string[] = [];
+
+        while (
+          cursor < visibleOwnerUsernames.length &&
+          batch.length < MAX_WORLD_BADGE_PREFETCH_BATCH
+        ) {
+          const username = visibleOwnerUsernames[cursor++];
+          if (processed.has(username)) continue;
+          processed.add(username);
+
+          if (hydrated) {
+            const status = getOfficialBadgeSnapshot(serverUrl, username).status;
+            if (status === 'ready' || status === 'failed') {
+              continue;
+            }
+          }
+          batch.push(username);
+        }
+
+        if (batch.length === 0) {
+          break;
+        }
+
+        await prefetchOfficialBadges({
+          serverUrl,
+          token,
+          usernames: batch,
+          concurrency: 4,
+          isCancelled,
+        });
+      }
+    };
+
+    void runBatches();
     return () => {
       cancelled = true;
     };
@@ -807,11 +840,17 @@ export const SeamlessWorldWebView = forwardRef<
 
   // Build world badge URI map:
   // - In live mode: only include cached official SVGs, or fallback after explicit fetch failure (never flash fake badges while loading).
-  // - In demo / non-live mode: use procedural fallbacks immediately.
+  // - In demo / non-live mode: use procedural fallbacks when badge metadata exists.
   const badgesByUsername = useMemo(() => {
     void badgeRevision;
     const map: Record<string, string> = {};
     const hasServerUrl = Boolean(serverUrl);
+    let invaderUser: MapRoomUser | undefined;
+    for (const [uid, user] of Object.entries(usersById)) {
+      if (user && isInvaderUser(uid, user.username) && (!invaderUser || (!invaderUser.badge && user.badge))) {
+        invaderUser = user;
+      }
+    }
     const invaderSnapshot =
       mode === 'live' && serverUrl ? getOfficialBadgeSnapshot(serverUrl, 'Invader') : null;
     const invaderUri = resolveWebViewBadgeUri({
@@ -820,7 +859,8 @@ export const SeamlessWorldWebView = forwardRef<
       canFetchOfficial: true,
       cacheStatus: invaderSnapshot?.status ?? 'idle',
       officialDataUri: invaderSnapshot?.dataUri ?? null,
-      getFallbackUri: () => getFallbackBadgeDataUri('Invader'),
+      getFallbackUri: () =>
+        invaderUser?.badge ? getFallbackBadgeDataUri('Invader', invaderUser.badge) : null,
     });
     if (invaderUri) {
       map.Invader = invaderUri;
@@ -828,12 +868,7 @@ export const SeamlessWorldWebView = forwardRef<
     }
 
     for (const [uid, user] of Object.entries(usersById)) {
-      if (!user || isSourceKeeperUser(uid, user.username)) continue;
-      if (isInvaderUser(uid, user.username)) {
-        if (invaderUri) {
-          map.Invader = invaderUri;
-          map['2'] = invaderUri;
-        }
+      if (!user || isSourceKeeperUser(uid, user.username) || isInvaderUser(uid, user.username)) {
         continue;
       }
       const uname = typeof user.username === 'string' ? user.username.trim() : '';
