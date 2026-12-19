@@ -6,6 +6,14 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ## [Unreleased]
 
+### English
+- **Market manual refresh syncs account balance**: Pulling to refresh on Market, or manually refreshing the Order Book and Resource Detail views, now also fetches `/api/auth/me` (with in-flight deduplication and 1.5 s throttling) to update Credits and account-level resource balances (`Pixel`, `CPU Unlock`, `Access Key`, `token`) in place without waiting for the 3-minute Overview cache.
+- **Android HTTP private server support**: Enabled `android:usesCleartextTraffic="true"` via an Expo Config Plugin so Android release builds can connect to self-hosted HTTP Screeps private servers (LAN IP or public HTTP endpoints) instead of failing with `CLEARTEXT communication not permitted`.
+
+### 简体中文
+- **市场手动刷新同步更新余额**：在市场主页下拉刷新，或手动刷新订单簿与资源详情页时，现在会顺带轻量拉取 `/api/auth/me`（带并发复用与 1.5 秒节流），原地更新信用点与账号级资源余额（`Pixel`、`CPU Unlock`、`Access Key`、`Subscription Token`），无需再等待总览 3 分钟缓存过期。
+- **修复 Android 正式版连接 HTTP 明文私服受阻**：通过 Expo Config Plugin 为 Android 安装包开启 `android:usesCleartextTraffic="true"`，解决正式版连局域网或自建 HTTP 私服时触发 `CLEARTEXT communication not permitted` 报错的问题。
+
 ## [0.3.0] - 2026-12-19
 
 ### English
