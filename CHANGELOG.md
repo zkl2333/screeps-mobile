@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Fixed switching between **My Rooms** and **Bookmarks** on Overview jumping back to the top of the screen by removing the active section tab from the `FlashList` remount key and separating owned/bookmark item recycling via `getItemType`.
 - Added per-account **Room Bookmarks** stored in isolated user-data storage (`screeps-user-data-v1`), completely separate from cache clearing and SecureStore limits, with automatic Demo Mode sample bookmarks, a **My Rooms / Bookmarks** segmented toggle in Overview sharing Shard filters and Grid/List layouts, on-demand `roomMap2` dot-preview subscriptions for the active tab only, optional single-line notes (up to 40 characters), and a bilingual empty state linking to the World Map.
 - Unified Overview room preview thumbnails to real-time `roomMap2` dot rendering (consistent with Player Profile sheets and World Map thumbnails) via an isolated, visibility-gated WebSocket subscription with 500 ms startup delay, 120 ms batch flushing, 24-room sliding-window concurrency, shard-filter prioritization, custom private-server channel fallback, in-memory per-account caching (excluded from disk snapshots), Demo Mode `roomMap2` generation, and seamless fallback to cached `worldMap2` and `miniMap` overlays.
 - Overhauled the **Custom Panel (SPP v1)** cross-Shard **All** view layout for readability: capped `stat` cards with per-Shard breakdowns to 2 columns (preventing badge and value clipping) and stacked `delta` captions on a second line, hid redundant Shard badges when all active Shards report identical values so titles span full width, added strict `identical` folding and right-aligned tabular numeric columns for `list` blocks, and aligned per-Shard telemetry breakdown rows into full-width left/center/right columns.
@@ -41,6 +42,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Trade manually or place buy and sell orders with live checks for the 5% listing fee. Copy an order ID, change a price, extend an order or cancel it. All actions also work offline in Demo mode.
 
 #### Room view
+- Fixed the Live Room Inspector showing a meaningless `Hits 0` card and hiding the RCL 1–7 upgrade progress bar when servers send `hits: 0`, `hitsMax: 0`, and `progressTotal: 0` on a `controller` (also suppressing generic `0/0` hits cards while keeping valid `0 / max` durability states such as regrowing `terminalNode` objects), removed the duplicate `Upgrade Progress` row from Controller Details for RCL 1–7 (keeping `Max Level (RCL 8)` for RCL 8), passed the active locale to progress-bar number formatting, and added narrow-screen auto-scaling so large RCL 7 progress values fit cleanly on a single line.
 - Added a one-tap bookmark star toggle to the standalone Room History replay header and a **Bookmarks** section to its quick room switcher modal for cross-Shard jumps.
 - Fixed real-time WebSocket synchronization on custom private servers: subscribe directly using unprefixed room channels first (falling back to shard-prefixed channels only on explicit channel errors) and accept complete first-frame room snapshots so rooms no longer stall on `Syncing room…` with periodic HTTP fallbacks.
 - Unified Demo Mode terrain generation across World Map tiles, Live Room zoom-in, and Room History replay for seamless terrain continuity, and added offline SVG-based Demo Mode room decorations (`floorLandscape`, `wallLandscape`, `wallGraffiti`) driven by the active **Decorations** toggle without remote network requests.
@@ -85,6 +87,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Visible badges load first when scrolling or switching leaderboards. Custom path badges display immediately, and temporary failures retry automatically. The main, seasonal and PTR servers now share up to 1,000 cached badges.
 
 #### Account, Power Creeps & General
+- Included local hour and minute (`HH:mm`) in the read-only Account patch timestamp (`<shortId> · MM-DD HH:mm`) so multiple same-day OTA builds can be distinguished at a glance without adding extra prompts on iOS.
 - Added `@screeps/backend` and `screepsmod-auth` rolling session Token support for private servers: continuously refreshes active tokens from HTTP `X-Token` response headers and WebSocket `auth ok <token>` frames through an isolated core session broker (with debounced Keychain/Keystore persistence and zero React/WebSocket identity churn), securely stores password-login credentials on-device for single-flight silent `/api/auth/signin` recovery on HTTP `401` or WebSocket `auth failed`, halts infinite WebSocket reconnect loops when credentials are missing or rejected, and displays an actionable bilingual **Session Expired** banner when manual re-authentication is required.
 - Eliminated the short freeze when opening the Account tab: preserved serialized byte counts across clean cold-start cache hydration (`PersistentJsonCache` and `OfficialBadgeCacheStore`), switched storage measurement to lazy byte fallback so known disk sizes skip redundant `JSON.stringify` passes, replaced synchronous image-cache directory recursion with chunked async traversal and a 20 s TTL cache (invalidated on clear/scope reset), added a lightweight `measureStorageTotalBytesFast()` path that avoids forcing full cache hydration/flush on Account focus, and deferred storage probes on Account and Storage screens until after navigation frames settle.
 - Guarded `Appearance.setColorScheme` in the root navigator so runtimes that do not expose the method do not throw on startup.
@@ -116,6 +119,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 修复总览页切换**「我的房间 / 收藏」**分段时列表整棵重建并跳回顶部的问题：移除 `FlashList` `key` 中的分段状态，并通过 `getItemType` 将两类卡片分池复用以保持当前滚动位置。
 - 新增按账号隔离的**房间收藏**功能：用户数据独立持久化于 `screeps-user-data-v1`（不受「清理缓存」与 SecureStore 容量限制影响），演示模式首次进入预置示例收藏；总览页房间区新增**「我的房间 / 收藏」**分段切换并复用 Shard 筛选与网格/列表布局，仅对当前激活分段按需订阅 `roomMap2` 实时点阵预览，支持可选单行短备注（最长 40 字）与一键前往大地图的空态引导。
 - 统一总览页房间缩略图预览为 `roomMap2` 实时点阵渲染（与个人主页及大地图缩略图风格一致）：新增独立且受可见态控制的 WebSocket 订阅（支持 500 ms 启动延迟、120 ms 批量节流、24 房滑窗并发、当前 Shard 筛选优先订阅、私服无前缀频道自动回退、按账号内存隔离且不落盘膨胀，以及演示模式 `roomMap2` 生成），并保留大地图缓存 `worldMap2` 与 `miniMap` 作为冷启动无缝兜底。
 - 重构**自定义面板（SPP v1）**跨 Shard「全部」视图通用排版：含多 Shard 明细的 `stat` 网格封顶 2 列并加固 Shard 徽章防挤压、将 `delta` 副文分层排布以免挤断主值；全活跃 Shard 同值项隐藏冗余徽章串以释放标题整行；为 `list` 块补齐严格同值（`identical`）折叠回单行及差异行右对齐等宽数字列；并将多 Shard 遥测明细改为全宽左中右对齐行。
@@ -149,6 +153,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 支持手动吃单、新建买卖挂单，实时计算并校验 5% 挂单手续费。我的订单支持一键复制 ID、改价、扩量与撤单。演示模式可离线体验全部操作。
 
 #### 房间视图
+- 修复实时房间检查器在服务端对控制器返回 `hits: 0`、`hitsMax: 0`、`progressTotal: 0` 时错误展示无意义 `Hits 0` 卡片并吞掉 RCL 1–7 升级进度条的问题（同时过滤通用 `0/0` 无效血量卡片，保留 `terminalNode` 再生期等合法 `0 / max` 状态）；移除 RCL 1–7 控制器详情区重复的「升级进度」文本行（RCL 8 保留「已满级 (RCL 8)」）；补齐进度条大数格式化的语言参数透传，并加固窄屏单行防溢出与自动缩字。
 - 在独立房间历史回放页顶栏新增一键收藏星标按钮，并在房间快切弹窗中新增**「收藏房间」**分区，支持跨 Shard 快速切换。
 - 修复私服实时房间同步停留在「Syncing room…」且仅偶发刷新的问题：改为默认优先订阅无 Shard 前缀的房间频道（仅在收到明确 `channel_error` 时回退带 Shard 前缀频道），并放开兼容服务器首次订阅完整 `objects` 帧的快照接收策略。
 - 拉齐演示模式下世界大地图、缩放入实时房间与房间历史回放的地形真源以消除进房地形跳变，并补齐纯离线 SVG 演示房间装饰数据流（支持地面纹理、墙面纹理与涂鸦），随 **装饰层** 开关即时注入或清空且不发起外网请求。
@@ -193,6 +198,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 滚动列表或切换排行榜时优先加载可见头像。自定义路径头像可立即显示，临时加载失败后会自动重试。主服、赛季服和 PTR 现在可共享最多 1,000 条头像缓存。
 
 #### 账号、Power 与通用界面
+- 将账号页只读补丁时间戳精确到分钟（`<短 ID> · MM-DD HH:mm`），方便同日多次热更新后一眼核对当前运行版本且保持 iOS 静默合规。
 - 补齐私服（`@screeps/backend` 与 `screepsmod-auth`）60 秒滚动会话 Token 兼容与断连自愈能力：通过核心层独立会话协调器持续从 HTTP 响应头 `X-Token` 与 WebSocket 握手帧 `auth ok <token>` 滚动刷新活跃 Token 并防抖落盘（保持 React 与 WebSocket 会话句柄稳定，不触发页面与连接反复重建）；密码登录账号在设备原生安全存储（Keychain / Keystore）加密保存凭据，遇 HTTP `401` 或 WebSocket `auth failed` 时以单飞锁静默重签并透明重试一次；凭据缺失或服务端拒绝时彻底停止 WebSocket 无限「重连中」死循环，并在总览与账号页展示可一键重新登录的双语「会话已过期」提示条。
 - 消除切入账户页时的短暂卡死与无响应：修复 `PersistentJsonCache` 与 `OfficialBadgeCacheStore` 冷启动 `hydrate()` 误清字节数缓存的问题；将存储统计改为惰性回退，磁盘已有文件体积时直接跳过全量 `JSON.stringify`；将图片磁盘缓存目录扫描改为按事件循环分片的异步非阻塞遍历并增加 20 秒 TTL 缓存（清理与换季重置时立即失效）；为账户页新增不强等全量 hydrate/flush 的轻量总体积直读路径，并将账户页与存储空间页的测量触发时机延后至页面切换动画/首帧空闲之后。
 - 为根导航器中的 `Appearance.setColorScheme` 补充函数可用性守卫，防止在未暴露该方法的运行环境下启动报错。
