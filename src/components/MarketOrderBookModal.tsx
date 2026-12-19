@@ -25,6 +25,14 @@ import Svg, {Defs, Line, LinearGradient, Path, Stop} from 'react-native-svg';
 
 import {formatNumber} from '@core/format';
 import {
+  ORDER_BOOK_DISMISS_FALLBACK_MS,
+  completeOrderBookDismiss,
+  createOrderBookModalTransitionState,
+  queueOrderBookDetailNavigation,
+  syncOrderBookModalProps,
+  type ResourceDetailNavTarget,
+} from '@core/market-order-book-transition';
+import {
   buildMarketPricePaths,
   formatCompactOrExactCreditPrice,
   formatExactCreditPrice,
@@ -84,9 +92,59 @@ export function MarketOrderBookModal({
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState<OrderBookSortMode>();
   const userSelectedSideRef = useRef(false);
-  const pendingDetailRef = useRef<{resourceType: string; shard: string} | null>(null);
+  const transitionRef = useRef(createOrderBookModalTransitionState());
+  const dismissFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [retainedTarget, setRetainedTarget] = useState<ResourceDetailNavTarget | null>(null);
+  const [retainedSnapshot, setRetainedSnapshot] = useState<{
+    resourceType: string;
+    shard: string;
+    orderBook: MarketOrderBookSummary | null;
+    history: NormalizedMarketHistory | null;
+  } | null>(null);
   const [chartWidth, setChartWidth] = useState(320);
   const chartHeight = 132;
+
+  const clearDismissFallbackTimer = useCallback(() => {
+    if (dismissFallbackTimerRef.current) {
+      clearTimeout(dismissFallbackTimerRef.current);
+      dismissFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const finalizeDismiss = useCallback(
+    (expectedDismissSeq?: number) => {
+      clearDismissFallbackTimer();
+      const result = completeOrderBookDismiss(transitionRef.current, expectedDismissSeq);
+      transitionRef.current = result.nextState;
+      if (result.didConsume) {
+        setRetainedTarget(null);
+      }
+      if (result.navigateTo) {
+        router.push({
+          pathname: '/resource/[type]',
+          params: {type: result.navigateTo.resourceType, shard: result.navigateTo.shard},
+        });
+      }
+    },
+    [clearDismissFallbackTimer, router],
+  );
+
+  const scheduleDismissFallback = useCallback(
+    (dismissSeq: number) => {
+      clearDismissFallbackTimer();
+      dismissFallbackTimerRef.current = setTimeout(() => {
+        dismissFallbackTimerRef.current = null;
+        finalizeDismiss(dismissSeq);
+      }, ORDER_BOOK_DISMISS_FALLBACK_MS);
+    },
+    [clearDismissFallbackTimer, finalizeDismiss],
+  );
+
+  useEffect(() => {
+    return () => {
+      clearDismissFallbackTimer();
+    };
+  }, [clearDismissFallbackTimer]);
 
   const handleChangeSide = useCallback((nextSide: OrderSideTab) => {
     userSelectedSideRef.current = true;
@@ -95,13 +153,70 @@ export function MarketOrderBookModal({
   }, []);
 
   useEffect(() => {
+    const nextState = syncOrderBookModalProps(transitionRef.current, {
+      visible,
+      resourceType,
+      shard,
+      platform: Platform.OS,
+    });
+    transitionRef.current = nextState;
+
+    if (visible && resourceType) {
+      clearDismissFallbackTimer();
+      setRetainedTarget({resourceType, shard});
+      userSelectedSideRef.current = false;
+      setSide('sell');
+      setFilter('');
+      setSort(undefined);
+      return;
+    }
+
+    if (Platform.OS !== 'ios' && !visible) {
+      clearDismissFallbackTimer();
+      setRetainedTarget(null);
+      return;
+    }
+
+    if (
+      Platform.OS === 'ios' &&
+      !visible &&
+      nextState.retained &&
+      !dismissFallbackTimerRef.current
+    ) {
+      scheduleDismissFallback(nextState.dismissSeq);
+    }
+  }, [clearDismissFallbackTimer, resourceType, scheduleDismissFallback, shard, visible]);
+
+  useEffect(() => {
     if (!visible || !resourceType) return;
-    pendingDetailRef.current = null;
-    userSelectedSideRef.current = false;
-    setSide('sell');
-    setFilter('');
-    setSort(undefined);
-  }, [visible, resourceType, shard]);
+    setRetainedSnapshot({resourceType, shard, orderBook, history});
+  }, [history, orderBook, resourceType, shard, visible]);
+
+  const displayTarget = useMemo<ResourceDetailNavTarget | null>(() => {
+    if (visible && resourceType) {
+      return {resourceType, shard};
+    }
+    return Platform.OS === 'ios' ? retainedTarget : null;
+  }, [resourceType, retainedTarget, shard, visible]);
+
+  const effectiveResourceType = displayTarget?.resourceType ?? null;
+  const effectiveShard = displayTarget?.shard ?? shard;
+  const effectiveOrderBook =
+    visible && resourceType
+      ? orderBook
+      : retainedSnapshot &&
+          retainedSnapshot.resourceType === effectiveResourceType &&
+          retainedSnapshot.shard === effectiveShard
+        ? retainedSnapshot.orderBook
+        : orderBook;
+  const effectiveHistory =
+    visible && resourceType
+      ? history
+      : retainedSnapshot &&
+          retainedSnapshot.resourceType === effectiveResourceType &&
+          retainedSnapshot.shard === effectiveShard
+        ? retainedSnapshot.history
+        : history;
 
   useEffect(() => {
     if (!visible || !resourceType || loading || userSelectedSideRef.current) return;
@@ -112,55 +227,65 @@ export function MarketOrderBookModal({
   }, [loading, orderBook, resourceType, shard, visible]);
 
   const info = useMemo(
-    () => (resourceType ? getMarketResourceInfo(resourceType, locale) : null),
-    [locale, resourceType],
+    () => (effectiveResourceType ? getMarketResourceInfo(effectiveResourceType, locale) : null),
+    [effectiveResourceType, locale],
   );
 
   const badge = useMemo(
-    () => (resourceType ? getResourceVisualBadge(resourceType, appearance, locale) : null),
-    [appearance, locale, resourceType],
+    () =>
+      effectiveResourceType
+        ? getResourceVisualBadge(effectiveResourceType, appearance, locale)
+        : null,
+    [appearance, effectiveResourceType, locale],
   );
 
   const chartPaths = useMemo(
     () =>
-      buildMarketPricePaths(history?.points ?? [], chartWidth, chartHeight, {
+      buildMarketPricePaths(effectiveHistory?.points ?? [], chartWidth, chartHeight, {
         top: 12,
         right: 8,
         bottom: 12,
         left: 8,
       }),
-    [chartHeight, chartWidth, history?.points],
+    [chartHeight, chartWidth, effectiveHistory?.points],
   );
 
   const sideOptions = useMemo<ReadonlyArray<SegmentOption<OrderSideTab>>>(
     () => [
       {
         value: 'sell',
-        label: t('components.orderBook.sellSideTab', {count: orderBook?.sellOrders.length ?? 0}),
+        label: t('components.orderBook.sellSideTab', {
+          count: effectiveOrderBook?.sellOrders.length ?? 0,
+        }),
       },
       {
         value: 'buy',
-        label: t('components.orderBook.buySideTab', {count: orderBook?.buyOrders.length ?? 0}),
+        label: t('components.orderBook.buySideTab', {
+          count: effectiveOrderBook?.buyOrders.length ?? 0,
+        }),
       },
     ],
-    [orderBook?.buyOrders.length, orderBook?.sellOrders.length, t],
+    [effectiveOrderBook?.buyOrders.length, effectiveOrderBook?.sellOrders.length, t],
   );
 
   const activeOrders: MarketOrderEntry[] = useMemo(
-    () => (side === 'sell' ? orderBook?.sellOrders ?? [] : orderBook?.buyOrders ?? []),
-    [orderBook?.buyOrders, orderBook?.sellOrders, side],
+    () =>
+      side === 'sell'
+        ? effectiveOrderBook?.sellOrders ?? []
+        : effectiveOrderBook?.buyOrders ?? [],
+    [effectiveOrderBook?.buyOrders, effectiveOrderBook?.sellOrders, side],
   );
 
-  const terminal = useTerminal(shard);
+  const terminal = useTerminal(effectiveShard);
   const targetRoomName = info?.isAccountItem ? undefined : terminal.selected?.name;
-  const worldSize = useWorldMapStore(s => s.worldSizeByShard[shard]);
+  const worldSize = useWorldMapStore(s => s.worldSizeByShard[effectiveShard]);
   const groups = useMarketStore(s => s.myOrderGroups);
   const energyUnitPrice = useMarketStore(s =>
-    s.indexByShard[marketCacheKey(params, shard)]?.find(item => item.code === 'energy')?.avgPrice ?? 0);
+    s.indexByShard[marketCacheKey(params, effectiveShard)]?.find(item => item.code === 'energy')?.avgPrice ?? 0);
   const own = useMemo(() => new Map(groups.flatMap(group =>
-    group.orders.filter(order => order.resourceType === resourceType &&
-      (info?.isAccountItem || order.shard === shard)).map(order => [order.id, order] as const))),
-    [groups, info?.isAccountItem, resourceType, shard]);
+    group.orders.filter(order => order.resourceType === effectiveResourceType &&
+      (info?.isAccountItem || order.shard === effectiveShard)).map(order => [order.id, order] as const))),
+    [effectiveResourceType, effectiveShard, groups, info?.isAccountItem]);
   const modes: OrderBookSortMode[] = ['price_asc', 'price_desc'];
   if (targetRoomName && energyUnitPrice > 0) modes.push('effective_price');
   modes.push('amount_desc');
@@ -173,30 +298,37 @@ export function MarketOrderBookModal({
 
   function close() {
     if (useMarketStore.getState().tradeSubmitting) return;
+    if (Platform.OS === 'ios' && transitionRef.current.retained && !dismissFallbackTimerRef.current) {
+      scheduleDismissFallback(transitionRef.current.dismissSeq);
+    }
     panel.close();
     panel.dismiss();
     onClose();
   }
 
   const handleModalDismiss = useCallback(() => {
-    const target = pendingDetailRef.current;
-    if (!target) return;
-    pendingDetailRef.current = null;
-    router.push({
-      pathname: '/resource/[type]',
-      params: {type: target.resourceType, shard: target.shard},
-    });
-  }, [router]);
+    finalizeDismiss();
+  }, [finalizeDismiss]);
 
   const handleOpenResourceDetail = () => {
-    if (!resourceType || useMarketStore.getState().tradeSubmitting) return;
+    if (!visible || !resourceType || useMarketStore.getState().tradeSubmitting) return;
     void Haptics.selectionAsync();
     const target = {resourceType, shard};
-    if (Platform.OS === 'ios') {
-      pendingDetailRef.current = target;
+    const queued = queueOrderBookDetailNavigation(
+      transitionRef.current,
+      target,
+      Platform.OS,
+    );
+    transitionRef.current = queued.nextState;
+
+    if (queued.mode === 'wait_dismiss') {
+      setRetainedTarget(queued.nextState.retained);
+      scheduleDismissFallback(queued.dismissSeq);
       close();
       return;
     }
+
+    setRetainedTarget(null);
     close();
     requestAnimationFrame(() => {
       router.push({
@@ -206,16 +338,16 @@ export function MarketOrderBookModal({
     });
   };
 
-  if (!resourceType || !info || !badge) return null;
+  if (!effectiveResourceType || !info || !badge) return null;
 
   const sheetBg = isDark ? palette.bgElevated : palette.bgBase;
   const cardBg = isDark ? palette.bgTertiary : palette.bgCard;
   const actionBtnBg = isDark ? palette.bgTertiary : palette.bgMuted;
 
-  const firstDate = history?.points[0]?.date?.slice(5) ?? '—';
-  const lastDate = history?.points[history.points.length - 1]?.date?.slice(5) ?? '—';
+  const firstDate = effectiveHistory?.points[0]?.date?.slice(5) ?? '—';
+  const lastDate = effectiveHistory?.points[effectiveHistory.points.length - 1]?.date?.slice(5) ?? '—';
 
-  const periodDelta = history?.periodChangePercent ?? history?.changePercent ?? null;
+  const periodDelta = effectiveHistory?.periodChangePercent ?? effectiveHistory?.changePercent ?? null;
   const isUp = periodDelta !== null && periodDelta > 0;
   const isDown = periodDelta !== null && periodDelta < 0;
 
@@ -223,11 +355,15 @@ export function MarketOrderBookModal({
   const deltaPillBg = isUp ? palette.successSoft : isDown ? palette.dangerSoft : palette.bgMuted;
   const deltaTextColor = isUp ? palette.success : isDown ? palette.danger : palette.textSecondary;
 
-  const heroPrice = history?.latestPrice ?? orderBook?.bestSell ?? orderBook?.bestBuy ?? null;
+  const heroPrice =
+    effectiveHistory?.latestPrice ??
+    effectiveOrderBook?.bestSell ??
+    effectiveOrderBook?.bestBuy ??
+    null;
   const heroPriceText = formatExactCreditPrice(heroPrice, locale);
   const heroPriceFontSize = resolveHeroPriceFontSize(heroPriceText);
   const heroPriceLabel =
-    history?.latestPrice !== null && history?.latestPrice !== undefined
+    effectiveHistory?.latestPrice !== null && effectiveHistory?.latestPrice !== undefined
       ? t('components.orderBook.latestAvgPrice')
       : t('components.orderBook.referencePrice');
 
@@ -284,7 +420,7 @@ export function MarketOrderBookModal({
           ) : null}
           <Text style={[styles.heroVolumeText, {color: palette.textSecondary}]}>
             {t('components.orderBook.volume14d', {
-              volume: formatNumber(history?.totalVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+              volume: formatNumber(effectiveHistory?.totalVolume ?? 0, 'compact', locale, compactNumberStylePreference),
             })}
           </Text>
         </View>
@@ -300,7 +436,7 @@ export function MarketOrderBookModal({
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
-            {formatCompactOrExactCreditPrice(orderBook?.bestSell, locale, compactNumberStylePreference)}
+            {formatCompactOrExactCreditPrice(effectiveOrderBook?.bestSell, locale, compactNumberStylePreference)}
           </Text>
           <Text
             style={[styles.kpiSub, {color: palette.textMuted}]}
@@ -308,7 +444,7 @@ export function MarketOrderBookModal({
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
             {t('components.orderBook.volumePrefix', {
-              volume: formatNumber(orderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+              volume: formatNumber(effectiveOrderBook?.totalSellVolume ?? 0, 'compact', locale, compactNumberStylePreference),
             })}
           </Text>
         </View>
@@ -322,7 +458,7 @@ export function MarketOrderBookModal({
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
-            {formatCompactOrExactCreditPrice(orderBook?.bestBuy, locale, compactNumberStylePreference)}
+            {formatCompactOrExactCreditPrice(effectiveOrderBook?.bestBuy, locale, compactNumberStylePreference)}
           </Text>
           <Text
             style={[styles.kpiSub, {color: palette.textMuted}]}
@@ -330,7 +466,7 @@ export function MarketOrderBookModal({
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
             {t('components.orderBook.volumePrefix', {
-              volume: formatNumber(orderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
+              volume: formatNumber(effectiveOrderBook?.totalBuyVolume ?? 0, 'compact', locale, compactNumberStylePreference),
             })}
           </Text>
         </View>
@@ -344,8 +480,8 @@ export function MarketOrderBookModal({
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
-            {orderBook?.spreadPercent !== null && orderBook?.spreadPercent !== undefined
-              ? `${orderBook.spreadPercent.toFixed(1)}%`
+            {effectiveOrderBook?.spreadPercent !== null && effectiveOrderBook?.spreadPercent !== undefined
+              ? `${effectiveOrderBook.spreadPercent.toFixed(1)}%`
               : '—'}
           </Text>
           <Text
@@ -353,8 +489,8 @@ export function MarketOrderBookModal({
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.72}>
-            {orderBook?.spread !== null && orderBook?.spread !== undefined
-              ? `${formatCompactOrExactCreditPrice(orderBook.spread, locale, compactNumberStylePreference)} Cr`
+            {effectiveOrderBook?.spread !== null && effectiveOrderBook?.spread !== undefined
+              ? `${formatCompactOrExactCreditPrice(effectiveOrderBook.spread, locale, compactNumberStylePreference)} Cr`
               : t('components.orderBook.noSpread')}
           </Text>
         </View>
@@ -367,8 +503,8 @@ export function MarketOrderBookModal({
           </Text>
           <Text style={[styles.chartRangeMeta, {color: palette.textMuted}]}>
             {t('components.orderBook.lowHigh', {
-              low: formatCompactOrExactCreditPrice(history?.lowPrice, locale, compactNumberStylePreference),
-              high: formatCompactOrExactCreditPrice(history?.highPrice, locale, compactNumberStylePreference),
+              low: formatCompactOrExactCreditPrice(effectiveHistory?.lowPrice, locale, compactNumberStylePreference),
+              high: formatCompactOrExactCreditPrice(effectiveHistory?.highPrice, locale, compactNumberStylePreference),
             })}
           </Text>
         </View>
@@ -381,11 +517,11 @@ export function MarketOrderBookModal({
               setChartWidth(w);
             }
           }}>
-          {loading && !history?.points.length ? (
+          {loading && !effectiveHistory?.points.length ? (
             <View style={styles.chartEmpty}>
               <ActivityIndicator size="small" color={palette.accent} />
             </View>
-          ) : !history || history.points.length === 0 ? (
+          ) : !effectiveHistory || effectiveHistory.points.length === 0 ? (
             <View style={styles.chartEmpty}>
               <Text style={[styles.emptyText, {color: palette.textMuted}]}>
                 {t('components.orderBook.noHistory14d')}
@@ -456,7 +592,7 @@ export function MarketOrderBookModal({
           size="compact"
         />
 
-        <TerminalPicker terminal={terminal} resource={resourceType} />
+        <TerminalPicker terminal={terminal} resource={effectiveResourceType} />
         <Chips options={modes.map(value => ({
           value, label: t(`components.orderBook.sort.${value}`),
         }))} value={sortMode} onChange={setSort} />
@@ -503,7 +639,7 @@ export function MarketOrderBookModal({
 
         <View style={styles.header}>
           <View style={styles.headerIdentity}>
-            <ResourceIcon resourceType={resourceType} size={44} />
+            <ResourceIcon resourceType={effectiveResourceType} size={44} />
 
             <View style={styles.headerLeft}>
               <View style={styles.titleRow}>
@@ -515,7 +651,7 @@ export function MarketOrderBookModal({
                 </View>
                 <View style={[styles.pill, {backgroundColor: actionBtnBg}]}>
                   <Text style={[styles.pillText, {color: palette.textSecondary}]}>
-                    {info.isAccountItem ? t('components.orderBook.globalMarket') : shard}
+                    {info.isAccountItem ? t('components.orderBook.globalMarket') : effectiveShard}
                   </Text>
                 </View>
               </View>
@@ -556,7 +692,7 @@ export function MarketOrderBookModal({
 
           <View style={styles.headerActions}>
             {params.mode !== 'unauthenticated' && (
-              <NewOrderButton onPress={() => panel.open({kind: 'create', resourceType})} />
+              <NewOrderButton onPress={() => panel.open({kind: 'create', resourceType: effectiveResourceType})} />
             )}
             <Pressable
               accessibilityRole="button"
@@ -693,7 +829,7 @@ export function MarketOrderBookModal({
           }}
         />
         {panel.sheet && (
-          <MarketTradeSheet sheet={panel.sheet} params={params} shard={shard}
+          <MarketTradeSheet sheet={panel.sheet} params={params} shard={effectiveShard}
             onClose={panel.close} onSuccess={panel.success} onViewBook={panel.close} />
         )}
       </SafeAreaView>

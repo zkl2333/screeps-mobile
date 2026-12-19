@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  collectOverviewRoomRefs,
   collectProfileRooms,
+  normalizeRoomPreviewKey,
   planProfileRoomMap2Batch,
+  resolveOverviewRoomPreviewOverlay,
   resolveProfileRoomMap2OwnershipAction,
   resolveProfileRoomPreviewOverlay,
+  trimRoomMap2Cache,
   type ProfileRoomRef,
 } from '../profile-room-preview.ts';
 import {normalizeRoomMap2Payload} from '../room-map2.ts';
@@ -322,4 +326,117 @@ test('resolveProfileRoomMap2OwnershipAction isolates hidden background mounts fr
     }),
     'release',
   );
+});
+
+test('normalizeRoomPreviewKey trims shard and uppercases room names', () => {
+  assert.equal(normalizeRoomPreviewKey(' shard1 ', ' w14n23 '), 'shard1:W14N23');
+  assert.equal(normalizeRoomPreviewKey('shard0', 'e0s0'), 'shard0:E0S0');
+});
+
+test('trimRoomMap2Cache keeps most recent entries up to maxSize', () => {
+  const input = {a: 1, b: 2, c: 3, d: 4};
+  assert.equal(trimRoomMap2Cache(input, 4), input);
+  assert.deepEqual(trimRoomMap2Cache(input, 2), {c: 3, d: 4});
+  assert.deepEqual(trimRoomMap2Cache(input, 0), {});
+});
+
+test('collectOverviewRoomRefs deduplicates, filters invalid names, and prioritizes selected shard', () => {
+  assert.deepEqual(collectOverviewRoomRefs(null, 'shard1'), []);
+  assert.deepEqual(collectOverviewRoomRefs([], 'all'), []);
+
+  const input = [
+    {shard: 'shard0', name: 'w1n1'},
+    {shard: 'shard1', name: ' e2s3 '},
+    {shard: 'shard0', name: 'W1N1'},
+    {shard: 'shard2', name: 'bad_room'},
+    {shard: ' ', name: 'W9N9'},
+    {shard: 'shard1', name: 'w4n5'},
+    {shard: 'shard2', name: 'e9s9'},
+  ];
+
+  // 'all' preserves original order
+  assert.deepEqual(collectOverviewRoomRefs(input, 'all'), [
+    {shard: 'shard0', roomName: 'W1N1', key: 'shard0:W1N1'},
+    {shard: 'shard1', roomName: 'E2S3', key: 'shard1:E2S3'},
+    {shard: 'shard1', roomName: 'W4N5', key: 'shard1:W4N5'},
+    {shard: 'shard2', roomName: 'E9S9', key: 'shard2:E9S9'},
+  ]);
+
+  // Specific shard moves matching rooms to front while preserving relative order
+  assert.deepEqual(collectOverviewRoomRefs(input, ' shard1 '), [
+    {shard: 'shard1', roomName: 'E2S3', key: 'shard1:E2S3'},
+    {shard: 'shard1', roomName: 'W4N5', key: 'shard1:W4N5'},
+    {shard: 'shard0', roomName: 'W1N1', key: 'shard0:W1N1'},
+    {shard: 'shard2', roomName: 'E9S9', key: 'shard2:E9S9'},
+  ]);
+});
+
+test('resolveOverviewRoomPreviewOverlay prioritizes overviewMap2 over worldMap2 over miniMap with normalized key', () => {
+  const key = 'shard1:W14N23';
+  const overviewMap2 = normalizeRoomMap2Payload({s: [[10, 10]], user_own: [[20, 20]]});
+  const worldMap2 = normalizeRoomMap2Payload({s: [[11, 11]], user_other: [[21, 21]]});
+  const miniMap: RoomMiniMapOverlay = {
+    roads: [[4, 4]],
+    walls: [],
+    structures: [[24, 24]],
+    ramparts: [],
+    spawns: [[24, 25]],
+    sources: [[10, 10]],
+    minerals: [],
+    controllers: [[30, 30]],
+    creeps: [],
+    hostiles: [],
+  };
+
+  // 1. overviewMap2 wins when all three are present (even with lowercase/padded input)
+  const fromOverviewMap2 = resolveOverviewRoomPreviewOverlay({
+    shard: ' shard1 ',
+    roomName: ' w14n23 ',
+    overviewMap2ByKey: {[key]: overviewMap2},
+    worldMap2ByKey: {[key]: worldMap2},
+    miniMap,
+  });
+  assert.equal(fromOverviewMap2.key, key);
+  assert.equal(fromOverviewMap2.source, 'overviewMap2');
+  assert.equal(fromOverviewMap2.roomMap2, overviewMap2);
+  assert.equal(fromOverviewMap2.miniMap, null);
+
+  // 2. worldMap2 wins when overviewMap2 is absent
+  const fromWorldMap2 = resolveOverviewRoomPreviewOverlay({
+    shard: 'shard1',
+    roomName: 'w14n23',
+    overviewMap2ByKey: {},
+    worldMap2ByKey: {[key]: worldMap2},
+    miniMap,
+  });
+  assert.equal(fromWorldMap2.source, 'worldMap2');
+  assert.equal(fromWorldMap2.roomMap2, worldMap2);
+  assert.equal(fromWorldMap2.miniMap, null);
+
+  // 3. miniMap fallback when both roomMap2 maps are absent
+  const fromMiniMap = resolveOverviewRoomPreviewOverlay({
+    shard: 'shard1',
+    roomName: 'W14N23',
+    overviewMap2ByKey: {},
+    worldMap2ByKey: {},
+    miniMap,
+  });
+  assert.equal(fromMiniMap.source, 'overviewMiniMap');
+  assert.equal(fromMiniMap.roomMap2, null);
+  assert.equal(fromMiniMap.miniMap, miniMap);
+
+  // 4. none when nothing is available
+  const empty = resolveOverviewRoomPreviewOverlay({
+    shard: 'shard2',
+    roomName: 'E9S9',
+    overviewMap2ByKey: {[key]: overviewMap2},
+    worldMap2ByKey: {[key]: worldMap2},
+    miniMap: null,
+  });
+  assert.deepEqual(empty, {
+    key: 'shard2:E9S9',
+    roomMap2: null,
+    miniMap: null,
+    source: 'none',
+  });
 });

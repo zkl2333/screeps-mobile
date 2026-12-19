@@ -5,6 +5,7 @@ import {ChevronRight, Cpu, LayoutGrid, List, RefreshCw} from 'lucide-react-nativ
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Platform,
   Pressable,
   RefreshControl,
@@ -29,6 +30,10 @@ import {
   hasRoomIncomingNuke,
   summarizeEmpireRooms,
 } from '@core/overview-metrics';
+import {
+  normalizeRoomPreviewKey,
+  resolveOverviewRoomPreviewOverlay,
+} from '@core/profile-room-preview';
 import {getServerPresets} from '@core/screeps-routing';
 import {collectAvailableSppShards} from '@core/spp-aggregate';
 import {
@@ -58,6 +63,8 @@ import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+
+let nextOverviewOwnerSeq = 0;
 
 export default function OverviewScreen() {
   const {palette, isDark} = useTheme();
@@ -90,11 +97,16 @@ export default function OverviewScreen() {
   const statsInterval = useOverviewStore(s => s.statsInterval);
   const statsLoading = useOverviewStore(s => s.statsLoading);
   const statsError = useOverviewStore(s => s.statsError);
+  const overviewRoomMap2ByKey = useOverviewStore(s => s.roomMap2ByKey);
+  const overviewRoomMap2Version = useOverviewStore(s => s.roomMap2Version);
+  const worldMap2ByKey = useWorldMapStore(s => s.roomMap2ByKey);
 
   const setSelectedShard = useOverviewStore(s => s.setSelectedShard);
   const setRoomViewMode = useOverviewStore(s => s.setRoomViewMode);
   const refreshOverview = useOverviewStore(s => s.refreshOverview);
   const fetchStatsSeries = useOverviewStore(s => s.fetchStatsSeries);
+  const syncOverviewRoomMap2 = useOverviewStore(s => s.syncOverviewRoomMap2);
+  const stopOverviewRoomMap2 = useOverviewStore(s => s.stopOverviewRoomMap2);
 
   const wsStatus = useConsoleStore(s => s.wsStatus);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
@@ -105,7 +117,14 @@ export default function OverviewScreen() {
 
   const listRef = useRef<FlashListRef<RoomSummary> | null>(null);
   const roomsSectionYRef = useRef(0);
+  const ownerIdRef = useRef<string | null>(null);
+  if (!ownerIdRef.current) {
+    nextOverviewOwnerSeq += 1;
+    ownerIdRef.current = `overview-screen-${nextOverviewOwnerSeq}`;
+  }
+  const overviewOwnerId = ownerIdRef.current;
   const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   const sppEnabled = useSppPanelStore(s => s.enabled);
   const panelTab = useSppPanelStore(s => s.activeTab);
@@ -274,6 +293,68 @@ export default function OverviewScreen() {
     const rooms = overview?.rooms ?? [];
     return selectedShard === 'all' ? rooms : rooms.filter(r => r.shard === selectedShard);
   }, [overview?.rooms, selectedShard]);
+
+  const overviewRoomsSignature = useMemo(() => {
+    const rooms = overview?.rooms ?? [];
+    if (rooms.length === 0) return '';
+    return rooms.map(r => `${r.shard.trim()}:${r.name.trim().toUpperCase()}`).join(',');
+  }, [overview?.rooms]);
+
+  const effectiveCurrentUserId = userId ?? overview?.account.id ?? null;
+
+  const worldMap2PresenceKey = useMemo(() => {
+    if (filteredRooms.length === 0) return '';
+    let mask = '';
+    for (const room of filteredRooms) {
+      const key = normalizeRoomPreviewKey(room.shard, room.name);
+      mask += worldMap2ByKey[key] ? '1' : '0';
+    }
+    return mask;
+  }, [filteredRooms, worldMap2ByKey]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      setAppActive(nextState === 'active');
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
+
+  const overviewRoomMap2Visible =
+    isFocused && !panelActive && appActive && mode !== 'unauthenticated';
+
+  useEffect(() => {
+    syncOverviewRoomMap2({
+      ownerId: overviewOwnerId,
+      visible: overviewRoomMap2Visible,
+      serverUrl,
+      token,
+      defaultShard,
+      profileId: activeProfileId,
+      userId: effectiveCurrentUserId,
+      mode,
+      selectedShard,
+    });
+  }, [
+    activeProfileId,
+    defaultShard,
+    effectiveCurrentUserId,
+    mode,
+    overviewOwnerId,
+    overviewRoomMap2Visible,
+    overviewRoomsSignature,
+    selectedShard,
+    serverUrl,
+    syncOverviewRoomMap2,
+    token,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      stopOverviewRoomMap2(overviewOwnerId);
+    };
+  }, [overviewOwnerId, stopOverviewRoomMap2]);
 
   const handleOpenLiveRoom = useCallback(
     (roomName: string, shard: string) => {
@@ -958,6 +1039,13 @@ export default function OverviewScreen() {
     const hasNuke = hasRoomIncomingNuke(item);
     const colIndex = index % gridColumns;
     const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
+    const overlay = resolveOverviewRoomPreviewOverlay({
+      shard: item.shard,
+      roomName: item.name,
+      overviewMap2ByKey: overviewRoomMap2ByKey,
+      worldMap2ByKey,
+      miniMap: item.miniMap,
+    });
 
     return (
       <View
@@ -975,7 +1063,9 @@ export default function OverviewScreen() {
             },
           ]}>
           <RoomTerrainThumb
-            miniMap={item.miniMap}
+            roomMap2={overlay.roomMap2}
+            miniMap={overlay.miniMap}
+            currentUserId={effectiveCurrentUserId}
             roomName={item.name}
             shard={item.shard}
             serverUrl={serverUrl}
@@ -1019,6 +1109,13 @@ export default function OverviewScreen() {
     const hasNuke = hasRoomIncomingNuke(item);
     const controllerPct = item.rcl >= 8 ? 100 : item.progressPercent;
     const shardColor = getShardColor(item.shard, palette.appearance, shardColorMap);
+    const overlay = resolveOverviewRoomPreviewOverlay({
+      shard: item.shard,
+      roomName: item.name,
+      overviewMap2ByKey: overviewRoomMap2ByKey,
+      worldMap2ByKey,
+      miniMap: item.miniMap,
+    });
 
     return (
       <Pressable
@@ -1037,7 +1134,9 @@ export default function OverviewScreen() {
         <View style={styles.roomListBody}>
           <View style={styles.listThumbBox}>
             <RoomTerrainThumb
-              miniMap={item.miniMap}
+              roomMap2={overlay.roomMap2}
+              miniMap={overlay.miniMap}
+              currentUserId={effectiveCurrentUserId}
               roomName={item.name}
               shard={item.shard}
               serverUrl={serverUrl}
@@ -1127,7 +1226,7 @@ export default function OverviewScreen() {
         data={panelActive ? [] : filteredRooms}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
+        extraData={`${selectedShard}:${roomViewMode}:${filteredRooms.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
         keyExtractor={item => `${item.shard}:${item.name}`}
         renderItem={roomViewMode === 'grid' ? renderRoomGridItem : renderRoomListItem}
         ListHeaderComponent={renderHeader()}

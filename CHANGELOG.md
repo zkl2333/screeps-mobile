@@ -8,6 +8,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### English
 #### Startup & Overview
+- Unified Overview room preview thumbnails to real-time `roomMap2` dot rendering (consistent with Player Profile sheets and World Map thumbnails) via an isolated, visibility-gated WebSocket subscription with 500 ms startup delay, 120 ms batch flushing, 24-room sliding-window concurrency, shard-filter prioritization, custom private-server channel fallback, in-memory per-account caching (excluded from disk snapshots), Demo Mode `roomMap2` generation, and seamless fallback to cached `worldMap2` and `miniMap` overlays.
 - Overhauled the **Custom Panel (SPP v1)** cross-Shard **All** view layout for readability: capped `stat` cards with per-Shard breakdowns to 2 columns (preventing badge and value clipping) and stacked `delta` captions on a second line, hid redundant Shard badges when all active Shards report identical values so titles span full width, added strict `identical` folding and right-aligned tabular numeric columns for `list` blocks, and aligned per-Shard telemetry breakdown rows into full-width left/center/right columns.
 - Upgraded the **Custom Panel (SPP v1)** with a generic cross-Shard **All** aggregation view (defaulting to All on multi-Shard accounts) and a cleaner single-row Overview header: automatically skips Shards without a valid SPP payload, aggregates numeric `stat` values (totals/averages) and `bar` progress entries, tags `alerts`, `list`, and `table` entries with color-coded Shard badges (`S0`, `S1`, ...) while preserving exact source-Shard navigation on duplicate room names, groups `text` notes by Shard, and fixes partial-failure count interpolation and initial-load HTTP 429 empty-state handling.
 - Aligned Demo Mode CPU and Memory telemetry to account-level live updates matching standard multi-Shard server payloads (while retaining private-server per-Shard extension compatibility), and fixed English singular/plural noun formatting (`1 room` / `1 creep` / `1 player`) in the Overview Shard breakdown card.
@@ -20,6 +21,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Eliminated the post-splash loading spinner on cold launch by holding the native splash screen with a smooth 220 ms fade (with a 2 s safety fallback) until local settings and session hydration settle, and preloading both the Overview snapshot and a persistent SWR interval-stats cache before revealing the first screen.
 
 #### Market
+- Fixed the **Guide** button inside the Market order-book sheet failing to navigate on iOS: retained the last displayed resource across the modal exit animation so native `onDismiss` fires reliably, with an idempotent 450 ms fallback timer and clean teardown on normal dismissal.
 - Changed the Market category tab bar to content-sized horizontal scrolling so `Commodities` and neighbor tabs render without truncation across locales, enabled clean wrapping for the Order Book sheet subtitle row beside the `Guide >` pill, and fixed English singular/plural formatting in My Orders group counts (`1 order` vs `N orders`).
 - Updated market room-distance and energy-freight estimates to use flat planar room distance without world-edge wraparound, and added dedicated bilingual error messages when a trade fails due to a broken Terminal Node relay chain (`ERR_NO_PATH`).
 - Upgraded the Resource Detail page (`/resource/[type]`) with an interactive top-down vertical recipe tree featuring in-card production badges (`Lab · cooldown` and tiered `Lv.0–5 · cooldown`), branch expand/collapse toggles, tap-icon detail navigation, `×1 / ×10 / ×100` batch scaling, and an aggregated raw base-materials summary grid.
@@ -108,6 +110,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 
 ### 简体中文
 #### 启动与总览
+- 统一总览页房间缩略图预览为 `roomMap2` 实时点阵渲染（与个人主页及大地图缩略图风格一致）：新增独立且受可见态控制的 WebSocket 订阅（支持 500 ms 启动延迟、120 ms 批量节流、24 房滑窗并发、当前 Shard 筛选优先订阅、私服无前缀频道自动回退、按账号内存隔离且不落盘膨胀，以及演示模式 `roomMap2` 生成），并保留大地图缓存 `worldMap2` 与 `miniMap` 作为冷启动无缝兜底。
 - 重构**自定义面板（SPP v1）**跨 Shard「全部」视图通用排版：含多 Shard 明细的 `stat` 网格封顶 2 列并加固 Shard 徽章防挤压、将 `delta` 副文分层排布以免挤断主值；全活跃 Shard 同值项隐藏冗余徽章串以释放标题整行；为 `list` 块补齐严格同值（`identical`）折叠回单行及差异行右对齐等宽数字列；并将多 Shard 遥测明细改为全宽左中右对齐行。
 - 升级**自定义面板（SPP v1）**，新增通用的跨 Shard **全部（All）**聚合视图（多 Shard 账号默认进入）并收束为单层顶栏：自动跳过未返回合法 SPP 数据的 Shard，按通用语义聚合 `stat` 数值（合计/均值）与 `bar` 进度条，为 `alerts`、`list` 与 `table` 条目补齐分色 Shard 标识（`S0`、`S1` 等）并保留跨 Shard 同名房间的精准来源跳转，按 Shard 折叠展示 `text` 说明；同时修复部分 Shard 加载失败时的计数插值与首轮 429 限流误判为空态的问题。
 - 对齐演示模式的 CPU 与内存遥测为账号级实时口径以贴合标准多 Shard 服务器响应（客户端解析层仍保留私服分 Shard 扩展兼容），并修正总览 Shard 分布卡片在英文下的单复数名词显示（`1 room` / `1 creep` / `1 player`）。
@@ -120,6 +123,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - 消除冷启动开屏后的加载转圈：改由原生开屏画面承接本地配置与会话恢复（含 220 ms 平滑淡出与 2 秒兜底超时），并优先预热总览快照与持久化的分时段统计图缓存（SWR），首屏一步到位直接呈现完整数据。
 
 #### 市场
+- 修复市场订单簿弹窗点击「图鉴」按钮在 iOS 下无响应的问题：关闭动画期间保留最后展示的资源数据以免 `<Modal>` 提前卸载吞掉原生 `onDismiss` 回调，并补充幂等去重与 450 ms 兜底清理/跳转定时器，确保正常关闭与跳图鉴互不干扰。
 - 将市场分类标签栏改为自适应内容宽度的横向滚动排版，确保中英文下 5 项分类完整展示无截断；为盘口抽屉副标题行补充自然折行排版以防被右侧 `Guide >` 胶囊挤占；并修正英文「我的挂单」分组数量的单复数显示（`1 order` 与 `N orders`）。
 - 将市场房距与能量运费估算改为平面直线距离（移除世界边界绕边折算），并在交易因终端节点链路中断失败（`ERR_NO_PATH`）时展示清晰的中英双语断链提示。
 - 升级资源详情页（`/resource/[type]`）为交互式纵向连线配方树：在节点卡片内嵌 Lab 与分色 Factory 等级/单次冷却角标（`Lab · 冷却` / `Lv.0–5 · 冷却`），支持子树展开收起、点图标跳转对应资源详情、`×1 / ×10 / ×100` 批次倍率缩放，并在下方汇总底层基础原料总需求。

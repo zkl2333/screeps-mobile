@@ -10,13 +10,39 @@ import {
   collectOfficialOverview,
   type OverviewSnapshot,
 } from '@core/overview';
+import {
+  MAX_CACHED_OVERVIEW_ROOM_MAP2,
+  OVERVIEW_ROOM_MAP2_DELAY_MS,
+  OVERVIEW_ROOM_MAP2_FLUSH_INTERVAL_MS,
+  OVERVIEW_ROOM_MAP2_MAX_CONCURRENT,
+  collectOverviewRoomRefs,
+  planProfileRoomMap2Batch,
+  resolveProfileRoomMap2OwnershipAction,
+  trimRoomMap2Cache,
+  type ProfileRoomRef,
+} from '@core/profile-room-preview';
+import {
+  createDemoRoomMap2,
+  formatRoomMap2Channel,
+  normalizeRoomMap2Payload,
+  type RoomMap2Data,
+} from '@core/room-map2';
 import {ScreepsApiClient, type ScreepsUserOverviewResponse} from '@core/screeps-api';
+import {
+  ScreepsWsClient,
+  createWsChannelShardMode,
+  fallbackWsChannelShardMode,
+  resolveWsChannelShard,
+  type WsChannelShardMode,
+} from '@core/screeps-ws';
 import type {
   NormalizedStatSeries,
   OfficialStatKey,
   OverviewInterval,
 } from '@core/stats-chart';
 import {normalizeOverviewSeries} from '@core/stats-chart';
+import type {MapRoomStat} from '@core/world-map';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {
   getCachedOverviewSnapshot,
   getCachedOverviewStats,
@@ -29,8 +55,100 @@ import {
 
 export type RoomViewMode = 'grid' | 'list';
 
+export interface OverviewRoomMap2SyncParams {
+  ownerId: string;
+  visible: boolean;
+  serverUrl: string;
+  token: string | null;
+  defaultShard?: string;
+  profileId?: string | null;
+  userId?: string | null;
+  mode: 'live' | 'demo' | 'unauthenticated';
+  selectedShard?: string;
+}
+
 function statsCacheKey(statName: OfficialStatKey, interval: OverviewInterval): string {
   return `${statName}:${interval}`;
+}
+
+// Dedicated multi-shard roomMap2 WebSocket state for Overview (isolated from WorldMapStore & LeaderboardStore)
+let overviewMap2Epoch = 0;
+let overviewMap2DelayTimer: ReturnType<typeof setTimeout> | null = null;
+let overviewMap2FlushTimer: ReturnType<typeof setTimeout> | null = null;
+let overviewMap2WsClient: ScreepsWsClient | null = null;
+let overviewMap2ShardMode: WsChannelShardMode = createWsChannelShardMode('');
+let activeOverviewMap2OwnerId: string | null = null;
+let activeOverviewMap2AccountKey: string | null = null;
+let activeOverviewMap2SessionKey = '';
+const overviewMap2UnsubsByKey = new Map<string, () => void>();
+const overviewMap2RoomByKey = new Map<string, ProfileRoomRef>();
+const overviewMap2LoadedKeys = new Set<string>();
+const pendingOverviewMap2Updates = new Map<string, RoomMap2Data>();
+
+function clearOverviewMap2DelayTimer(): void {
+  if (overviewMap2DelayTimer) {
+    clearTimeout(overviewMap2DelayTimer);
+    overviewMap2DelayTimer = null;
+  }
+}
+
+function clearOverviewMap2FlushTimer(): void {
+  if (overviewMap2FlushTimer) {
+    clearTimeout(overviewMap2FlushTimer);
+    overviewMap2FlushTimer = null;
+  }
+}
+
+function teardownOverviewRoomMap2(): void {
+  overviewMap2Epoch += 1;
+  clearOverviewMap2DelayTimer();
+  clearOverviewMap2FlushTimer();
+  pendingOverviewMap2Updates.clear();
+  for (const unsub of overviewMap2UnsubsByKey.values()) {
+    try {
+      unsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  }
+  overviewMap2UnsubsByKey.clear();
+  overviewMap2RoomByKey.clear();
+  overviewMap2LoadedKeys.clear();
+  if (overviewMap2WsClient) {
+    try {
+      overviewMap2WsClient.stop();
+    } catch {
+      // ignore close errors
+    }
+    overviewMap2WsClient = null;
+  }
+  overviewMap2ShardMode = createWsChannelShardMode('');
+  activeOverviewMap2OwnerId = null;
+  activeOverviewMap2AccountKey = null;
+  activeOverviewMap2SessionKey = '';
+}
+
+function buildDemoOverviewRoomStat(
+  room: ProfileRoomRef,
+  userId: string,
+  rcl: number,
+): MapRoomStat {
+  return {
+    roomName: room.roomName,
+    shard: room.shard,
+    status: 'normal',
+    noviceUntil: null,
+    respawnUntil: null,
+    openTime: null,
+    ownerUserId: userId,
+    ownerLevel: rcl,
+    isClaimed: true,
+    isReserved: false,
+    sign: null,
+    mineral: null,
+    metrics: {},
+    loadedModes: {},
+  };
 }
 
 interface OverviewBucket {
@@ -47,6 +165,8 @@ interface OverviewBucket {
   statsRawCache: Record<string, ScreepsUserOverviewResponse>;
   statsLoading: boolean;
   statsError: string | null;
+  roomMap2ByKey: Record<string, RoomMap2Data>;
+  roomMap2Version: number;
 }
 
 interface OverviewState extends AccountState<OverviewBucket> {
@@ -78,6 +198,8 @@ interface OverviewState extends AccountState<OverviewBucket> {
     force?: boolean,
   ) => Promise<void>;
   applyLocalCpuShards: (cpuShard: Record<string, number>, updatedTime?: number, profileId?: string | null) => void;
+  syncOverviewRoomMap2: (params: OverviewRoomMap2SyncParams) => void;
+  stopOverviewRoomMap2: (ownerId?: string) => void;
 }
 
 const emptyBucket = (): OverviewBucket => ({
@@ -94,12 +216,73 @@ const emptyBucket = (): OverviewBucket => ({
   statsRawCache: {},
   statsLoading: false,
   statsError: null,
+  roomMap2ByKey: {},
+  roomMap2Version: 0,
 });
 
 export const useOverviewStore = create<OverviewState>((write, read) => {
   const {initial, scope} = createAccountBuckets(emptyBucket, read, write);
+
+  const flushPendingOverviewMap2 = (
+    expectedEpoch: number,
+    account: NonNullable<ReturnType<typeof scope>>,
+  ) => {
+    clearOverviewMap2FlushTimer();
+    if (
+      expectedEpoch !== overviewMap2Epoch ||
+      !account.current() ||
+      pendingOverviewMap2Updates.size === 0
+    ) {
+      pendingOverviewMap2Updates.clear();
+      return;
+    }
+    const batch = Array.from(pendingOverviewMap2Updates.entries());
+    pendingOverviewMap2Updates.clear();
+    account.set(state => {
+      const next = {...state.roomMap2ByKey};
+      for (const [key, data] of batch) {
+        next[key] = data;
+      }
+      return {
+        roomMap2ByKey: trimRoomMap2Cache(next, MAX_CACHED_OVERVIEW_ROOM_MAP2),
+        roomMap2Version: state.roomMap2Version + 1,
+      };
+    });
+  };
+
+  const enqueueOverviewMap2Update = (
+    key: string,
+    data: RoomMap2Data,
+    expectedEpoch: number,
+    account: NonNullable<ReturnType<typeof scope>>,
+  ) => {
+    if (expectedEpoch !== overviewMap2Epoch || !account.current()) return;
+    pendingOverviewMap2Updates.set(key, data);
+    if (!overviewMap2FlushTimer) {
+      overviewMap2FlushTimer = setTimeout(() => {
+        flushPendingOverviewMap2(expectedEpoch, account);
+      }, OVERVIEW_ROOM_MAP2_FLUSH_INTERVAL_MS);
+    }
+  };
+
   return {
     ...initial,
+    activateAccount: (key, shard) => {
+      if (key !== read().activeAccountKey || (activeOverviewMap2AccountKey && key !== activeOverviewMap2AccountKey)) {
+        teardownOverviewRoomMap2();
+      }
+      initial.activateAccount(key, shard);
+    },
+    dropAccount: key => {
+      if (key === read().activeAccountKey || key === activeOverviewMap2AccountKey) {
+        teardownOverviewRoomMap2();
+      }
+      initial.dropAccount(key);
+    },
+    reset: shard => {
+      teardownOverviewRoomMap2();
+      initial.reset(shard);
+    },
     roomViewMode: 'grid',
 
     setSelectedShard: shard =>
@@ -458,16 +641,302 @@ export const useOverviewStore = create<OverviewState>((write, read) => {
         };
       });
     },
+
+    stopOverviewRoomMap2: ownerId => {
+      if (ownerId) {
+        const action = resolveProfileRoomMap2OwnershipAction({
+          activeOwnerId: activeOverviewMap2OwnerId,
+          callerOwnerId: ownerId,
+          visible: false,
+        });
+        if (action !== 'release') return;
+      }
+      teardownOverviewRoomMap2();
+    },
+
+    syncOverviewRoomMap2: params => {
+      const {ownerId, visible, serverUrl, token, defaultShard, mode, selectedShard} = params;
+      const ownershipAction = resolveProfileRoomMap2OwnershipAction({
+        activeOwnerId: activeOverviewMap2OwnerId,
+        callerOwnerId: ownerId,
+        visible,
+      });
+
+      if (ownershipAction === 'ignore') {
+        return;
+      }
+
+      if (ownershipAction === 'release') {
+        teardownOverviewRoomMap2();
+        return;
+      }
+
+      const cleanOwnerId = ownerId.trim();
+
+      if (mode === 'unauthenticated') {
+        teardownOverviewRoomMap2();
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        return;
+      }
+
+      const account = scope(params);
+      if (!account) {
+        teardownOverviewRoomMap2();
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        return;
+      }
+
+      const bucket = account.get();
+      const overviewRooms = bucket.overview?.rooms ?? [];
+      const effectivePreferredShard = selectedShard ?? bucket.selectedShard;
+      const rooms = collectOverviewRoomRefs(overviewRooms, effectivePreferredShard);
+      if (rooms.length === 0) {
+        teardownOverviewRoomMap2();
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        activeOverviewMap2AccountKey = account.key;
+        return;
+      }
+
+      if (mode === 'demo') {
+        teardownOverviewRoomMap2();
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        activeOverviewMap2AccountKey = account.key;
+        const existing = bucket.roomMap2ByKey;
+        const worldState = useWorldMapStore.getState();
+        const rclByKey = new Map<string, number>();
+        for (const r of overviewRooms) {
+          rclByKey.set(`${r.shard.trim()}:${r.name.trim().toUpperCase()}`, r.rcl);
+        }
+        const demoUserId = params.userId?.trim() || bucket.overview?.account.id || 'demo_user_001';
+        const generated: Array<[string, RoomMap2Data]> = [];
+
+        for (const room of rooms) {
+          if (existing[room.key]) continue;
+          const stat =
+            worldState.roomsByKey[room.key] ??
+            buildDemoOverviewRoomStat(room, demoUserId, rclByKey.get(room.key) ?? 7);
+          const encodedTerrain = worldState.terrainsByKey[room.key] ?? null;
+          generated.push([room.key, createDemoRoomMap2(room.roomName, stat, encodedTerrain)]);
+        }
+
+        if (generated.length > 0) {
+          account.set(state => {
+            const next = {...state.roomMap2ByKey};
+            for (const [key, data] of generated) {
+              next[key] = data;
+            }
+            return {
+              roomMap2ByKey: trimRoomMap2Cache(next, MAX_CACHED_OVERVIEW_ROOM_MAP2),
+              roomMap2Version: state.roomMap2Version + 1,
+            };
+          });
+        }
+        return;
+      }
+
+      if (!serverUrl || !token) {
+        teardownOverviewRoomMap2();
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        activeOverviewMap2AccountKey = account.key;
+        return;
+      }
+
+      const isLargeTerritory = rooms.length > OVERVIEW_ROOM_MAP2_MAX_CONCURRENT;
+      const roomsSignature = isLargeTerritory
+        ? rooms.map(r => r.key).join(',')
+        : rooms.map(r => r.key).sort().join(',');
+      const sessionKey = `${account.key}|${serverUrl}|${token}|${roomsSignature}`;
+      if (
+        sessionKey === activeOverviewMap2SessionKey &&
+        (overviewMap2DelayTimer !== null || overviewMap2WsClient !== null)
+      ) {
+        activeOverviewMap2OwnerId = cleanOwnerId;
+        return;
+      }
+
+      teardownOverviewRoomMap2();
+      activeOverviewMap2OwnerId = cleanOwnerId;
+      activeOverviewMap2AccountKey = account.key;
+      activeOverviewMap2SessionKey = sessionKey;
+      const epoch = overviewMap2Epoch;
+      overviewMap2ShardMode = createWsChannelShardMode(serverUrl);
+
+      if (isLargeTerritory) {
+        const worldMap2ByKey = useWorldMapStore.getState().roomMap2ByKey;
+        const cachedOverviewMap2ByKey = account.get().roomMap2ByKey;
+        for (const room of rooms) {
+          if (cachedOverviewMap2ByKey[room.key] || worldMap2ByKey[room.key]) {
+            overviewMap2LoadedKeys.add(room.key);
+          }
+        }
+      }
+
+      overviewMap2DelayTimer = setTimeout(() => {
+        overviewMap2DelayTimer = null;
+        if (epoch !== overviewMap2Epoch || !account.current()) return;
+
+        const initialPlan = planProfileRoomMap2Batch({
+          rooms,
+          loadedKeys: overviewMap2LoadedKeys,
+          activeKeys: Array.from(overviewMap2UnsubsByKey.keys()),
+          maxConcurrent: OVERVIEW_ROOM_MAP2_MAX_CONCURRENT,
+        });
+
+        if (initialPlan.toSubscribe.length === 0) {
+          return;
+        }
+
+        const wsClient = new ScreepsWsClient({
+          serverUrl,
+          token,
+          defaultShard: rooms[0]?.shard || defaultShard || 'shard0',
+          subscribeUserStreams: false,
+        });
+        overviewMap2WsClient = wsClient;
+
+        const applyBatchPlan = () => {
+          if (
+            epoch !== overviewMap2Epoch ||
+            overviewMap2WsClient !== wsClient ||
+            !account.current()
+          ) {
+            return;
+          }
+
+          const plan = planProfileRoomMap2Batch({
+            rooms,
+            loadedKeys: overviewMap2LoadedKeys,
+            activeKeys: Array.from(overviewMap2UnsubsByKey.keys()),
+            maxConcurrent: OVERVIEW_ROOM_MAP2_MAX_CONCURRENT,
+          });
+
+          for (const unsubKey of plan.toUnsubscribeKeys) {
+            const unsub = overviewMap2UnsubsByKey.get(unsubKey);
+            if (unsub) {
+              try {
+                unsub();
+              } catch {
+                // ignore unsubscribe errors
+              }
+              overviewMap2UnsubsByKey.delete(unsubKey);
+            }
+            overviewMap2RoomByKey.delete(unsubKey);
+          }
+
+          for (const room of plan.toSubscribe) {
+            if (!overviewMap2UnsubsByKey.has(room.key)) {
+              subscribeRoom(room, true);
+            }
+          }
+
+          if (isLargeTerritory && plan.isComplete && overviewMap2UnsubsByKey.size === 0) {
+            flushPendingOverviewMap2(epoch, account);
+            if (overviewMap2WsClient === wsClient) {
+              try {
+                wsClient.stop();
+              } catch {
+                // ignore close errors
+              }
+              overviewMap2WsClient = null;
+            }
+          }
+        };
+
+        const subscribeRoom = (room: ProfileRoomRef, allowFallback: boolean) => {
+          if (
+            epoch !== overviewMap2Epoch ||
+            overviewMap2WsClient !== wsClient ||
+            !account.current()
+          ) {
+            return;
+          }
+
+          const channelShard = resolveWsChannelShard(room.shard, overviewMap2ShardMode);
+          const channel = formatRoomMap2Channel(room.roomName, channelShard);
+
+          const prevUnsub = overviewMap2UnsubsByKey.get(room.key);
+          if (prevUnsub) {
+            try {
+              prevUnsub();
+            } catch {
+              // ignore unsubscribe errors
+            }
+            overviewMap2UnsubsByKey.delete(room.key);
+          }
+
+          const unsub = wsClient.subscribeChannel(channel, frame => {
+            if (
+              epoch !== overviewMap2Epoch ||
+              overviewMap2WsClient !== wsClient ||
+              !account.current()
+            ) {
+              return;
+            }
+
+            if (frame?.type === 'channel_error') {
+              if (allowFallback) {
+                const nextMode = fallbackWsChannelShardMode(overviewMap2ShardMode, room.shard);
+                if (nextMode) {
+                  overviewMap2ShardMode = nextMode;
+                  const activeRooms = Array.from(overviewMap2RoomByKey.values());
+                  for (const activeRoom of activeRooms) {
+                    subscribeRoom(activeRoom, false);
+                  }
+                  return;
+                }
+              }
+
+              if (isLargeTerritory && !overviewMap2LoadedKeys.has(room.key)) {
+                overviewMap2LoadedKeys.add(room.key);
+                applyBatchPlan();
+              }
+              return;
+            }
+
+            if (frame?.type === 'roomMap2' && frame.payload) {
+              const normalized = normalizeRoomMap2Payload(frame.payload);
+              enqueueOverviewMap2Update(room.key, normalized, epoch, account);
+
+              if (!overviewMap2LoadedKeys.has(room.key)) {
+                overviewMap2LoadedKeys.add(room.key);
+                if (isLargeTerritory) {
+                  applyBatchPlan();
+                }
+              }
+            }
+          });
+
+          overviewMap2UnsubsByKey.set(room.key, unsub);
+          overviewMap2RoomByKey.set(room.key, room);
+        };
+
+        applyBatchPlan();
+        void wsClient.start();
+      }, OVERVIEW_ROOM_MAP2_DELAY_MS);
+    },
   };
 });
 
 registerCacheClearHook('snapshots', () => {
+  teardownOverviewRoomMap2();
   useOverviewStore.setState(state => ({
     lastLiveContext: null,
     statsRawCache: {},
     statsCache: {},
+    roomMap2ByKey: {},
+    roomMap2Version: state.roomMap2Version + 1,
     buckets: Object.fromEntries(Object.entries(state.buckets).map(([key, bucket]) =>
-      [key, {...bucket, lastLiveContext: null, statsRawCache: {}, statsCache: {}}],
+      [
+        key,
+        {
+          ...bucket,
+          lastLiveContext: null,
+          statsRawCache: {},
+          statsCache: {},
+          roomMap2ByKey: {},
+          roomMap2Version: bucket.roomMap2Version + 1,
+        },
+      ],
     )),
   }));
 });

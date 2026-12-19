@@ -6,6 +6,11 @@ export const PROFILE_ROOM_MAP2_DELAY_MS = 500;
 export const PROFILE_ROOM_MAP2_MAX_CONCURRENT = 24;
 export const PROFILE_ROOM_MAP2_FLUSH_INTERVAL_MS = 120;
 
+export const OVERVIEW_ROOM_MAP2_DELAY_MS = PROFILE_ROOM_MAP2_DELAY_MS;
+export const OVERVIEW_ROOM_MAP2_MAX_CONCURRENT = PROFILE_ROOM_MAP2_MAX_CONCURRENT;
+export const OVERVIEW_ROOM_MAP2_FLUSH_INTERVAL_MS = PROFILE_ROOM_MAP2_FLUSH_INTERVAL_MS;
+export const MAX_CACHED_OVERVIEW_ROOM_MAP2 = 240;
+
 export interface ProfileRoomRef {
   shard: string;
   roomName: string;
@@ -27,6 +32,131 @@ export interface ProfileRoomMap2BatchPlan {
 
 export interface OverviewRoomMiniMapSource {
   miniMap?: RoomMiniMapOverlay | null;
+}
+
+export interface OverviewRoomPreviewInput {
+  shard: string;
+  name: string;
+}
+
+export interface ResolveOverviewRoomPreviewOverlayParams {
+  shard: string;
+  roomName: string;
+  overviewMap2ByKey?: Readonly<Record<string, RoomMap2Data | null | undefined>> | null;
+  worldMap2ByKey?: Readonly<Record<string, RoomMap2Data | null | undefined>> | null;
+  miniMap?: RoomMiniMapOverlay | null;
+}
+
+export interface OverviewRoomPreviewOverlay {
+  key: string;
+  roomMap2: RoomMap2Data | null;
+  miniMap: RoomMiniMapOverlay | null;
+  source: 'overviewMap2' | 'worldMap2' | 'overviewMiniMap' | 'none';
+}
+
+export function normalizeRoomPreviewKey(shard: string, roomName: string): string {
+  return `${shard.trim()}:${roomName.trim().toUpperCase()}`;
+}
+
+export function trimRoomMap2Cache<T>(
+  record: Record<string, T>,
+  maxSize: number,
+): Record<string, T> {
+  const limit = Math.max(0, Math.floor(maxSize));
+  const keys = Object.keys(record);
+  if (keys.length <= limit) return record;
+  const trimmed: Record<string, T> = {};
+  const keepKeys = limit === 0 ? [] : keys.slice(keys.length - limit);
+  for (const key of keepKeys) {
+    trimmed[key] = record[key];
+  }
+  return trimmed;
+}
+
+/**
+ * Normalize Overview owned rooms into deduplicated `ProfileRoomRef` items,
+ * prioritizing `preferredShard` (when set to a concrete shard instead of `'all'`)
+ * so visible filtered rooms are subscribed first in large-territory batches.
+ */
+export function collectOverviewRoomRefs(
+  rooms: readonly OverviewRoomPreviewInput[] | null | undefined,
+  preferredShard?: string | null,
+): ProfileRoomRef[] {
+  if (!Array.isArray(rooms) || rooms.length === 0) {
+    return [];
+  }
+
+  const targetShard = typeof preferredShard === 'string' ? preferredShard.trim() : '';
+  const prioritizeShard = Boolean(targetShard && targetShard !== 'all');
+  const seenKeys = new Set<string>();
+  const preferred: ProfileRoomRef[] = [];
+  const rest: ProfileRoomRef[] = [];
+
+  for (const raw of rooms) {
+    const shard = typeof raw?.shard === 'string' ? raw.shard.trim() : '';
+    if (!shard) continue;
+    const parsed = parseRoomName(raw.name);
+    if (!parsed) continue;
+    const roomName = parsed.roomName;
+    const key = normalizeRoomPreviewKey(shard, roomName);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const ref: ProfileRoomRef = {shard, roomName, key};
+    if (prioritizeShard && shard === targetShard) {
+      preferred.push(ref);
+    } else {
+      rest.push(ref);
+    }
+  }
+
+  return prioritizeShard ? [...preferred, ...rest] : rest;
+}
+
+/**
+ * Resolve thumbnail overlay data source for a room in Overview.
+ * Priority: `overviewMap2ByKey` > `worldMap2ByKey` > `miniMap`.
+ */
+export function resolveOverviewRoomPreviewOverlay(
+  params: ResolveOverviewRoomPreviewOverlayParams,
+): OverviewRoomPreviewOverlay {
+  const key = normalizeRoomPreviewKey(params.shard, params.roomName);
+
+  const overviewMap2 = params.overviewMap2ByKey?.[key] ?? null;
+  if (overviewMap2) {
+    return {
+      key,
+      roomMap2: overviewMap2,
+      miniMap: null,
+      source: 'overviewMap2',
+    };
+  }
+
+  const worldMap2 = params.worldMap2ByKey?.[key] ?? null;
+  if (worldMap2) {
+    return {
+      key,
+      roomMap2: worldMap2,
+      miniMap: null,
+      source: 'worldMap2',
+    };
+  }
+
+  const miniMap = params.miniMap ?? null;
+  if (miniMap) {
+    return {
+      key,
+      roomMap2: null,
+      miniMap,
+      source: 'overviewMiniMap',
+    };
+  }
+
+  return {
+    key,
+    roomMap2: null,
+    miniMap: null,
+    source: 'none',
+  };
 }
 
 export interface ResolveProfileRoomPreviewOverlayParams {
