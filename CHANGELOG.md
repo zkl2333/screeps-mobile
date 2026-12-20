@@ -7,6 +7,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+- **Full multiline Controller signs**: Both World Map room sheets and Live Room Controller inspector drawers now display the full Controller sign across multiple lines (preserving line breaks and emoji without truncation), along with the signer's badge, username, and relative sign time resolved from existing room/map data without extra network requests.
 - **Compact Credits ledger grouped by date**: Market → Credits ledger rows are now 2 lines, grouped under local date headers (`Today` / `Yesterday` / date). Line 1 shows the resource name × quantity and the signed amount; line 2 shows the counterparty (player avatar + username, `NPC`, or the fee room) with the time, plus the unit price as `xxx Cr/u` (price changes show `old → new Cr`). The `@` prefix is removed, and the full exact balance is now shown in the detail sheet.
 - **Transaction detail sheet**: Tap any ledger entry to open a receipt-style detail sheet with the resource icon, signed amount, unit price (up to 8 decimals), exact post-trade balance, full timestamp with Tick, Owner / Dealer / `NPC` counterparties with avatars and shortcuts to player profiles and rooms, Order Book and Resource Guide shortcuts, and a collapsible "More info" section with copyable entry ID, order ID, user IDs, and resource code. Listing-fee refunds are labelled as refunds.
 - **Counterparty avatars without 429 bursts**: Usernames and avatars are resolved through the persistent user directory cache with at most 2 concurrent requests, at least 250 ms between requests, up to 16 prefetches per page, and a 60 s cool-down after HTTP 429. Demo Mode resolves them locally with zero network requests.
@@ -14,6 +15,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Fixed duplicated parentheses in Simplified Chinese resource names on the detail sheet (e.g. `氧 (Oxygen) (O)`).
 
 ### 简体中文
+- **大地图与实时房间完整展示房间签名**：世界大地图房间卡片与实时房间控制器详情抽屉现改为多行完整展示控制器签名（保留换行与 Emoji，不再截断），并在底部补充展示签名者徽章、用户名与相对时间，复用现有房间与地图数据、不产生额外网络请求。
 - **资金流水改为两行并按日期分组**：市场 → 资金流水每条改成 2 行，并按本地日期分组（「今天」「昨天」或日期标题）。第 1 行为资源名 × 数量与红绿变动额；第 2 行为交易方（玩家头像 + 用户名、`NPC` 或手续费房间）加时间，右侧为单价 `xxx Cr/个`（改价显示 `旧价 → 新价 Cr`）。去掉了容易误读的 `@` 前缀，完整精确余额改到详情页查看。
 - **新增交易详情页**：点任意一条流水即可打开收据式详情页，展示资源图标与变动额、最多 8 位小数的单价、成交后精确余额、完整时间与 Tick、Owner / Dealer / `NPC` 交易方（带头像，可跳转玩家档案与房间）、查看盘口与资源图鉴入口，以及可折叠的「更多信息」（可复制流水 ID、订单 ID、用户 ID 与资源代码）；挂单手续费退还单独标注为「退费」。
 - **交易方头像防 429 限流**：用户名与头像通过持久化用户目录缓存解析，最多 2 个并发、请求间隔不少于 250 ms、每页最多预取 16 个，遇到 HTTP 429 自动冷却 60 秒；演示模式本地解析，零网络请求。
