@@ -417,6 +417,7 @@ export const components = {
     controllerRcl: 'Controller RCL {{level}}',
     controllerReserved: 'Controller Reserved',
     modePrefix: 'Mode: {{label}}',
+    signLabel: 'Sign:',
     signPrefix: 'Sign: "{{text}}"',
     terminalNodePrefix: 'Terminal Node: {{summary}}',
     terminalNone: 'None',

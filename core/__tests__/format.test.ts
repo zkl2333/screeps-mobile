@@ -6,6 +6,7 @@ import {
   formatHits,
   formatNumber,
   formatOfficialStatUnit,
+  formatRelativeTime,
   getOfficialStatUnitKind,
   getActiveCompactNumberStylePreference,
   isCompactNumberStylePreference,
@@ -117,4 +118,26 @@ test('overview units describe the measured quantity in each locale', () => {
       assert.equal(formatOfficialStatUnit(name, 'en'), kind);
     }
   }
+});
+
+test('formatRelativeTime formats elapsed ms/ISO timestamps in both locales and handles invalid inputs', () => {
+  const now = 1_750_000_000_000;
+  assert.equal(formatRelativeTime(null, now, 'en'), null);
+  assert.equal(formatRelativeTime(undefined, now, 'zh-Hans'), null);
+  assert.equal(formatRelativeTime(0, now, 'en'), null);
+  assert.equal(formatRelativeTime(-1000, now, 'en'), null);
+  assert.equal(formatRelativeTime('not-a-date', now, 'en'), null);
+
+  assert.equal(formatRelativeTime(now - 2_000, now, 'en'), 'Just now');
+  assert.equal(formatRelativeTime(now - 2_000, now, 'zh-Hans'), '刚刚');
+  assert.equal(formatRelativeTime(now + 10_000, now, 'en'), 'Just now');
+  assert.equal(formatRelativeTime(now - 35_000, now, 'en'), '35s ago');
+  assert.equal(formatRelativeTime(now - 35_000, now, 'zh-Hans'), '35 秒前');
+  assert.equal(formatRelativeTime(now - 5 * 60_000, now, 'en'), '5m ago');
+  assert.equal(formatRelativeTime(now - 5 * 60_000, now, 'zh-Hans'), '5 分钟前');
+  assert.equal(formatRelativeTime(now - 2 * 3_600_000, now, 'en'), '2h ago');
+  assert.equal(formatRelativeTime(now - 2 * 3_600_000, now, 'zh-Hans'), '2 小时前');
+  assert.equal(formatRelativeTime(now - 3 * 86_400_000, now, 'en'), '3d ago');
+  assert.equal(formatRelativeTime(now - 3 * 86_400_000, now, 'zh-Hans'), '3 天前');
+  assert.equal(formatRelativeTime(new Date(now - 2 * 3_600_000).toISOString(), now, 'en'), '2h ago');
 });

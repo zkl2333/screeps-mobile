@@ -71,7 +71,7 @@ export interface LiveRoomObject {
     username?: string;
     text?: string;
     time?: number;
-    datetime?: number;
+    datetime?: number | string | null;
   } | null;
   ageTime?: number;
   decayTime?: number | Record<string, unknown>;

@@ -40,7 +40,13 @@ import {
   normalizeWorldMapPreferences,
   partitionWorldMapDisplayModes,
 } from '../world-map.ts';
-import {heatMetrics, heatPeriods, parseHeatMode} from '../world-map-stats.ts';
+import {
+  heatMetrics,
+  heatPeriods,
+  parseHeatMode,
+  parseSignDatetime,
+  resolveSignTimestampMs,
+} from '../world-map-stats.ts';
 
 test('map layer groups cover every mode once and preserve input order', () => {
   const modes = getWorldMapDisplayModes();
@@ -1127,4 +1133,99 @@ test('expandWorldBoundsToIncludeRooms keeps reference inside bounds and expands 
     minWy: -21,
     maxWy: 1,
   });
+});
+
+test('normalizeMapStatsResponse parses sign datetime across ms, numeric string, ISO string, and legacy missing fields', () => {
+  const iso = '2026-12-20T12:00:00.000Z';
+  const isoMs = Date.parse(iso);
+  const payload = {
+    ok: 1,
+    stats: {
+      W14N23: {
+        status: 'normal',
+        own: {user: 'u1', level: 8},
+        sign: {user: 'u1', text: 'Line 1\nLine 2 ⚡', time: 68_000_000, datetime: 1_750_000_000_000},
+      },
+      W14N22: {
+        status: 'normal',
+        sign: {user: 'u1', text: 'Numeric str', time: 68_000_001, datetime: '1750000005000'},
+      },
+      W14N21: {
+        status: 'normal',
+        sign: {user: 'u1', text: 'ISO sign', time: 68_000_002, datetime: iso},
+      },
+      W14N20: {
+        status: 'normal',
+        sign: {user: 'u1', text: 'Legacy tick only', time: 68_000_003},
+      },
+      W14N19: {
+        status: 'normal',
+        sign: {user: 'u1', text: 'Bad datetime', time: 68_000_004, datetime: 'invalid-ts'},
+      },
+    },
+    users: {
+      u1: {_id: 'u1', username: 'Alice'},
+    },
+  };
+
+  const normalized = normalizeMapStatsResponse(payload, 'shard0', 'owner0');
+  assert.deepEqual(normalized.rooms.W14N23.sign, {
+    user: 'u1',
+    text: 'Line 1\nLine 2 ⚡',
+    time: 68_000_000,
+    datetime: 1_750_000_000_000,
+  });
+  assert.equal(normalized.rooms.W14N22.sign?.datetime, 1_750_000_005_000);
+  assert.equal(normalized.rooms.W14N21.sign?.datetime, isoMs);
+  assert.equal(normalized.rooms.W14N20.sign?.datetime, null);
+  assert.equal(normalized.rooms.W14N20.sign?.time, 68_000_003);
+  assert.equal(normalized.rooms.W14N19.sign?.datetime, null);
+  assert.equal(normalized.rooms.W14N19.sign?.time, 68_000_004);
+});
+
+test('parseSignDatetime and resolveSignTimestampMs prefer datetime and safely fall back to shardClock', () => {
+  assert.equal(parseSignDatetime(0), null);
+  assert.equal(parseSignDatetime(-50), null);
+  assert.equal(parseSignDatetime('  '), null);
+  assert.equal(parseSignDatetime('1750000000123'), 1_750_000_000_123);
+
+  const sampledAt = 1_750_000_000_000;
+  const clock = {tick: 100_000, tickMs: 3_000, sampledAt};
+
+  // datetime takes precedence over time + shardClock
+  assert.equal(
+    resolveSignTimestampMs({datetime: sampledAt - 60_000, time: 99_000}, clock),
+    sampledAt - 60_000,
+  );
+  // Missing datetime (including legacy persisted cache shape without datetime property) uses shardClock
+  assert.equal(
+    resolveSignTimestampMs({time: 99_980}, clock),
+    sampledAt - 60_000,
+  );
+  // Missing or invalid shardClock omits timestamp rather than guessing
+  assert.equal(resolveSignTimestampMs({time: 99_980}, null), null);
+  assert.equal(resolveSignTimestampMs({time: 99_980}, {tick: 100_000, tickMs: 0, sampledAt}), null);
+  assert.equal(resolveSignTimestampMs({time: 99_980}, {tick: 0, tickMs: 3_000, sampledAt}), null);
+  assert.equal(resolveSignTimestampMs({time: 99_980}, {tick: 100_000, tickMs: 3_000, sampledAt: NaN}), null);
+  // Epoch ms accidentally stored in time field is still handled
+  assert.equal(resolveSignTimestampMs({time: sampledAt - 5_000}, null), sampledAt - 5_000);
+});
+
+test('createDemoWorldMapState attaches multiline emoji signs with datetime and resolvable signer for W14N23', () => {
+  const prevLocale = getActiveLocale();
+  try {
+    for (const locale of ['en', 'zh-Hans'] as const) {
+      setActiveLocale(locale);
+      const nowMs = 1_750_000_000_000;
+      const state = createDemoWorldMapState('shard0', ['W14N23'], nowMs);
+      const room = state.rooms.W14N23;
+      assert.ok(room?.sign);
+      assert.ok(room.sign.text.includes('\n'));
+      assert.ok(room.sign.text.length <= 100);
+      assert.ok(typeof room.sign.datetime === 'number' && room.sign.datetime > 0 && room.sign.datetime < nowMs);
+      assert.ok(room.sign.user && state.users[room.sign.user]?.username);
+    }
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 });

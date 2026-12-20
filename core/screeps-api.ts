@@ -380,7 +380,7 @@ export interface ScreepsMapStatsRoomRaw {
   respawnArea?: number;
   openTime?: number;
   own?: {user: string; level: number} | null;
-  sign?: {user?: string; text?: string; time?: number} | null;
+  sign?: {user?: string; text?: string; time?: number; datetime?: number | string | null} | null;
   minerals0?: {type: string; density?: number} | null;
   terminalNode?: {active?: boolean; hits?: number; hitsMax?: number} | null;
   [key: string]: unknown;

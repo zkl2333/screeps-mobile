@@ -35,7 +35,7 @@ export const demo: DeepStringRecord<typeof enDemo> = {
     conv3m1: '你好！已收到通信请求，随时同步多 shard 协同状态。',
   },
   roomDemo: {
-    signText: 'DemoCommander · Screeps 移动端实时视图',
+    signText: '⚡ 核心主房 · RCL8 运行中\n🛡 炮塔: 6/6 · 📦 能量: 580k\n🧪 实验室: XGH2O · 终端开放',
     coreLabel: '{{roomName}} · RCL 8 核心',
     spawningLabel: '孵化 {{remaining}}t',
     towerLock: '塔锁定 #{{num}}',
@@ -60,6 +60,6 @@ export const demo: DeepStringRecord<typeof enDemo> = {
     historySign: '{{roomName}} · 房间历史回放演示',
     sayRetreat: '⚠ 撤退',
     sayInvade: '⚔ 入侵',
-    worldSign: '{{roomName}} · 自动化运转中',
+    worldSign: '{{roomName}} ⚡ RCL8 · 运行中\n🛡 防御: 在线 · 📦 储能: 580k\n🧪 实验室: XGH2O · 市场就绪',
   },
 };

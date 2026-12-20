@@ -227,17 +227,33 @@ export function formatTicks(ticks: unknown, locale?: SupportedLocale): string {
   });
 }
 
-export function formatUpdated(iso: string | null | undefined, locale?: SupportedLocale): string {
+export function formatRelativeTime(
+  timestampMs: number | string | null | undefined,
+  nowMs: number = Date.now(),
+  locale?: SupportedLocale,
+): string | null {
+  const ms =
+    typeof timestampMs === 'number'
+      ? timestampMs
+      : typeof timestampMs === 'string' && timestampMs.trim()
+        ? Date.parse(timestampMs)
+        : NaN;
+  if (!Number.isFinite(ms) || ms <= 0) return null;
   const opts = locale ? {lng: locale} : undefined;
-  if (!iso) return t('format.updated.notSampled', opts);
-  const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return '—';
-  const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  const seconds = Math.max(0, Math.round((nowMs - ms) / 1000));
   if (seconds < 5) return t('format.updated.justNow', opts);
   if (seconds < 60) return t('format.updated.secondsAgo', {count: seconds, ...opts});
   if (seconds < 3600) return t('format.updated.minutesAgo', {count: Math.floor(seconds / 60), ...opts});
   if (seconds < 86_400) return t('format.updated.hoursAgo', {count: Math.floor(seconds / 3600), ...opts});
   return t('format.updated.daysAgo', {count: Math.floor(seconds / 86_400), ...opts});
+}
+
+export function formatUpdated(iso: string | null | undefined, locale?: SupportedLocale): string {
+  const opts = locale ? {lng: locale} : undefined;
+  if (!iso) return t('format.updated.notSampled', opts);
+  const ms = new Date(iso).getTime();
+  if (Number.isNaN(ms)) return '—';
+  return formatRelativeTime(ms, Date.now(), locale) ?? '—';
 }
 
 export function formatTimeShort(iso: string | null | undefined): string {

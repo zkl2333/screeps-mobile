@@ -32,7 +32,7 @@ export const demo = {
     conv3m1: 'Hello! Received your message, ready to sync multi-shard status anytime.',
   },
   roomDemo: {
-    signText: 'DemoCommander · Screeps Mobile Live View',
+    signText: '⚡ Core Base · RCL8 Active\n🛡 Towers: 6/6 · 📦 Energy: 580k\n🧪 Labs: XGH2O · Terminal open',
     coreLabel: '{{roomName}} · RCL 8 Core',
     spawningLabel: 'Spawn {{remaining}}t',
     towerLock: 'Tower Lock #{{num}}',
@@ -57,6 +57,6 @@ export const demo = {
     historySign: '{{roomName}} · Room History Replay Demo',
     sayRetreat: '⚠ Retreat',
     sayInvade: '⚔ Invade',
-    worldSign: '{{roomName}} · Automated Operations',
+    worldSign: '{{roomName}} ⚡ RCL8 · Active\n🛡 Def: Online · 📦 Storage: 580k\n🧪 Labs: XGH2O · Market ready',
   },
 } as const;

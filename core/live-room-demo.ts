@@ -418,6 +418,7 @@ export function createDemoLiveRoomSession(
       username: DEMO_USERNAME,
       text: t('demo.roomDemo.signText'),
       time: baseTick - 42_000,
+      datetime: Date.now() - 138 * 60_000,
     },
   });
 

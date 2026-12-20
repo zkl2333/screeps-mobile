@@ -12,7 +12,13 @@ import {
   View,
 } from 'react-native';
 
-import {formatHits, formatNumber, formatPercent, formatTicks} from '@core/format';
+import {
+  formatHits,
+  formatNumber,
+  formatPercent,
+  formatRelativeTime,
+  formatTicks,
+} from '@core/format';
 import {
   buildObjectInspectSections,
   getObjectTypeLabel,
@@ -32,6 +38,7 @@ import {ProgressBar} from '@/components/ProgressBar';
 import {ResourceInventoryGrid} from '@/components/ResourceInventoryGrid';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {LiveRoomTileCoord} from '@/stores/useLiveRoomStore';
+import type {ShardClock} from '@core/world-map-stats';
 import {RADIUS} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 
@@ -46,6 +53,7 @@ interface LiveRoomInspectorSheetProps {
   terrainChar: string | null;
   users: Record<string, LiveRoomUser>;
   gameTime: number | null;
+  shardClock?: ShardClock | null;
   currentUserId: string | null;
   summary?: LiveRoomSummaryStats;
   serverUrl: string;
@@ -74,6 +82,7 @@ export function LiveRoomInspectorSheet({
   terrainChar,
   users,
   gameTime,
+  shardClock,
   currentUserId,
   serverUrl,
   token,
@@ -111,6 +120,8 @@ export function LiveRoomInspectorSheet({
   );
   const contextTileObjects = rawTileObjects ?? tileObjects;
 
+  const [, refreshSignTime] = React.useReducer(n => n + 1, 0);
+
   const report = useMemo(() => {
     if (!activeObject) return null;
     return buildObjectInspectSections(
@@ -120,9 +131,18 @@ export function LiveRoomInspectorSheet({
       currentUserId,
       Date.now(),
       locale,
-      {tileObjects: contextTileObjects},
+      {tileObjects: contextTileObjects, shardClock},
     );
-  }, [activeObject, contextTileObjects, currentUserId, gameTime, locale, users]);
+  }, [activeObject, contextTileObjects, currentUserId, gameTime, locale, shardClock, users]);
+
+  const signTimestampMs = report?.sign?.timestampMs ?? null;
+  React.useEffect(() => {
+    if (signTimestampMs === null) return;
+    const timer = setInterval(refreshSignTime, 30000);
+    return () => clearInterval(timer);
+  }, [signTimestampMs]);
+  const signRelativeTime =
+    signTimestampMs !== null ? formatRelativeTime(signTimestampMs, Date.now(), locale) : null;
 
   const handlePressResource = useCallback(
     (resourceType: string, amount: number) => {
@@ -683,37 +703,132 @@ export function LiveRoomInspectorSheet({
         {!showStoreBeforeSpawning ? storeCardNode : null}
 
         {/* Structured sections (empty base section omitted by core inspector) */}
-        {report.sections.map(section => (
-          <View
-            key={section.id}
-            style={[
-              styles.blockCard,
-              {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
-            ]}>
-            <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>{section.title}</Text>
-            <View style={styles.rowsWrap}>
-              {section.rows.map((row, idx) => {
-                const valueColor = resolveToneColor(row.tone, palette.textPrimary);
-                return (
-                  <View
-                    key={`${section.id}_${row.label}_${idx}`}
-                    style={[
-                      styles.kvRow,
-                      idx > 0 && {
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: cardBorderCol,
-                      },
-                    ]}>
-                    <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>{row.label}</Text>
-                    <Text style={[styles.kvValue, {color: valueColor}]} numberOfLines={2}>
-                      {row.value}
-                    </Text>
-                  </View>
-                );
-              })}
+        {report.sections.map(section => {
+          const sectionSign = section.id === 'controller' ? report.sign : undefined;
+          return (
+            <View
+              key={section.id}
+              style={[
+                styles.blockCard,
+                {backgroundColor: cardSurfaceBg, borderColor: cardBorderCol},
+              ]}>
+              <Text style={[styles.blockLabel, {color: palette.textSecondary}]}>
+                {section.title}
+              </Text>
+              {section.rows.length > 0 ? (
+                <View style={styles.rowsWrap}>
+                  {section.rows.map((row, idx) => {
+                    const valueColor = resolveToneColor(row.tone, palette.textPrimary);
+                    return (
+                      <View
+                        key={`${section.id}_${row.label}_${idx}`}
+                        style={[
+                          styles.kvRow,
+                          idx > 0 && {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: cardBorderCol,
+                          },
+                        ]}>
+                        <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                          {row.label}
+                        </Text>
+                        <Text style={[styles.kvValue, {color: valueColor}]} numberOfLines={2}>
+                          {row.value}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+              {sectionSign ? (
+                <View
+                  style={[
+                    styles.signSection,
+                    section.rows.length > 0 && {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: cardBorderCol,
+                      paddingTop: 8,
+                    },
+                  ]}>
+                  <Text style={[styles.kvLabel, {color: palette.textSecondary}]}>
+                    {sectionSign.label}
+                  </Text>
+                  <Text style={[styles.signBody, {color: palette.textPrimary}]}>
+                    {`"${sectionSign.text}"`}
+                  </Text>
+                  {sectionSign.signer || signRelativeTime ? (
+                    <View style={styles.signMeta}>
+                      {sectionSign.signer ? (
+                        sectionSign.signer.isNpc || !sectionSign.signer.userId ? (
+                          <View style={styles.signSignerRow}>
+                            <Text style={[styles.signMetaDash, {color: palette.textSecondary}]}>
+                              —
+                            </Text>
+                            <View style={styles.signBadgeWrap}>
+                              <PlayerBadge
+                                username={sectionSign.signer.username}
+                                badge={sectionSign.signer.badge}
+                                serverUrl={serverUrl}
+                                token={token}
+                                mode={mode}
+                                size={15}
+                              />
+                            </View>
+                            <Text
+                              style={[styles.signSignerName, {color: palette.textSecondary}]}
+                              numberOfLines={1}>
+                              {sectionSign.signer.username}
+                            </Text>
+                          </View>
+                        ) : (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('components.worldRoomSheet.viewProfileA11y', {
+                              username: sectionSign.signer.username,
+                            })}
+                            hitSlop={6}
+                            onPress={() => {
+                              if (!sectionSign.signer || sectionSign.signer.isNpc) return;
+                              void Haptics.selectionAsync();
+                              onOpenPlayerProfile(sectionSign.signer);
+                            }}
+                            style={({pressed}) => [
+                              styles.signSignerRow,
+                              {opacity: pressed ? 0.65 : 1},
+                            ]}>
+                            <Text style={[styles.signMetaDash, {color: palette.textSecondary}]}>
+                              —
+                            </Text>
+                            <View style={styles.signBadgeWrap}>
+                              <PlayerBadge
+                                username={sectionSign.signer.username}
+                                badge={sectionSign.signer.badge}
+                                serverUrl={serverUrl}
+                                token={token}
+                                mode={mode}
+                                size={15}
+                              />
+                            </View>
+                            <Text
+                              style={[styles.signSignerName, {color: palette.textPrimary}]}
+                              numberOfLines={1}>
+                              {sectionSign.signer.username}
+                            </Text>
+                          </Pressable>
+                        )
+                      ) : null}
+                      {signRelativeTime ? (
+                        <Text style={[styles.signTimeText, {color: palette.textMuted}]}>
+                          {signRelativeTime}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
-          </View>
-        ))}
+          );
+        })}
         {actions}
       </ScrollView>
     </View>
@@ -1017,6 +1132,43 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+  },
+  signSection: {
+    gap: 4,
+  },
+  signBody: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '400',
+  },
+  signMeta: {
+    alignItems: 'flex-end',
+    gap: 2,
+    marginTop: 2,
+  },
+  signSignerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+  },
+  signMetaDash: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  signBadgeWrap: {
+    flexShrink: 0,
+  },
+  signSignerName: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  signTimeText: {
+    fontSize: 11,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
 });

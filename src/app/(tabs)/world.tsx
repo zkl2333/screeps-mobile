@@ -1106,6 +1106,9 @@ export default function WorldScreen() {
   const selectedRoomOwner = selectedRoomStat?.ownerUserId
     ? usersById[selectedRoomStat.ownerUserId]
     : undefined;
+  const selectedRoomSigner = selectedRoomStat?.sign?.user
+    ? usersById[selectedRoomStat.sign.user]
+    : undefined;
 
   const activeModeMeta = useMemo(
     () => getDisplayModeMeta(displayMode, locale),
@@ -1959,6 +1962,7 @@ export default function WorldScreen() {
           terrainChar={selectedTerrainChar}
           users={matchedLiveRoomState.users}
           gameTime={matchedLiveRoomState.gameTime}
+          shardClock={shardClock}
           currentUserId={effectiveUserId}
           summary={normalizedLiveRoom.summary}
           serverUrl={serverUrl}
@@ -1981,6 +1985,7 @@ export default function WorldScreen() {
               stat={selectedRoomStat}
               shardClock={shardClock}
               owner={selectedRoomOwner}
+              signer={selectedRoomSigner}
               displayMode={displayMode}
               currentUserId={effectiveUserId}
               serverUrl={serverUrl}

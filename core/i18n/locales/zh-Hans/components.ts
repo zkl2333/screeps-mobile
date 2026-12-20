@@ -420,6 +420,7 @@ export const components: DeepStringRecord<typeof enComponents> = {
     controllerRcl: '控制器 RCL {{level}}',
     controllerReserved: '控制器预订中',
     modePrefix: '模式：{{label}}',
+    signLabel: '控制器签名：',
     signPrefix: '控制器签名：「{{text}}」',
     terminalNodePrefix: '终端节点：{{summary}}',
     terminalNone: '无节点',

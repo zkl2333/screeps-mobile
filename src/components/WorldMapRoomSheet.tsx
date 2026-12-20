@@ -24,7 +24,7 @@ import {
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
-import {formatNumber} from '@core/format';
+import {formatNumber, formatRelativeTime} from '@core/format';
 import type {RoomSummary} from '@core/overview';
 import type {RoomBookmark} from '@core/room-bookmarks';
 import {classifyRoomSector, parseRoomName} from '@core/world-coords';
@@ -39,7 +39,13 @@ import {
   type MapRoomUser,
   type WorldMapDisplayMode,
 } from '@core/world-map';
-import {isSafeModeActive, parseHeatMode, safeModeDeadline, type ShardClock} from '@core/world-map-stats';
+import {
+  isSafeModeActive,
+  parseHeatMode,
+  resolveSignTimestampMs,
+  safeModeDeadline,
+  type ShardClock,
+} from '@core/world-map-stats';
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ResourceIcon} from '@/components/ResourceIcon';
@@ -55,6 +61,7 @@ interface WorldMapRoomCardProps {
   shard: string;
   stat: MapRoomStat | undefined;
   owner: MapRoomUser | undefined;
+  signer?: MapRoomUser | undefined;
   displayMode: WorldMapDisplayMode;
   shardClock?: ShardClock | null;
   currentUserId: string | null;
@@ -166,6 +173,7 @@ export function WorldMapRoomCard({
   shard,
   stat,
   owner,
+  signer,
   displayMode,
   shardClock,
   currentUserId,
@@ -185,7 +193,16 @@ export function WorldMapRoomCard({
   const useGlass = Platform.OS === 'ios' && isLiquidGlassAvailable();
   const [, refresh] = React.useReducer(n => n + 1, 0);
   React.useEffect(() => {
-    if (!stat?.openTime && !stat?.noviceUntil && !stat?.respawnUntil && !stat?.safeModeUntil) return;
+    if (
+      !stat?.openTime &&
+      !stat?.noviceUntil &&
+      !stat?.respawnUntil &&
+      !stat?.safeModeUntil &&
+      !stat?.sign?.datetime &&
+      !stat?.sign?.time
+    ) {
+      return;
+    }
     const timer = setInterval(refresh, 30000);
     return () => clearInterval(timer);
   }, [stat]);
@@ -210,6 +227,24 @@ export function WorldMapRoomCard({
     : isSourceKeeper
       ? 'Source Keeper'
       : (resolvedOwner?.username ?? '');
+
+  const signText = stat?.sign?.text?.trim() ? stat.sign.text : null;
+  const resolvedSigner = signer && signer.username ? signer : undefined;
+  const isSignerInvader = resolvedSigner ? isInvaderUser(resolvedSigner.id, resolvedSigner.username) : false;
+  const isSignerSourceKeeper = resolvedSigner ? isSourceKeeperUser(resolvedSigner.id, resolvedSigner.username) : false;
+  const isSignerNpc = Boolean(
+    resolvedSigner && (isNpcUserId(resolvedSigner.id) || isSignerInvader || isSignerSourceKeeper),
+  );
+  const resolvedSignerUsername = resolvedSigner
+    ? isSignerInvader
+      ? 'Invader'
+      : isSignerSourceKeeper
+        ? 'Source Keeper'
+        : resolvedSigner.username
+    : '';
+  const signTimestampMs = signText ? resolveSignTimestampMs(stat?.sign, shardClock) : null;
+  const signRelativeTime =
+    signTimestampMs !== null ? formatRelativeTime(signTimestampMs, nowMs, locale) : null;
 
   const metricLabel = parseHeatMode(displayMode)
     ? modeMeta.label + ' · ' + (stat?.loadedModes[displayMode]
@@ -382,8 +417,8 @@ export function WorldMapRoomCard({
         )
       ) : null}
 
-      {/* Mineral + Metric + Sign chips */}
-      {stat?.isPowerEnabled || stat?.mineral || metricLabel || stat?.sign?.text ? (
+      {/* Mineral + Metric chips */}
+      {stat?.isPowerEnabled || stat?.mineral || metricLabel ? (
         <View style={styles.metaRow}>
           {stat?.isPowerEnabled ? (
             <View style={[styles.metaChip, {backgroundColor: innerPillBg}]}>
@@ -440,10 +475,78 @@ export function WorldMapRoomCard({
         </View>
       ) : null}
 
-      {stat?.sign?.text ? (
-        <Text style={[styles.signText, {color: palette.textSecondary}]} numberOfLines={1}>
-          {t('components.worldRoomSheet.signPrefix', {text: stat.sign.text})}
-        </Text>
+      {signText ? (
+        <View style={[styles.signCard, {backgroundColor: innerPillBg}]}>
+          <Text style={[styles.signLabel, {color: palette.textSecondary}]}>
+            {t('components.worldRoomSheet.signLabel')}
+          </Text>
+          <Text style={[styles.signBody, {color: palette.textPrimary}]}>
+            {`"${signText}"`}
+          </Text>
+          {resolvedSigner || signRelativeTime ? (
+            <View style={styles.signMeta}>
+              {resolvedSigner ? (
+                isSignerNpc ? (
+                  <View style={styles.signSignerRow}>
+                    <Text style={[styles.signMetaDash, {color: palette.textSecondary}]}>—</Text>
+                    <View style={styles.signBadgeWrap}>
+                      <PlayerBadge
+                        username={resolvedSignerUsername}
+                        badge={resolvedSigner.badge}
+                        serverUrl={serverUrl}
+                        token={token}
+                        mode={mode}
+                        size={15}
+                      />
+                    </View>
+                    <Text
+                      style={[styles.signSignerName, {color: palette.textSecondary}]}
+                      numberOfLines={1}>
+                      {resolvedSignerUsername}
+                    </Text>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('components.worldRoomSheet.viewProfileA11y', {
+                      username: resolvedSignerUsername,
+                    })}
+                    hitSlop={6}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenPlayerProfile(resolvedSigner);
+                    }}
+                    style={({pressed}) => [
+                      styles.signSignerRow,
+                      {opacity: pressed ? 0.65 : 1},
+                    ]}>
+                    <Text style={[styles.signMetaDash, {color: palette.textSecondary}]}>—</Text>
+                    <View style={styles.signBadgeWrap}>
+                      <PlayerBadge
+                        username={resolvedSignerUsername}
+                        badge={resolvedSigner.badge}
+                        serverUrl={serverUrl}
+                        token={token}
+                        mode={mode}
+                        size={15}
+                      />
+                    </View>
+                    <Text
+                      style={[styles.signSignerName, {color: palette.textPrimary}]}
+                      numberOfLines={1}>
+                      {resolvedSignerUsername}
+                    </Text>
+                  </Pressable>
+                )
+              ) : null}
+              {signRelativeTime ? (
+                <Text style={[styles.signTimeText, {color: palette.textMuted}]}>
+                  {signRelativeTime}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
       ) : null}
 
       {/* Action Buttons */}
@@ -993,9 +1096,50 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 4,
   },
-  signText: {
+  signCard: {
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  signLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  signBody: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '400',
+  },
+  signMeta: {
+    alignItems: 'flex-end',
+    gap: 2,
+    marginTop: 2,
+  },
+  signSignerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+  },
+  signMetaDash: {
     fontSize: 11.5,
-    fontStyle: 'italic',
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  signBadgeWrap: {
+    flexShrink: 0,
+  },
+  signSignerName: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  signTimeText: {
+    fontSize: 11,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   actionRow: {
     flexDirection: 'row',

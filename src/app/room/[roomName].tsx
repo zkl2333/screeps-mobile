@@ -378,6 +378,12 @@ export default function RoomHistoryScreen() {
 
   const neighbors = useMemo(() => computeNeighborRooms(activeRoomName), [activeRoomName]);
   const myRooms = useMemo(() => overview?.rooms ?? [], [overview?.rooms]);
+  const shardClock = useMemo(() => {
+    const tick = overview?.shardTimes?.[activeShard];
+    const tickMs = overview?.shardInfos?.find(info => info.name === activeShard)?.tickDurationMs;
+    if (!overview || !tick || !tickMs) return null;
+    return {tick, tickMs, sampledAt: Date.parse(overview.collectedAt)};
+  }, [overview, activeShard]);
 
   const handleSelectTile = useCallback(
     (tile: LiveRoomTileCoord) => {
@@ -928,6 +934,7 @@ export default function RoomHistoryScreen() {
           terrainChar={selectedTerrainChar}
           users={roomState.users}
           gameTime={roomState.gameTime}
+          shardClock={shardClock}
           currentUserId={effectiveUserId}
           summary={normalized.summary}
           serverUrl={serverUrl}

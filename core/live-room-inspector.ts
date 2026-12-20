@@ -1,5 +1,5 @@
 import type {OfficialBadgeParams} from './badge.ts';
-import {formatNumber, formatPercent, formatTicks} from './format.ts';
+import {formatNumber, formatPercent, formatRelativeTime, formatTicks} from './format.ts';
 import {
   en,
   getActiveLocale,
@@ -14,6 +14,11 @@ import {
 } from './live-room-state.ts';
 import {getMarketResourceInfo} from './market.ts';
 import {getOperatorPowerById, getPowerCreepClassLabel} from './power-creeps.ts';
+import {
+  parseSignDatetime,
+  resolveSignTimestampMs,
+  type ShardClock,
+} from './world-map-stats.ts';
 
 export const CONTROLLER_LEVEL_PROGRESS_TOTAL: Readonly<Record<number, number>> = {
   1: 200,
@@ -282,6 +287,17 @@ export interface ObjectInspectSpawning {
 
 export interface BuildObjectInspectContext {
   tileObjects?: readonly LiveRoomObject[];
+  shardClock?: ShardClock | null;
+}
+
+export interface ObjectInspectSign {
+  label: string;
+  text: string;
+  signer: ObjectInspectOwner | null;
+  datetime: number | null;
+  time: number | null;
+  timestampMs: number | null;
+  relativeTime: string | null;
 }
 
 export interface ObjectInspectProgress {
@@ -304,6 +320,7 @@ export interface ObjectInspectReport {
   owner: ObjectInspectOwner | null;
   spawning: ObjectInspectSpawning | null;
   progress?: ObjectInspectProgress;
+  sign?: ObjectInspectSign;
   store: ObjectStoreSummary;
   body: CreepBodySummary | null;
   ttl: number | null;
@@ -1291,6 +1308,47 @@ function resolveOwner(
   };
 }
 
+function resolveControllerSignOwner(
+  rawSign: NonNullable<LiveRoomObject['sign']>,
+  users: Record<string, LiveRoomUser>,
+  currentUserId: string | null,
+): ObjectInspectOwner | null {
+  const uid = typeof rawSign.user === 'string' && rawSign.user.trim() ? rawSign.user.trim() : '';
+  if (uid === '2') {
+    return {
+      userId: '2',
+      username: 'Invader',
+      isNpc: true,
+      isMe: false,
+      badge: null,
+    };
+  }
+  if (uid === '3') {
+    return {
+      userId: '3',
+      username: 'Source Keeper',
+      isNpc: true,
+      isMe: false,
+      badge: null,
+    };
+  }
+
+  const meta = uid && isPlainObject(users) ? users[uid] : undefined;
+  const username =
+    (typeof meta?.username === 'string' && meta.username.trim()) ||
+    (typeof rawSign.username === 'string' && rawSign.username.trim()) ||
+    '';
+  if (!username) return null;
+
+  return {
+    userId: uid,
+    username,
+    isNpc: false,
+    isMe: Boolean(currentUserId && uid && uid === currentUserId),
+    badge: (meta?.badge && typeof meta.badge === 'object' ? meta.badge : null) as OfficialBadgeParams | null,
+  };
+}
+
 function resolveTickDelta(targetTick: unknown, gameTime: number | null): number | null {
   const target = finiteNumber(targetTick);
   if (target === null || gameTime === null) return null;
@@ -1398,6 +1456,7 @@ export function buildObjectInspectSections(
 
   const sections: InspectSection[] = [];
   let progress: ObjectInspectProgress | undefined;
+  let sign: ObjectInspectSign | undefined;
 
   // 1. Base status section (only non-duplicated extra fields; omit card entirely when empty)
   const baseRows: InspectMetricRow[] = [];
@@ -1595,15 +1654,23 @@ export function buildObjectInspectSections(
       });
     }
 
-    if (obj.sign?.text) {
-      const signer =
-        obj.sign.username ||
-        (obj.sign.user && users[obj.sign.user]?.username) ||
-        '';
-      ctrlRows.push({
+    if (obj.sign?.text && obj.sign.text.trim().length > 0) {
+      const signDatetime = parseSignDatetime(obj.sign.datetime);
+      const signTime = finiteNumber(obj.sign.time);
+      const timestampMs = resolveSignTimestampMs(
+        {datetime: signDatetime, time: signTime},
+        context?.shardClock,
+      );
+      sign = {
         label: t('inspector.fields.controllerSign', opts),
-        value: signer ? `${obj.sign.text} — ${signer}` : obj.sign.text,
-      });
+        text: obj.sign.text,
+        signer: resolveControllerSignOwner(obj.sign, users, currentUserId),
+        datetime: signDatetime,
+        time: signTime,
+        timestampMs,
+        relativeTime:
+          timestampMs !== null ? formatRelativeTime(timestampMs, nowMs, activeLocale) : null,
+      };
     }
 
     sections.push({
@@ -2199,6 +2266,7 @@ export function buildObjectInspectSections(
     owner,
     spawning,
     ...(progress ? {progress} : {}),
+    ...(sign ? {sign} : {}),
     store,
     body,
     ttl,

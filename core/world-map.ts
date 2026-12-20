@@ -4,7 +4,13 @@ import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {getDemoWorldMapRoomSkin} from './room-decorations.ts';
 import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
-import {heatMetrics, heatModes, parseHeatMode, type HeatMode} from './world-map-stats.ts';
+import {
+  heatMetrics,
+  heatModes,
+  parseHeatMode,
+  parseSignDatetime,
+  type HeatMode,
+} from './world-map-stats.ts';
 import {formatRoomName, getWorldBoundsFromSize, isWithinWorldBounds, classifyRoomSector, parseRoomName} from './world-coords.ts';
 
 export type WorldMapDisplayMode =
@@ -279,6 +285,7 @@ export interface MapRoomSign {
   user: string | null;
   text: string;
   time: number | null;
+  datetime?: number | null;
 }
 
 export interface MapRoomFloorSkin {
@@ -1009,6 +1016,7 @@ export function normalizeMapStatsResponse(
           user: typeof signObj.user === 'string' ? signObj.user : null,
           text: signObj.text,
           time: parseTimestamp(signObj.time),
+          datetime: parseSignDatetime(signObj.datetime),
         }
       : null;
 
@@ -1526,6 +1534,10 @@ export function createDemoWorldMapState(
               user: 'demo_user_001',
               text: t('demo.roomDemo.worldSign', {roomName}),
               time: 68_410_000,
+              datetime:
+                roomName === 'W14N23'
+                  ? nowMs - 138 * 60_000
+                  : nowMs - (((seed % 48) + 1) * 60 * 60_000),
             }
           : null,
       mineral,

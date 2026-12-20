@@ -1466,7 +1466,9 @@ test('buildObjectInspectSections suppresses 0/0 and controller hits while fallin
     const rcl0Rows = rcl0.sections.find(s => s.id === 'controller')?.rows ?? [];
     assert.ok(rcl0Rows.some(r => r.label === 'RCL 等级' && r.value === 'RCL 0'));
     assert.ok(rcl0Rows.some(r => r.label === '预订状态' && r.value.includes('SeasonAce')));
-    assert.ok(rcl0Rows.some(r => r.label === '控制器签名' && r.value.includes('Outpost')));
+    assert.equal(rcl0Rows.some(r => r.label === '控制器签名'), false);
+    assert.equal(rcl0.sign?.text, 'Outpost');
+    assert.equal(rcl0.sign?.signer?.username, 'SeasonAce');
     assert.equal(rcl0Rows.some(r => r.label === '升级进度'), false);
 
     // RCL 5 carrying hits: 0, hitsMax: 0, progressTotal: 0 -> falls back to level table, no duplicate detail row
@@ -2425,4 +2427,107 @@ test('live room inspector localizes resource titles, lab compounds, nuker, unkno
       .find(s => s.id === 'extra')
       ?.rows.some(r => r.label === '资源类型' && r.value === 'Power'),
   );
+});
+
+test('buildObjectInspectSections exposes full multiline controller sign with signer badge and relative time', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowTick = 100_000;
+  const badge = {type: 14, color1: '#0A84FF', color2: '#30D158', color3: '#FFD60A', param: 36, flip: false};
+  const signText = '⚡ Base Online\n🛡 Def: 6/6 · 📦 580k\n🧪 XGH2O ready';
+  const users = {
+    u1: {_id: 'u1', username: 'Commander', badge},
+  };
+
+  const withDatetime = buildObjectInspectSections(
+    {
+      _id: 'ctrl_sign_dt',
+      type: 'controller',
+      x: 10,
+      y: 12,
+      user: 'u1',
+      level: 8,
+      sign: {
+        user: 'u1',
+        text: signText,
+        time: nowTick - 5_000,
+        datetime: new Date(nowMs - 2 * 3_600_000).toISOString(),
+      },
+    },
+    users,
+    nowTick,
+    'u1',
+    nowMs,
+    'en',
+    {shardClock: {tick: nowTick, tickMs: 3_000, sampledAt: nowMs}},
+  );
+  assert.equal(withDatetime.sign?.text, signText);
+  assert.equal(withDatetime.sign?.signer?.username, 'Commander');
+  assert.deepEqual(withDatetime.sign?.signer?.badge, badge);
+  assert.equal(withDatetime.sign?.signer?.isMe, true);
+  assert.equal(withDatetime.sign?.timestampMs, nowMs - 2 * 3_600_000);
+  assert.equal(withDatetime.sign?.relativeTime, '2h ago');
+  assert.equal(
+    withDatetime.sections.find(s => s.id === 'controller')?.rows.some(r => r.label === 'Controller Sign'),
+    false,
+  );
+
+  // Unknown userId must not leak raw 24-hex id; shardClock fallback computes relative time from tick
+  const rawUid = '507f1f77bcf86cd799439011';
+  const tickFallback = buildObjectInspectSections(
+    {
+      _id: 'ctrl_sign_tick',
+      type: 'controller',
+      x: 10,
+      y: 12,
+      level: 0,
+      sign: {
+        user: rawUid,
+        text: 'Tick-only sign',
+        time: nowTick - 100,
+      },
+    },
+    users,
+    nowTick,
+    null,
+    nowMs,
+    'zh-Hans',
+    {shardClock: {tick: nowTick, tickMs: 3_000, sampledAt: nowMs}},
+  );
+  assert.equal(tickFallback.sign?.text, 'Tick-only sign');
+  assert.equal(tickFallback.sign?.signer, null);
+  assert.equal(tickFallback.sign?.timestampMs, nowMs - 300_000);
+  assert.equal(tickFallback.sign?.relativeTime, '5 分钟前');
+
+  // Without datetime or shardClock, relativeTime is omitted
+  const noClock = buildObjectInspectSections(
+    {
+      _id: 'ctrl_sign_noclock',
+      type: 'controller',
+      x: 10,
+      y: 12,
+      level: 0,
+      sign: {
+        user: '2',
+        text: 'NPC sign',
+        time: nowTick - 100,
+      },
+    },
+    users,
+    nowTick,
+    null,
+    nowMs,
+    'en',
+  );
+  assert.equal(noClock.sign?.signer?.username, 'Invader');
+  assert.equal(noClock.sign?.signer?.isNpc, true);
+  assert.equal(noClock.sign?.timestampMs, null);
+  assert.equal(noClock.sign?.relativeTime, null);
+
+  // Demo room controller carries multiline emoji sign with datetime and resolvable user
+  const demoSession = createDemoLiveRoomSession('W14N23', 'shard0');
+  const demoCtrl = demoSession.state.objects.demo_controller;
+  assert.ok(demoCtrl?.sign?.text && demoCtrl.sign.text.includes('\n'));
+  assert.ok(demoCtrl.sign.text.length <= 100);
+  assert.ok(typeof demoCtrl.sign.datetime === 'number' && demoCtrl.sign.datetime > 0);
+  assert.ok(demoCtrl.sign.user && demoSession.state.users[demoCtrl.sign.user]?.badge);
 });
