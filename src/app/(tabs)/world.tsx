@@ -65,7 +65,11 @@ import {
 } from '@core/world-coords';
 import {parseHeatMode} from '@core/world-map-stats';
 import {getDemoWorldRooms, getDisplayModeMeta, parseWorldSearch, pickRandomWorldRoom, type MapRoomUser} from '@core/world-map';
-import {planSeamlessNavigationDispatch} from '@core/world-navigation';
+import {
+  evaluateSeamlessShardSwitchResult,
+  planSeamlessNavigationDispatch,
+  resolveSeamlessNavigationExecution,
+} from '@core/world-navigation';
 import {
   isShardCompatibleWithServer,
   resolveWorldMapAvailableShards,
@@ -570,6 +574,15 @@ export default function WorldScreen() {
       return;
     }
 
+    const execution = resolveSeamlessNavigationExecution({
+      plan,
+      pendingShard: pendingNavigation.shard,
+      isSessionReady: getActiveShardSession()?.key === accountKey,
+    });
+    if (execution.kind === 'noop' || execution.kind === 'wait_for_session') {
+      return;
+    }
+
     // Consume first to prevent duplicate execution across re-renders
     clearPendingNavigation(pendingNavigation.seq);
     startRoomReqSeqRef.current += 1;
@@ -584,49 +597,69 @@ export default function WorldScreen() {
     setShardPickerOpen(false);
     closePlayerProfile();
 
-    if (!setShard(pendingNavigation.shard)) return;
-    if (plan.kind === 'switch_shard') {
+    const setShardSucceeded = setShard(pendingNavigation.shard);
+    if (
+      evaluateSeamlessShardSwitchResult({
+        planKind: execution.kind,
+        setShardSucceeded,
+      }) === 'abort_unavailable'
+    ) {
+      useWorldMapStore.getState().setNotice(
+        t('screens.world.navigationShardUnavailable', {
+          shard: pendingNavigation.shard,
+        }),
+      );
+      return;
+    }
+
+    ensureBoundsIncludeRooms([execution.roomName], execution.targetShard);
+
+    if (execution.kind === 'switch_shard') {
       setPendingFocusRoom({
-        shard: plan.targetShard,
-        roomName: plan.roomName,
-        enterLive: plan.enterLive,
+        shard: execution.targetShard,
+        roomName: execution.roomName,
+        enterLive: execution.enterLive,
       });
       setFocusedLiveRoom(null);
-      if (!plan.enterLive) {
-        selectRoom(plan.roomName);
+      if (!execution.enterLive) {
+        selectRoom(execution.roomName);
       }
       return;
     }
 
-    if (plan.kind === 'queue_until_ready') {
+    if (execution.kind === 'queue_until_ready') {
       setPendingFocusRoom({
-        shard: plan.targetShard,
-        roomName: plan.roomName,
-        enterLive: plan.enterLive,
+        shard: execution.targetShard,
+        roomName: execution.roomName,
+        enterLive: execution.enterLive,
       });
-      if (!plan.enterLive) {
-        selectRoom(plan.roomName);
+      if (!execution.enterLive) {
+        selectRoom(execution.roomName);
       }
       return;
     }
 
     setPendingFocusRoom(null);
-    if (plan.kind === 'fit_live_now') {
+    if (execution.kind === 'fit_live_now') {
       selectRoom(null);
-      seamlessRef.current?.fitLiveRoom(plan.roomName, true);
+      seamlessRef.current?.fitLiveRoom(execution.roomName, true);
     } else {
-      selectRoom(plan.roomName);
-      seamlessRef.current?.focusRoom(plan.roomName, 108, true);
+      selectRoom(execution.roomName);
+      seamlessRef.current?.focusRoom(execution.roomName, 108, true);
     }
   }, [
+    accountKey,
+    accountSessionKey,
     clearPendingNavigation,
     closePlayerProfile,
+    ensureBoundsIncludeRooms,
     isFocused,
     markUserInteracted,
     pendingNavigation,
     selectRoom,
     setShard,
     shard,
+    t,
     worldReady,
   ]);
 

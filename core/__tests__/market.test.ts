@@ -57,6 +57,7 @@ import {
   resolveHeroPriceFontSize,
   resolveMoneyHistoryCounterparty,
   resolveMoneyHistoryDetailParties,
+  resolveMoneyHistoryRoomShard,
   resolveResourceDetailHeldAmount,
   sanitizeMarketRoomName,
   shouldShowMarketCodeInline,
@@ -1411,9 +1412,129 @@ test('normalizeMoneyHistory extracts shard across top-level, market, and order f
     assert.equal(entries[4].id, 'blank-shard-no-market');
     assert.equal(entries[4].shard, null);
     assert.equal(entries[4].detail, null);
+
+    const feeSubEntries = normalizeMoneyHistory(
+      {
+        ok: 1,
+        list: [
+          {
+            _id: 'extend-shard',
+            date: '2026-12-16T01:30:00.000Z',
+            type: 'market.fee',
+            change: -500,
+            balance: 4_878_800,
+            market: {
+              extendOrder: {
+                shard: ' shard2 ',
+                orderId: 'ord_extend_1',
+                addAmount: 100,
+              },
+            },
+          },
+          {
+            _id: 'change-price-shard',
+            date: '2026-12-16T01:00:00.000Z',
+            type: 'market.fee',
+            change: -300,
+            balance: 4_878_500,
+            market: {
+              changeOrderPrice: {
+                shard: ' shard3 ',
+                orderId: 'ord_price_1',
+                oldPrice: 10,
+                newPrice: 12,
+              },
+            },
+          },
+          {
+            _id: 'extend-over-change-price',
+            date: '2026-12-16T00:30:00.000Z',
+            type: 'market.fee',
+            change: -200,
+            balance: 4_878_300,
+            market: {
+              order: {
+                shard: '   ',
+              },
+              extendOrder: {
+                shard: 'shard1',
+              },
+              changeOrderPrice: {
+                shard: 'shard3',
+              },
+            },
+          },
+        ],
+      },
+      'zh-Hans',
+    );
+    assert.equal(feeSubEntries[0].id, 'extend-shard');
+    assert.equal(feeSubEntries[0].shard, 'shard2');
+    assert.equal(feeSubEntries[1].id, 'change-price-shard');
+    assert.equal(feeSubEntries[1].shard, 'shard3');
+    assert.equal(feeSubEntries[2].id, 'extend-over-change-price');
+    assert.equal(feeSubEntries[2].shard, 'shard1');
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('resolveMoneyHistoryRoomShard avoids silent active-shard fallback on multi-shard servers', () => {
+  assert.equal(
+    resolveMoneyHistoryRoomShard(' shard3 ', {
+      fallbackShard: 'shard0',
+      hasMultipleShards: true,
+    }),
+    'shard3',
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard('shard2', {
+      fallbackShard: 'shard0',
+      hasMultipleShards: false,
+    }),
+    'shard2',
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard('   ', {
+      fallbackShard: ' shard0 ',
+      hasMultipleShards: false,
+    }),
+    'shard0',
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard(null, {
+      fallbackShard: 'shard1',
+      hasMultipleShards: false,
+    }),
+    'shard1',
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard(undefined, {
+      fallbackShard: 'shard0',
+      hasMultipleShards: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard('   ', {
+      fallbackShard: 'shard0',
+      hasMultipleShards: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard(null, {
+      fallbackShard: '   ',
+      hasMultipleShards: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveMoneyHistoryRoomShard(undefined, {
+      hasMultipleShards: false,
+    }),
+    null,
+  );
 });
 
 test('formatOrdersCountLabel handles English singular/plural and keeps Chinese count uniform', () => {

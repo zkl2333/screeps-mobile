@@ -297,6 +297,7 @@ interface WorldMapState {
   requestSeamlessRoomNavigation: (params: SeamlessRoomNavigationInput) => void;
   clearPendingNavigation: (seq?: number) => void;
   clearError: () => void;
+  setNotice: (notice: string | null) => void;
   clearNotice: () => void;
 
   ensureWorldSize: (params: WorldMapClientParams, shard: string) => Promise<WorldBounds>;
@@ -470,6 +471,8 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
     },
 
     clearError: () => set({error: null, errorIsRateLimited: false}),
+
+    setNotice: notice => set({notice}),
 
     clearNotice: () => set({notice: null}),
 

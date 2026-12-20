@@ -289,6 +289,7 @@ export const screens = {
     statusConnecting: 'Connecting',
     invalidCoord: 'Enter a valid room coordinate (e.g. W14N23)',
     outOfBounds: '{{roomName}} is outside {{shard}} world bounds',
+    navigationShardUnavailable: 'Cannot switch to {{shard}} on the current server',
     backToWorldA11y: 'Back to world map',
     switchMyRoomsA11y: 'Switch my rooms',
     resumeLiveA11y: 'Resume live stream',

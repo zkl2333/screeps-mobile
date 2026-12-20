@@ -82,6 +82,7 @@ import {useMarketStore, type MarketTabKey} from '@/stores/useMarketStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
+import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
 import {
@@ -420,10 +421,12 @@ function AccountMarket() {
       return;
     }
     if (action.kind === 'room') {
-      router.push({
-        pathname: '/room/[roomName]',
-        params: {roomName: action.roomName, shard: action.shard},
+      useWorldMapStore.getState().requestSeamlessRoomNavigation({
+        shard: action.shard,
+        roomName: action.roomName,
+        enterLive: true,
       });
+      router.navigate('/(tabs)/world');
       return;
     }
     if (action.kind === 'playerProfile') {
@@ -1403,6 +1406,7 @@ function AccountMarket() {
         }
         item={selectedHistoryItem}
         fallbackShard={activeShard}
+        hasMultipleShards={hasMultipleShards}
         currentUserId={userId}
         serverUrl={serverUrl}
         token={token}

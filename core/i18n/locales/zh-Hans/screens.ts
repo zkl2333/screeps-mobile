@@ -291,6 +291,7 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
     statusConnecting: '连接中',
     invalidCoord: '请输入有效坐标（如 W14N23）',
     outOfBounds: '{{roomName}} 超出 {{shard}} 世界边界',
+    navigationShardUnavailable: '无法切换到 {{shard}}，当前服务器不包含该 Shard',
     backToWorldA11y: '返回大地图',
     switchMyRoomsA11y: '切换我的房间',
     resumeLiveA11y: '恢复实时流',

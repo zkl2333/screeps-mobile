@@ -35,6 +35,7 @@ import {
   formatMoneyHistoryUnitPrice,
   getMarketResourceInfo,
   resolveMoneyHistoryDetailParties,
+  resolveMoneyHistoryRoomShard,
   type MoneyHistoryDetailCounterparty,
   type MoneyHistoryEntry,
   type MoneyHistoryMoreInfoRow,
@@ -55,6 +56,7 @@ export interface MoneyHistoryDetailSheetProps {
   visible: boolean;
   item: MoneyHistoryEntry | null;
   fallbackShard: string;
+  hasMultipleShards?: boolean;
   currentUserId?: string | null;
   serverUrl?: string;
   token?: string | null;
@@ -72,6 +74,7 @@ export function MoneyHistoryDetailSheet({
   visible,
   item,
   fallbackShard,
+  hasMultipleShards = false,
   currentUserId,
   serverUrl,
   token,
@@ -181,7 +184,11 @@ export function MoneyHistoryDetailSheet({
   const resourceInfo = activeItem.resourceType
     ? getMarketResourceInfo(activeItem.resourceType, locale)
     : null;
-  const effectiveShard = activeItem.shard ?? fallbackShard;
+  const roomShard = resolveMoneyHistoryRoomShard(activeItem.shard, {
+    fallbackShard,
+    hasMultipleShards: Boolean(hasMultipleShards),
+  });
+  const orderBookShard = activeItem.shard ?? fallbackShard;
 
   let primaryTitle: string;
   if (resourceInfo) {
@@ -241,6 +248,10 @@ export function MoneyHistoryDetailSheet({
     activeItem,
     currentUserId,
   );
+  const hasAnyRoom = Boolean(
+    myRoomName || counterparties.some(party => Boolean(party.roomName)),
+  );
+  const showShardRow = Boolean(activeItem.shard) || hasAnyRoom;
   const hasPartiesCard = counterparties.length > 0 || Boolean(myRoomName);
 
   const handleClose = () => {
@@ -426,6 +437,21 @@ export function MoneyHistoryDetailSheet({
                 separator={nextSeparator()}
               />
 
+              {showShardRow ? (
+                <DetailRow
+                  label={t('components.moneyHistoryDetail.shardLabel')}
+                  separator={nextSeparator()}>
+                  <Text
+                    selectable
+                    style={[
+                      styles.detailValue,
+                      {color: roomShard ? palette.textPrimary : palette.textMuted},
+                    ]}>
+                    {roomShard ?? t('components.moneyHistoryDetail.shardUnknown')}
+                  </Text>
+                </DetailRow>
+              ) : null}
+
               <DetailRow
                 label={t('components.moneyHistoryDetail.timeLabel')}
                 separator={nextSeparator()}
@@ -464,7 +490,7 @@ export function MoneyHistoryDetailSheet({
                             : `room:${party.role}:${party.roomName}`
                       }
                       party={party}
-                      shard={effectiveShard}
+                      shard={roomShard}
                       serverUrl={serverUrl}
                       token={token}
                       mode={mode}
@@ -479,7 +505,7 @@ export function MoneyHistoryDetailSheet({
                   {myRoomName ? (
                     <MyRoomRow
                       roomName={myRoomName}
-                      shard={effectiveShard}
+                      shard={roomShard}
                       role={myRoomRole}
                       separator={counterparties.length > 0}
                       onOpenRoom={onOpenRoom}
@@ -496,7 +522,7 @@ export function MoneyHistoryDetailSheet({
                   accessibilityRole="button"
                   onPress={() => {
                     void Haptics.selectionAsync();
-                    onOpenOrderBook(activeItem.resourceType!, effectiveShard);
+                    onOpenOrderBook(activeItem.resourceType!, orderBookShard);
                   }}
                   style={({pressed}) => [
                     styles.resourceActionBtn,
@@ -524,7 +550,7 @@ export function MoneyHistoryDetailSheet({
                   accessibilityRole="button"
                   onPress={() => {
                     void Haptics.selectionAsync();
-                    onOpenResourceGuide(activeItem.resourceType!, effectiveShard);
+                    onOpenResourceGuide(activeItem.resourceType!, orderBookShard);
                   }}
                   style={({pressed}) => [
                     styles.resourceActionBtn,
@@ -634,9 +660,11 @@ function DetailRow({
 
 function RoomChip({
   roomName,
+  shard,
   onPress,
 }: {
   roomName: string;
+  shard?: string | null;
   onPress?: () => void;
 }) {
   const {palette} = useTheme();
@@ -650,10 +678,13 @@ function RoomChip({
       </View>
     );
   }
+  const accessibilityLabel = shard
+    ? t('components.moneyHistoryDetail.viewRoomWithShardA11y', {shard, roomName})
+    : t('components.moneyHistoryDetail.viewRoomA11y', {roomName});
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
+      accessibilityLabel={accessibilityLabel}
       hitSlop={6}
       onPress={event => {
         event.stopPropagation();
@@ -684,7 +715,7 @@ function CounterpartyRow({
   onOpenRoom,
 }: {
   party: MoneyHistoryDetailCounterparty;
-  shard: string;
+  shard: string | null;
   serverUrl?: string;
   token?: string | null;
   mode?: 'live' | 'demo' | 'unauthenticated';
@@ -750,7 +781,7 @@ function PlayerPartyRow({
   role: 'Owner' | 'Dealer';
   userId: string;
   roomName: string | null;
-  shard: string;
+  shard: string | null;
   serverUrl?: string;
   token?: string | null;
   mode?: 'live' | 'demo' | 'unauthenticated';
@@ -834,7 +865,11 @@ function PlayerPartyRow({
         </View>
 
         {roomName ? (
-          <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
+          <RoomChip
+            roomName={roomName}
+            shard={shard}
+            onPress={shard ? () => onOpenRoom(roomName, shard) : undefined}
+          />
         ) : null}
 
         <View style={styles.trailingSlot}>
@@ -858,7 +893,7 @@ function NpcPartyRow({
   onOpenRoom,
 }: {
   roomName: string | null;
-  shard: string;
+  shard: string | null;
   separator: boolean;
   onOpenRoom: (roomName: string, shard: string) => void;
 }) {
@@ -892,7 +927,11 @@ function NpcPartyRow({
         </View>
 
         {roomName ? (
-          <RoomChip roomName={roomName} onPress={() => onOpenRoom(roomName, shard)} />
+          <RoomChip
+            roomName={roomName}
+            shard={shard}
+            onPress={shard ? () => onOpenRoom(roomName, shard) : undefined}
+          />
         ) : null}
         <View style={styles.trailingSlot} />
       </View>
@@ -909,7 +948,7 @@ function UnattributedRoomRow({
 }: {
   role: 'Owner' | 'Dealer';
   roomName: string;
-  shard: string;
+  shard: string | null;
   separator: boolean;
   onOpenRoom: (roomName: string, shard: string) => void;
 }) {
@@ -919,42 +958,54 @@ function UnattributedRoomRow({
     role === 'Owner'
       ? t('components.moneyHistoryDetail.ownerLabel')
       : t('components.moneyHistoryDetail.dealerLabel');
+  const content = (
+    <>
+      <View
+        style={[
+          styles.partyAvatarCircle,
+          {backgroundColor: isDark ? palette.bgMuted : palette.bgMuted},
+        ]}>
+        <AppIcon
+          sf="mappin.and.ellipse"
+          size={14}
+          color={palette.textSecondary}
+          fallback={<MapPin size={15} color={palette.textSecondary} />}
+        />
+      </View>
+
+      <View style={styles.partyContent}>
+        <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
+          {t('components.moneyHistoryDetail.otherRoomTitle')}
+        </Text>
+        <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+          {roleLabel}
+        </Text>
+      </View>
+
+      <RoomChip roomName={roomName} />
+      <View style={styles.trailingSlot} />
+    </>
+  );
   return (
     <>
       {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
-        onPress={() => {
-          void Haptics.selectionAsync();
-          onOpenRoom(roomName, shard);
-        }}
-        style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
-        <View
-          style={[
-            styles.partyAvatarCircle,
-            {backgroundColor: isDark ? palette.bgMuted : palette.bgMuted},
-          ]}>
-          <AppIcon
-            sf="mappin.and.ellipse"
-            size={14}
-            color={palette.textSecondary}
-            fallback={<MapPin size={15} color={palette.textSecondary} />}
-          />
-        </View>
-
-        <View style={styles.partyContent}>
-          <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
-            {t('components.moneyHistoryDetail.otherRoomTitle')}
-          </Text>
-          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
-            {roleLabel}
-          </Text>
-        </View>
-
-        <RoomChip roomName={roomName} />
-        <View style={styles.trailingSlot} />
-      </Pressable>
+      {shard ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('components.moneyHistoryDetail.viewRoomWithShardA11y', {
+            shard,
+            roomName,
+          })}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onOpenRoom(roomName, shard);
+          }}
+          style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
+          {content}
+        </Pressable>
+      ) : (
+        <View style={styles.partyRow}>{content}</View>
+      )}
     </>
   );
 }
@@ -967,7 +1018,7 @@ function MyRoomRow({
   onOpenRoom,
 }: {
   roomName: string;
-  shard: string;
+  shard: string | null;
   role: 'trade' | 'fee' | 'refund';
   separator: boolean;
   onOpenRoom: (roomName: string, shard: string) => void;
@@ -981,38 +1032,51 @@ function MyRoomRow({
         ? t('components.moneyHistoryDetail.myRoomFeeSubtitle')
         : t('components.moneyHistoryDetail.myRoomTradeSubtitle');
 
+  const content = (
+    <>
+      <View style={[styles.partyAvatarCircle, {backgroundColor: palette.accentSoft}]}>
+        <AppIcon
+          sf="mappin.and.ellipse"
+          size={15}
+          color={palette.accent}
+          fallback={<MapPin size={15} color={palette.accent} />}
+        />
+      </View>
+
+      <View style={styles.partyContent}>
+        <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
+          {t('components.moneyHistoryDetail.myRoomTitle')}
+        </Text>
+        <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+
+      <RoomChip roomName={roomName} />
+      <View style={styles.trailingSlot} />
+    </>
+  );
+
   return (
     <>
       {separator ? <View style={[styles.hairline, {backgroundColor: palette.separator}]} /> : null}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('components.moneyHistoryDetail.viewRoomA11y', {roomName})}
-        onPress={() => {
-          void Haptics.selectionAsync();
-          onOpenRoom(roomName, shard);
-        }}
-        style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
-        <View style={[styles.partyAvatarCircle, {backgroundColor: palette.accentSoft}]}>
-          <AppIcon
-            sf="mappin.and.ellipse"
-            size={15}
-            color={palette.accent}
-            fallback={<MapPin size={15} color={palette.accent} />}
-          />
-        </View>
-
-        <View style={styles.partyContent}>
-          <Text style={[styles.partyName, {color: palette.textPrimary}]} numberOfLines={1}>
-            {t('components.moneyHistoryDetail.myRoomTitle')}
-          </Text>
-          <Text style={[styles.partySub, {color: palette.textSecondary}]} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        </View>
-
-        <RoomChip roomName={roomName} />
-        <View style={styles.trailingSlot} />
-      </Pressable>
+      {shard ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('components.moneyHistoryDetail.viewRoomWithShardA11y', {
+            shard,
+            roomName,
+          })}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onOpenRoom(roomName, shard);
+          }}
+          style={({pressed}) => [styles.partyRow, pressed && {backgroundColor: palette.bgPressed}]}>
+          {content}
+        </Pressable>
+      ) : (
+        <View style={styles.partyRow}>{content}</View>
+      )}
     </>
   );
 }

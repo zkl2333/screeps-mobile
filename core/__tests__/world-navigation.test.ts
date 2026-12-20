@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  evaluateSeamlessShardSwitchResult,
   normalizeSeamlessRoomNavigation,
   planSeamlessNavigationDispatch,
+  resolveSeamlessNavigationExecution,
   shouldClearPendingNavigation,
 } from '../world-navigation.ts';
 
@@ -137,5 +139,124 @@ test('planSeamlessNavigationDispatch handles focus, shard switching, cold boot, 
       pending: pendingWorld,
     }),
     {kind: 'focus_world_now', roomName: 'E23S11'},
+  );
+});
+
+test('resolveSeamlessNavigationExecution waits for session on cross-shard switch only', () => {
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {kind: 'noop'},
+      pendingShard: 'shard2',
+      isSessionReady: false,
+    }),
+    {kind: 'noop'},
+  );
+
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {
+        kind: 'switch_shard',
+        targetShard: 'shard2',
+        roomName: 'W5N5',
+        enterLive: true,
+      },
+      pendingShard: 'shard2',
+      isSessionReady: false,
+    }),
+    {kind: 'wait_for_session'},
+  );
+
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {
+        kind: 'switch_shard',
+        targetShard: 'shard2',
+        roomName: 'W5N5',
+        enterLive: true,
+      },
+      pendingShard: 'shard2',
+      isSessionReady: true,
+    }),
+    {
+      kind: 'switch_shard',
+      targetShard: 'shard2',
+      roomName: 'W5N5',
+      enterLive: true,
+    },
+  );
+
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {
+        kind: 'queue_until_ready',
+        targetShard: 'shard1',
+        roomName: 'E1N1',
+        enterLive: false,
+      },
+      pendingShard: 'shard1',
+      isSessionReady: false,
+    }),
+    {
+      kind: 'queue_until_ready',
+      targetShard: 'shard1',
+      roomName: 'E1N1',
+      enterLive: false,
+    },
+  );
+
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {kind: 'fit_live_now', roomName: 'E1N1'},
+      pendingShard: 'shard1',
+      isSessionReady: false,
+    }),
+    {kind: 'fit_live_now', targetShard: 'shard1', roomName: 'E1N1'},
+  );
+
+  assert.deepEqual(
+    resolveSeamlessNavigationExecution({
+      plan: {kind: 'focus_world_now', roomName: 'E1N1'},
+      pendingShard: 'shard1',
+      isSessionReady: false,
+    }),
+    {kind: 'focus_world_now', targetShard: 'shard1', roomName: 'E1N1'},
+  );
+});
+
+test('evaluateSeamlessShardSwitchResult aborts only when switching shards fails', () => {
+  assert.equal(
+    evaluateSeamlessShardSwitchResult({
+      planKind: 'switch_shard',
+      setShardSucceeded: false,
+    }),
+    'abort_unavailable',
+  );
+  assert.equal(
+    evaluateSeamlessShardSwitchResult({
+      planKind: 'switch_shard',
+      setShardSucceeded: true,
+    }),
+    'proceed',
+  );
+  assert.equal(
+    evaluateSeamlessShardSwitchResult({
+      planKind: 'queue_until_ready',
+      setShardSucceeded: false,
+    }),
+    'proceed',
+  );
+  assert.equal(
+    evaluateSeamlessShardSwitchResult({
+      planKind: 'fit_live_now',
+      setShardSucceeded: false,
+    }),
+    'proceed',
+  );
+  assert.equal(
+    evaluateSeamlessShardSwitchResult({
+      planKind: 'focus_world_now',
+      setShardSucceeded: false,
+    }),
+    'proceed',
   );
 });

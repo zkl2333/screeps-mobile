@@ -1417,6 +1417,24 @@ export interface MoneyHistoryDetailParties {
 }
 
 /**
+ * Resolve the Shard to display and jump to for rooms in a money history entry.
+ * On multi-Shard servers without an explicit Shard on the entry, returns `null`
+ * instead of silently falling back to the market tab's active Shard.
+ */
+export function resolveMoneyHistoryRoomShard(
+  itemShard: string | null | undefined,
+  options: {fallbackShard?: string | null; hasMultipleShards: boolean},
+): string | null {
+  const explicit = typeof itemShard === 'string' ? itemShard.trim() : '';
+  if (explicit) return explicit;
+  if (!options.hasMultipleShards) {
+    const fallback = typeof options.fallbackShard === 'string' ? options.fallbackShard.trim() : '';
+    return fallback || null;
+  }
+  return null;
+}
+
+/**
  * Resolve the counterparty list and current user's room for the receipt-style
  * detail sheet. Current user's owner/dealer entries are excluded from
  * counterparties and routed to `myRoomName` instead.
@@ -1646,7 +1664,9 @@ function extractMoneyHistoryMarketFields(raw: ScreepsMoneyHistoryItemRaw): Extra
   const shard =
     topShard ??
     toOptionalTrimmedString(m.shard) ??
-    toOptionalTrimmedString(orderObj?.shard);
+    toOptionalTrimmedString(orderObj?.shard) ??
+    toOptionalTrimmedString(extendObj?.shard) ??
+    toOptionalTrimmedString(changePriceObj?.shard);
 
   const hasRemainingAmount = toOptionalFiniteNumber(orderObj?.remainingAmount) !== null;
   const hasTotalAmount = toOptionalFiniteNumber(orderObj?.totalAmount) !== null;
