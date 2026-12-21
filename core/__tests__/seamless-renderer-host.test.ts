@@ -2430,3 +2430,124 @@ test('UsersLayer badges draw 5% inset pure-black stroke for both claimed and res
   assert.ok(Math.abs(reservedBorder.lineWidth - reservedR * 0.1) < 1e-6);
   assert.ok(Math.abs(reservedBorder.r - (reservedR - reservedBorder.lineWidth / 2)) < 1e-6);
 });
+
+test('WorldMapRenderer colors split terminal islands distinctly and offsets island halo outside damaged ring', t => {
+  const prevCreate = (globalThis as {document?: unknown}).document;
+  const strokedArcs: Array<{cx: number; cy: number; r: number; strokeStyle: string}> = [];
+  const linkStrokes: string[] = [];
+
+  const mainCtx: Record<string, unknown> = {
+    save() {},
+    restore() {},
+    setTransform() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    clip() {},
+    setLineDash() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    fillText() {},
+    fill() {},
+    drawImage() {},
+    measureText: () => ({width: 24}),
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    globalAlpha: 1,
+    imageSmoothingEnabled: true,
+    arc(cx: number, cy: number, r: number) {
+      this._pendingArc = {cx, cy, r};
+    },
+    stroke() {
+      const arc = this._pendingArc as {cx: number; cy: number; r: number} | undefined;
+      if (arc) {
+        strokedArcs.push({...arc, strokeStyle: String(this.strokeStyle)});
+        this._pendingArc = undefined;
+      } else {
+        linkStrokes.push(String(this.strokeStyle));
+      }
+    },
+  };
+
+  const makeCanvas = (ctx: Record<string, unknown>) => ({
+    width: 0,
+    height: 0,
+    style: {},
+    getContext: () => ctx,
+  });
+
+  (globalThis as {document?: unknown}).document = {
+    createElement: () => makeCanvas({
+      save() {}, restore() {}, fillRect() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {},
+      stroke() {}, drawImage() {}, fillStyle: '#000', strokeStyle: '#000',
+    }),
+  };
+  t.after(() => {
+    (globalThis as {document?: unknown}).document = prevCreate;
+  });
+
+  const renderer = new WorldMapRenderer({
+    canvas: makeCanvas(mainCtx) as unknown as HTMLCanvasElement,
+    onAssetLoaded: () => {},
+  });
+  t.after(() => renderer.destroy());
+
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: getWorldBoundsFromSize(20),
+    currentUserId: null,
+    displayMode: 'terminal0',
+    tileBaseUrl: null,
+  });
+  // Main network: E1S0 - E2S0 - E3S0 (3 nodes)
+  // Split island: E5S0 (damaged) - E6S0 (2 nodes)
+  // Isolated singleton: E8S0 (1 node)
+  renderer.applyWorldData({
+    rooms: {
+      E1S0: {roomName: 'E1S0', status: 'normal', terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}},
+      E2S0: {roomName: 'E2S0', status: 'normal', terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}},
+      E3S0: {roomName: 'E3S0', status: 'normal', terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}},
+      E4S0: {roomName: 'E4S0', status: 'normal', terminalNode: {active: false, hits: 2_000_000, hitsMax: 2_000_000}},
+      E5S0: {roomName: 'E5S0', status: 'normal', terminalNode: {active: true, hits: 1_000_000, hitsMax: 2_000_000}},
+      E6S0: {roomName: 'E6S0', status: 'normal', terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}},
+      E8S0: {roomName: 'E8S0', status: 'normal', terminalNode: {active: true, hits: 2_000_000, hitsMax: 2_000_000}},
+    },
+  });
+
+  renderer.render({
+    viewport: {width: 960, height: 120},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 100},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+
+  // Main network & split island produce distinct link stroke colors
+  const uniqueLinkColors = new Set(linkStrokes);
+  assert.ok(uniqueLinkColors.size >= 2, 'main network and split island links must use distinct stroke colors');
+  assert.ok(uniqueLinkColors.has(TERMINAL_LINK_COLOR));
+
+  // Main network node E1S0 (cx=150) has zero halo arcs
+  const e1Arcs = strokedArcs.filter(a => Math.abs(a.cx - 150) < 1e-6);
+  assert.equal(e1Arcs.length, 0);
+
+  // Damaged split-island node E5S0 (cx=550) has damaged ring arcs plus an outer halo arc with strictly larger radius
+  const e5Arcs = strokedArcs.filter(a => Math.abs(a.cx - 550) < 1e-6);
+  assert.equal(e5Arcs.length, 3);
+  const maxDamageR = (15 / 64) * 100;
+  assert.ok(e5Arcs.some(a => a.r > maxDamageR + 2));
+
+  // Full-health island node E6S0 (cx=650) and isolated E8S0 (cx=850) each draw 1 distinct halo arc
+  const e6Halo = strokedArcs.find(a => Math.abs(a.cx - 650) < 1e-6);
+  const e8Halo = strokedArcs.find(a => Math.abs(a.cx - 850) < 1e-6);
+  assert.ok(e6Halo && e8Halo);
+  assert.notEqual(e6Halo.strokeStyle, e8Halo.strokeStyle);
+});

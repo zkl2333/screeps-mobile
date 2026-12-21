@@ -35,6 +35,17 @@ import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {isInvaderUser, isNpcUserId, isSourceKeeperUser} from '@core/badge';
 import {formatNumber} from '@core/format';
 import {computeFloatingBottomOffset} from '@core/layout';
+import {
+  EMPTY_VIEWPORT_TILE_PROGRESS,
+  resolveTileProgressVisibilityAction,
+  VIEWPORT_TILE_PROGRESS_SHOW_DELAY_MS,
+  type ViewportTileProgress,
+} from '@core/map-tile-cache';
+import {
+  TERMINAL_ISLAND_PALETTE,
+  TERMINAL_ISOLATED_NODE_COLOR,
+  TERMINAL_MAIN_NETWORK_COLOR,
+} from '@core/terminal-network';
 import {normalizeUserRoomsByShard, type PlayerProfileSummary} from '@core/leaderboard';
 import type {ObjectInspectOwner} from '@core/live-room-inspector';
 import {
@@ -328,6 +339,56 @@ export default function WorldScreen() {
   const awaitingOwnedRoom = useRef(false);
   const [worldReady, setWorldReady] = useState(false);
   const worldReadyRef = useRef(false);
+  const [tileProgress, setTileProgress] = useState<ViewportTileProgress>(EMPTY_VIEWPORT_TILE_PROGRESS);
+  const [tileProgressVisible, setTileProgressVisible] = useState(false);
+  const tileProgressVisibleRef = useRef(false);
+  tileProgressVisibleRef.current = tileProgressVisible;
+  const tileProgressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTileProgressTimer = useCallback(() => {
+    if (tileProgressTimerRef.current) {
+      clearTimeout(tileProgressTimerRef.current);
+      tileProgressTimerRef.current = null;
+    }
+  }, []);
+
+  const handleTileProgressChange = useCallback(
+    (next: ViewportTileProgress) => {
+      setTileProgress(next);
+      const action = resolveTileProgressVisibilityAction({
+        nextPhase: next.phase,
+        currentlyVisible: tileProgressVisibleRef.current,
+      });
+      if (action === 'hide') {
+        clearTileProgressTimer();
+        setTileProgressVisible(false);
+        return;
+      }
+      if (action === 'show_immediately') {
+        clearTileProgressTimer();
+        return;
+      }
+      if (!tileProgressTimerRef.current) {
+        tileProgressTimerRef.current = setTimeout(() => {
+          tileProgressTimerRef.current = null;
+          setTileProgressVisible(true);
+        }, VIEWPORT_TILE_PROGRESS_SHOW_DELAY_MS);
+      }
+    },
+    [clearTileProgressTimer],
+  );
+
+  useEffect(() => {
+    clearTileProgressTimer();
+    setTileProgress(EMPTY_VIEWPORT_TILE_PROGRESS);
+    setTileProgressVisible(false);
+  }, [clearTileProgressTimer, serverUrl, shard]);
+
+  useEffect(() => {
+    return () => {
+      clearTileProgressTimer();
+    };
+  }, [clearTileProgressTimer]);
   worldReadyRef.current = worldReady;
   const [focusedLiveRoom, setFocusedLiveRoom] = useState<string | null>(null);
   const focusedLiveRoomRef = useRef<string | null>(null);
@@ -1508,6 +1569,7 @@ export default function WorldScreen() {
         onWorldRoomDoubleTap={handleWorldRoomDoubleTap}
         onSelectTile={handleSelectLiveTile}
         onTileImageError={handleTileImageError}
+        onTileProgressChange={handleTileProgressChange}
         onWorldReady={handleWorldReady}
         onEngineError={handleSeamlessEngineError}
       />
@@ -1763,6 +1825,68 @@ export default function WorldScreen() {
                 <Text style={[styles.modePillText, {color: palette.accent}]}>{t('world.randomRoom')}</Text>
               </Pressable>
             </FloatingSurface>
+
+            {tileProgressVisible && tileProgress.phase !== 'ready' ? (
+              <FloatingSurface style={styles.modePillSurface}>
+                <View style={styles.progressPillInner} accessibilityLiveRegion="polite">
+                  {tileProgress.phase === 'fallback_retrying' ? (
+                    <View style={[styles.modeDot, {backgroundColor: palette.warning}]} />
+                  ) : (
+                    <ActivityIndicator
+                      size="small"
+                      color={tileProgress.phase === 'retrying' ? palette.warning : palette.accent}
+                      style={styles.miniSpinner}
+                    />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.progressPillText, {color: palette.textSecondary}]}>
+                    {tileProgress.phase === 'fallback_retrying'
+                      ? t('screens.world.tileFallbackRetrying', {count: tileProgress.failed})
+                      : tileProgress.phase === 'retrying'
+                        ? t('screens.world.tileRetryingProgress', {
+                            ready: tileProgress.tileReady,
+                            total: tileProgress.total,
+                          })
+                        : t('screens.world.tileLoadingProgress', {
+                            ready: tileProgress.tileReady,
+                            total: tileProgress.total,
+                          })}
+                  </Text>
+                </View>
+              </FloatingSurface>
+            ) : null}
+
+            {displayMode === 'terminal0' ? (
+              <FloatingSurface style={styles.modePillSurface}>
+                <View style={styles.terminalLegendPill}>
+                  <View style={styles.terminalLegendItem}>
+                    <View style={[styles.legendDot, {backgroundColor: TERMINAL_MAIN_NETWORK_COLOR}]} />
+                    <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
+                      {t('world.terminalLegend.main')}
+                    </Text>
+                  </View>
+                  <View style={styles.terminalLegendItem}>
+                    <View style={styles.legendDotPair}>
+                      <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[0]}]} />
+                      <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[1]}]} />
+                    </View>
+                    <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
+                      {t('world.terminalLegend.island')}
+                    </Text>
+                  </View>
+                  <View style={styles.terminalLegendItem}>
+                    <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISOLATED_NODE_COLOR}]} />
+                    <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
+                      {t('world.terminalLegend.isolated')}
+                    </Text>
+                  </View>
+                  <Text style={[styles.terminalLegendScope, {color: palette.textMuted}]}>
+                    · {t('world.terminalLegend.loadedScope')}
+                  </Text>
+                </View>
+              </FloatingSurface>
+            ) : null}
 
             {searchError ? (
               <View style={[styles.errorPill, {backgroundColor: palette.danger}]}>
@@ -2320,6 +2444,51 @@ const styles = StyleSheet.create({
   modePillText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  progressPillInner: {
+    height: 30,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  progressPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  terminalLegendPill: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  terminalLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legendDotPair: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  legendDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  terminalLegendText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  terminalLegendScope: {
+    fontSize: 11,
+    fontWeight: '500',
   },
   miniSpinner: {
     transform: [{scale: 0.72}],

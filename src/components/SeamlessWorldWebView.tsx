@@ -37,8 +37,12 @@ import {t as tCore, type SupportedLocale} from '@core/i18n';
 import {
   buildMapTileRetryContextKey,
   createMapTileRetryLivenessGuard,
+  EMPTY_VIEWPORT_TILE_PROGRESS,
   evaluateMapTileFailures,
+  isViewportTileProgressEqual,
+  summarizeViewportTileProgress,
   type MapTileRetryContext,
+  type ViewportTileProgress,
 } from '@core/map-tile-cache';
 import {
   createEmptyLiveRoomState,
@@ -217,6 +221,7 @@ export interface SeamlessWorldWebViewProps {
   onWorldRoomDoubleTap?: (roomName: string, wx: number, wy: number) => void;
   onSelectTile: (tile: LiveRoomTileCoord, roomName?: string) => void;
   onTileImageError?: (roomName: string, shard?: string) => void;
+  onTileProgressChange?: (progress: ViewportTileProgress) => void;
   onWorldReady?: () => void;
   onEngineError?: (reason: string | null) => void;
 }
@@ -266,6 +271,7 @@ export const SeamlessWorldWebView = forwardRef<
     onWorldRoomDoubleTap,
     onSelectTile,
     onTileImageError,
+    onTileProgressChange,
     onWorldReady,
     onEngineError,
   },
@@ -301,6 +307,9 @@ export const SeamlessWorldWebView = forwardRef<
   const fallbackNotifiedTilesRef = useRef(new Set<string>());
   const latestOnTileImageErrorRef = useRef(onTileImageError);
   latestOnTileImageErrorRef.current = onTileImageError;
+  const lastEmittedTileProgressRef = useRef<ViewportTileProgress>(EMPTY_VIEWPORT_TILE_PROGRESS);
+  const latestOnTileProgressChangeRef = useRef(onTileProgressChange);
+  latestOnTileProgressChangeRef.current = onTileProgressChange;
 
   const overlayOpacity = useRef(new Animated.Value(1)).current;
   const bootStageRef = useRef<SeamlessBootStage>('loading_html');
@@ -675,6 +684,68 @@ export const SeamlessWorldWebView = forwardRef<
     }
     return items;
   }, [customMapTileBaseUrl, managedTileCache, serverUrl, shard, visibleRooms, visibleWindowLod]);
+
+  const viewportTileProgress = useMemo<ViewportTileProgress>(() => {
+    void tileRevision;
+    void tileCacheResetRevision;
+    if (engineError || !managedTileCache || !serverUrl || visibleWindowLod === 'overview') {
+      return EMPTY_VIEWPORT_TILE_PROGRESS;
+    }
+    const rawItems = buildVisibleTilePrefetchItems();
+    if (rawItems.length === 0) {
+      return EMPTY_VIEWPORT_TILE_PROGRESS;
+    }
+    const progressItems = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const roomName = rawItems[i].roomName;
+      const key = mapRoomKey(shard, roomName);
+      const roomStatus = roomsByKey[key]?.status;
+      if (roomStatus === 'closed' || roomStatus === 'out of borders') {
+        continue;
+      }
+      const terrain = terrainsByKey[key];
+      const hasTerrainFallback = typeof terrain === 'string' && terrain.length === 2500;
+      const snap = getMapTileSnapshot(serverUrl, mapScope, shard, roomName);
+      progressItems.push({
+        roomName,
+        snapshot: snap,
+        hasTerrainFallback,
+      });
+    }
+    return summarizeViewportTileProgress({
+      enabled: managedTileCache && Boolean(serverUrl),
+      isOverview: false,
+      items: progressItems,
+    });
+  }, [
+    buildVisibleTilePrefetchItems,
+    engineError,
+    managedTileCache,
+    mapScope,
+    roomsByKey,
+    serverUrl,
+    shard,
+    terrainsByKey,
+    tileCacheResetRevision,
+    tileRevision,
+    visibleWindowLod,
+  ]);
+
+  useEffect(() => {
+    if (!isViewportTileProgressEqual(lastEmittedTileProgressRef.current, viewportTileProgress)) {
+      lastEmittedTileProgressRef.current = viewportTileProgress;
+      latestOnTileProgressChangeRef.current?.(viewportTileProgress);
+    }
+  }, [viewportTileProgress]);
+
+  useEffect(() => {
+    return () => {
+      if (!isViewportTileProgressEqual(lastEmittedTileProgressRef.current, EMPTY_VIEWPORT_TILE_PROGRESS)) {
+        lastEmittedTileProgressRef.current = EMPTY_VIEWPORT_TILE_PROGRESS;
+        latestOnTileProgressChangeRef.current?.(EMPTY_VIEWPORT_TILE_PROGRESS);
+      }
+    };
+  }, []);
 
   // Prefetch visible map tiles in RN persistent storage (center-out, non-overview only)
   useEffect(() => {

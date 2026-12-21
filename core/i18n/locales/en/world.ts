@@ -122,8 +122,14 @@ export const world = {
     terminal0: {
       label: 'Terminal Nodes',
       shortLabel: 'Terminal',
-      description: 'Shows Terminal node states across rooms and active orthogonal relay links.',
+      description: 'Shows Terminal node states and orthogonal links: cyan main network, distinct colors for split islands, slate gray for isolated nodes (computed from loaded rooms).',
     },
+  },
+  terminalLegend: {
+    main: 'Main',
+    island: 'Island',
+    isolated: 'Isolated',
+    loadedScope: 'Loaded area',
   },
   duration: {days: '{{value}}d', hours: '{{value}}h', minutes: '{{value}}m', remaining: '{{value}} left'},
   shortPeriods: {p8: '1h', p180: '24h', p1440: '7d'},

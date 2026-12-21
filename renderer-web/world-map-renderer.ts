@@ -30,6 +30,10 @@ import {
   type WorldMapLodDecision,
 } from '../core/seamless-map.ts';
 import {
+  analyzeTerminalNetwork,
+  type TerminalNetworkAnalysis,
+} from '../core/terminal-network.ts';
+import {
   formatRoomName,
   getWorldBoundsFromSize,
   type RoomSectorKind,
@@ -1209,6 +1213,8 @@ export class WorldMapRenderer {
   private compactStyle?: import('../core/format.ts').CompactNumberStyle;
 
   private rooms = new Map<string, SeamlessWorldRoomData>();
+  private terminalNetworkDirty = true;
+  private cachedTerminalNetwork: TerminalNetworkAnalysis | null = null;
   private users = new Map<string, SeamlessWorldUserData>();
   private terrains = new Map<string, string>();
   private roomMap2 = new Map<string, RoomMap2Data>();
@@ -1421,6 +1427,8 @@ export class WorldMapRenderer {
 
   public clearShardData(): void {
     this.rooms.clear();
+    this.terminalNetworkDirty = true;
+    this.cachedTerminalNetwork = null;
     this.terrains.clear();
     this.roomMap2.clear();
     this.statsMaxByMode.clear();
@@ -1598,7 +1606,7 @@ export class WorldMapRenderer {
         const roomName = String(stat.roomName || rawRoom).trim().toUpperCase();
         if (!roomName) continue;
         const prev = this.rooms.get(roomName);
-        this.rooms.set(roomName, {
+        const merged: SeamlessWorldRoomData = {
           ...(prev ?? {}),
           ...stat,
           roomName,
@@ -1615,7 +1623,15 @@ export class WorldMapRenderer {
             ...(prev?.loadedModes ?? {}),
             ...(stat.loadedModes ?? {}),
           },
-        });
+        };
+        const prevBlocked = prev?.status === 'closed' || prev?.status === 'out of borders';
+        const nextBlocked = merged.status === 'closed' || merged.status === 'out of borders';
+        const prevActive = Boolean(prev?.terminalNode?.active);
+        const nextActive = Boolean(merged.terminalNode?.active);
+        if (prevActive !== nextActive || prevBlocked !== nextBlocked) {
+          this.terminalNetworkDirty = true;
+        }
+        this.rooms.set(roomName, merged);
       }
     }
 
@@ -3480,6 +3496,14 @@ export class WorldMapRenderer {
     return entry.status === 'ready' ? entry.img : null;
   }
 
+  private getTerminalNetwork(): TerminalNetworkAnalysis {
+    if (this.terminalNetworkDirty || !this.cachedTerminalNetwork) {
+      this.cachedTerminalNetwork = analyzeTerminalNetwork(this.rooms.values());
+      this.terminalNetworkDirty = false;
+    }
+    return this.cachedTerminalNetwork;
+  }
+
   private drawTerminalNodesLayer(
     ctx: CanvasRenderingContext2D,
     visibleWindow: SeamlessVisibleWindow,
@@ -3488,6 +3512,7 @@ export class WorldMapRenderer {
     const cellPx = visibleWindow.cellPx;
     if (cellPx <= 0 || visibleWindow.cells.length === 0) return;
 
+    const network = this.getTerminalNetwork();
     const orthogonalDirs: ReadonlyArray<readonly [number, number]> = [
       [1, 0],
       [-1, 0],
@@ -3502,12 +3527,9 @@ export class WorldMapRenderer {
 
     ctx.save();
 
-    // Pass 1: orthogonal active-to-active relay links stopping at node perimeter
+    // Pass 1: orthogonal active-to-active relay links grouped by component color
     if (linkGap < halfCell) {
-      ctx.strokeStyle = TERMINAL_LINK_COLOR;
-      ctx.lineWidth = cellPx * TERMINAL_LINK_WIDTH_RATIO;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
+      const linkSegmentsByColor = new Map<string, number[]>();
       for (const cell of visibleWindow.cells) {
         const stat = this.rooms.get(cell.roomName);
         if (
@@ -3518,10 +3540,13 @@ export class WorldMapRenderer {
         ) {
           continue;
         }
+        const info = network.nodesByRoom.get(cell.roomName);
+        const linkColor = info?.linkColor ?? TERMINAL_LINK_COLOR;
         const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
         const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
         for (const [dx, dy] of orthogonalDirs) {
-          const neighbor = this.rooms.get(formatRoomName(cell.wx + dx, cell.wy + dy));
+          const neighborName = formatRoomName(cell.wx + dx, cell.wy + dy);
+          const neighbor = this.rooms.get(neighborName);
           if (
             !neighbor ||
             neighbor.status === 'closed' ||
@@ -3530,17 +3555,41 @@ export class WorldMapRenderer {
           ) {
             continue;
           }
-          ctx.moveTo(cx + dx * linkGap, cy + dy * linkGap);
-          ctx.lineTo(cx + dx * halfCell, cy + dy * halfCell);
+          const neighborInfo = network.nodesByRoom.get(neighborName);
+          if (info && neighborInfo && neighborInfo.componentId !== info.componentId) {
+            continue;
+          }
+          let segments = linkSegmentsByColor.get(linkColor);
+          if (!segments) {
+            segments = [];
+            linkSegmentsByColor.set(linkColor, segments);
+          }
+          segments.push(
+            cx + dx * linkGap,
+            cy + dy * linkGap,
+            cx + dx * halfCell,
+            cy + dy * halfCell,
+          );
         }
       }
-      ctx.stroke();
+      ctx.lineWidth = cellPx * TERMINAL_LINK_WIDTH_RATIO;
+      ctx.lineCap = 'round';
+      for (const [strokeColor, segments] of linkSegmentsByColor.entries()) {
+        ctx.strokeStyle = strokeColor;
+        ctx.beginPath();
+        for (let i = 0; i < segments.length; i += 4) {
+          ctx.moveTo(segments[i], segments[i + 1]);
+          ctx.lineTo(segments[i + 2], segments[i + 3]);
+        }
+        ctx.stroke();
+      }
     }
 
-    // Pass 2: damaged-only outer progress arcs + terminal SVG icons (with clean vector fallback)
+    // Pass 2: damaged-only outer progress arcs + island halo rings + terminal SVG icons
     const activeImg = this.getOrLoadInlineResourceImage('terminalNode-active');
     const inactiveImg = this.getOrLoadInlineResourceImage('terminalNode');
     const ringLineWidth = cellPx * TERMINAL_RING_WIDTH_RATIO;
+    const islandHaloWidth = Math.max(1.2, cellPx * (2 / 64));
 
     for (const cell of visibleWindow.cells) {
       const stat = this.rooms.get(cell.roomName);
@@ -3556,6 +3605,7 @@ export class WorldMapRenderer {
 
       const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
       const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
+      const compInfo = node.active ? network.nodesByRoom.get(cell.roomName) : undefined;
 
       const ringSpec = resolveTerminalRingSpec(node.hits, node.hitsMax, Boolean(node.active));
       if (ringSpec) {
@@ -3575,6 +3625,16 @@ export class WorldMapRenderer {
         }
       }
 
+      // Draw a subtle color ring on split islands / isolated nodes without overlapping damaged hits ring
+      if (compInfo && !compInfo.isMainNetwork) {
+        const haloRadius = ringSpec ? cellPx * (19.5 / 64) : cellPx * (15.5 / 64);
+        ctx.strokeStyle = compInfo.color;
+        ctx.lineWidth = islandHaloWidth;
+        ctx.beginPath();
+        ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       const svgImg = node.active ? activeImg : inactiveImg;
       if (svgImg) {
         ctx.save();
@@ -3589,7 +3649,11 @@ export class WorldMapRenderer {
         ctx.fillStyle = node.active ? '#171E28' : '#181A1F';
         ctx.fill();
         ctx.lineWidth = Math.max(1, iconSize * 0.06);
-        ctx.strokeStyle = node.active ? 'rgba(79, 216, 255, 0.45)' : 'rgba(255, 255, 255, 0.18)';
+        ctx.strokeStyle = node.active
+          ? compInfo && !compInfo.isMainNetwork
+            ? compInfo.color
+            : 'rgba(79, 216, 255, 0.45)'
+          : 'rgba(255, 255, 255, 0.18)';
         ctx.stroke();
 
         const coreRadius = Math.max(1.2, bodyRadius * 0.34);

@@ -10,11 +10,14 @@ import {
   encodeMapTileBytesToDataUri,
   evaluateMapTileFailures,
   isValidMapTileDataUri,
+  isViewportTileProgressEqual,
   MAP_TILE_MAX_BYTE_LENGTH,
   MapTileCacheStore,
   matchesMapTileServer,
   normalizeMapTileScope,
   parseMapTileCacheKey,
+  resolveTileProgressVisibilityAction,
+  summarizeViewportTileProgress,
   type MapTileRetryContext,
 } from '../map-tile-cache.ts';
 import type {PersistentCacheStorage} from '../persistent-cache.ts';
@@ -562,4 +565,157 @@ test('leaving viewport mid-retry drops only scrolled-out queued rooms while keep
   assert.deepEqual(started, ['url:W1N1', 'url:W2N2', 'url:W4N4']);
   resolvers.get('url:W4N4')?.(samplePng);
   await new Promise(resolve => setTimeout(resolve, 10));
+});
+
+test('summarizeViewportTileProgress aggregates ready, loading, fallback retrying, and pure retrying phases', () => {
+  const readySnap = {status: 'ready' as const, dataUri: 'data:image/png;base64,AAAAAAAA'};
+  const emptyReadySnap = {status: 'ready' as const, dataUri: '   '};
+  const loadingSnap = {status: 'loading' as const, dataUri: null};
+  const idleSnap = {status: 'idle' as const, dataUri: null};
+  const failedSnap = {status: 'failed' as const, dataUri: null};
+
+  // Disabled / overview / empty all yield ready with zero counts
+  assert.equal(
+    summarizeViewportTileProgress({
+      enabled: false,
+      isOverview: false,
+      items: [{roomName: 'E1N1', snapshot: loadingSnap, hasTerrainFallback: false}],
+    }).phase,
+    'ready',
+  );
+  assert.equal(
+    summarizeViewportTileProgress({
+      enabled: true,
+      isOverview: true,
+      items: [{roomName: 'E1N1', snapshot: loadingSnap, hasTerrainFallback: false}],
+    }).phase,
+    'ready',
+  );
+  assert.deepEqual(
+    summarizeViewportTileProgress({enabled: true, isOverview: false, items: []}),
+    {
+      phase: 'ready',
+      total: 0,
+      tileReady: 0,
+      terrainFallbackReady: 0,
+      loading: 0,
+      failed: 0,
+      failedWithFallback: 0,
+      failedWithoutFallback: 0,
+    },
+  );
+
+  // All tiles ready -> ready
+  const allReady = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: readySnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: readySnap, hasTerrainFallback: true},
+    ],
+  });
+  assert.equal(allReady.phase, 'ready');
+  assert.equal(allReady.tileReady, 2);
+  assert.equal(allReady.total, 2);
+
+  // Blank dataUri with ready status is not treated as loaded
+  const blankReady = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [{roomName: 'E1N1', snapshot: emptyReadySnap, hasTerrainFallback: false}],
+  });
+  assert.equal(blankReady.phase, 'loading');
+  assert.equal(blankReady.tileReady, 0);
+  assert.equal(blankReady.loading, 1);
+
+  // Partial loading (no failures) -> loading
+  const partialLoading = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: readySnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: loadingSnap, hasTerrainFallback: false},
+      {roomName: 'E3N1', snapshot: idleSnap, hasTerrainFallback: false},
+    ],
+  });
+  assert.equal(partialLoading.phase, 'loading');
+  assert.equal(partialLoading.tileReady, 1);
+  assert.equal(partialLoading.loading, 2);
+  assert.equal(partialLoading.failed, 0);
+
+  // Failed tiles with terrain fallback and no active loading -> fallback_retrying
+  const fallbackRetrying = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: readySnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: failedSnap, hasTerrainFallback: true},
+      {roomName: 'E3N1', snapshot: failedSnap, hasTerrainFallback: false},
+    ],
+  });
+  assert.equal(fallbackRetrying.phase, 'fallback_retrying');
+  assert.equal(fallbackRetrying.tileReady, 1);
+  assert.equal(fallbackRetrying.terrainFallbackReady, 1);
+  assert.equal(fallbackRetrying.failed, 2);
+  assert.equal(fallbackRetrying.failedWithFallback, 1);
+  assert.equal(fallbackRetrying.failedWithoutFallback, 1);
+  assert.equal(fallbackRetrying.loading, 0);
+
+  // Failed tiles with zero terrain fallback -> retrying
+  const pureRetrying = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: readySnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: failedSnap, hasTerrainFallback: false},
+      {roomName: 'E3N1', snapshot: failedSnap, hasTerrainFallback: false},
+    ],
+  });
+  assert.equal(pureRetrying.phase, 'retrying');
+  assert.equal(pureRetrying.tileReady, 1);
+  assert.equal(pureRetrying.failed, 2);
+  assert.equal(pureRetrying.failedWithoutFallback, 2);
+
+  // Initial bulk loading with a single fallback failure stays in loading until failures catch up
+  const bulkLoading = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: loadingSnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: loadingSnap, hasTerrainFallback: false},
+      {roomName: 'E3N1', snapshot: failedSnap, hasTerrainFallback: true},
+    ],
+  });
+  assert.equal(bulkLoading.phase, 'loading');
+
+  // Once failures >= loading and fallback exists -> fallback_retrying
+  const mostlyFallback = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [
+      {roomName: 'E1N1', snapshot: loadingSnap, hasTerrainFallback: false},
+      {roomName: 'E2N1', snapshot: failedSnap, hasTerrainFallback: true},
+      {roomName: 'E3N1', snapshot: failedSnap, hasTerrainFallback: true},
+    ],
+  });
+  assert.equal(mostlyFallback.phase, 'fallback_retrying');
+});
+
+test('isViewportTileProgressEqual and resolveTileProgressVisibilityAction drive anti-flash behavior', () => {
+  const a = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    items: [{roomName: 'E1N1', snapshot: {status: 'loading', dataUri: null}, hasTerrainFallback: false}],
+  });
+  const b = {...a};
+  const c = {...a, tileReady: 1};
+
+  assert.equal(isViewportTileProgressEqual(a, b), true);
+  assert.equal(isViewportTileProgressEqual(a, c), false);
+
+  assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'ready', currentlyVisible: false}), 'hide');
+  assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'ready', currentlyVisible: true}), 'hide');
+  assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'loading', currentlyVisible: false}), 'schedule_show');
+  assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'loading', currentlyVisible: true}), 'show_immediately');
+  assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'fallback_retrying', currentlyVisible: true}), 'show_immediately');
 });

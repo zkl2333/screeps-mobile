@@ -52,6 +52,142 @@ export interface MapTileFailureEvaluation {
   retryDelayMs: number | null;
 }
 
+export type ViewportTileProgressPhase =
+  | 'ready'
+  | 'loading'
+  | 'fallback_retrying'
+  | 'retrying';
+
+export interface ViewportTileProgressItemInput {
+  roomName: string;
+  snapshot: Pick<MapTileCacheSnapshot, 'status' | 'dataUri'>;
+  hasTerrainFallback: boolean;
+}
+
+export interface ViewportTileProgress {
+  phase: ViewportTileProgressPhase;
+  total: number;
+  tileReady: number;
+  terrainFallbackReady: number;
+  loading: number;
+  failed: number;
+  failedWithFallback: number;
+  failedWithoutFallback: number;
+}
+
+export const VIEWPORT_TILE_PROGRESS_SHOW_DELAY_MS = 400;
+
+export const EMPTY_VIEWPORT_TILE_PROGRESS: ViewportTileProgress = {
+  phase: 'ready',
+  total: 0,
+  tileReady: 0,
+  terrainFallbackReady: 0,
+  loading: 0,
+  failed: 0,
+  failedWithFallback: 0,
+  failedWithoutFallback: 0,
+};
+
+/**
+ * Aggregates current viewport tile & terrain-fallback readiness into a single display phase.
+ */
+export function summarizeViewportTileProgress(params: {
+  enabled: boolean;
+  isOverview: boolean;
+  items: readonly ViewportTileProgressItemInput[];
+}): ViewportTileProgress {
+  if (!params.enabled || params.isOverview || params.items.length === 0) {
+    return EMPTY_VIEWPORT_TILE_PROGRESS;
+  }
+
+  let tileReady = 0;
+  let terrainFallbackReady = 0;
+  let loading = 0;
+  let failed = 0;
+  let failedWithFallback = 0;
+  let failedWithoutFallback = 0;
+
+  for (let i = 0; i < params.items.length; i++) {
+    const item = params.items[i];
+    const {status, dataUri} = item.snapshot;
+    const isTileReady =
+      status === 'ready' && typeof dataUri === 'string' && dataUri.trim().length > 0;
+
+    if (isTileReady) {
+      tileReady += 1;
+      continue;
+    }
+
+    if (item.hasTerrainFallback) {
+      terrainFallbackReady += 1;
+    }
+
+    if (status === 'failed') {
+      failed += 1;
+      if (item.hasTerrainFallback) {
+        failedWithFallback += 1;
+      } else {
+        failedWithoutFallback += 1;
+      }
+    } else if (!item.hasTerrainFallback) {
+      loading += 1;
+    }
+  }
+
+  const total = params.items.length;
+  let phase: ViewportTileProgressPhase;
+
+  if (tileReady >= total) {
+    phase = 'ready';
+  } else if (failed > 0 && loading === 0) {
+    phase = terrainFallbackReady > 0 ? 'fallback_retrying' : 'retrying';
+  } else if (failed > 0 && failedWithFallback > 0 && failed >= loading) {
+    phase = 'fallback_retrying';
+  } else {
+    phase = 'loading';
+  }
+
+  return {
+    phase,
+    total,
+    tileReady,
+    terrainFallbackReady,
+    loading,
+    failed,
+    failedWithFallback,
+    failedWithoutFallback,
+  };
+}
+
+export function isViewportTileProgressEqual(
+  a: ViewportTileProgress,
+  b: ViewportTileProgress,
+): boolean {
+  return (
+    a.phase === b.phase &&
+    a.total === b.total &&
+    a.tileReady === b.tileReady &&
+    a.terrainFallbackReady === b.terrainFallbackReady &&
+    a.loading === b.loading &&
+    a.failed === b.failed &&
+    a.failedWithFallback === b.failedWithFallback &&
+    a.failedWithoutFallback === b.failedWithoutFallback
+  );
+}
+
+/**
+ * Prevents brief sub-threshold flashes on fast networks while keeping visible counters live.
+ */
+export function resolveTileProgressVisibilityAction(params: {
+  nextPhase: ViewportTileProgressPhase;
+  currentlyVisible: boolean;
+}): 'hide' | 'show_immediately' | 'schedule_show' {
+  if (params.nextPhase === 'ready') {
+    return 'hide';
+  }
+  return params.currentlyVisible ? 'show_immediately' : 'schedule_show';
+}
+
 export interface EnsureMapTileParams {
   serverUrl: string | null | undefined;
   scope?: string | null;
