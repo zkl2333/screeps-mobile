@@ -142,6 +142,7 @@ export const world: DeepStringRecord<typeof enWorld> = {
   powerEnabled: 'Power 已启用',
   opening: '即将开放',
   randomRoom: '随机房间',
+  recentPvpLink: '近期战报',
   searchFailed: '玩家查询失败，请重试。',
   heat: {
     description: '按活动指标大小缩放显示玩家统计圆章。',

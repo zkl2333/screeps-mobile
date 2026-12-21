@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import {useFocusEffect, useRouter} from 'expo-router';
-import {Check, MoreHorizontal, Plus} from 'lucide-react-native';
+import {Check, ChevronLeft, MoreHorizontal, Plus} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -47,14 +47,11 @@ import {SegmentedControl} from '@/components/SegmentedControl';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {AccountProfile} from '@/storage/secure-storage';
-import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useAppUpdateStore} from '@/stores/useAppUpdateStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
-import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOtaUpdateStore} from '@/stores/useOtaUpdateStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
-import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useSppPanelStore} from '@/stores/useSppPanelStore';
@@ -67,7 +64,6 @@ export default function AccountScreen() {
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const {palette, isDark} = useTheme();
   const router = useRouter();
-  const shortcutCount = useWebShortcutsStore(s => s.shortcuts.length);
   const sppEnabled = useSppPanelStore(s => s.enabled);
   const sppSegment = useSppPanelStore(s => s.segment);
 
@@ -136,9 +132,6 @@ export default function AccountScreen() {
   const lastServerTime = useConsoleStore(s => s.lastServerTime);
   const logs = useConsoleStore(s => s.logs);
   const reconnectWs = useConsoleStore(s => s.reconnectWs);
-  const unreadCount = useMessagesStore(s => s.unreadCount);
-  const powerCreepsCount = usePowerCreepsStore(s => s.creeps.length);
-  const powerCreepsLoaded = usePowerCreepsStore(s => s.loaded);
 
   const installedVersionName = useAppUpdateStore(s => s.installedVersionName);
   const installedVersionCode = useAppUpdateStore(s => s.installedVersionCode);
@@ -528,6 +521,36 @@ export default function AccountScreen() {
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
+      <View style={styles.navBar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('account.screen.backToOverview')}
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)');
+            }
+          }}
+          style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
+          <AppIcon
+            sf="chevron.left"
+            size={18}
+            weight="semibold"
+            color={palette.accent}
+            fallback={<ChevronLeft size={22} color={palette.accent} />}
+          />
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('account.screen.backToOverview')}
+          </Text>
+        </Pressable>
+
+        <View style={styles.headerStatusCluster}>
+          <RateLimitPill compact />
+          <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+        </View>
+      </View>
+
       <ScrollView
         contentContainerStyle={styles.content}
         contentInsetAdjustmentBehavior="automatic"
@@ -536,10 +559,6 @@ export default function AccountScreen() {
           <Text style={[styles.largeTitle, {color: palette.textPrimary}]}>
             {t('account.screen.title')}
           </Text>
-          <View style={styles.headerStatusCluster}>
-            <RateLimitPill compact />
-            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
-          </View>
         </View>
 
         <AuthExpiredBanner />
@@ -704,49 +723,6 @@ export default function AccountScreen() {
 
         <GroupedSection title={t('account.screen.communitySectionTitle')}>
           <GroupedRow
-            label={t('account.screen.messagesLabel')}
-            value={unreadCount > 0 ? undefined : t('account.screen.messagesValue')}
-            right={
-              unreadCount > 0 ? (
-                <View style={[styles.unreadBadge, {backgroundColor: palette.danger}]}>
-                  <Text style={styles.unreadBadgeText}>
-                    {unreadCount > 99 ? '99+' : String(unreadCount)}
-                  </Text>
-                </View>
-              ) : undefined
-            }
-            showChevron
-            onPress={() => {
-              void Haptics.selectionAsync();
-              router.push('/messages');
-            }}
-          />
-          <GroupedRow
-            label={t('account.screen.leaderboardLabel')}
-            value={t('account.screen.leaderboardValue')}
-            showChevron
-            onPress={() => {
-              void Haptics.selectionAsync();
-              router.push('/leaderboard');
-            }}
-          />
-          <GroupedRow
-            label={t('account.screen.powerCreepsLabel')}
-            value={
-              powerCreepsLoaded
-                ? t('account.screen.powerCreepsValueCount', {
-                    count: powerCreepsCount,
-                    level: gpl.level,
-                  })
-                : t('account.screen.powerCreepsValueGpl', {level: gpl.level})
-            }
-            showChevron
-            onPress={() => {
-              void Haptics.selectionAsync();
-              router.push('/power-creeps');
-            }}
-          />
-          <GroupedRow
             label={t('account.screen.cpuShardsLabel')}
             value={
               overview?.account.cpu
@@ -757,27 +733,6 @@ export default function AccountScreen() {
             onPress={() => {
               void Haptics.selectionAsync();
               router.push('/cpu-shards');
-            }}
-          />
-          <GroupedRow
-            label={t('account.screen.branchesLabel')}
-            value={t('account.screen.branchesValue')}
-            showChevron
-            isLast={false}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              router.push('/branches');
-            }}
-          />
-          <GroupedRow
-            label={t('account.screen.shortcutsLabel')}
-            value={shortcutCount
-              ? t('account.screen.shortcutsCount', {count: shortcutCount})
-              : t('account.screen.shortcutsNone')}
-            showChevron
-            onPress={() => {
-              void Haptics.selectionAsync();
-              router.push('/web-shortcuts');
             }}
           />
           <GroupedRow
@@ -1040,7 +995,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.xs,
     gap: SPACING.xl,
-    paddingBottom: Platform.OS === 'ios' ? 112 : 24,
+    paddingBottom: Platform.OS === 'ios' ? 40 : 28,
+  },
+  navBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.md,
+    paddingTop: 2,
+    paddingBottom: 6,
+    gap: SPACING.sm,
+  },
+  navBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: 36,
+    paddingRight: 8,
+    flexShrink: 0,
+  },
+  navBackText: {
+    fontSize: 16,
+    fontWeight: '500',
   },
   largeHeader: {
     flexDirection: 'row',

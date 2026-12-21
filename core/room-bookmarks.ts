@@ -29,7 +29,7 @@ export interface RoomBookmarksPayload {
   buckets: Record<string, RoomBookmark[]>;
 }
 
-export type OverviewRoomsSectionTab = 'owned' | 'bookmarks';
+export type OverviewRoomsSectionTab = 'owned' | 'bookmarks' | 'assets';
 
 export interface DemoRoomBookmarkNotes {
   remote?: string;
@@ -351,6 +351,9 @@ export function buildOverviewSubscriptionTargets(params: {
   ownedRooms: readonly OverviewRoomPreviewInput[] | null | undefined;
   bookmarks: readonly RoomBookmark[] | null | undefined;
 }): OverviewRoomPreviewInput[] {
+  if (params.section === 'assets') {
+    return [];
+  }
   if (params.section === 'bookmarks') {
     const list = params.bookmarks ?? [];
     return list.map(item => ({shard: item.shard, name: item.roomName}));

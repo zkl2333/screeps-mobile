@@ -75,7 +75,7 @@ const CHANNEL_TONE_COLORS: Record<'dark' | 'light', Record<ChannelTone, string>>
   },
 };
 
-export default function ConsoleScreen() {
+export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const {palette, isDark, appearance} = useTheme();
   const {t, locale} = useAppTranslation();
   const router = useRouter();
@@ -354,13 +354,15 @@ export default function ConsoleScreen() {
     );
   };
 
-  return (
-    <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
+  const body = (
+    <>
       <View style={styles.topHeader}>
         <View style={styles.titleCluster}>
-          <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>
-            {t('screens.console.title')}
-          </Text>
+          {!embedded ? (
+            <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>
+              {t('screens.console.title')}
+            </Text>
+          ) : null}
           <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
           <RateLimitPill compact />
           {!showShardRow && availableShards.length === 1 ? (
@@ -659,6 +661,16 @@ export default function ConsoleScreen() {
           </View>
         </View>
       </KeyboardAvoidingView>
+    </>
+  );
+
+  if (embedded) {
+    return <View style={styles.container}>{body}</View>;
+  }
+
+  return (
+    <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
+      {body}
     </SafeAreaView>
   );
 }

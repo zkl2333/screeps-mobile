@@ -200,6 +200,8 @@ function AccountMarket() {
   const setSelectedCategory = useMarketStore(s => s.setSelectedCategory);
   const fetchMarketIndex = useMarketStore(s => s.fetchMarketIndex);
   const openResourceDetail = useMarketStore(s => s.openResourceDetail);
+  const pendingOpenResourceType = useMarketStore(s => s.pendingOpenResourceType);
+  const consumePendingOpenResourceDetail = useMarketStore(s => s.consumePendingOpenResourceDetail);
   const refreshResourceDetail = useMarketStore(s => s.refreshResourceDetail);
   const closeResourceDetail = useMarketStore(s => s.closeResourceDetail);
   const fetchMyOrders = useMarketStore(s => s.fetchMyOrders);
@@ -223,6 +225,23 @@ function AccountMarket() {
     () => ({...clientParams, userId}),
     [clientParams, userId],
   );
+
+  useEffect(() => {
+    if (!isMarketFocused || mode === 'unauthenticated' || !pendingOpenResourceType) return;
+    const code = consumePendingOpenResourceDetail();
+    if (!code) return;
+    if (season && isAccountMarketResource(code)) return;
+    void openResourceDetail(clientParams, code, activeShard);
+  }, [
+    activeShard,
+    clientParams,
+    consumePendingOpenResourceDetail,
+    isMarketFocused,
+    mode,
+    openResourceDetail,
+    pendingOpenResourceType,
+    season,
+  ]);
 
   useEffect(() => {
     if (mode === 'unauthenticated') return;

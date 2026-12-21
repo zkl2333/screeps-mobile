@@ -712,6 +712,23 @@ export interface ScreepsUserCodeResponse {
   modules?: Record<string, ScreepsCodeModuleRaw>;
 }
 
+export interface ScreepsExperimentalPvpRoomRaw {
+  _id?: string;
+  lastPvpTime?: number;
+}
+
+export interface ScreepsExperimentalPvpShardRaw {
+  time?: number;
+  rooms?: ScreepsExperimentalPvpRoomRaw[];
+}
+
+export interface ScreepsExperimentalPvpResponse {
+  ok?: number;
+  pvp?: Record<string, ScreepsExperimentalPvpShardRaw>;
+  time?: number;
+  rooms?: ScreepsExperimentalPvpRoomRaw[];
+}
+
 function isAuthRecoveryExcludedEndpoint(endpoint: string): boolean {
   const normalized = endpoint.trim().replace(/\/+$/, '');
   return normalized === '/api/auth/signin' || normalized === '/api/auth/steam-ticket';
@@ -1639,6 +1656,13 @@ export class ScreepsApiClient {
   deleteBranch(branch: string): Promise<ScreepsConsolePostResponse> {
     return this.post<ScreepsConsolePostResponse>('/api/user/delete-branch', {
       branch,
+    });
+  }
+
+  getExperimentalPvp(interval = 1000): Promise<ScreepsExperimentalPvpResponse> {
+    const safeInterval = Number.isFinite(interval) && interval > 0 ? Math.floor(interval) : 1000;
+    return this.get<ScreepsExperimentalPvpResponse>('/api/experimental/pvp', {
+      interval: safeInterval,
     });
   }
 }

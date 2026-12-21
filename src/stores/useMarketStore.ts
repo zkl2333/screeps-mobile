@@ -81,6 +81,7 @@ interface MarketBucket extends PendingMarketOrders {
   indexError: string | null;
 
   selectedResource: {resourceType: string; shard: string} | null;
+  pendingOpenResourceType: string | null;
   detailLoading: boolean;
   detailError: string | null;
 
@@ -117,6 +118,8 @@ interface MarketState extends AccountState<MarketBucket> {
 
   fetchMarketIndex: (params: MarketClientParams, shard?: string, force?: boolean) => Promise<void>;
   openResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
+  requestOpenResourceDetail: (resourceType: string) => void;
+  consumePendingOpenResourceDetail: () => string | null;
   refreshResourceDetail: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<void>;
   fetchResourceMarketSnapshot: (params: MarketClientParams, resourceType: string, shard: string, options?: {forceStats?: boolean}) => Promise<{shard: string; error: string | null}>;
   closeResourceDetail: () => void;
@@ -142,6 +145,7 @@ const emptyBucket = (initialShard?: string): MarketBucket => ({
   indexError: null,
 
   selectedResource: null,
+  pendingOpenResourceType: null,
   detailLoading: false,
   detailError: null,
 
@@ -478,6 +482,21 @@ export const useMarketStore = create<MarketState>((write, read) => {
           indexError: err?.message ? String(err.message) : t('stores.market.fetchIndexFailed'),
         });
       }
+    },
+
+    requestOpenResourceDetail: resourceType => {
+      const clean = resourceType.trim();
+      if (!clean) return;
+      scope()?.set({pendingOpenResourceType: clean, activeTab: 'all'});
+    },
+
+    consumePendingOpenResourceDetail: () => {
+      const account = scope();
+      if (!account) return null;
+      const pending = account.get().pendingOpenResourceType;
+      if (!pending) return null;
+      account.set({pendingOpenResourceType: null});
+      return pending;
     },
 
     openResourceDetail: async (params, resourceType, requestedShard, options) => {

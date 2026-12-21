@@ -37,7 +37,8 @@ export const account = {
     heartbeatTimeout: 'WebSocket heartbeat timed out',
   },
   screen: {
-    title: 'Account',
+    title: 'Account & Settings',
+    backToOverview: 'Overview',
     notSignedIn: 'Not Signed In',
     presetCustom: 'Private',
     statusDemo: 'Demo Mode',

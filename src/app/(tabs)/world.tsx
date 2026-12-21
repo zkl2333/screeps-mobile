@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Search,
   Star,
-  Trophy,
   X,
 } from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -118,6 +117,7 @@ import {
 } from '@/stores/useLiveRoomStore';
 import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
+import {usePvpStore} from '@/stores/usePvpStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useRoomBookmarksStore} from '@/stores/useRoomBookmarksStore';
 import {mapRoomKey, useWorldMapStore} from '@/stores/useWorldMapStore';
@@ -1759,28 +1759,6 @@ export default function WorldScreen() {
                 ) : null}
               </View>
             </FloatingSurface>
-
-            {/* Right: Leaderboard quick entry */}
-            <FloatingSurface style={styles.iconCapsule}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('screens.world.openLeaderboardA11y')}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  router.push('/leaderboard');
-                }}
-                style={({pressed}) => [
-                  styles.squareIconBtn,
-                  {opacity: pressed ? 0.72 : 1},
-                ]}>
-                <AppIcon
-                  sf="trophy.fill"
-                  size={17}
-                  color={palette.accent}
-                  fallback={<Trophy size={17} color={palette.accent} />}
-                />
-              </Pressable>
-            </FloatingSurface>
           </View>
 
           {/* Sub-row: Active display mode pill + loading/error status */}
@@ -1824,6 +1802,24 @@ export default function WorldScreen() {
                 <Text style={[styles.modePillText, {color: palette.accent}]}>{t('world.randomRoom')}</Text>
               </Pressable>
             </FloatingSurface>
+
+            {parseHeatMode(displayMode)?.metric === 'pvpDamage' ? (
+              <FloatingSurface style={styles.modePillSurface}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    usePvpStore.getState().requestOpenExploreTab('pvp');
+                    router.navigate('/(tabs)/explore');
+                  }}
+                  style={styles.modePillBtn}
+                  hitSlop={5}>
+                  <Text style={[styles.modePillText, {color: palette.accent}]}>
+                    {`${t('world.recentPvpLink')} ›`}
+                  </Text>
+                </Pressable>
+              </FloatingSurface>
+            ) : null}
 
             {tileProgressVisible && tileProgress.phase !== 'ready' ? (
               <FloatingSurface style={styles.modePillSurface}>
@@ -2232,6 +2228,10 @@ export default function WorldScreen() {
         onTogglePreference={toggleWorldPreference}
         showDecorations={liveLayers.showDecorations}
         onToggleDecorations={() => toggleLiveLayer('showDecorations')}
+        onOpenRecentPvp={() => {
+          usePvpStore.getState().requestOpenExploreTab('pvp');
+          router.navigate('/(tabs)/explore');
+        }}
         onClose={() => setLayerSheetOpen(false)}
       />
 

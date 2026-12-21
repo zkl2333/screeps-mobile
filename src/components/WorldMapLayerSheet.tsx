@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import {Check, Layers, X} from 'lucide-react-native';
+import {Check, ChevronRight, Layers, X} from 'lucide-react-native';
 import React from 'react';
 import {Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -34,6 +34,7 @@ export interface WorldMapLayerSheetProps {
   onTogglePreference?: (key: WorldMapPreferenceKey) => void;
   showDecorations?: boolean;
   onToggleDecorations?: () => void;
+  onOpenRecentPvp?: () => void;
   onClose: () => void;
 }
 
@@ -50,6 +51,7 @@ export function WorldMapLayerSheet({
   onTogglePreference,
   showDecorations,
   onToggleDecorations,
+  onOpenRecentPvp,
   onClose,
 }: WorldMapLayerSheetProps) {
   const {t, locale} = useAppTranslation();
@@ -89,6 +91,7 @@ export function WorldMapLayerSheet({
 
   function renderMode(item: WorldMapDisplayModeMeta, compact = false) {
     const active = item.id === displayMode;
+    const isPvpLayer = parseHeatMode(item.id)?.metric === 'pvpDamage';
     return (
       <Pressable
         key={item.id}
@@ -116,6 +119,26 @@ export function WorldMapLayerSheet({
               {item.label}
             </Text>
           </View>
+          {isPvpLayer && onOpenRecentPvp ? (
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={e => {
+                e.stopPropagation();
+                void Haptics.selectionAsync();
+                onClose();
+                onOpenRecentPvp();
+              }}
+              style={({pressed}) => [
+                styles.pvpJumpPill,
+                {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+              ]}>
+              <Text style={[styles.pvpJumpPillText, {color: palette.accent}]}>
+                {t('world.recentPvpLink')}
+              </Text>
+              <ChevronRight size={12} color={palette.accent} />
+            </Pressable>
+          ) : null}
           {active ? (
             <View style={[styles.checkCircle, {backgroundColor: palette.accent}]}>
               <AppIcon
@@ -647,5 +670,18 @@ const styles = StyleSheet.create({
   liveLayerDesc: {
     fontSize: 12,
     lineHeight: 16,
+  },
+  pvpJumpPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    flexShrink: 0,
+  },
+  pvpJumpPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
   },
 });

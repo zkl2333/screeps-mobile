@@ -1,18 +1,16 @@
 import {Tabs} from 'expo-router';
 import {NativeTabs} from 'expo-router/native-tabs';
-import {Globe, LayoutGrid, Terminal, TrendingUp, UserCircle} from 'lucide-react-native';
+import {Compass, Globe, LayoutGrid, Terminal, TrendingUp} from 'lucide-react-native';
 import React from 'react';
 import {Platform, StyleSheet} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {useAppTranslation} from '@/i18n/useAppTranslation';
-import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useTheme} from '@/theme/useTheme';
 
 export default function TabsLayout() {
   const {t} = useAppTranslation();
   const {palette, isDark} = useTheme();
-  const unreadCount = useMessagesStore(s => s.unreadCount);
   const insets = useSafeAreaInsets();
 
   if (Platform.OS === 'ios') {
@@ -45,11 +43,11 @@ export default function TabsLayout() {
           />
         </NativeTabs.Trigger>
 
-        <NativeTabs.Trigger name="console">
-          <NativeTabs.Trigger.Label>{t('common.tabs.console')}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger name="explore">
+          <NativeTabs.Trigger.Label>{t('common.tabs.explore')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
-            sf={{default: 'terminal', selected: 'terminal.fill'}}
-            md="terminal"
+            sf={{default: 'safari', selected: 'safari.fill'}}
+            md="explore"
           />
         </NativeTabs.Trigger>
 
@@ -61,17 +59,12 @@ export default function TabsLayout() {
           />
         </NativeTabs.Trigger>
 
-        <NativeTabs.Trigger name="account">
-          <NativeTabs.Trigger.Label>{t('common.tabs.account')}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger name="terminal">
+          <NativeTabs.Trigger.Label>{t('common.tabs.terminal')}</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon
-            sf={{default: 'person.crop.circle', selected: 'person.crop.circle.fill'}}
-            md="account_circle"
+            sf={{default: 'terminal', selected: 'terminal.fill'}}
+            md="terminal"
           />
-          {unreadCount > 0 ? (
-            <NativeTabs.Trigger.Badge>
-              {unreadCount > 99 ? '99+' : String(unreadCount)}
-            </NativeTabs.Trigger.Badge>
-          ) : null}
         </NativeTabs.Trigger>
       </NativeTabs>
     );
@@ -118,10 +111,10 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="console"
+        name="explore"
         options={{
-          title: t('common.tabs.console'),
-          tabBarIcon: ({color}) => <Terminal size={20} color={color} />,
+          title: t('common.tabs.explore'),
+          tabBarIcon: ({color}) => <Compass size={20} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -132,17 +125,10 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="account"
+        name="terminal"
         options={{
-          title: t('common.tabs.account'),
-          tabBarIcon: ({color}) => <UserCircle size={20} color={color} />,
-          tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? '99+' : unreadCount) : undefined,
-          tabBarBadgeStyle: {
-            backgroundColor: palette.danger,
-            color: '#FFFFFF',
-            fontSize: 10,
-            fontWeight: '700',
-          },
+          title: t('common.tabs.terminal'),
+          tabBarIcon: ({color}) => <Terminal size={20} color={color} />,
         }}
       />
     </Tabs>

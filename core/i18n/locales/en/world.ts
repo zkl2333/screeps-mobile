@@ -139,6 +139,7 @@ export const world = {
   powerEnabled: 'Power Enabled',
   opening: 'Opening soon',
   randomRoom: 'Random Room',
+  recentPvpLink: 'Recent PvP',
   searchFailed: 'Player lookup failed. Try again.',
   heat: {
     description: 'Player stat badges scaled proportionally by activity volume.',

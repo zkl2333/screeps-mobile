@@ -1,7 +1,7 @@
 import {usePathname, useRouter} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {ChevronRight, Cpu, LayoutGrid, List, PencilLine, RefreshCw, Star} from 'lucide-react-native';
+import {ChevronDown, ChevronRight, Cpu, LayoutGrid, List, Mail, PencilLine, Settings, Star} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -24,7 +24,12 @@ import {
   formatPercent,
   formatUpdated,
 } from '@core/format';
-import {formatCompactCredits} from '@core/market';
+import {
+  OFFICIAL_ACCOUNT_CATALOG,
+  formatCompactCredits,
+  getMarketResourceInfo,
+  isSeasonShard,
+} from '@core/market';
 import type {RoomSummary} from '@core/overview';
 import {
   hasRoomIncomingNuke,
@@ -40,7 +45,8 @@ import {
   type OverviewRoomsSectionTab,
   type RoomBookmark,
 } from '@core/room-bookmarks';
-import {getServerPresets} from '@core/screeps-routing';
+import {getPowerCreepClassLabel} from '@core/power-creeps';
+import {getServerPresets, isSeasonServerConfig} from '@core/screeps-routing';
 import {collectAvailableSppShards} from '@core/spp-aggregate';
 import {
   buildShardColorMap,
@@ -48,13 +54,14 @@ import {
   getShardColor,
   getShardSoftColor,
 } from '@core/shard-palette';
-import {ShortcutPicker} from '@/components/WebShortcutControls';
 import {AppIcon} from '@/components/AppIcon';
 import {AuthExpiredBanner} from '@/components/AuthExpiredBanner';
 import {OverviewStatsChart, type OverviewChartStyle} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
+import {QuickSwitchServerSheet} from '@/components/QuickSwitchServerSheet';
 import {RateLimitPill} from '@/components/RateLimitPill';
+import {ResourceIcon} from '@/components/ResourceIcon';
 import {RoomBookmarkNoteModal} from '@/components/RoomBookmarkNoteModal';
 import {RoomTerrainThumb} from '@/components/RoomTerrainThumb';
 import {SegmentedControl} from '@/components/SegmentedControl';
@@ -62,11 +69,12 @@ import {ShardOverviewCard, type ShardOverviewItem} from '@/components/ShardOverv
 import {SppPanelView} from '@/components/SppPanelView';
 import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
-import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
 import {useMarketStore} from '@/stores/useMarketStore';
+import {useMessagesStore} from '@/stores/useMessagesStore';
 import {useOverviewStore, type RoomViewMode} from '@/stores/useOverviewStore';
+import {usePowerCreepsStore} from '@/stores/usePowerCreepsStore';
 import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useRoomBookmarksStore} from '@/stores/useRoomBookmarksStore';
 import {useSppPanelStore} from '@/stores/useSppPanelStore';
@@ -84,7 +92,6 @@ export default function OverviewScreen() {
   const {palette, isDark} = useTheme();
   const {t, locale, compactNumberStylePreference} = useAppTranslation();
   const router = useRouter();
-  const shortcuts = useWebShortcutsStore(s => s.shortcuts);
   const pathname = usePathname();
   const isFocused = pathname === '/' || pathname === '/index';
   const {width: screenWidth} = useWindowDimensions();
@@ -129,6 +136,12 @@ export default function OverviewScreen() {
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
   const accountTelemetry = useConsoleStore(s => s.accountTelemetry);
   const recordShardTimes = useConsoleStore(s => s.recordShardTimes);
+  const unreadCount = useMessagesStore(s => s.unreadCount);
+  const refreshUnreadCount = useMessagesStore(s => s.refreshUnreadCount);
+  const powerCreeps = usePowerCreepsStore(s => s.creeps);
+  const powerCreepsLoaded = usePowerCreepsStore(s => s.loaded);
+  const powerCreepsLoading = usePowerCreepsStore(s => s.loading);
+  const fetchPowerCreeps = usePowerCreepsStore(s => s.fetchPowerCreeps);
   const rateLimitUnlockEpoch = useRateLimitStore(s => s.unlockEpoch);
   const lastHandledUnlockEpochRef = useRef(rateLimitUnlockEpoch);
 
@@ -143,11 +156,34 @@ export default function OverviewScreen() {
   const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
   const [roomsSectionTab, setRoomsSectionTab] = useState<OverviewRoomsSectionTab>('owned');
   const [editingBookmark, setEditingBookmark] = useState<RoomBookmark | null>(null);
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   useEffect(() => {
     setEditingBookmark(null);
+    setQuickSwitchOpen(false);
   }, [activeProfileId, mode]);
+
+  useEffect(() => {
+    if (!isFocused || mode === 'unauthenticated') return;
+    void refreshUnreadCount({
+      profileId: activeProfileId,
+      serverUrl,
+      token,
+      userId,
+      mode,
+    });
+  }, [activeProfileId, isFocused, mode, refreshUnreadCount, serverUrl, token, userId]);
+
+  useEffect(() => {
+    if (roomsSectionTab !== 'assets' || mode === 'unauthenticated') return;
+    void fetchPowerCreeps({
+      profileId: activeProfileId,
+      serverUrl,
+      token,
+      mode,
+    });
+  }, [activeProfileId, fetchPowerCreeps, mode, roomsSectionTab, serverUrl, token]);
 
   const sppEnabled = useSppPanelStore(s => s.enabled);
   const panelTab = useSppPanelStore(s => s.activeTab);
@@ -167,7 +203,8 @@ export default function OverviewScreen() {
       }),
     [activePanelShard, defaultShard, overview, shardLiveStates],
   );
-  const compactHeaderActions = sppEnabled || shortcuts.length > 0;
+  const isSeasonAccount =
+    isSeasonServerConfig({serverUrl}) || isSeasonShard(selectedShard !== 'all' ? selectedShard : defaultShard);
 
   const gridColumns = screenWidth >= 700 ? 3 : 2;
 
@@ -439,6 +476,24 @@ export default function OverviewScreen() {
     listRef.current?.scrollToOffset({offset: targetOffset, animated: true});
   }, []);
 
+  const handleOpenAssetsSection = useCallback(() => {
+    void Haptics.selectionAsync();
+    setRoomsSectionTab('assets');
+    requestAnimationFrame(() => {
+      const targetOffset = Math.max(0, roomsSectionYRef.current - 8);
+      listRef.current?.scrollToOffset({offset: targetOffset, animated: true});
+    });
+  }, []);
+
+  const handleOpenAccountItemMarket = useCallback(
+    (resourceType: string) => {
+      void Haptics.selectionAsync();
+      useMarketStore.getState().requestOpenResourceDetail(resourceType);
+      router.navigate('/(tabs)/market');
+    },
+    [router],
+  );
+
   const handleRefresh = useCallback(
     async (isPullToRefresh = false, silent = false) => {
       if (mode === 'unauthenticated') return;
@@ -535,33 +590,59 @@ export default function OverviewScreen() {
       <View style={styles.headerBlock}>
         <View style={styles.largeHeader}>
           <View style={styles.commanderIdentityRow}>
-            <PlayerBadge
-              username={overview?.account.username ?? username}
-              badge={overview?.account.badge ?? badge}
-              serverUrl={serverUrl}
-              token={token}
-              mode={mode}
-              size={48}
-            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.overview.openAccountA11y')}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                router.push('/account');
+              }}
+              style={({pressed}) => ({opacity: pressed ? 0.72 : 1, flexShrink: 0})}>
+              <PlayerBadge
+                username={overview?.account.username ?? username}
+                badge={overview?.account.badge ?? badge}
+                serverUrl={serverUrl}
+                token={token}
+                mode={mode}
+                size={44}
+              />
+            </Pressable>
             <View style={styles.largeHeaderLeft}>
-              <Text
-                style={[styles.largeTitle, {color: palette.textPrimary}]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}>
-                {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
-              </Text>
-              <View style={styles.topSubRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.overview.openAccountA11y')}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  router.push('/account');
+                }}
+                style={({pressed}) => ({opacity: pressed ? 0.72 : 1})}>
+                <Text
+                  style={[styles.largeTitle, {color: palette.textPrimary}]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}>
+                  {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('screens.overview.quickSwitchA11y')}
+                hitSlop={4}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setQuickSwitchOpen(true);
+                }}
+                style={({pressed}) => [styles.topSubRow, {opacity: pressed ? 0.68 : 1}]}>
                 <StatusPill
                   compact
                   tone={connectionBadge.tone}
                   label={`${serverLabel} · ${connectionBadge.label}`}
                 />
-              </View>
+                <ChevronDown size={13} color={palette.textSecondary} />
+              </Pressable>
             </View>
           </View>
 
-        {compactHeaderActions ? (
           <View style={styles.headerActions}>
             {sppEnabled ? (
               <View style={[styles.sppSwitchTrack, {backgroundColor: palette.segmentedBg}]}>
@@ -581,14 +662,14 @@ export default function OverviewScreen() {
                   ]}>
                   <AppIcon
                     sf={panelTab === 'empire' ? 'square.grid.2x2.fill' : 'square.grid.2x2'}
-                    size={15}
+                    size={14}
                     weight="semibold"
                     color={
                       panelTab === 'empire' ? palette.textPrimary : palette.textSecondary
                     }
                     fallback={
                       <LayoutGrid
-                        size={15}
+                        size={14}
                         color={
                           panelTab === 'empire' ? palette.textPrimary : palette.textSecondary
                         }
@@ -612,12 +693,12 @@ export default function OverviewScreen() {
                   ]}>
                   <AppIcon
                     sf="cpu.fill"
-                    size={15}
+                    size={14}
                     weight="semibold"
                     color={panelTab === 'panel' ? palette.accent : palette.textSecondary}
                     fallback={
                       <Cpu
-                        size={15}
+                        size={14}
                         color={panelTab === 'panel' ? palette.accent : palette.textSecondary}
                       />
                     }
@@ -625,52 +706,56 @@ export default function OverviewScreen() {
                 </Pressable>
               </View>
             ) : null}
-            {shortcuts.length > 0 && <ShortcutPicker shortcuts={shortcuts} />}
+
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('screens.overview.refreshA11y')}
+              accessibilityLabel={t('screens.overview.openMessagesA11y')}
               hitSlop={4}
-              onPress={() => void (panelActive ? handlePanelRefresh() : handleRefresh(false))}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                router.push('/messages');
+              }}
               style={({pressed}) => [
-                styles.refreshBtn,
-                styles.refreshBtnCompact,
+                styles.headerIconBtn,
                 {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
               ]}>
-              {loading || refreshing || (panelActive && panelRefreshing) ? (
-                <ActivityIndicator size="small" color={palette.accent} />
-              ) : (
-                <AppIcon
-                  sf="arrow.clockwise"
-                  size={18}
-                  weight="semibold"
-                  color={palette.accent}
-                  fallback={<RefreshCw size={18} color={palette.accent} />}
-                />
-              )}
+              <AppIcon
+                sf="envelope"
+                size={16}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Mail size={16} color={palette.textPrimary} />}
+              />
+              {unreadCount > 0 ? (
+                <View style={[styles.headerUnreadBadge, {backgroundColor: palette.danger}]}>
+                  <Text style={styles.headerUnreadBadgeText}>
+                    {unreadCount > 99 ? '99+' : String(unreadCount)}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.overview.openAccountA11y')}
+              hitSlop={4}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                router.push('/account');
+              }}
+              style={({pressed}) => [
+                styles.headerIconBtn,
+                {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+              ]}>
+              <AppIcon
+                sf="gearshape"
+                size={16}
+                weight="semibold"
+                color={palette.textPrimary}
+                fallback={<Settings size={16} color={palette.textPrimary} />}
+              />
             </Pressable>
           </View>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.overview.refreshA11y')}
-            onPress={() => void handleRefresh(false)}
-            style={({pressed}) => [
-              styles.refreshBtn,
-              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
-            ]}>
-            {loading || refreshing ? (
-              <ActivityIndicator size="small" color={palette.accent} />
-            ) : (
-              <AppIcon
-                sf="arrow.clockwise"
-                size={18}
-                weight="semibold"
-                color={palette.accent}
-                fallback={<RefreshCw size={18} color={palette.accent} />}
-              />
-            )}
-          </Pressable>
-        )}
         </View>
 
         <RateLimitPill style={styles.rateLimitPill} />
@@ -714,8 +799,15 @@ export default function OverviewScreen() {
           {t('screens.overview.accountSummary')}
         </Text>
         <View style={styles.kpiGrid}>
-          {/* Card 1: GCL / GPL Dual Progress */}
-          <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
+          {/* Card 1: GCL / GPL Dual Progress -> Scroll to Assets */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.overview.assetsCardA11y')}
+            onPress={handleOpenAssetsSection}
+            style={({pressed}) => [
+              styles.kpiCard,
+              {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
+            ]}>
             <View style={styles.kpiTopRow}>
               <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
                 GCL / GPL
@@ -745,7 +837,7 @@ export default function OverviewScreen() {
                 </Text>
               </View>
             </View>
-          </View>
+          </Pressable>
 
           {/* Card 2: CPU & Memory / CPU & Bucket */}
           <View style={[styles.kpiCard, {backgroundColor: palette.bgCard}]}>
@@ -997,31 +1089,34 @@ export default function OverviewScreen() {
         />
       </View>
 
-      {/* Section 4: Linked Controlled Rooms / Bookmarks Header */}
+      {/* Section 4: Linked Controlled Rooms / Bookmarks / Assets */}
       <View
         style={styles.sectionBlock}
         onLayout={e => {
           roomsSectionYRef.current = e.nativeEvent.layout.y;
         }}>
-        <View style={styles.roomsSectionHeaderRow}>
-          <SegmentedControl<OverviewRoomsSectionTab>
-            size="compact"
-            fitContent
-            value={roomsSectionTab}
-            onChange={setRoomsSectionTab}
-            options={[
-              {
-                value: 'owned',
-                label: t('screens.overview.myRoomsSegment', {count: filteredRooms.length}),
-              },
-              {
-                value: 'bookmarks',
-                label: t('screens.overview.bookmarksSegment', {count: filteredBookmarks.length}),
-              },
-            ]}
-          />
+        <SegmentedControl<OverviewRoomsSectionTab>
+          size="compact"
+          value={roomsSectionTab}
+          onChange={setRoomsSectionTab}
+          options={[
+            {
+              value: 'owned',
+              label: t('screens.overview.myRoomsSegment', {count: filteredRooms.length}),
+            },
+            {
+              value: 'bookmarks',
+              label: t('screens.overview.bookmarksSegment', {count: filteredBookmarks.length}),
+            },
+            {
+              value: 'assets',
+              label: t('screens.overview.assetsSegment'),
+            },
+          ]}
+        />
 
-          <View style={styles.roomsHeaderRight}>
+        {roomsSectionTab !== 'assets' ? (
+          <View style={styles.roomsSubFilterRow}>
             {selectedShard === 'all' ? (
               <Text style={[styles.sectionHeaderMeta, {color: palette.textMuted}]}>
                 {t('screens.overview.allShardsScope')}
@@ -1102,7 +1197,184 @@ export default function OverviewScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        ) : (
+          <View style={styles.assetsWrap}>
+            {!isSeasonAccount ? (
+              <View style={styles.accountItemsGrid}>
+                {OFFICIAL_ACCOUNT_CATALOG.map(code => {
+                  const qty = overview?.account.resources?.[code] ?? 0;
+                  const info = getMarketResourceInfo(code, locale);
+                  return (
+                    <Pressable
+                      key={code}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('screens.overview.accountItemA11y', {
+                        name: info.shortName,
+                        count: qty,
+                      })}
+                      onPress={() => handleOpenAccountItemMarket(code)}
+                      style={({pressed}) => [
+                        styles.accountItemCard,
+                        {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
+                      ]}>
+                      <ResourceIcon resourceType={code} size={22} />
+                      <Text
+                        style={[styles.accountItemQty, {color: palette.textPrimary}]}
+                        numberOfLines={1}>
+                        {formatNumber(qty, 'full', locale)}
+                      </Text>
+                      <Text
+                        style={[styles.accountItemLabel, {color: palette.textSecondary}]}
+                        numberOfLines={1}>
+                        {info.shortName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            <View style={styles.pcSectionCardWrap}>
+              <View style={styles.pcSectionHeader}>
+                <View style={styles.pcSectionTitleLeft}>
+                  <Text style={[styles.pcSectionTitle, {color: palette.textPrimary}]}>
+                    Power Creeps
+                  </Text>
+                  <View style={[styles.gplMiniPill, {backgroundColor: palette.accentSoft}]}>
+                    <Text style={[styles.gplMiniPillText, {color: palette.accent}]}>
+                      {`GPL Lv.${gpl.level}`}
+                    </Text>
+                  </View>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    router.push('/power-creeps');
+                  }}
+                  style={({pressed}) => [styles.pcManageLink, {opacity: pressed ? 0.65 : 1}]}>
+                  <Text style={[styles.pcManageLinkText, {color: palette.accent}]}>
+                    {t('screens.overview.managePowerCreeps')}
+                  </Text>
+                  <ChevronRight size={14} color={palette.accent} />
+                </Pressable>
+              </View>
+
+              {powerCreepsLoading && !powerCreepsLoaded ? (
+                <View style={[styles.pcEmptyCard, {backgroundColor: palette.bgCard}]}>
+                  <ActivityIndicator size="small" color={palette.accent} />
+                </View>
+              ) : powerCreeps.length === 0 ? (
+                <View style={[styles.pcEmptyCard, {backgroundColor: palette.bgCard}]}>
+                  <Text style={[styles.pcEmptyTitle, {color: palette.textPrimary}]}>
+                    {t('screens.overview.powerCreepsEmptyTitle')}
+                  </Text>
+                  <Text style={[styles.pcEmptyDesc, {color: palette.textSecondary}]}>
+                    {t('screens.overview.powerCreepsEmptyDesc')}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      router.push('/power-creeps');
+                    }}
+                    style={({pressed}) => [
+                      styles.emptyActionBtn,
+                      {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
+                    ]}>
+                    <Text style={[styles.emptyActionText, {color: palette.accent}]}>
+                      {t('screens.overview.managePowerCreeps')}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={[styles.pcListCard, {backgroundColor: palette.bgCard}]}>
+                  {powerCreeps.map((pc, idx) => {
+                    const isLast = idx === powerCreeps.length - 1;
+                    const spawned = Boolean(pc.shard && pc.room);
+                    return (
+                      <View key={pc.id}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            router.push('/power-creeps');
+                          }}
+                          style={({pressed}) => [
+                            styles.pcRow,
+                            {opacity: pressed ? 0.72 : 1},
+                          ]}>
+                          <View style={[styles.pcLevelBadge, {backgroundColor: palette.bgMuted}]}>
+                            <Text style={[styles.pcLevelText, {color: palette.textPrimary}]}>
+                              {`Lv.${pc.level}`}
+                            </Text>
+                          </View>
+                          <View style={styles.pcInfoCol}>
+                            <View style={styles.pcNameLine}>
+                              <Text
+                                style={[styles.pcName, {color: palette.textPrimary}]}
+                                numberOfLines={1}>
+                                {pc.name}
+                              </Text>
+                              <Text
+                                style={[styles.pcClass, {color: palette.textMuted}]}
+                                numberOfLines={1}>
+                                {getPowerCreepClassLabel(pc.className, locale)}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.pcMeta,
+                                {color: spawned ? palette.textSecondary : palette.textMuted},
+                              ]}
+                              numberOfLines={1}>
+                              {spawned
+                                ? `${pc.shard} · ${pc.room} · TTL ${pc.ticksToLive !== null ? formatNumber(pc.ticksToLive, 'full', locale) : '—'} · Ops ${formatNumber(pc.ops, 'full', locale)}`
+                                : pc.status === 'deleting'
+                                  ? t('screens.overview.powerCreepDeleting')
+                                  : pc.status === 'cooldown'
+                                    ? t('screens.overview.powerCreepCooldown')
+                                    : t('screens.overview.powerCreepUnspawned')}
+                            </Text>
+                          </View>
+                          {spawned ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              hitSlop={6}
+                              onPress={e => {
+                                e.stopPropagation();
+                                handleOpenLiveRoom(pc.room!, pc.shard!);
+                              }}
+                              style={({pressed}) => [
+                                styles.pcActionPill,
+                                {backgroundColor: palette.accentSoft, opacity: pressed ? 0.72 : 1},
+                              ]}>
+                              <Text style={[styles.pcActionPillText, {color: palette.accent}]}>
+                                {t('screens.overview.viewRoomShort')}
+                              </Text>
+                            </Pressable>
+                          ) : (
+                            <View style={styles.pcManageMini}>
+                              <Text style={[styles.pcManageMiniText, {color: palette.textSecondary}]}>
+                                {t('screens.overview.manageShort')}
+                              </Text>
+                              <ChevronRight size={13} color={palette.textMuted} />
+                            </View>
+                          )}
+                        </Pressable>
+                        {!isLast ? (
+                          <View
+                            style={[styles.rowSeparator, {backgroundColor: palette.separator}]}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          </View>
+        )}
       </View>
         </>
       )}
@@ -1547,11 +1819,11 @@ export default function OverviewScreen() {
       <FlashList
         ref={listRef}
         key={`${roomViewMode}-${gridColumns}`}
-        data={panelActive ? [] : sectionItems}
+        data={panelActive || roomsSectionTab === 'assets' ? [] : sectionItems}
         numColumns={roomViewMode === 'grid' ? gridColumns : 1}
         getItemType={entry => entry.kind}
         maintainVisibleContentPosition={{disabled: true}}
-        extraData={`${roomsSectionTab}:${selectedShard}:${roomViewMode}:${sectionItems.length}:${bookmarks.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}`}
+        extraData={`${roomsSectionTab}:${selectedShard}:${roomViewMode}:${sectionItems.length}:${bookmarks.length}:${mode}:${serverUrl}:${effectiveCurrentUserId ?? ''}:${overviewRoomMap2Version}:${worldMap2PresenceKey}:${locale}:${compactNumberStylePreference}:${chartStyle}:${palette.appearance}:${panelActive}:${panelRefreshing}:${powerCreeps.length}:${powerCreepsLoaded}:${powerCreepsLoading}:${isSeasonAccount}`}
         keyExtractor={entry =>
           entry.kind === 'owned'
             ? `owned:${entry.data.shard}:${entry.data.name}`
@@ -1569,7 +1841,7 @@ export default function OverviewScreen() {
         }}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={
-          panelActive ? null : roomsSectionTab === 'bookmarks' ? (
+          panelActive || roomsSectionTab === 'assets' ? null : roomsSectionTab === 'bookmarks' ? (
             <View style={[styles.emptyCard, {backgroundColor: palette.bgCard}]}>
               <Star size={24} color="#F5B400" fill={bookmarks.length > 0 ? '#F5B400' : 'transparent'} />
               <Text style={[styles.emptyTitle, {color: palette.textPrimary}]}>
@@ -1625,6 +1897,11 @@ export default function OverviewScreen() {
         }
       />
 
+      <QuickSwitchServerSheet
+        visible={quickSwitchOpen}
+        onClose={() => setQuickSwitchOpen(false)}
+      />
+
       <RoomBookmarkNoteModal
         visible={Boolean(editingBookmark)}
         roomName={editingBookmark?.roomName ?? ''}
@@ -1666,23 +1943,26 @@ const styles = StyleSheet.create({
   },
   commanderIdentityRow: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.md,
+    gap: SPACING.sm,
   },
   largeHeaderLeft: {
     flex: 1,
-    gap: 4,
+    minWidth: 0,
+    gap: 3,
   },
   largeTitle: {
     ...TYPOGRAPHY.largeTitle,
-    fontSize: 28,
-    lineHeight: 33,
+    fontSize: 24,
+    lineHeight: 29,
   },
   topSubRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    alignSelf: 'flex-start',
+    gap: 4,
   },
   rateLimitPill: {
     alignSelf: 'flex-start',
@@ -1690,8 +1970,33 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
     flexShrink: 0,
+  },
+  headerIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  headerUnreadBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 3.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerUnreadBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   sppSwitchTrack: {
     flexDirection: 'row',
@@ -1940,6 +2245,171 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     flexShrink: 1,
+  },
+  roomsSubFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  assetsWrap: {
+    gap: SPACING.md,
+    paddingTop: 2,
+  },
+  accountItemsGrid: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  accountItemCard: {
+    flex: 1,
+    minWidth: 0,
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  accountItemQty: {
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  accountItemLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  pcSectionCardWrap: {
+    gap: 8,
+  },
+  pcSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  pcSectionTitleLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  pcSectionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  gplMiniPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  gplMiniPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  pcManageLink: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  pcManageLinkText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  pcEmptyCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    paddingVertical: 20,
+    paddingHorizontal: SPACING.lg,
+    alignItems: 'center',
+    gap: 6,
+  },
+  pcEmptyTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  pcEmptyDesc: {
+    fontSize: 12.5,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  pcListCard: {
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  pcRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  pcLevelBadge: {
+    minWidth: 42,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    flexShrink: 0,
+  },
+  pcLevelText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  pcInfoCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  pcNameLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+    minWidth: 0,
+  },
+  pcName: {
+    fontSize: 14,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  pcClass: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  pcMeta: {
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
+  },
+  pcActionPill: {
+    flexShrink: 0,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pcActionPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pcManageMini: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  pcManageMiniText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   roomsSectionHeaderRow: {
     flexDirection: 'row',

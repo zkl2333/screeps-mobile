@@ -92,6 +92,9 @@ export const stores = {
     refreshFailed: 'Failed to refresh overview',
     statsFetchFailed: 'Failed to load stats chart',
   },
+  pvp: {
+    fetchFailed: 'Failed to load PvP activity',
+  },
   powerCreeps: {
     fetchFailed: 'Failed to load Power Creeps',
     emptyName: 'Name cannot be empty',

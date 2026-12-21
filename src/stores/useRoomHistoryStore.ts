@@ -11,6 +11,7 @@ import {
   findTargetTickInChunk,
   getHistoryChunkBase,
   getLatestCompleteHistoryTick,
+  resolveInitialHistoryTargetTick,
   HISTORY_CHUNK_SIZE,
   historyFrameToLiveRoomState,
   resolveNextPlaybackTick,
@@ -812,12 +813,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           ? Math.max(0, getLatestCompleteHistoryTick(gameTime, chunkSize))
           : null;
 
-        const targetTick =
-          initialTick !== null && initialTick !== undefined && Number.isFinite(initialTick)
-            ? Math.max(0, Math.floor(initialTick))
-            : latestComplete !== null
-              ? Math.max(0, latestComplete - 50)
-              : 0;
+        const targetTick = resolveInitialHistoryTargetTick(initialTick, latestComplete);
 
         set({
           chunkSize,

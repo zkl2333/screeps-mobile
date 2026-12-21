@@ -40,7 +40,8 @@ export const account: DeepStringRecord<typeof enAccount> = {
     heartbeatTimeout: 'WebSocket 心跳超时',
   },
   screen: {
-    title: '账户',
+    title: '账号与设置',
+    backToOverview: '总览',
     notSignedIn: '未登录',
     presetCustom: '私服',
     statusDemo: '演示模式',

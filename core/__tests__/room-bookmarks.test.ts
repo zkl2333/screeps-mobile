@@ -236,4 +236,8 @@ test('buildOverviewSubscriptionTargets isolates owned vs bookmarked room subscri
     buildOverviewSubscriptionTargets({section: 'bookmarks', ownedRooms: owned, bookmarks}),
     [{shard: 'shard0', name: 'W10N20'}],
   );
+  assert.deepEqual(
+    buildOverviewSubscriptionTargets({section: 'assets', ownedRooms: owned, bookmarks}),
+    [],
+  );
 });

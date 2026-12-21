@@ -49,6 +49,7 @@ import {useMarketStore} from './useMarketStore';
 import {useMessagesStore} from './useMessagesStore';
 import {useOverviewStore} from './useOverviewStore';
 import {usePowerCreepsStore} from './usePowerCreepsStore';
+import {buildPvpScopeKey, usePvpStore} from './usePvpStore';
 import {useRateLimitStore} from './useRateLimitStore';
 import {useRoomBookmarksStore} from './useRoomBookmarksStore';
 import {useRoomHistoryStore} from './useRoomHistoryStore';
@@ -110,6 +111,13 @@ function activateStores(key: string | null, initialShard?: string, serverUrl?: s
   useRoomBookmarksStore.getState().activateBookmarksBucket(key, key === 'demo');
   const server = key === 'demo' ? 'demo' : normalizeCacheServerUrl(serverUrl);
   useLeaderboardStore.getState().reset(server ? JSON.stringify([server, initialShard]) : undefined);
+  usePvpStore.getState().reset(
+    key === 'demo'
+      ? buildPvpScopeKey({mode: 'demo', serverUrl: ''})
+      : key && serverUrl
+        ? buildPvpScopeKey({mode: 'live', serverUrl})
+        : '',
+  );
   useWorldMapStore.getState().reset(initialShard, server);
   activateSharedShard(key, {defaultShard: initialShard, serverUrl, serverPreset});
   useLiveRoomStore.getState().reset(initialShard);

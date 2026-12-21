@@ -109,6 +109,26 @@ export function getLatestCompleteHistoryTick(
   return getHistoryChunkBase(currentGameTime, chunkSize) - 1;
 }
 
+/**
+ * Resolves the initial history target tick safely within archived chunks so jumping
+ * to a recent fight never triggers a 404 request against an unarchived chunk.
+ */
+export function resolveInitialHistoryTargetTick(
+  initialTick: number | null | undefined,
+  latestComplete: number | null,
+): number {
+  const hasLatest =
+    latestComplete !== null && Number.isFinite(latestComplete) && latestComplete >= 0;
+  const maxTick = hasLatest ? Math.floor(latestComplete) : null;
+
+  if (initialTick !== null && initialTick !== undefined && Number.isFinite(initialTick)) {
+    const requested = Math.max(0, Math.floor(initialTick));
+    return maxTick !== null ? Math.min(requested, maxTick) : requested;
+  }
+
+  return maxTick !== null ? Math.max(0, maxTick - 50) : 0;
+}
+
 export function buildRoomHistoryUrl(
   serverUrl: string,
   room: string,

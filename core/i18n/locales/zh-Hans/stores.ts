@@ -95,6 +95,9 @@ export const stores: DeepStringRecord<typeof enStores> = {
     refreshFailed: '刷新总览失败',
     statsFetchFailed: '统计曲线拉取失败',
   },
+  pvp: {
+    fetchFailed: '拉取 PvP 战报失败',
+  },
   powerCreeps: {
     fetchFailed: '拉取 Power Creep 列表失败',
     emptyName: '名称不能为空',

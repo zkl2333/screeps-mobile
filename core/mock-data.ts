@@ -465,7 +465,7 @@ export function createDemoOverviewSnapshot(nowIso = new Date().toISOString()): O
   return {
     account: {
       id: 'demo_user_001',
-      resources: {pixel: 200, cpuUnlock: 4, accessKey: 2, token: 1},
+      resources: {pixel: 200, cpuUnlock: 4, accessKey: 2},
       username: 'DemoCommander',
       gcl: 148_250_000,
       power: 1_325_000,
@@ -1767,4 +1767,72 @@ export function createDemoConversation(respondentId: string, nowMs = Date.now())
     ],
     'demo_user_001',
   );
+}
+
+/**
+ * Generates multi-shard demo PvP report payloads compatible with `/api/experimental/pvp`.
+ * Includes owned/bookmarked rooms and mixed `< 120t` vs `>= 120t` ages for UI testing.
+ */
+export function createDemoPvpResponse(interval = 1000) {
+  const safeInterval = Number.isFinite(interval) && interval > 0 ? Math.floor(interval) : 1000;
+  const times = {
+    shard0: 68_421_904,
+    shard1: 54_190_240,
+    shard2: 49_811_520,
+    shard3: 41_220_880,
+  };
+
+  const makeRooms = (baseTime: number, items: ReadonlyArray<readonly [string, number]>) =>
+    items
+      .filter(([, ago]) => ago <= safeInterval)
+      .map(([id, ago]) => ({_id: id, lastPvpTime: baseTime - ago}));
+
+  return {
+    ok: 1,
+    pvp: {
+      shard0: {
+        time: times.shard0,
+        rooms: makeRooms(times.shard0, [
+          ['W14N23', 42], // Owned demo room (< 120t -> live)
+          ['W10N20', 84], // Bookmarked demo room (< 120t -> live)
+          ['E12N14', 165],
+          ['W14N22', 218], // Bookmarked demo room (>= 120t -> replay)
+          ['W19S8', 390],
+          ['E28N3', 720],
+          ['W5N31', 1420],
+          ['E41S22', 3180],
+        ]),
+      },
+      shard1: {
+        time: times.shard1,
+        rooms: makeRooms(times.shard1, [
+          ['E23S11', 64], // Owned demo room
+          ['W21N11', 280],
+          ['E8S19', 640],
+          ['W33S14', 1860],
+          ['E14N44', 4210],
+        ]),
+      },
+      shard2: {
+        time: times.shard2,
+        rooms: makeRooms(times.shard2, [
+          ['E24S12', 195], // Owned demo room
+          ['W9N17', 52],
+          ['E31N21', 520],
+          ['W42N5', 2250],
+        ]),
+      },
+      // Intentionally ascending order to mirror official shard3 quirks
+      shard3: {
+        time: times.shard3,
+        rooms: makeRooms(times.shard3, [
+          ['W27S31', 3850],
+          ['E11N9', 910],
+          ['W14S2', 340],
+          ['E5N18', 110],
+          ['W8S4', 28], // Owned demo room
+        ]),
+      },
+    },
+  };
 }
