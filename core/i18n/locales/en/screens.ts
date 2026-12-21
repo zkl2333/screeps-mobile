@@ -754,6 +754,8 @@ export const screens = {
   },
   explore: {
     title: 'Explore',
+    back: 'Back',
+    backA11y: 'Back',
     refreshA11y: 'Refresh explore feed',
     segments: {
       pvp: 'PvP',

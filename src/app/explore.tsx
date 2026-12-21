@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
-import {useFocusEffect} from 'expo-router';
-import {RefreshCw} from 'lucide-react-native';
+import {useFocusEffect, useRouter} from 'expo-router';
+import {ChevronLeft, RefreshCw} from 'lucide-react-native';
 import React, {useCallback, useMemo, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -20,6 +20,7 @@ import {useTheme} from '@/theme/useTheme';
 export default function ExploreScreen() {
   const {palette} = useTheme();
   const {t} = useAppTranslation();
+  const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<ExploreTabKey>('pvp');
 
@@ -80,11 +81,35 @@ export default function ExploreScreen() {
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
-      <View style={styles.header}>
-        <View style={styles.titleRow}>
-          <Text style={[styles.largeTitle, {color: palette.textPrimary}]} numberOfLines={1}>
-            {t('screens.explore.title')}
+      <View style={styles.navBar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('screens.explore.backA11y')}
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)');
+            }
+          }}
+          style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
+          <AppIcon
+            sf="chevron.left"
+            size={18}
+            weight="semibold"
+            color={palette.accent}
+            fallback={<ChevronLeft size={22} color={palette.accent} />}
+          />
+          <Text style={[styles.navBackText, {color: palette.accent}]}>
+            {t('screens.explore.back')}
           </Text>
+        </Pressable>
+
+        <Text style={[styles.navTitle, {color: palette.textPrimary}]} numberOfLines={1}>
+          {t('screens.explore.title')}
+        </Text>
+
+        <View style={styles.navRight}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('screens.explore.refreshA11y')}
@@ -106,7 +131,9 @@ export default function ExploreScreen() {
             )}
           </Pressable>
         </View>
+      </View>
 
+      <View style={styles.segmentWrap}>
         <SegmentedControl<ExploreTabKey>
           options={segmentOptions}
           value={activeTab}
@@ -126,22 +153,41 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  header: {
-    paddingHorizontal: SPACING.lg,
-    paddingTop: 2,
-    paddingBottom: SPACING.xs,
-    gap: SPACING.sm,
-  },
-  titleRow: {
+  navBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    minHeight: 48,
   },
-  largeTitle: {
-    ...TYPOGRAPHY.largeTitle,
+  navBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minWidth: 72,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  navBackText: {
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  navTitle: {
+    ...TYPOGRAPHY.headline,
+    textAlign: 'center',
     flex: 1,
     minWidth: 0,
+  },
+  navRight: {
+    minWidth: 72,
+    alignItems: 'flex-end',
+    flexShrink: 0,
+  },
+  segmentWrap: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: 2,
+    paddingBottom: SPACING.xs,
   },
   refreshBtn: {
     width: 34,

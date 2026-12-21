@@ -2,8 +2,6 @@ export const common = {
   tabs: {
     overview: 'Overview',
     world: 'World',
-    explore: 'Explore',
-    console: 'Console',
     terminal: 'Terminal',
     market: 'Market',
     account: 'Account',

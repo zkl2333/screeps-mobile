@@ -616,7 +616,7 @@ export default function OverviewScreen() {
             accessibilityLabel={t('screens.overview.openAccountA11y')}
             onPress={() => {
               void Haptics.selectionAsync();
-              router.push('/account');
+              router.navigate('/(tabs)/account');
             }}
             style={({pressed}) => [styles.commanderIdentityRow, {opacity: pressed ? 0.72 : 1}]}>
             <View style={styles.commanderAvatarWrap}>
@@ -743,7 +743,7 @@ export default function OverviewScreen() {
               hitSlop={4}
               onPress={() => {
                 void Haptics.selectionAsync();
-                router.push('/account');
+                router.navigate('/(tabs)/account');
               }}
               style={({pressed}) => [
                 styles.headerIconBtn,

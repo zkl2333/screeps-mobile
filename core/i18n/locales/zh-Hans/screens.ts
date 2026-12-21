@@ -747,6 +747,8 @@ export const screens: DeepStringRecord<typeof EnScreens> = {
   },
   explore: {
     title: '探索',
+    back: '返回',
+    backA11y: '返回',
     refreshA11y: '刷新探索页',
     segments: {
       pvp: '战报',

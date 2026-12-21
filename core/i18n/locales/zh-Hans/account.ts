@@ -41,7 +41,6 @@ export const account: DeepStringRecord<typeof enAccount> = {
   },
   screen: {
     title: '账号与设置',
-    backToOverview: '总览',
     notSignedIn: '未登录',
     presetCustom: '私服',
     statusDemo: '演示模式',
@@ -79,6 +78,8 @@ export const account: DeepStringRecord<typeof enAccount> = {
     communitySectionTitle: '高级功能',
     messagesLabel: '站内信（Messages）',
     messagesValue: '查看对话',
+    pvpLabel: 'PvP 动态',
+    pvpValue: '近期战报',
     leaderboardLabel: '全球排行榜与玩家搜索',
     powerCreepsLabel: 'Power Creeps',
     powerCreepsValueCount: '{{count}} 台 · GPL Lv.{{level}}',

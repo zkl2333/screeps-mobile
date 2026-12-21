@@ -1810,7 +1810,7 @@ export default function WorldScreen() {
                   onPress={() => {
                     void Haptics.selectionAsync();
                     usePvpStore.getState().requestOpenExploreTab('pvp');
-                    router.navigate('/(tabs)/explore');
+                    router.push('/explore');
                   }}
                   style={styles.modePillBtn}
                   hitSlop={5}>
@@ -2230,7 +2230,7 @@ export default function WorldScreen() {
         onToggleDecorations={() => toggleLiveLayer('showDecorations')}
         onOpenRecentPvp={() => {
           usePvpStore.getState().requestOpenExploreTab('pvp');
-          router.navigate('/(tabs)/explore');
+          router.push('/explore');
         }}
         onClose={() => setLayerSheetOpen(false)}
       />

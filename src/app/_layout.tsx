@@ -301,7 +301,7 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
           statusBarStyle: isDark ? 'light' : 'dark',
         }}>
         <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="account" />
+        <Stack.Screen name="explore" />
         <Stack.Screen name="login" options={{animation: 'fade'}} />
         <Stack.Screen name="leaderboard" />
         <Stack.Screen name="messages/index" />

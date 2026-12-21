@@ -38,7 +38,6 @@ export const account = {
   },
   screen: {
     title: 'Account & Settings',
-    backToOverview: 'Overview',
     notSignedIn: 'Not Signed In',
     presetCustom: 'Private',
     statusDemo: 'Demo Mode',
@@ -76,6 +75,8 @@ export const account = {
     communitySectionTitle: 'Advanced Features',
     messagesLabel: 'Messages',
     messagesValue: 'View Chats',
+    pvpLabel: 'PvP Feed',
+    pvpValue: 'Recent Skirmishes',
     leaderboardLabel: 'Leaderboard & Player Search',
     powerCreepsLabel: 'Power Creeps',
     powerCreepsValueCount: '{{count}} units · GPL Lv.{{level}}',

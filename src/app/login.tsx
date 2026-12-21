@@ -151,7 +151,7 @@ function LoginForm({adding, editingId, profile}: {
     } else if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/account');
+      router.replace('/(tabs)/account');
     }
   }
 

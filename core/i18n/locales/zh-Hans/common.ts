@@ -5,8 +5,6 @@ export const common: DeepStringRecord<typeof enCommon> = {
   tabs: {
     overview: '总览',
     world: '世界',
-    explore: '探索',
-    console: '控制台',
     terminal: '终端',
     market: '市场',
     account: '账户',
