@@ -6,7 +6,6 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {
   TERMINAL_ISLAND_PALETTE,
-  TERMINAL_ISOLATED_NODE_COLOR,
   TERMINAL_MAIN_NETWORK_COLOR,
 } from '@core/terminal-network';
 import {
@@ -139,25 +138,19 @@ export function WorldMapLayerSheet({
         {!compact && item.id === 'terminal0' ? (
           <View style={styles.terminalLegendRow}>
             <View style={styles.terminalLegendItem}>
-              <View style={[styles.terminalLegendDot, {backgroundColor: TERMINAL_MAIN_NETWORK_COLOR}]} />
+              <View style={[styles.terminalLegendLine, {backgroundColor: TERMINAL_MAIN_NETWORK_COLOR}]} />
               <Text style={[styles.terminalLegendLabel, {color: palette.textSecondary}]}>
                 {t('world.terminalLegend.main')}
               </Text>
             </View>
             <View style={styles.terminalLegendItem}>
-              <View style={styles.terminalLegendDotGroup}>
-                <View style={[styles.terminalLegendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[0]}]} />
-                <View style={[styles.terminalLegendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[1]}]} />
-                <View style={[styles.terminalLegendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[2]}]} />
+              <View style={styles.terminalLegendLineGroup}>
+                <View style={[styles.terminalLegendLineShort, {backgroundColor: TERMINAL_ISLAND_PALETTE[0]}]} />
+                <View style={[styles.terminalLegendLineShort, {backgroundColor: TERMINAL_ISLAND_PALETTE[1]}]} />
+                <View style={[styles.terminalLegendLineShort, {backgroundColor: TERMINAL_ISLAND_PALETTE[2]}]} />
               </View>
               <Text style={[styles.terminalLegendLabel, {color: palette.textSecondary}]}>
                 {t('world.terminalLegend.island')}
-              </Text>
-            </View>
-            <View style={styles.terminalLegendItem}>
-              <View style={[styles.terminalLegendDot, {backgroundColor: TERMINAL_ISOLATED_NODE_COLOR}]} />
-              <Text style={[styles.terminalLegendLabel, {color: palette.textSecondary}]}>
-                {t('world.terminalLegend.isolated')}
               </Text>
             </View>
             <Text style={[styles.terminalLegendScope, {color: palette.textMuted}]}>
@@ -560,15 +553,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  terminalLegendDotGroup: {
+  terminalLegendLineGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
   },
-  terminalLegendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  terminalLegendLine: {
+    width: 12,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  terminalLegendLineShort: {
+    width: 7,
+    height: 3,
+    borderRadius: 1.5,
   },
   terminalLegendLabel: {
     fontSize: 11.5,

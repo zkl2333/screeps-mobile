@@ -43,7 +43,6 @@ import {
 } from '@core/map-tile-cache';
 import {
   TERMINAL_ISLAND_PALETTE,
-  TERMINAL_ISOLATED_NODE_COLOR,
   TERMINAL_MAIN_NETWORK_COLOR,
 } from '@core/terminal-network';
 import {normalizeUserRoomsByShard, type PlayerProfileSummary} from '@core/leaderboard';
@@ -1861,24 +1860,18 @@ export default function WorldScreen() {
               <FloatingSurface style={styles.modePillSurface}>
                 <View style={styles.terminalLegendPill}>
                   <View style={styles.terminalLegendItem}>
-                    <View style={[styles.legendDot, {backgroundColor: TERMINAL_MAIN_NETWORK_COLOR}]} />
+                    <View style={[styles.legendLine, {backgroundColor: TERMINAL_MAIN_NETWORK_COLOR}]} />
                     <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
                       {t('world.terminalLegend.main')}
                     </Text>
                   </View>
                   <View style={styles.terminalLegendItem}>
-                    <View style={styles.legendDotPair}>
-                      <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[0]}]} />
-                      <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISLAND_PALETTE[1]}]} />
+                    <View style={styles.legendLinePair}>
+                      <View style={[styles.legendLineShort, {backgroundColor: TERMINAL_ISLAND_PALETTE[0]}]} />
+                      <View style={[styles.legendLineShort, {backgroundColor: TERMINAL_ISLAND_PALETTE[1]}]} />
                     </View>
                     <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
                       {t('world.terminalLegend.island')}
-                    </Text>
-                  </View>
-                  <View style={styles.terminalLegendItem}>
-                    <View style={[styles.legendDot, {backgroundColor: TERMINAL_ISOLATED_NODE_COLOR}]} />
-                    <Text style={[styles.terminalLegendText, {color: palette.textSecondary}]}>
-                      {t('world.terminalLegend.isolated')}
                     </Text>
                   </View>
                   <Text style={[styles.terminalLegendScope, {color: palette.textMuted}]}>
@@ -2472,15 +2465,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  legendDotPair: {
+  legendLinePair: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
   },
-  legendDot: {
+  legendLine: {
+    width: 11,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  legendLineShort: {
     width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    height: 3,
+    borderRadius: 1.5,
   },
   terminalLegendText: {
     fontSize: 11,

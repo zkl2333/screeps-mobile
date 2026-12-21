@@ -3585,11 +3585,10 @@ export class WorldMapRenderer {
       }
     }
 
-    // Pass 2: damaged-only outer progress arcs + island halo rings + terminal SVG icons
+    // Pass 2: damaged-only outer progress arcs + terminal SVG icons
     const activeImg = this.getOrLoadInlineResourceImage('terminalNode-active');
     const inactiveImg = this.getOrLoadInlineResourceImage('terminalNode');
     const ringLineWidth = cellPx * TERMINAL_RING_WIDTH_RATIO;
-    const islandHaloWidth = Math.max(1.2, cellPx * (2 / 64));
 
     for (const cell of visibleWindow.cells) {
       const stat = this.rooms.get(cell.roomName);
@@ -3605,7 +3604,6 @@ export class WorldMapRenderer {
 
       const cx = camera.offsetX + (cell.wx + 0.5) * cellPx;
       const cy = camera.offsetY + (cell.wy + 0.5) * cellPx;
-      const compInfo = node.active ? network.nodesByRoom.get(cell.roomName) : undefined;
 
       const ringSpec = resolveTerminalRingSpec(node.hits, node.hitsMax, Boolean(node.active));
       if (ringSpec) {
@@ -3625,16 +3623,6 @@ export class WorldMapRenderer {
         }
       }
 
-      // Draw a subtle color ring on split islands / isolated nodes without overlapping damaged hits ring
-      if (compInfo && !compInfo.isMainNetwork) {
-        const haloRadius = ringSpec ? cellPx * (19.5 / 64) : cellPx * (15.5 / 64);
-        ctx.strokeStyle = compInfo.color;
-        ctx.lineWidth = islandHaloWidth;
-        ctx.beginPath();
-        ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
       const svgImg = node.active ? activeImg : inactiveImg;
       if (svgImg) {
         ctx.save();
@@ -3649,11 +3637,7 @@ export class WorldMapRenderer {
         ctx.fillStyle = node.active ? '#171E28' : '#181A1F';
         ctx.fill();
         ctx.lineWidth = Math.max(1, iconSize * 0.06);
-        ctx.strokeStyle = node.active
-          ? compInfo && !compInfo.isMainNetwork
-            ? compInfo.color
-            : 'rgba(79, 216, 255, 0.45)'
-          : 'rgba(255, 255, 255, 0.18)';
+        ctx.strokeStyle = node.active ? 'rgba(79, 216, 255, 0.45)' : 'rgba(255, 255, 255, 0.18)';
         ctx.stroke();
 
         const coreRadius = Math.max(1.2, bodyRadius * 0.34);

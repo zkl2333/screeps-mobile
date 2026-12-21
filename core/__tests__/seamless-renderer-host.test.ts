@@ -2431,7 +2431,7 @@ test('UsersLayer badges draw 5% inset pure-black stroke for both claimed and res
   assert.ok(Math.abs(reservedBorder.r - (reservedR - reservedBorder.lineWidth / 2)) < 1e-6);
 });
 
-test('WorldMapRenderer colors split terminal islands distinctly and offsets island halo outside damaged ring', t => {
+test('WorldMapRenderer colors split terminal island links distinctly without extra node halo rings', t => {
   const prevCreate = (globalThis as {document?: unknown}).document;
   const strokedArcs: Array<{cx: number; cy: number; r: number; strokeStyle: string}> = [];
   const linkStrokes: string[] = [];
@@ -2535,19 +2535,15 @@ test('WorldMapRenderer colors split terminal islands distinctly and offsets isla
   assert.ok(uniqueLinkColors.size >= 2, 'main network and split island links must use distinct stroke colors');
   assert.ok(uniqueLinkColors.has(TERMINAL_LINK_COLOR));
 
-  // Main network node E1S0 (cx=150) has zero halo arcs
+  // Main network node E1S0 (cx=150), full-health island node E6S0 (cx=650), and isolated E8S0 (cx=850) draw zero outer rings
   const e1Arcs = strokedArcs.filter(a => Math.abs(a.cx - 150) < 1e-6);
+  const e6Arcs = strokedArcs.filter(a => Math.abs(a.cx - 650) < 1e-6);
+  const e8Arcs = strokedArcs.filter(a => Math.abs(a.cx - 850) < 1e-6);
   assert.equal(e1Arcs.length, 0);
+  assert.equal(e6Arcs.length, 0);
+  assert.equal(e8Arcs.length, 0);
 
-  // Damaged split-island node E5S0 (cx=550) has damaged ring arcs plus an outer halo arc with strictly larger radius
+  // Damaged split-island node E5S0 (cx=550) draws only its 2 damaged-hits arcs (track + foreground), no island halo
   const e5Arcs = strokedArcs.filter(a => Math.abs(a.cx - 550) < 1e-6);
-  assert.equal(e5Arcs.length, 3);
-  const maxDamageR = (15 / 64) * 100;
-  assert.ok(e5Arcs.some(a => a.r > maxDamageR + 2));
-
-  // Full-health island node E6S0 (cx=650) and isolated E8S0 (cx=850) each draw 1 distinct halo arc
-  const e6Halo = strokedArcs.find(a => Math.abs(a.cx - 650) < 1e-6);
-  const e8Halo = strokedArcs.find(a => Math.abs(a.cx - 850) < 1e-6);
-  assert.ok(e6Halo && e8Halo);
-  assert.notEqual(e6Halo.strokeStyle, e8Halo.strokeStyle);
+  assert.equal(e5Arcs.length, 2);
 });

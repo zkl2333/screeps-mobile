@@ -125,13 +125,12 @@ export const world: DeepStringRecord<typeof enWorld> = {
     terminal0: {
       label: 'Terminal 节点网络',
       shortLabel: 'Terminal 节点',
-      description: '展示房间 Terminal 节点状态与正交链路：主网青色、分裂孤岛异色、单点孤立灰蓝（按已加载区域计算）。',
+      description: '展示房间 Terminal 节点状态与正交链路：主网连线青色、分裂孤岛连线异色（按已加载区域计算）。',
     },
   },
   terminalLegend: {
     main: '主网',
     island: '孤岛',
-    isolated: '单点',
     loadedScope: '已加载区域',
   },
   duration: {days: '{{value}} 天', hours: '{{value}} 小时', minutes: '{{value}} 分钟', remaining: '剩 {{value}}'},
