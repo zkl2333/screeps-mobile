@@ -974,7 +974,7 @@ export default function WorldScreen() {
   useEffect(() => {
     if (mode !== 'live' || !liveLayers.showDecorations) return;
     const win = lastWindowRef.current;
-    if (!win || win.lod === 'overview' || win.rooms.length === 0) return;
+    if (!win || !shouldFetchViewportFallbackTerrains(win) || win.rooms.length === 0) return;
     const missingSkinnedRooms = selectSkinnedRoomsNeedingTerrain({
       shard,
       rooms: win.rooms,
