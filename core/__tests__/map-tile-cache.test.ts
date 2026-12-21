@@ -3,14 +3,19 @@ import test from 'node:test';
 
 import {
   buildMapTileCacheKey,
+  buildMapTileFallbackNotifKey,
+  buildMapTileRetryContextKey,
+  createMapTileRetryLivenessGuard,
   detectMapTileMime,
   encodeMapTileBytesToDataUri,
+  evaluateMapTileFailures,
   isValidMapTileDataUri,
   MAP_TILE_MAX_BYTE_LENGTH,
   MapTileCacheStore,
   matchesMapTileServer,
   normalizeMapTileScope,
   parseMapTileCacheKey,
+  type MapTileRetryContext,
 } from '../map-tile-cache.ts';
 import type {PersistentCacheStorage} from '../persistent-cache.ts';
 
@@ -319,4 +324,242 @@ test('MapTileCacheStore cold-start hydrate before pruneServerOtherScopes prevent
     coldStartStore.getCachedDataUri('https://screeps.com', 'official', 'shard0', 'E4S4'),
     sampleOtherServer,
   );
+});
+
+test('evaluateMapTileFailures triggers terrain fallback on first failure, deduplicates keys, and picks earliest retry', () => {
+  const notified = new Set<string>();
+  const first = evaluateMapTileFailures({
+    shard: 'shardSeason',
+    mapScope: 'season12',
+    nowMs: 10_000,
+    notifiedKeys: notified,
+    minRetryDelayMs: 50,
+    retryJitterBufferMs: 25,
+    snapshots: [
+      {roomName: 'w1n1', status: 'failed', failureCount: 1, nextRetryAt: 11_500},
+      {roomName: 'W1N1', status: 'failed', failureCount: 1, nextRetryAt: 11_200},
+      {roomName: 'W2N2', status: 'loading', failureCount: 1, nextRetryAt: 10_100},
+      {roomName: 'W3N3', status: 'ready', failureCount: 0, nextRetryAt: 0},
+      {roomName: 'W4N4', status: 'failed', failureCount: 1, nextRetryAt: 9_900},
+    ],
+  });
+
+  assert.deepEqual(first.fallbackRoomsToNotify, [
+    {
+      roomName: 'W1N1',
+      notifKey: buildMapTileFallbackNotifKey('shardSeason', 'season12', 'W1N1'),
+    },
+    {
+      roomName: 'W4N4',
+      notifKey: buildMapTileFallbackNotifKey('shardSeason', 'season12', 'W4N4'),
+    },
+  ]);
+  assert.equal(first.earliestRetryAt, 9_900);
+  assert.equal(first.retryDelayMs, 50);
+
+  for (const item of first.fallbackRoomsToNotify) {
+    notified.add(item.notifKey);
+  }
+
+  // Subsequent failures in the same shard/scope must not re-notify already notified rooms
+  const second = evaluateMapTileFailures({
+    shard: 'shardSeason',
+    mapScope: 'season12',
+    nowMs: 10_000,
+    notifiedKeys: notified,
+    minRetryDelayMs: 50,
+    retryJitterBufferMs: 25,
+    snapshots: [
+      {roomName: 'W1N1', status: 'failed', failureCount: 2, nextRetryAt: 14_000},
+      {roomName: 'W4N4', status: 'failed', failureCount: 3, nextRetryAt: 12_000},
+      {roomName: 'W5N5', status: 'failed', failureCount: 1, nextRetryAt: 11_000},
+    ],
+  });
+
+  assert.deepEqual(second.fallbackRoomsToNotify, [
+    {
+      roomName: 'W5N5',
+      notifKey: buildMapTileFallbackNotifKey('shardSeason', 'season12', 'W5N5'),
+    },
+  ]);
+  assert.equal(second.earliestRetryAt, 11_000);
+  assert.equal(second.retryDelayMs, 1025);
+
+  // Changing scope allows fallback notification again for the same room
+  const newScope = evaluateMapTileFailures({
+    shard: 'shardSeason',
+    mapScope: 'season13',
+    nowMs: 10_000,
+    notifiedKeys: notified,
+    snapshots: [{roomName: 'W1N1', status: 'failed', failureCount: 1, nextRetryAt: 0}],
+  });
+  assert.equal(newScope.fallbackRoomsToNotify.length, 1);
+  assert.equal(newScope.earliestRetryAt, null);
+  assert.equal(newScope.retryDelayMs, null);
+});
+
+test('retry liveness guard keeps queued retries alive across tileRevision bumps and cancels on viewport/context/unmount changes', async () => {
+  let fakeNow = 1_000;
+  let shouldFail = true;
+  const samplePng = encodeMapTileBytesToDataUri(makePngBytes(0x77))!;
+  const attemptedOnRetry: string[] = [];
+
+  const store = new MapTileCacheStore({
+    now: () => fakeNow,
+    maxConcurrency: 2,
+    retryDelaysMs: [100],
+    fetcher: async url => {
+      if (!shouldFail) {
+        attemptedOnRetry.push(url);
+        return samplePng;
+      }
+      return null;
+    },
+  });
+
+  const rooms = ['W1N1', 'W2N2', 'W3N3', 'W4N4', 'W5N5'];
+  const items = rooms.map((roomName, i) => ({
+    roomName,
+    tileUrl: `url:${roomName}`,
+    priority: i,
+  }));
+
+  // Initial pass: all 5 fail
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items,
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  // Advance past retry delay and simulate React's tileRevision effect cleanup firing synchronously on notifyChange()
+  fakeNow += 200;
+  shouldFail = false;
+
+  const baseKey = buildMapTileRetryContextKey({
+    serverUrl: 'https://screeps.com/season',
+    mapScope: 'season12',
+    shard: 'shardSeason',
+    lod: 'world',
+    tileBaseUrl: 'https://s3.amazonaws.com/static.screeps.com/seasons/season12/map/',
+  });
+  let currentContext: MapTileRetryContext = {
+    active: true,
+    contextKey: baseKey,
+    visibleRooms: new Set(rooms),
+  };
+  let timerCleanupRan = false;
+  const unsubscribe = store.subscribe(() => {
+    // Emulate effect cleanup triggered by tileRevision bump right after enqueue
+    timerCleanupRan = true;
+  });
+
+  const liveness = createMapTileRetryLivenessGuard(baseKey, () => currentContext);
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items,
+    isCancelled: liveness.isCancelled,
+    isRoomStillNeeded: liveness.isRoomStillNeeded,
+  });
+  await new Promise(resolve => setTimeout(resolve, 35));
+  unsubscribe();
+
+  assert.equal(timerCleanupRan, true);
+  // All 5 tiles (including #3-#5 beyond maxConcurrency=2) must complete despite revision bump
+  assert.deepEqual(
+    attemptedOnRetry.slice().sort(),
+    rooms.map(r => `url:${r}`).sort(),
+  );
+
+  // Now verify stale cancellation: leave viewport, change context, enter overview/unmount
+  assert.equal(liveness.isRoomStillNeeded('w1n1'), true);
+
+  currentContext = {
+    ...currentContext,
+    visibleRooms: new Set(['W1N1']),
+  };
+  assert.equal(liveness.isRoomStillNeeded('W1N1'), true);
+  assert.equal(liveness.isRoomStillNeeded('W2N2'), false);
+  assert.equal(liveness.isCancelled(), false);
+
+  // Switching server/shard/scope/lod cancels the guard entirely
+  const switchedKey = buildMapTileRetryContextKey({
+    serverUrl: 'https://screeps.com',
+    mapScope: 'official',
+    shard: 'shard0',
+    lod: 'world',
+    tileBaseUrl: 'https://d3os7yzy2aylw5.cloudfront.net/map/',
+  });
+  currentContext = {
+    ...currentContext,
+    contextKey: switchedKey,
+  };
+  assert.equal(liveness.isCancelled(), true);
+  assert.equal(liveness.isRoomStillNeeded('W1N1'), false);
+
+  // Becoming inactive (overview or unmount) also cancels even when contextKey matches
+  currentContext = {
+    active: false,
+    contextKey: baseKey,
+    visibleRooms: new Set(rooms),
+  };
+  assert.equal(liveness.isCancelled(), true);
+  assert.equal(liveness.isRoomStillNeeded('W1N1'), false);
+});
+
+test('leaving viewport mid-retry drops only scrolled-out queued rooms while keeping visible ones', async () => {
+  const samplePng = encodeMapTileBytesToDataUri(makePngBytes(0x88))!;
+  const started: string[] = [];
+  const resolvers = new Map<string, (val: string | null) => void>();
+
+  const store = new MapTileCacheStore({
+    maxConcurrency: 2,
+    fetcher: url =>
+      new Promise(resolve => {
+        started.push(url);
+        resolvers.set(url, resolve);
+      }),
+  });
+
+  const contextKey = buildMapTileRetryContextKey({
+    serverUrl: 'https://screeps.com/season',
+    mapScope: 'season12',
+    shard: 'shardSeason',
+    lod: 'world',
+  });
+  const currentContext: MapTileRetryContext = {
+    active: true,
+    contextKey,
+    visibleRooms: new Set(['W1N1', 'W2N2', 'W3N3', 'W4N4']),
+  };
+  const liveness = createMapTileRetryLivenessGuard(contextKey, () => currentContext);
+
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [
+      {roomName: 'W1N1', tileUrl: 'url:W1N1', priority: 1},
+      {roomName: 'W2N2', tileUrl: 'url:W2N2', priority: 2},
+      {roomName: 'W3N3', tileUrl: 'url:W3N3', priority: 3},
+      {roomName: 'W4N4', tileUrl: 'url:W4N4', priority: 4},
+    ],
+    isCancelled: liveness.isCancelled,
+    isRoomStillNeeded: liveness.isRoomStillNeeded,
+  });
+
+  assert.deepEqual(started, ['url:W1N1', 'url:W2N2']);
+
+  // W3N3 leaves viewport before slots free up; W4N4 remains visible
+  currentContext.visibleRooms = new Set(['W1N1', 'W2N2', 'W4N4']);
+  resolvers.get('url:W1N1')?.(samplePng);
+  resolvers.get('url:W2N2')?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 15));
+
+  assert.deepEqual(started, ['url:W1N1', 'url:W2N2', 'url:W4N4']);
+  resolvers.get('url:W4N4')?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 10));
 });

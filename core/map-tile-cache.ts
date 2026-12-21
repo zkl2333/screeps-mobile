@@ -10,8 +10,9 @@ export const MAP_TILE_CACHE_SCHEMA_VERSION = 1;
 export const MAP_TILE_CACHE_MAX_ENTRIES = 1500;
 export const MAP_TILE_CACHE_PERSIST_DEBOUNCE_MS = 1200;
 export const MAP_TILE_DEFAULT_CONCURRENCY = 8;
-export const MAP_TILE_DEFAULT_TIMEOUT_MS = 8000;
+export const MAP_TILE_DEFAULT_TIMEOUT_MS = 5000;
 export const MAP_TILE_RETRY_DELAYS_MS = [1500, 4000, 20000] as const;
+export const MAP_TILE_TERRAIN_FALLBACK_FAILURE_THRESHOLD = 1;
 export const MAP_TILE_MAX_BYTE_LENGTH = 512 * 1024;
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
@@ -30,6 +31,25 @@ export interface MapTileCacheSnapshot {
   dataUri: string | null;
   failureCount: number;
   nextRetryAt: number;
+}
+
+export interface MapTileRetryContext {
+  active: boolean;
+  contextKey: string;
+  visibleRooms: ReadonlySet<string>;
+}
+
+export interface MapTileRetryItemSnapshot {
+  roomName: string;
+  status: MapTileCacheSnapshot['status'];
+  failureCount: number;
+  nextRetryAt: number;
+}
+
+export interface MapTileFailureEvaluation {
+  fallbackRoomsToNotify: Array<{roomName: string; notifKey: string}>;
+  earliestRetryAt: number | null;
+  retryDelayMs: number | null;
 }
 
 export interface EnsureMapTileParams {
@@ -99,6 +119,109 @@ function sanitizeKeySegment(raw: string | null | undefined): string {
 export function normalizeMapTileScope(rawScope: string | null | undefined): string {
   const clean = sanitizeKeySegment(rawScope).replace(/\/+$/, '');
   return clean || 'official';
+}
+
+export function buildMapTileRetryContextKey(params: {
+  serverUrl: string | null | undefined;
+  mapScope: string | null | undefined;
+  shard: string | null | undefined;
+  lod: string | null | undefined;
+  tileBaseUrl?: string | null;
+}): string {
+  const cleanServer = normalizeCacheServerUrl(params.serverUrl);
+  const cleanScope = normalizeMapTileScope(params.mapScope);
+  const cleanShard = sanitizeKeySegment(params.shard);
+  const cleanLod = sanitizeKeySegment(params.lod);
+  const cleanBase = sanitizeKeySegment(params.tileBaseUrl).replace(/\/+$/, '');
+  return `${cleanServer}|${cleanScope}|${cleanShard}|${cleanLod}|${cleanBase}`;
+}
+
+export function buildMapTileFallbackNotifKey(
+  shard: string,
+  mapScope: string,
+  roomName: string,
+): string {
+  return `${sanitizeKeySegment(shard)}|${normalizeMapTileScope(mapScope)}|${sanitizeKeySegment(roomName).toUpperCase()}`;
+}
+
+export function evaluateMapTileFailures(params: {
+  shard: string;
+  mapScope: string;
+  snapshots: readonly MapTileRetryItemSnapshot[];
+  notifiedKeys: ReadonlySet<string>;
+  nowMs: number;
+  failureThreshold?: number;
+  minRetryDelayMs?: number;
+  retryJitterBufferMs?: number;
+}): MapTileFailureEvaluation {
+  const threshold = Math.max(
+    1,
+    Math.floor(params.failureThreshold ?? MAP_TILE_TERRAIN_FALLBACK_FAILURE_THRESHOLD),
+  );
+  const minDelayMs = Math.max(0, params.minRetryDelayMs ?? 50);
+  const bufferMs = Math.max(0, params.retryJitterBufferMs ?? 25);
+
+  const fallbackRoomsToNotify: Array<{roomName: string; notifKey: string}> = [];
+  const seenFallbackKeys = new Set<string>();
+  let earliestRetryAt = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < params.snapshots.length; i++) {
+    const snap = params.snapshots[i];
+    if (snap.status !== 'failed') continue;
+    const roomName = sanitizeKeySegment(snap.roomName).toUpperCase();
+    if (!roomName) continue;
+
+    if (snap.failureCount >= threshold) {
+      const notifKey = buildMapTileFallbackNotifKey(params.shard, params.mapScope, roomName);
+      if (!params.notifiedKeys.has(notifKey) && !seenFallbackKeys.has(notifKey)) {
+        seenFallbackKeys.add(notifKey);
+        fallbackRoomsToNotify.push({roomName, notifKey});
+      }
+    }
+
+    if (snap.nextRetryAt > 0 && snap.nextRetryAt < earliestRetryAt) {
+      earliestRetryAt = snap.nextRetryAt;
+    }
+  }
+
+  if (!Number.isFinite(earliestRetryAt)) {
+    return {
+      fallbackRoomsToNotify,
+      earliestRetryAt: null,
+      retryDelayMs: null,
+    };
+  }
+
+  return {
+    fallbackRoomsToNotify,
+    earliestRetryAt,
+    retryDelayMs: Math.max(minDelayMs, earliestRetryAt - params.nowMs + bufferMs),
+  };
+}
+
+/**
+ * Decouples queued retry task liveness from timer-rescheduling effect cleanups (e.g. `tileRevision` bumps).
+ * A retry task stays alive only while the host remains mounted, the server/shard/scope/lod context matches,
+ * and the room is still inside the latest visible room set.
+ */
+export function createMapTileRetryLivenessGuard(
+  scheduledContextKey: string,
+  readCurrentContext: () => MapTileRetryContext,
+): {
+  isCancelled: () => boolean;
+  isRoomStillNeeded: (roomName: string) => boolean;
+} {
+  const isCancelled = (): boolean => {
+    const current = readCurrentContext();
+    return !current.active || current.contextKey !== scheduledContextKey;
+  };
+  const isRoomStillNeeded = (roomName: string): boolean => {
+    const current = readCurrentContext();
+    if (!current.active || current.contextKey !== scheduledContextKey) return false;
+    const cleanRoom = sanitizeKeySegment(roomName).toUpperCase();
+    return Boolean(cleanRoom) && current.visibleRooms.has(cleanRoom);
+  };
+  return {isCancelled, isRoomStillNeeded};
 }
 
 export function buildMapTileCacheKey(

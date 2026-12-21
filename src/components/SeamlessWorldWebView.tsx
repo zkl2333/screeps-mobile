@@ -35,6 +35,12 @@ import {
 } from '@core/badge-cache';
 import {t as tCore, type SupportedLocale} from '@core/i18n';
 import {
+  buildMapTileRetryContextKey,
+  createMapTileRetryLivenessGuard,
+  evaluateMapTileFailures,
+  type MapTileRetryContext,
+} from '@core/map-tile-cache';
+import {
   createEmptyLiveRoomState,
   selectActiveRoomFrameData,
   type LiveRoomState,
@@ -698,48 +704,95 @@ export const SeamlessWorldWebView = forwardRef<
     tileCacheResetRevision,
   ]);
 
-  // Monitor tile failures: trigger rapid fallback terrain fetch (~10-12s after 2 failures) and auto-retry backoff
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const tileRetryContextKey = useMemo(
+    () =>
+      buildMapTileRetryContextKey({
+        serverUrl,
+        mapScope,
+        shard,
+        lod: visibleWindowLod,
+        tileBaseUrl,
+      }),
+    [mapScope, serverUrl, shard, tileBaseUrl, visibleWindowLod],
+  );
+  const latestTileRetryContextRef = useRef<MapTileRetryContext>({
+    active: false,
+    contextKey: tileRetryContextKey,
+    visibleRooms: new Set<string>(),
+  });
+  latestTileRetryContextRef.current = {
+    active:
+      !engineError &&
+      managedTileCache &&
+      Boolean(serverUrl) &&
+      visibleWindowLod !== 'overview',
+    contextKey: tileRetryContextKey,
+    visibleRooms: new Set(visibleRooms.map(room => room.trim().toUpperCase()).filter(Boolean)),
+  };
+
+  // Monitor tile failures: trigger rapid fallback terrain fetch on first failure and auto-retry backoff.
+  // Keep queued retry task liveness decoupled from `tileRevision` effect cleanups so enqueueing retries
+  // (which synchronously bumps `tileRevision`) never self-cancels tasks beyond the concurrency limit.
   useEffect(() => {
     void tileRevision;
     if (engineError || !managedTileCache || !serverUrl || visibleWindowLod === 'overview') return;
     const items = buildVisibleTilePrefetchItems();
     if (items.length === 0) return;
 
-    let earliestRetryAt = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
+    const snapshots = items.map(item => {
       const snap = getMapTileSnapshot(serverUrl, mapScope, shard, item.roomName);
-      if (snap.status !== 'failed') continue;
-      if (snap.failureCount >= 2) {
-        const notifKey = `${shard}|${mapScope}|${item.roomName}`;
-        if (!fallbackNotifiedTilesRef.current.has(notifKey)) {
-          fallbackNotifiedTilesRef.current.add(notifKey);
-          latestOnTileImageErrorRef.current?.(item.roomName, shard);
-        }
-      }
-      if (snap.nextRetryAt > 0 && snap.nextRetryAt < earliestRetryAt) {
-        earliestRetryAt = snap.nextRetryAt;
-      }
+      return {
+        roomName: item.roomName,
+        status: snap.status,
+        failureCount: snap.failureCount,
+        nextRetryAt: snap.nextRetryAt,
+      };
+    });
+
+    const evaluation = evaluateMapTileFailures({
+      shard,
+      mapScope,
+      snapshots,
+      notifiedKeys: fallbackNotifiedTilesRef.current,
+      nowMs: Date.now(),
+    });
+
+    for (let i = 0; i < evaluation.fallbackRoomsToNotify.length; i++) {
+      const {roomName, notifKey} = evaluation.fallbackRoomsToNotify[i];
+      fallbackNotifiedTilesRef.current.add(notifKey);
+      latestOnTileImageErrorRef.current?.(roomName, shard);
     }
 
-    if (!Number.isFinite(earliestRetryAt)) return;
-    let cancelled = false;
-    const delayMs = Math.max(50, earliestRetryAt - Date.now() + 25);
+    if (evaluation.retryDelayMs === null) return;
+    const scheduledContextKey = tileRetryContextKey;
+    let timerCleared = false;
     const timerId = setTimeout(() => {
-      if (cancelled) return;
-      const visibleSet = new Set(items.map(item => item.roomName));
+      if (timerCleared) return;
+      const liveness = createMapTileRetryLivenessGuard(scheduledContextKey, () => {
+        const latest = latestTileRetryContextRef.current;
+        return isMountedRef.current ? latest : {...latest, active: false};
+      });
+      if (liveness.isCancelled()) return;
       prefetchMapTiles({
         serverUrl,
         scope: mapScope,
         shard,
         items,
-        isCancelled: () => cancelled,
-        isRoomStillNeeded: roomName => visibleSet.has(roomName),
+        isCancelled: liveness.isCancelled,
+        isRoomStillNeeded: liveness.isRoomStillNeeded,
       });
-    }, delayMs);
+    }, evaluation.retryDelayMs);
 
     return () => {
-      cancelled = true;
+      timerCleared = true;
       clearTimeout(timerId);
     };
   }, [
@@ -749,6 +802,7 @@ export const SeamlessWorldWebView = forwardRef<
     mapScope,
     serverUrl,
     shard,
+    tileRetryContextKey,
     tileRevision,
     visibleWindowLod,
   ]);

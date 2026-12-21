@@ -9,6 +9,7 @@ import {
   resolveServerMapScope,
   ScreepsApiClient,
 } from '@core/screeps-api';
+import {ServerCapabilitiesRetryScheduler} from '@core/server-capabilities';
 import {normalizeMapTileBaseUrl} from '@core/world-map';
 import {createPlatformJsonStorage} from '@/utils/cache-file-storage';
 
@@ -79,7 +80,15 @@ const scopeChangeHooks = new Set<
 >();
 const inFlightByServer = new Map<string, Promise<string | null>>();
 const refreshedInSession = new Set<string>();
+let cacheGeneration = 0;
 let hydratePromise: Promise<void> | null = null;
+
+const retryScheduler = new ServerCapabilitiesRetryScheduler({
+  isRefreshed: key => refreshedInSession.has(key),
+  onRetry: target => {
+    void ensureServerMapTileBaseUrl(target.serverUrl, target.token);
+  },
+});
 
 function notifyListeners(): void {
   for (const listener of Array.from(listeners)) {
@@ -181,17 +190,26 @@ export function ensureServerMapTileBaseUrl(
     return existing;
   }
 
-  const req = (async () => {
+  const generation = cacheGeneration;
+  let req: Promise<string | null> | null = null;
+  req = (async () => {
     try {
       await hydrateServerCapabilitiesCache();
+      if (generation !== cacheGeneration) {
+        return null;
+      }
       const prevEntry = capabilitiesCache.get(key);
       const api = new ScreepsApiClient({
         serverUrl,
         token: token ?? undefined,
       });
       const version = await api.getServerVersion();
+      if (generation !== cacheGeneration) {
+        return null;
+      }
       const nextCaps = extractServerMapCapabilities(version);
       refreshedInSession.add(key);
+      retryScheduler.recordSuccess(key);
 
       const scopeChanged = hasServerMapScopeChanged(prevEntry, nextCaps);
       const prevUrl = prevEntry?.mapTileBaseUrl ?? null;
@@ -211,14 +229,19 @@ export function ensureServerMapTileBaseUrl(
         });
       }
 
-      if (changed || scopeChanged) {
+      if (generation === cacheGeneration && (changed || scopeChanged)) {
         notifyListeners();
       }
       return nextCaps.mapTileBaseUrl;
     } catch {
+      if (generation === cacheGeneration && !refreshedInSession.has(key)) {
+        retryScheduler.recordFailure(key);
+      }
       return capabilitiesCache.get(key)?.mapTileBaseUrl ?? null;
     } finally {
-      inFlightByServer.delete(key);
+      if (inFlightByServer.get(key) === req) {
+        inFlightByServer.delete(key);
+      }
     }
   })();
 
@@ -227,7 +250,10 @@ export function ensureServerMapTileBaseUrl(
 }
 
 export async function clearServerCapabilitiesCache(): Promise<void> {
+  cacheGeneration += 1;
   refreshedInSession.clear();
+  inFlightByServer.clear();
+  retryScheduler.reset();
   await capabilitiesCache.clear();
   notifyListeners();
 }
@@ -251,7 +277,9 @@ export function useServerCapabilities(
 
   useEffect(() => {
     if (mode !== 'live' || !serverUrl) return;
+    const releaseWatcher = retryScheduler.addWatcher(serverUrl, token);
     void ensureServerMapTileBaseUrl(serverUrl, token);
+    return releaseWatcher;
   }, [mode, serverUrl, token]);
 
   if (mode !== 'live' || !serverUrl) {
