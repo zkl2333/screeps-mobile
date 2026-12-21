@@ -28,7 +28,6 @@ import {
 import {AppIcon} from '@/components/AppIcon';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {PlayerProfileSheet} from '@/components/PlayerProfileSheet';
-import {SegmentedControl, type SegmentOption} from '@/components/SegmentedControl';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useLeaderboardStore} from '@/stores/useLeaderboardStore';
@@ -60,7 +59,7 @@ export function LeaderboardView({embedded = false}: {embedded?: boolean}) {
     () => resolveEffectiveLeaderboardTab(tabMode, availabilityContext),
     [availabilityContext, tabMode],
   );
-  const modeOptions = useMemo<ReadonlyArray<SegmentOption<LeaderboardTabMode>>>(() => {
+  const modeOptions = useMemo<ReadonlyArray<{value: LeaderboardTabMode; label: string}>>(() => {
     const labels: Record<LeaderboardTabMode, string> = {
       world: t('screens.leaderboard.modes.world'),
       power: t('screens.leaderboard.modes.power'),
@@ -120,6 +119,7 @@ export function LeaderboardView({embedded = false}: {embedded?: boolean}) {
   const handleTabChange = (nextMode: LeaderboardTabMode) => {
     const resolvedMode = resolveEffectiveLeaderboardTab(nextMode, availabilityContext);
     if (resolvedMode === effectiveTabMode && tabMode === resolvedMode) return;
+    void Haptics.selectionAsync();
     setTabMode(resolvedMode);
     void fetchLeaderboardPage(clientParams, {loadMore: false, search: searchText});
     void fetchMyRank(clientParams);
@@ -210,7 +210,36 @@ export function LeaderboardView({embedded = false}: {embedded?: boolean}) {
         </Pressable>
       </View>
 
-      <SegmentedControl options={modeOptions} value={effectiveTabMode} onChange={handleTabChange} />
+      <View style={[styles.modeTabBar, {borderBottomColor: palette.separator}]}>
+        {modeOptions.map(opt => {
+          const active = opt.value === effectiveTabMode;
+          return (
+            <Pressable
+              key={opt.value}
+              accessibilityRole="tab"
+              accessibilityState={{selected: active}}
+              onPress={() => handleTabChange(opt.value)}
+              hitSlop={{top: 4, bottom: 4, left: 6, right: 6}}
+              style={({pressed}) => [styles.modeTab, pressed && {opacity: 0.7}]}>
+              <Text
+                style={[
+                  styles.modeTabText,
+                  active ? styles.modeTabTextActive : styles.modeTabTextIdle,
+                  {color: active ? palette.accent : palette.textSecondary},
+                ]}
+                numberOfLines={1}>
+                {opt.label}
+              </Text>
+              <View
+                style={[
+                  styles.modeTabIndicator,
+                  {backgroundColor: active ? palette.accent : 'transparent'},
+                ]}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
 
       {effectiveTabMode !== 'scoreboard' && seasons.length > 0 ? (
         <ScrollView
@@ -568,8 +597,36 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 40 : 28,
   },
   headerBlock: {
-    gap: SPACING.md,
+    gap: SPACING.sm,
     paddingBottom: SPACING.md,
+  },
+  modeTabBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    paddingTop: 6,
+    gap: 5,
+  },
+  modeTabText: {
+    fontSize: 13,
+  },
+  modeTabTextActive: {
+    fontWeight: '600',
+  },
+  modeTabTextIdle: {
+    fontWeight: '500',
+  },
+  modeTabIndicator: {
+    width: 28,
+    height: 2.5,
+    borderRadius: 1.5,
   },
   searchRow: {
     flexDirection: 'row',

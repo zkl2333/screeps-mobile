@@ -15,7 +15,7 @@ import {
   Share2,
   X,
 } from 'lucide-react-native';
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useImperativeHandle, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -54,7 +54,18 @@ const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 const INITIAL_VISIBLE_LINES = 400;
 const VISIBLE_LINES_STEP = 400;
 
-export function BranchesView({embedded = false}: {embedded?: boolean}) {
+export interface BranchesViewHandle {
+  openClone: () => void;
+  refresh: () => void;
+}
+
+export function BranchesView({
+  embedded = false,
+  ref,
+}: {
+  embedded?: boolean;
+  ref?: React.Ref<BranchesViewHandle>;
+}) {
   const {palette} = useTheme();
   const {t, locale} = useAppTranslation();
   const router = useRouter();
@@ -134,6 +145,11 @@ export function BranchesView({embedded = false}: {embedded?: boolean}) {
     setCloneSourceBranch(fallback);
     setCloneNewName('');
   };
+
+  useImperativeHandle(ref, () => ({
+    openClone: () => handleOpenCloneModal(),
+    refresh: () => handleRefresh(false),
+  }));
 
   const handleSubmitClone = () => {
     if (!cloneSourceBranch || !cloneValidation.ok || !cloneValidation.value) return;
@@ -346,55 +362,7 @@ export function BranchesView({embedded = false}: {embedded?: boolean}) {
             </Pressable>
           </View>
         </View>
-      ) : (
-        <View style={styles.embeddedToolbar}>
-          <Text style={[styles.embeddedSubtitle, {color: palette.textSecondary}]} numberOfLines={1}>
-            {t('screens.branches.title')}
-          </Text>
-          <View style={styles.navRightGroup}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.branches.cloneNewA11y')}
-              disabled={branches.length === 0 || mutating}
-              onPress={() => handleOpenCloneModal()}
-              style={({pressed}) => [
-                styles.navIconBtn,
-                {
-                  backgroundColor: palette.accentSoft,
-                  opacity: branches.length === 0 || mutating ? 0.45 : pressed ? 0.7 : 1,
-                },
-              ]}>
-              <AppIcon
-                sf="plus"
-                size={15}
-                weight="semibold"
-                color={palette.accent}
-                fallback={<Plus size={15} color={palette.accent} />}
-              />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.branches.refreshA11y')}
-              onPress={() => handleRefresh(false)}
-              style={({pressed}) => [
-                styles.navIconBtn,
-                {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
-              ]}>
-              {branchesLoading || branchesRefreshing ? (
-                <ActivityIndicator size="small" color={palette.accent} />
-              ) : (
-                <AppIcon
-                  sf="arrow.clockwise"
-                  size={15}
-                  weight="semibold"
-                  color={palette.accent}
-                  fallback={<RefreshCw size={15} color={palette.accent} />}
-                />
-              )}
-            </Pressable>
-          </View>
-        </View>
-      )}
+      ) : null}
 
       <ScrollView
         contentContainerStyle={[styles.scrollContent, embedded && styles.embeddedScrollContent]}
@@ -440,12 +408,23 @@ export function BranchesView({embedded = false}: {embedded?: boolean}) {
           </View>
         ) : (
           <GroupedSection
-            title={t('screens.branches.branchListTitle')}
+            title={embedded ? undefined : t('screens.branches.branchListTitle')}
             rightTitle={t('screens.branches.branchCount', {count: branches.length})}
             footer={t('screens.branches.branchListFooter')}>
             {branches.map((item, idx) => {
               const isSelected = item.branch === selectedBranch;
               const isLast = idx === branches.length - 1;
+              const hasValidTimestamp =
+                typeof item.timestamp === 'number' &&
+                Number.isFinite(item.timestamp) &&
+                item.timestamp > 0;
+              const branchSubParts: string[] = [];
+              if (hasValidTimestamp) {
+                branchSubParts.push(formatBranchTimestamp(item.timestamp));
+              }
+              if (item.moduleCount !== null) {
+                branchSubParts.push(t('screens.branches.moduleCount', {count: item.moduleCount}));
+              }
 
               return (
                 <View key={item.branch}>
@@ -496,12 +475,11 @@ export function BranchesView({embedded = false}: {embedded?: boolean}) {
                         ) : null}
                       </View>
 
-                      <Text style={[styles.branchSub, {color: palette.textMuted}]}>
-                        {formatBranchTimestamp(item.timestamp)}
-                        {item.moduleCount !== null
-                          ? t('screens.branches.moduleCountSuffix', {count: item.moduleCount})
-                          : ''}
-                      </Text>
+                      {branchSubParts.length > 0 ? (
+                        <Text style={[styles.branchSub, {color: palette.textMuted}]}>
+                          {branchSubParts.join(' · ')}
+                        </Text>
+                      ) : null}
                     </View>
 
                     <View style={styles.branchActions}>

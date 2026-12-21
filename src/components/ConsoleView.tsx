@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react-native';
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -34,6 +34,7 @@ import {
   parseConsoleMessage,
   type ChannelTone,
 } from '@core/console-format';
+import {resolveConsoleTargetShard} from '@core/console-shard';
 import {formatNumber, formatTimeShort} from '@core/format';
 import {computeFloatingBottomOffset} from '@core/layout';
 import {AppIcon} from '@/components/AppIcon';
@@ -42,6 +43,7 @@ import {StatusPill, type ConnectionBadgeTone} from '@/components/StatusPill';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useAuthStore} from '@/stores/useAuthStore';
 import {useConsoleStore} from '@/stores/useConsoleStore';
+import {useMarketStore} from '@/stores/useMarketStore';
 import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING} from '@/theme/tokens';
@@ -75,12 +77,122 @@ const CHANNEL_TONE_COLORS: Record<'dark' | 'light', Record<ChannelTone, string>>
   },
 };
 
+export function ConsoleHeaderStatus() {
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  const mode = useAuthStore(s => s.mode);
+  const defaultShard = useAuthStore(s => s.defaultShard);
+  const overview = useOverviewStore(s => s.overview);
+  const wsStatus = useConsoleStore(s => s.wsStatus);
+  const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
+  const logs = useConsoleStore(s => s.logs);
+
+  const availableShards = useMemo(() => {
+    const set = new Set<string>();
+    if (defaultShard) set.add(defaultShard);
+    for (const s of overview?.shards ?? []) set.add(s);
+    for (const s of shardLiveStates) set.add(s.shard);
+    for (const l of logs) set.add(l.shard);
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [defaultShard, logs, overview?.shards, shardLiveStates]);
+
+  const connectionBadge = useMemo<{tone: ConnectionBadgeTone; label: string}>(() => {
+    if (mode === 'demo') return {tone: 'demo', label: t('screens.console.statusDemo')};
+    if (wsStatus.authenticated) return {tone: 'live', label: t('screens.console.statusLive')};
+    if (wsStatus.connected || wsStatus.reconnectAttempts > 0) {
+      return {tone: 'connecting', label: t('screens.console.statusReconnecting')};
+    }
+    return {tone: 'offline', label: t('screens.console.statusOffline')};
+  }, [mode, t, wsStatus.authenticated, wsStatus.connected, wsStatus.reconnectAttempts]);
+
+  return (
+    <View style={styles.inlineStatusCluster}>
+      <StatusPill compact tone={connectionBadge.tone} label={connectionBadge.label} />
+      <RateLimitPill compact />
+      {availableShards.length === 1 ? (
+        <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
+          <Text style={[styles.singleShardText, {color: palette.textSecondary}]} numberOfLines={1}>
+            {availableShards[0]}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function ConsoleHeaderActions() {
+  const {palette} = useTheme();
+  const {t} = useAppTranslation();
+  const autoScroll = useConsoleStore(s => s.autoScroll);
+  const setAutoScroll = useConsoleStore(s => s.setAutoScroll);
+  const clearLogs = useConsoleStore(s => s.clearLogs);
+
+  return (
+    <View style={styles.topActions}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          autoScroll ? t('screens.console.pauseAutoScroll') : t('screens.console.resumeAutoScroll')
+        }
+        onPress={() => {
+          void Haptics.selectionAsync();
+          setAutoScroll(!autoScroll);
+        }}
+        hitSlop={6}
+        style={({pressed}) => [
+          styles.iconBtn,
+          {
+            backgroundColor: autoScroll ? palette.accentSoft : palette.bgMuted,
+            opacity: pressed ? 0.7 : 1,
+          },
+        ]}>
+        {autoScroll ? (
+          <AppIcon
+            sf="pause.fill"
+            size={13}
+            color={palette.accent}
+            fallback={<Pause size={14} color={palette.accent} />}
+          />
+        ) : (
+          <AppIcon
+            sf="play.fill"
+            size={13}
+            color={palette.textPrimary}
+            fallback={<Play size={14} color={palette.textPrimary} />}
+          />
+        )}
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('screens.console.clearLogs')}
+        onPress={() => {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          clearLogs();
+        }}
+        hitSlop={6}
+        style={({pressed}) => [
+          styles.iconBtn,
+          {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+        ]}>
+        <AppIcon
+          sf="trash"
+          size={14}
+          color={palette.textSecondary}
+          fallback={<Trash2 size={14} color={palette.textSecondary} />}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
 export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const {palette, isDark, appearance} = useTheme();
   const {t, locale} = useAppTranslation();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlashListRef<DisplayLogItem> | null>(null);
+  const rootRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
   const mode = useAuthStore(s => s.mode);
   const serverUrl = useAuthStore(s => s.serverUrl);
@@ -88,6 +200,7 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const defaultShard = useAuthStore(s => s.defaultShard);
 
   const overview = useOverviewStore(s => s.overview);
+  const globalActiveShard = useMarketStore(s => s.selectedShard);
 
   const logs = useConsoleStore(s => s.logs);
   const shardLiveStates = useConsoleStore(s => s.shardLiveStates);
@@ -97,6 +210,7 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const errorOnly = useConsoleStore(s => s.errorOnly);
   const autoScroll = useConsoleStore(s => s.autoScroll);
   const targetShard = useConsoleStore(s => s.targetShard);
+  const targetShardLockedByUser = useConsoleStore(s => s.targetShardLockedByUser);
   const commandHistory = useConsoleStore(s => s.commandHistory);
   const sending = useConsoleStore(s => s.sending);
 
@@ -105,23 +219,39 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const setErrorOnly = useConsoleStore(s => s.setErrorOnly);
   const setAutoScroll = useConsoleStore(s => s.setAutoScroll);
   const setTargetShard = useConsoleStore(s => s.setTargetShard);
+  const syncTargetShard = useConsoleStore(s => s.syncTargetShard);
   const clearLogs = useConsoleStore(s => s.clearLogs);
   const sendCommand = useConsoleStore(s => s.sendCommand);
 
   const [expression, setExpression] = useState('');
   const [toastHint, setToastHint] = useState<string | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [containerScreenY, setContainerScreenY] = useState(() =>
+    Platform.OS === 'ios' ? insets.top : 0,
+  );
+
+  const measureContainerOffset = useCallback(() => {
+    if (Platform.OS !== 'ios') return;
+    rootRef.current?.measureInWindow((_x: number, y: number) => {
+      if (Number.isFinite(y)) {
+        setContainerScreenY(Math.max(0, y));
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const subShow = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const subShow = Keyboard.addListener(showEvent, () => {
+      measureContainerOffset();
+      setKeyboardVisible(true);
+    });
     const subHide = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
     return () => {
       subShow.remove();
       subHide.remove();
     };
-  }, []);
+  }, [measureContainerOffset]);
 
   const showToast = (msg: string) => {
     setToastHint(msg);
@@ -138,6 +268,34 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
     for (const l of logs) set.add(l.shard);
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [defaultShard, logs, overview?.shards, shardLiveStates]);
+
+  const effectiveTargetShard = useMemo(
+    () =>
+      resolveConsoleTargetShard({
+        currentTargetShard: targetShard,
+        userSelectedShard: targetShardLockedByUser,
+        availableShards,
+        globalActiveShard,
+        overview,
+        shardLiveStates,
+        defaultShard,
+      }),
+    [
+      availableShards,
+      defaultShard,
+      globalActiveShard,
+      overview,
+      shardLiveStates,
+      targetShard,
+      targetShardLockedByUser,
+    ],
+  );
+
+  useEffect(() => {
+    if (effectiveTargetShard && effectiveTargetShard !== targetShard) {
+      syncTargetShard(effectiveTargetShard);
+    }
+  }, [effectiveTargetShard, syncTargetShard, targetShard]);
 
   const showShardRow = availableShards.length > 1;
   const showInlineShardTag = filterShard === 'all' && availableShards.length > 1;
@@ -219,7 +377,7 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   const cycleTargetShard = () => {
     if (availableShards.length <= 1) return;
     void Haptics.selectionAsync();
-    const idx = availableShards.indexOf(targetShard);
+    const idx = availableShards.indexOf(effectiveTargetShard);
     const next = availableShards[(idx + 1) % availableShards.length];
     setTargetShard(next);
   };
@@ -356,80 +514,80 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
 
   const body = (
     <>
-      <View style={styles.topHeader}>
-        <View style={styles.titleCluster}>
-          {!embedded ? (
+      {!embedded ? (
+        <View style={styles.topHeader}>
+          <View style={styles.titleCluster}>
             <Text style={[styles.compactTitle, {color: palette.textPrimary}]}>
               {t('screens.console.title')}
             </Text>
-          ) : null}
-          <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
-          <RateLimitPill compact />
-          {!showShardRow && availableShards.length === 1 ? (
-            <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
-              <Text style={[styles.singleShardText, {color: palette.textSecondary}]} numberOfLines={1}>
-                {availableShards[0]}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+            <StatusPill tone={connectionBadge.tone} label={connectionBadge.label} />
+            <RateLimitPill compact />
+            {!showShardRow && availableShards.length === 1 ? (
+              <View style={[styles.singleShardBadge, {backgroundColor: palette.bgMuted}]}>
+                <Text style={[styles.singleShardText, {color: palette.textSecondary}]} numberOfLines={1}>
+                  {availableShards[0]}
+                </Text>
+              </View>
+            ) : null}
+          </View>
 
-        <View style={styles.topActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              autoScroll ? t('screens.console.pauseAutoScroll') : t('screens.console.resumeAutoScroll')
-            }
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setAutoScroll(!autoScroll);
-            }}
-            hitSlop={6}
-            style={({pressed}) => [
-              styles.iconBtn,
-              {
-                backgroundColor: autoScroll ? palette.accentSoft : palette.bgMuted,
-                opacity: pressed ? 0.7 : 1,
-              },
-            ]}>
-            {autoScroll ? (
-              <AppIcon
-                sf="pause.fill"
-                size={13}
-                color={palette.accent}
-                fallback={<Pause size={14} color={palette.accent} />}
-              />
-            ) : (
-              <AppIcon
-                sf="play.fill"
-                size={13}
-                color={palette.textPrimary}
-                fallback={<Play size={14} color={palette.textPrimary} />}
-              />
-            )}
-          </Pressable>
+          <View style={styles.topActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                autoScroll ? t('screens.console.pauseAutoScroll') : t('screens.console.resumeAutoScroll')
+              }
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setAutoScroll(!autoScroll);
+              }}
+              hitSlop={6}
+              style={({pressed}) => [
+                styles.iconBtn,
+                {
+                  backgroundColor: autoScroll ? palette.accentSoft : palette.bgMuted,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
+              {autoScroll ? (
+                <AppIcon
+                  sf="pause.fill"
+                  size={13}
+                  color={palette.accent}
+                  fallback={<Pause size={14} color={palette.accent} />}
+                />
+              ) : (
+                <AppIcon
+                  sf="play.fill"
+                  size={13}
+                  color={palette.textPrimary}
+                  fallback={<Play size={14} color={palette.textPrimary} />}
+                />
+              )}
+            </Pressable>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('screens.console.clearLogs')}
-            onPress={() => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              clearLogs();
-            }}
-            hitSlop={6}
-            style={({pressed}) => [
-              styles.iconBtn,
-              {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
-            ]}>
-            <AppIcon
-              sf="trash"
-              size={14}
-              color={palette.textSecondary}
-              fallback={<Trash2 size={14} color={palette.textSecondary} />}
-            />
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('screens.console.clearLogs')}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                clearLogs();
+              }}
+              hitSlop={6}
+              style={({pressed}) => [
+                styles.iconBtn,
+                {backgroundColor: palette.bgMuted, opacity: pressed ? 0.7 : 1},
+              ]}>
+              <AppIcon
+                sf="trash"
+                size={14}
+                color={palette.textSecondary}
+                fallback={<Trash2 size={14} color={palette.textSecondary} />}
+              />
+            </Pressable>
+          </View>
         </View>
-      </View>
+      ) : null}
 
       <View style={styles.filterBar}>
         {showShardRow ? (
@@ -535,7 +693,7 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
       <KeyboardAvoidingView
         style={styles.flex1}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}>
+        keyboardVerticalOffset={Platform.OS === 'ios' ? containerScreenY : 0}>
         <View style={[styles.listWrap, {backgroundColor: palette.terminalBg}]}>
           <FlashList
             ref={listRef}
@@ -603,14 +761,14 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
           <View style={styles.inputBar}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('screens.console.switchTargetShardA11y', {shard: targetShard})}
+              accessibilityLabel={t('screens.console.switchTargetShardA11y', {shard: effectiveTargetShard})}
               onPress={cycleTargetShard}
               hitSlop={{top: 4, bottom: 4, left: 2, right: 2}}
               style={({pressed}) => [
                 styles.targetShardBtn,
                 {backgroundColor: palette.accentSoft, opacity: pressed ? 0.75 : 1},
               ]}>
-              <Text style={[styles.targetShardText, {color: palette.accent}]}>{targetShard}</Text>
+              <Text style={[styles.targetShardText, {color: palette.accent}]}>{effectiveTargetShard}</Text>
             </Pressable>
 
             <TextInput
@@ -665,12 +823,18 @@ export function ConsoleView({embedded = false}: {embedded?: boolean}) {
   );
 
   if (embedded) {
-    return <View style={styles.container}>{body}</View>;
+    return (
+      <View ref={rootRef} onLayout={measureContainerOffset} style={styles.container}>
+        {body}
+      </View>
+    );
   }
 
   return (
     <SafeAreaView style={[styles.container, {backgroundColor: palette.bgBase}]} edges={['top']}>
-      {body}
+      <View ref={rootRef} onLayout={measureContainerOffset} style={styles.container}>
+        {body}
+      </View>
     </SafeAreaView>
   );
 }
@@ -697,6 +861,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 7,
+    minWidth: 0,
+  },
+  inlineStatusCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
     minWidth: 0,
   },
   compactTitle: {

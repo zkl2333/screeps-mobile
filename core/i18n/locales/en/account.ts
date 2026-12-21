@@ -73,7 +73,7 @@ export const account = {
     addProfile: 'Add Server or Account',
     switchToDemo: 'Switch to Demo Mode',
     switchToDemoSub: 'Preview multi-shard rooms, stats, and console offline',
-    communitySectionTitle: 'Community & Tools',
+    communitySectionTitle: 'Advanced Features',
     messagesLabel: 'Messages',
     messagesValue: 'View Chats',
     leaderboardLabel: 'Leaderboard & Player Search',

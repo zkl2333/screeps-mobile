@@ -500,7 +500,8 @@ export default function OverviewScreen() {
       if (!isPullToRefresh && !silent) {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
-      const snap = await refreshOverview(
+      const shouldRefreshPowerCreeps = roomsSectionTab === 'assets' || powerCreepsLoaded;
+      const overviewPromise = refreshOverview(
         {
           serverUrl,
           token: token ?? '',
@@ -511,12 +512,36 @@ export default function OverviewScreen() {
         },
         {isPullToRefresh, force: true},
       );
+      const powerCreepsPromise = shouldRefreshPowerCreeps
+        ? fetchPowerCreeps(
+            {
+              profileId: activeProfileId,
+              serverUrl,
+              token,
+              mode,
+            },
+            {force: true, isPullToRefresh},
+          )
+        : Promise.resolve();
+      const [snap] = await Promise.all([overviewPromise, powerCreepsPromise]);
       const auth = useAuthStore.getState();
       if (snap?.shardTimes && auth.mode === mode && auth.activeProfileId === activeProfileId) {
         recordShardTimes(snap.shardTimes);
       }
     },
-    [activeProfileId, defaultShard, mode, recordShardTimes, refreshOverview, serverUrl, token, userId],
+    [
+      activeProfileId,
+      defaultShard,
+      fetchPowerCreeps,
+      mode,
+      powerCreepsLoaded,
+      recordShardTimes,
+      refreshOverview,
+      roomsSectionTab,
+      serverUrl,
+      token,
+      userId,
+    ],
   );
 
   const handlePanelRefresh = useCallback(async () => {
@@ -811,6 +836,9 @@ export default function OverviewScreen() {
             <View style={styles.kpiTopRow}>
               <Text style={[styles.kpiLabel, {color: palette.textSecondary}]} numberOfLines={1}>
                 GCL / GPL
+              </Text>
+              <Text style={[styles.creditsActionText, {color: palette.accent}]} numberOfLines={1}>
+                {t('screens.overview.goAssets')}
               </Text>
             </View>
             <Text style={[styles.kpiValue, {color: palette.textPrimary}]} numberOfLines={1}>
@@ -1217,6 +1245,9 @@ export default function OverviewScreen() {
                         styles.accountItemCard,
                         {backgroundColor: pressed ? palette.bgPressed : palette.bgCard},
                       ]}>
+                      <View style={styles.accountItemChevron} pointerEvents="none">
+                        <ChevronRight size={12} color={palette.textMuted} />
+                      </View>
                       <ResourceIcon resourceType={code} size={22} />
                       <Text
                         style={[styles.accountItemQty, {color: palette.textPrimary}]}
@@ -1329,7 +1360,16 @@ export default function OverviewScreen() {
                               ]}
                               numberOfLines={1}>
                               {spawned
-                                ? `${pc.shard} · ${pc.room} · TTL ${pc.ticksToLive !== null ? formatNumber(pc.ticksToLive, 'full', locale) : '—'} · Ops ${formatNumber(pc.ops, 'full', locale)}`
+                                ? [
+                                    pc.shard,
+                                    pc.room,
+                                    pc.ticksToLive !== null && pc.ticksToLive !== undefined
+                                      ? `TTL ${formatNumber(pc.ticksToLive, 'full', locale)}`
+                                      : null,
+                                    `Ops ${formatNumber(pc.ops, 'full', locale)}`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
                                 : pc.status === 'deleting'
                                   ? t('screens.overview.powerCreepDeleting')
                                   : pc.status === 'cooldown'
@@ -2263,6 +2303,7 @@ const styles = StyleSheet.create({
   accountItemCard: {
     flex: 1,
     minWidth: 0,
+    position: 'relative',
     borderRadius: RADIUS.lg,
     borderCurve: 'continuous',
     paddingVertical: 12,
@@ -2270,6 +2311,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
+  },
+  accountItemChevron: {
+    position: 'absolute',
+    top: 8,
+    right: 7,
   },
   accountItemQty: {
     fontSize: 16,

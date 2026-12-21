@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react-native';
-import React, {useState} from 'react';
+import React, {useImperativeHandle, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -36,13 +36,26 @@ import {useAppTranslation} from '@/i18n/useAppTranslation';
 import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useTheme} from '@/theme/useTheme';
 
-export function WebShortcutsView({embedded = false}: {embedded?: boolean}) {
+export interface WebShortcutsViewHandle {
+  openAdd: () => void;
+}
+
+export function WebShortcutsView({
+  embedded = false,
+  ref,
+}: {
+  embedded?: boolean;
+  ref?: React.Ref<WebShortcutsViewHandle>;
+}) {
   const {palette} = useTheme();
   const {t} = useAppTranslation();
   const router = useRouter();
   const {shortcuts, loaded, saving, moveShortcut, removeShortcut} = useWebShortcutsStore();
   const [editor, setEditor] = useState<WebShortcut | null>(null);
   const add = () => setEditor({id: '', title: '', url: ''});
+  useImperativeHandle(ref, () => ({
+    openAdd: add,
+  }));
   const report = async (operation: ReturnType<typeof removeShortcut>) => {
     const reason = await operation;
     if (reason) Alert.alert(t(`screens.shortcuts.${reason}`));
@@ -76,19 +89,7 @@ export function WebShortcutsView({embedded = false}: {embedded?: boolean}) {
             onPress={add}
           />
         </View>
-      ) : (
-        <View style={styles.embeddedHeader}>
-          <Text numberOfLines={1} style={[styles.embeddedTitle, {color: palette.textSecondary}]}>
-            {t('screens.shortcuts.title')}
-          </Text>
-          <IconButton
-            icon={Plus}
-            label={t('screens.shortcuts.add')}
-            disabled={!loaded || saving}
-            onPress={add}
-          />
-        </View>
-      )}
+      ) : null}
       {!loaded ? (
         <ActivityIndicator color={palette.accent} />
       ) : (

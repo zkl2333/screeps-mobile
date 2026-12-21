@@ -54,6 +54,7 @@ interface ConsoleState {
   errorOnly: boolean;
   autoScroll: boolean;
   targetShard: string;
+  targetShardLockedByUser: boolean;
   commandHistory: string[];
   sending: boolean;
   sendError: string | null;
@@ -63,6 +64,7 @@ interface ConsoleState {
   setErrorOnly: (errorOnly: boolean) => void;
   setAutoScroll: (autoScroll: boolean) => void;
   setTargetShard: (shard: string) => void;
+  syncTargetShard: (shard: string) => void;
   clearLogs: () => void;
   recordShardTimes: (shardTimes: Record<string, number>) => void;
   startLiveWs: (params: {serverUrl: string; token: string; userId: string; defaultShard: string}) => void;
@@ -126,6 +128,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   errorOnly: false,
   autoScroll: true,
   targetShard: 'shard0',
+  targetShardLockedByUser: false,
   commandHistory: ['Game.time', 'Game.cpu.bucket', 'Object.keys(Game.rooms)'],
   sending: false,
   sendError: null,
@@ -134,7 +137,12 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
   setSearchQuery: q => set({searchQuery: q}),
   setErrorOnly: errorOnly => set({errorOnly}),
   setAutoScroll: autoScroll => set({autoScroll}),
-  setTargetShard: shard => set({targetShard: shard}),
+  setTargetShard: shard => set({targetShard: shard, targetShardLockedByUser: true}),
+  syncTargetShard: shard => {
+    const clean = shard.trim();
+    if (!clean || get().targetShard === clean) return;
+    set({targetShard: clean});
+  },
 
   clearLogs: () => {
     cancelFrameCoalescer();
@@ -180,6 +188,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       shardLiveStates: [],
       accountTelemetry: INITIAL_ACCOUNT_TELEMETRY,
       targetShard: defaultShard,
+      targetShardLockedByUser: false,
       filterShard: 'all',
       lastServerTime: null,
       sendError: null,
@@ -251,6 +260,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       },
       lastServerTime: Date.now(),
       targetShard: 'shard0',
+      targetShardLockedByUser: false,
       filterShard: 'all',
       sendError: null,
     });
@@ -306,6 +316,7 @@ export const useConsoleStore = create<ConsoleState>((set, get) => ({
       accountTelemetry: INITIAL_ACCOUNT_TELEMETRY,
       wsStatus: INITIAL_WS_STATUS,
       lastServerTime: null,
+      targetShardLockedByUser: false,
       sendError: null,
     });
   },

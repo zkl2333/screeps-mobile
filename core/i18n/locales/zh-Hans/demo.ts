@@ -32,7 +32,7 @@ export const demo: DeepStringRecord<typeof enDemo> = {
     conv1m3: '太好了，价格挂 24.8 我在市场直接吃单。',
     conv2m1: '提醒一下，E23S11 南侧刚刷了 Stronghold 巡逻队。',
     conv2m2: '收到，已经切防卫模式并补充了 Tower 能量。',
-    conv3m1: '你好！已收到通信请求，随时同步多 shard 协同状态。',
+    conv3m1: '你好！已收到通信请求，随时同步多 Shard 协同状态。',
   },
   roomDemo: {
     signText: '⚡ 核心主房 · RCL8 运行中\n🛡 炮塔: 6/6 · 📦 能量: 580k\n🧪 实验室: XGH2O · 终端开放',

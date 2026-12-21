@@ -162,7 +162,13 @@ export default function MessagesInboxScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('screens.messages.backA11y')}
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)');
+            }
+          }}
           style={({pressed}) => [styles.navBackBtn, {opacity: pressed ? 0.6 : 1}]}>
           <AppIcon
             sf="chevron.left"
