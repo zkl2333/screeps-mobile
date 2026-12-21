@@ -63,6 +63,42 @@ function makeScopedImageCacheKey(scope: string, key: string): string {
   return `${scope}|${key}`;
 }
 
+function drawImageOntoCanvas(canvas: HTMLCanvasElement, img: HTMLImageElement): boolean {
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return false;
+  const ctx = canvas.getContext?.('2d');
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return true;
+}
+
+function clearCanvasPixels(canvas: HTMLCanvasElement): boolean {
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return false;
+  const ctx = canvas.getContext?.('2d');
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  return true;
+}
+
+function getWritableCanvasSource(tex: any): HTMLCanvasElement | null {
+  const source = tex?.baseTexture?.resource?.source;
+  if (
+    source &&
+    typeof source.getContext === 'function' &&
+    typeof source.width === 'number' &&
+    typeof source.height === 'number' &&
+    source.width > 0 &&
+    source.height > 0
+  ) {
+    return source as HTMLCanvasElement;
+  }
+  return null;
+}
+
+function isBaseTextureUsable(tex: any): boolean {
+  return Boolean(tex && !tex.destroyed && tex.baseTexture && !tex.baseTexture.destroyed);
+}
+
 /**
  * Shared browser-side badge registry backing both 2D WorldMapRenderer and
  * WebGL/Pixi creep badge textures inside the WebView host.
@@ -72,6 +108,7 @@ export class RendererBadgeRegistry {
   private pixi: any = null;
   private onPixiUpdated: (() => void) | null = null;
   private readonly pixiTextures = new Map<string, any>();
+  private readonly ownedBaseTextures = new WeakSet<object>();
   private readonly imageCache2d = new Map<string, CachedBadgeImageEntry>();
 
   constructor(options?: ScopedRendererBadgeStoreOptions) {
@@ -241,6 +278,7 @@ export class RendererBadgeRegistry {
 
     const registerPlaceholder = () => {
       const base = new this.pixi.BaseTexture(this.getOrCreatePlaceholderCanvas(), {resolution: 1});
+      this.ownedBaseTextures.add(base);
       const tex = new this.pixi.Texture(base);
       this.store.markCleared(key);
       this.pixiTextures.set(key, tex);
@@ -266,10 +304,12 @@ export class RendererBadgeRegistry {
         return placeholder;
       }
 
-      const raster = rasterizeSvgToCanvas(img, DEFAULT_BADGE_PLACEHOLDER_SIZE);
-      const base = raster
-        ? new this.pixi.BaseTexture(raster.canvas, {resolution: 1})
+      const canvas = this.getOrCreatePlaceholderCanvas(DEFAULT_BADGE_PLACEHOLDER_SIZE);
+      const drewToCanvas = drawImageOntoCanvas(canvas, img);
+      const base = drewToCanvas
+        ? new this.pixi.BaseTexture(canvas, {resolution: 1})
         : new this.pixi.BaseTexture(img);
+      this.ownedBaseTextures.add(base);
       const tex = new this.pixi.Texture(base);
       this.store.markLoaded(key, initialScope, dataUri);
       this.pixiTextures.set(key, tex);
@@ -281,7 +321,7 @@ export class RendererBadgeRegistry {
 
   applyAction(action: RendererBadgeSyncAction, onUpdated?: () => void): void {
     const tex = this.pixiTextures.get(action.key);
-    if (!tex || tex.destroyed || !tex.baseTexture) {
+    if (!isBaseTextureUsable(tex)) {
       this.pixiTextures.delete(action.key);
       this.store.unregisterTextureKey(action.key);
       return;
@@ -308,7 +348,7 @@ export class RendererBadgeRegistry {
 
     void loadImageElement(action.uri)
       .then(img => {
-        if (tex.destroyed || !tex.baseTexture) {
+        if (!isBaseTextureUsable(tex)) {
           this.pixiTextures.delete(action.key);
           this.store.unregisterTextureKey(action.key);
           return;
@@ -316,12 +356,7 @@ export class RendererBadgeRegistry {
         if (!this.store.isLoadCurrent(action.key, action.scope, action.uri)) {
           return;
         }
-        const raster = rasterizeSvgToCanvas(img, DEFAULT_BADGE_PLACEHOLDER_SIZE);
-        const resource = raster
-          ? new this.pixi.CanvasResource(raster.canvas)
-          : new this.pixi.ImageResource(img);
-        tex.baseTexture.setResource(resource);
-        tex.baseTexture.update();
+        this.updateTextureWithImage(tex, img);
         this.store.markLoaded(action.key, action.scope, action.uri);
         notify?.();
       })
@@ -333,16 +368,70 @@ export class RendererBadgeRegistry {
       });
   }
 
+  private updateTextureWithImage(tex: any, img: HTMLImageElement): void {
+    // PixiJS v7 BaseTexture.setResource throws if a resource is already bound.
+    // Redraw into the texture's dedicated backing canvas in place so dirtyId/update
+    // triggers texSubImage2D without reallocating or calling setResource.
+    const canvas = getWritableCanvasSource(tex);
+    if (canvas && drawImageOntoCanvas(canvas, img)) {
+      tex.baseTexture.update();
+      return;
+    }
+    const raster = rasterizeSvgToCanvas(img, DEFAULT_BADGE_PLACEHOLDER_SIZE);
+    const nextBase = raster
+      ? new this.pixi.BaseTexture(raster.canvas, {resolution: 1})
+      : new this.pixi.BaseTexture(img);
+    this.replaceBaseTexture(tex, nextBase);
+  }
+
   private resetTextureToPlaceholder(tex: any, key: string): void {
-    if (!this.pixi || !tex || tex.destroyed || !tex.baseTexture) return;
-    tex.baseTexture.setResource(new this.pixi.CanvasResource(this.getOrCreatePlaceholderCanvas()));
-    tex.baseTexture.update();
+    if (!this.pixi || !isBaseTextureUsable(tex)) return;
+    const canvas = getWritableCanvasSource(tex);
+    if (canvas && clearCanvasPixels(canvas)) {
+      tex.baseTexture.update();
+    } else {
+      const nextBase = new this.pixi.BaseTexture(this.getOrCreatePlaceholderCanvas(), {resolution: 1});
+      this.replaceBaseTexture(tex, nextBase);
+    }
     this.store.markCleared(key);
+  }
+
+  private replaceBaseTexture(tex: any, nextBase: any): void {
+    if (!isBaseTextureUsable(tex) || !nextBase) return;
+    const oldBase = tex.baseTexture;
+    if (oldBase === nextBase) {
+      nextBase.update?.();
+      return;
+    }
+    this.ownedBaseTextures.add(nextBase);
+    if (oldBase && typeof oldBase.off === 'function' && typeof tex.onBaseTextureUpdated === 'function') {
+      oldBase.off('loaded', tex.onBaseTextureUpdated, tex);
+      oldBase.off('update', tex.onBaseTextureUpdated, tex);
+    }
+    tex.baseTexture = nextBase;
+    if (typeof tex.onBaseTextureUpdated === 'function' && typeof nextBase.on === 'function') {
+      if (tex.noFrame) {
+        nextBase.on('update', tex.onBaseTextureUpdated, tex);
+      }
+      if (nextBase.valid) {
+        tex.onBaseTextureUpdated(nextBase);
+      } else if (typeof nextBase.once === 'function') {
+        nextBase.once('loaded', tex.onBaseTextureUpdated, tex);
+      }
+    }
+    if (oldBase && !oldBase.destroyed && this.ownedBaseTextures.has(oldBase)) {
+      this.ownedBaseTextures.delete(oldBase);
+      try {
+        oldBase.destroy?.();
+      } catch {
+        // ignore teardown errors on replaced internal base textures
+      }
+    }
   }
 
   private pruneDestroyedPixiTextures(): void {
     for (const [key, tex] of this.pixiTextures) {
-      if (!tex || tex.destroyed || !tex.baseTexture) {
+      if (!isBaseTextureUsable(tex)) {
         this.pixiTextures.delete(key);
         this.store.unregisterTextureKey(key);
       }
