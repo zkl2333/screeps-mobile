@@ -433,7 +433,7 @@ test('buildVisibleWindowSignature ignores cellPx changes within the same room wi
   assert.equal(buildVisibleWindowSignature(winAt90), buildVisibleWindowSignature(winAt91));
   assert.equal(
     buildVisibleWindowSignature(winAt90),
-    `${winAt90.startWx}:${winAt90.endWx}:${winAt90.startWy}:${winAt90.endWy}:${winAt90.lod}`,
+    `${winAt90.startWx}:${winAt90.endWx}:${winAt90.startWy}:${winAt90.endWy}:${winAt90.lod}:tiles`,
   );
 
   // Same grid bounds but different LOD must produce a distinct signature
@@ -469,6 +469,81 @@ test('buildVisibleWindowSignature ignores cellPx changes within the same room wi
   assert.notEqual(
     detailSig,
     buildVisibleWindowSignature({startWx: -2, endWx: 2, startWy: -3, endWy: 4, lod: 'detail'}),
+  );
+
+  // Flipping wantTerrainTiles with identical grid bounds and lod must change the signature
+  assert.notEqual(
+    buildVisibleWindowSignature({
+      startWx: -5,
+      endWx: 4,
+      startWy: -5,
+      endWy: 4,
+      lod: 'overview',
+      wantTerrainTiles: false,
+    }),
+    buildVisibleWindowSignature({
+      startWx: -5,
+      endWx: 4,
+      startWy: -5,
+      endWy: 4,
+      lod: 'overview',
+      wantTerrainTiles: true,
+    }),
+  );
+});
+
+test('computeSeamlessVisibleWindow updates wantTerrainTiles and signature across the 18pt boundary even when grid bounds stay unchanged', () => {
+  // Clamped 10x10 private world: 17pt -> 25pt fits entirely inside viewport, grid never shifts
+  const smallBounds = getWorldBoundsFromSize(10, 10);
+  const cam17 = clampSeamlessCamera({offsetX: 0, offsetY: 0, cellPx: 17}, MOBILE_VIEWPORT, smallBounds);
+  const cam25 = clampSeamlessCamera({offsetX: 0, offsetY: 0, cellPx: 25}, MOBILE_VIEWPORT, smallBounds);
+  const win17 = computeSeamlessVisibleWindow(MOBILE_VIEWPORT, cam17, smallBounds, 1);
+  const win25 = computeSeamlessVisibleWindow(MOBILE_VIEWPORT, cam25, smallBounds, 1);
+  assert.equal(win17.startWx, win25.startWx);
+  assert.equal(win17.endWx, win25.endWx);
+  assert.equal(win17.startWy, win25.startWy);
+  assert.equal(win17.endWy, win25.endWy);
+  assert.equal(win17.lod, 'overview');
+  assert.equal(win25.lod, 'overview');
+  assert.equal(win17.wantTerrainTiles, false);
+  assert.equal(win25.wantTerrainTiles, true);
+  assert.notEqual(buildVisibleWindowSignature(win17), buildVisibleWindowSignature(win25));
+
+  // Slight pinch 17.9pt -> 18.1pt on a viewport where integer grid bounds stay identical
+  const vp = {width: 100, height: 100};
+  const winBelow = computeSeamlessVisibleWindow(vp, {offsetX: 0, offsetY: 0, cellPx: 17.9}, DEFAULT_BOUNDS, 1);
+  const winAbove = computeSeamlessVisibleWindow(vp, {offsetX: 0, offsetY: 0, cellPx: 18.1}, DEFAULT_BOUNDS, 1);
+  assert.equal(winBelow.startWx, winAbove.startWx);
+  assert.equal(winBelow.endWx, winAbove.endWx);
+  assert.equal(winBelow.startWy, winAbove.startWy);
+  assert.equal(winBelow.endWy, winAbove.endWy);
+  assert.equal(winBelow.lod, winAbove.lod);
+  assert.equal(winBelow.wantTerrainTiles, false);
+  assert.equal(winAbove.wantTerrainTiles, true);
+  assert.notEqual(buildVisibleWindowSignature(winBelow), buildVisibleWindowSignature(winAbove));
+
+  // Huge viewport exceeding on-screen room cap (>450) disables wantTerrainTiles even above 18pt
+  const hugeWin = computeSeamlessVisibleWindow(
+    {width: 500, height: 500},
+    {offsetX: 0, offsetY: 0, cellPx: 20},
+    DEFAULT_BOUNDS,
+    1,
+  );
+  assert.equal(hugeWin.wantTerrainTiles, false);
+
+  // Empty viewport / off-world window always sets wantTerrainTiles to false
+  assert.equal(
+    computeSeamlessVisibleWindow({width: 0, height: 0}, cam25, smallBounds, 1).wantTerrainTiles,
+    false,
+  );
+  assert.equal(
+    computeSeamlessVisibleWindow(
+      {width: 100, height: 100},
+      {offsetX: -10000, offsetY: -10000, cellPx: 25},
+      smallBounds,
+      0,
+    ).wantTerrainTiles,
+    false,
   );
 });
 
@@ -522,6 +597,68 @@ test('isRoomRectCoveringViewport checks all four edges with safety margin and re
 
 test('seamless bridge protocol messages validate and round-trip cleanly alongside singleRoom protocol', () => {
   assert.deepEqual(parseOfficialRendererMessage('{"type":"worldReady"}'), {type: 'worldReady'});
+
+  assert.deepEqual(
+    parseOfficialRendererMessage(
+      JSON.stringify({
+        type: 'visibleWindowChanged',
+        startWx: -2,
+        endWx: 0,
+        startWy: -1,
+        endWy: 0,
+        cols: 3,
+        rows: 2,
+        rooms: ['W1N0', 'W0N0', 'E0N0', 'W1S0', 'W0S0', 'E0S0'],
+        lod: 'detail',
+        cellPx: 88,
+        wantTerrainTiles: true,
+      }),
+    ),
+    {
+      type: 'visibleWindowChanged',
+      startWx: -2,
+      endWx: 0,
+      startWy: -1,
+      endWy: 0,
+      cols: 3,
+      rows: 2,
+      rooms: ['W1N0', 'W0N0', 'E0N0', 'W1S0', 'W0S0', 'E0S0'],
+      lod: 'detail',
+      cellPx: 88,
+      wantTerrainTiles: true,
+    },
+  );
+
+  assert.deepEqual(
+    parseOfficialRendererMessage(
+      JSON.stringify({
+        type: 'visibleWindowChanged',
+        startWx: -5,
+        endWx: 4,
+        startWy: -5,
+        endWy: 4,
+        cols: 10,
+        rows: 10,
+        rooms: ['W0N0'],
+        lod: 'overview',
+        cellPx: 17,
+        wantTerrainTiles: false,
+      }),
+    ),
+    {
+      type: 'visibleWindowChanged',
+      startWx: -5,
+      endWx: 4,
+      startWy: -5,
+      endWy: 4,
+      cols: 10,
+      rows: 10,
+      rooms: ['W0N0'],
+      lod: 'overview',
+      cellPx: 17,
+      wantTerrainTiles: false,
+    },
+  );
 
   assert.deepEqual(
     parseOfficialRendererMessage(

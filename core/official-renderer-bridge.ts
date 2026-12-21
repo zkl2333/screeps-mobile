@@ -1049,6 +1049,9 @@ export function parseOfficialRendererMessage(
         rooms,
         lod: lod as MapLodLevel,
         cellPx,
+        ...(typeof parsed.wantTerrainTiles === 'boolean'
+          ? {wantTerrainTiles: parsed.wantTerrainTiles}
+          : {}),
       };
     }
 

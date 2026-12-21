@@ -2299,6 +2299,7 @@ class OfficialRoomHost {
         rooms: visibleWindow.rooms,
         lod: visibleWindow.lod,
         cellPx: Number(visibleWindow.cellPx.toFixed(2)),
+        wantTerrainTiles: Boolean(visibleWindow.wantTerrainTiles),
       });
     }
   }

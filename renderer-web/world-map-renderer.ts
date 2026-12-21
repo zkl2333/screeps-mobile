@@ -41,7 +41,6 @@ import {
 } from '../core/world-coords.ts';
 import {
   buildOfficialMapTileUrl,
-  getPlayerColor,
   getWorldMapMineralColors,
   isZoneActive,
   normalizeWorldMapDisplayMode,
@@ -574,16 +573,24 @@ export function resolveMineralIconScale(density: number | null | undefined): num
   return 1 - 0.2 * (4 - clamped);
 }
 
+export interface OwnerModeColorContext {
+  unitsColorMode?: WorldMapUnitsColorMode;
+  currentUserId?: string | null;
+  user?: SeamlessWorldUserData | null;
+}
+
 /**
  * Resolves the per-cell background tint for `owner0` mode:
  * - In terrain-visible LOD (`!isOverview`), returns `null` so native terrain stays crisp & clean.
- * - In zoomed-out macro overview (`isOverview`), returns a soft regional/owner fill color.
+ * - In zoomed-out macro overview (`isOverview`), returns a soft regional/owner fill color
+ *   derived from `resolveUnitPixelColor` so territory tints match unit/badge colors.
  */
 export function resolveOwnerModeCellTint(
   sectorKind: RoomSectorKind,
   stat: Pick<SeamlessWorldRoomData, 'ownerUserId' | 'ownerLevel' | 'isClaimed'> | undefined,
   isOverview: boolean,
   isMe: boolean,
+  colorContext?: OwnerModeColorContext,
 ): string | null {
   if (!isOverview) {
     return null;
@@ -599,7 +606,17 @@ export function resolveOwnerModeCellTint(
   }
   if (stat?.ownerUserId) {
     const isClaimed = Boolean(stat.isClaimed || (stat.ownerLevel ?? 0) > 0);
-    const base = getPlayerColor(stat.ownerUserId, isMe);
+    const effectiveCurrentUserId =
+      colorContext?.currentUserId !== undefined
+        ? colorContext.currentUserId
+        : isMe
+          ? stat.ownerUserId
+          : null;
+    const base = resolveUnitPixelColor(stat.ownerUserId, {
+      mode: colorContext?.unitsColorMode ?? 'badge',
+      currentUserId: effectiveCurrentUserId,
+      user: colorContext?.user,
+    });
     const alpha = isClaimed ? (isMe ? '78' : '64') : '36';
     return `${base}${alpha}`;
   }
@@ -2313,6 +2330,7 @@ export class WorldMapRenderer {
       terrainCanvasMaxVisibleRooms: this.terrainCanvasMaxVisibleRooms,
     });
     const isOverview = lodDecision.isOverview;
+    visibleWindow.wantTerrainTiles = visibleCount > 0 && !isOverview;
     const showRoomMap2 =
       !isOverview &&
       cellPx >= ROOM_MAP2_MIN_CELL_PX &&
@@ -3052,7 +3070,11 @@ export class WorldMapRenderer {
     const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
     const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
 
-    const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe);
+    const overviewTint = resolveOwnerModeCellTint(sectorKind, stat, isOverview, isMe, {
+      unitsColorMode: this.unitsColorMode,
+      currentUserId: this.currentUserId,
+      user: ownerUser,
+    });
     if (overviewTint) {
       ctx.fillStyle = overviewTint;
       ctx.fillRect(rx, ry, cellPx, cellPx);
@@ -3069,7 +3091,6 @@ export class WorldMapRenderer {
         radius,
         ownerUsername,
         stat?.ownerUserId ?? ownerUsername,
-        isMe,
         resolveOwnerBadgeAlpha(isReserved),
         null,
       );
@@ -3102,9 +3123,6 @@ export class WorldMapRenderer {
 
     const ownerUser = stat?.ownerUserId ? this.users.get(stat.ownerUserId) : undefined;
     const ownerUsername = ownerUser?.username ?? stat?.ownerUserId ?? null;
-    const isMe = Boolean(
-      stat?.ownerUserId && this.currentUserId && stat.ownerUserId === this.currentUserId,
-    );
 
     const borderWidth = Math.min(radius * 0.5, 0.02 * cellPx);
     const innerRadius = Math.max(0.5, radius - borderWidth);
@@ -3138,7 +3156,11 @@ export class WorldMapRenderer {
       } else {
         ctx.beginPath();
         ctx.arc(cx, cy, Math.max(0.5, innerRadius * 0.72), 0, Math.PI * 2);
-        ctx.fillStyle = getPlayerColor(stat?.ownerUserId ?? ownerUsername, isMe);
+        ctx.fillStyle = resolveUnitPixelColor(stat?.ownerUserId ?? ownerUsername, {
+          mode: this.unitsColorMode,
+          currentUserId: this.currentUserId,
+          user: ownerUser,
+        });
         ctx.fill();
         if (innerRadius >= 6) {
           ctx.fillStyle = '#FFFFFF';
@@ -3385,7 +3407,6 @@ export class WorldMapRenderer {
     radius: number,
     username: string,
     userId: string,
-    isMe: boolean,
     alpha: number,
     haloColor: string | null,
   ): void {
@@ -3408,7 +3429,11 @@ export class WorldMapRenderer {
     } else {
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = getPlayerColor(userId, isMe);
+      ctx.fillStyle = resolveUnitPixelColor(userId, {
+        mode: this.unitsColorMode,
+        currentUserId: this.currentUserId,
+        user: this.users.get(userId),
+      });
       ctx.fill();
       if (radius >= 6) {
         ctx.fillStyle = '#FFFFFF';

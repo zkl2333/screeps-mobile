@@ -55,6 +55,7 @@ export interface VisibleRoomWindow {
   cells: VisibleRoomCell[];
   lod: MapLodLevel;
   cellPx?: number;
+  wantTerrainTiles?: boolean;
 }
 
 export const DEFAULT_WORLD_SIZE = 122;

@@ -828,7 +828,7 @@ export default function WorldScreen() {
         if (shouldFetchViewportFallbackTerrains(win)) {
           void ensureFallbackTerrains(mapClientParams, shard, win.rooms);
         }
-        if (mode === 'live' && liveLayers.showDecorations && win.lod !== 'overview') {
+        if (mode === 'live' && liveLayers.showDecorations && shouldFetchViewportFallbackTerrains(win)) {
           const storeState = useWorldMapStore.getState();
           const missingSkinned = selectSkinnedRoomsNeedingTerrain({
             shard,

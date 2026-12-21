@@ -267,6 +267,7 @@ export function getDisplayModeMeta(
 export interface MapRoomUser {
   id: string;
   username: string;
+  color?: string | number | null;
   badge: OfficialBadgeParams | null;
 }
 
@@ -988,9 +989,11 @@ export function normalizeMapStatsResponse(
     const id = typeof u._id === 'string' && u._id ? u._id : uid;
     const username = typeof u.username === 'string' && u.username ? u.username : id;
     const badge = u.badge && typeof u.badge === 'object' ? (u.badge as OfficialBadgeParams) : null;
-    users[id] = {id, username, badge};
+    const colorField =
+      typeof u.color === 'string' || typeof u.color === 'number' ? {color: u.color} : {};
+    users[id] = {id, username, badge, ...colorField};
     if (uid !== id) {
-      users[uid] = {id, username, badge};
+      users[uid] = {id, username, badge, ...colorField};
     }
   }
 

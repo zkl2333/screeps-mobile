@@ -153,6 +153,7 @@ export interface SeamlessVisibleWindow {
   cells: VisibleRoomCell[];
   lod: MapLodLevel;
   cellPx: number;
+  wantTerrainTiles?: boolean;
 }
 
 export type SeamlessDisplayMode = WorldMapDisplayMode
@@ -194,7 +195,7 @@ export interface SeamlessWorldUserData {
   id?: string;
   _id?: string;
   username: string;
-  color?: string;
+  color?: string | number | null;
   badge?: MapRoomUser['badge'];
   badgeDataUri?: string;
 }
@@ -265,6 +266,7 @@ export type SeamlessWorldOutboundMessage =
       rooms: string[];
       lod: MapLodLevel;
       cellPx: number;
+      wantTerrainTiles?: boolean;
     }
   | {
       type: 'seamlessFocusChanged';
@@ -709,13 +711,20 @@ export function isRoomRectCoveringViewport(
 
 /**
  * Builds a deduplication signature for visibleWindowChanged notifications based
- * solely on room grid bounds and LOD level (omitting continuous cellPx so
- * pinch-zooming inside the same visible room window and LOD does not flood RN).
+ * on room grid bounds, LOD level, and optional terrain-tile demand state (omitting
+ * continuous cellPx so pinch-zooming inside the same window and LOD tiers does not flood RN).
  */
 export function buildVisibleWindowSignature(
-  window: Pick<SeamlessVisibleWindow, 'startWx' | 'endWx' | 'startWy' | 'endWy' | 'lod'>,
+  window: Pick<
+    SeamlessVisibleWindow,
+    'startWx' | 'endWx' | 'startWy' | 'endWy' | 'lod' | 'wantTerrainTiles'
+  >,
 ): string {
-  return `${window.startWx}:${window.endWx}:${window.startWy}:${window.endWy}:${window.lod}`;
+  const base = `${window.startWx}:${window.endWx}:${window.startWy}:${window.endWy}:${window.lod}`;
+  if (typeof window.wantTerrainTiles === 'boolean') {
+    return `${base}:${window.wantTerrainTiles ? 'tiles' : 'no-tiles'}`;
+  }
+  return base;
 }
 
 /**
@@ -749,6 +758,7 @@ export function computeSeamlessVisibleWindow(
       cells: [],
       lod,
       cellPx: safeCellPx,
+      wantTerrainTiles: false,
     };
   }
 
@@ -774,6 +784,7 @@ export function computeSeamlessVisibleWindow(
       cells: [],
       lod,
       cellPx: safeCellPx,
+      wantTerrainTiles: false,
     };
   }
 
@@ -781,6 +792,7 @@ export function computeSeamlessVisibleWindow(
   const rows = endWy - startWy + 1;
   const rooms: string[] = [];
   const cells: VisibleRoomCell[] = [];
+  let onScreenCount = 0;
 
   for (let wy = startWy; wy <= endWy; wy++) {
     for (let wx = startWx; wx <= endWx; wx++) {
@@ -792,8 +804,21 @@ export function computeSeamlessVisibleWindow(
         roomName,
         sectorKind: classifyRoomSector(wx, wy),
       });
+      const rx = camera.offsetX + wx * safeCellPx;
+      const ry = camera.offsetY + wy * safeCellPx;
+      if (
+        rx + safeCellPx >= -2 &&
+        rx <= viewport.width + 2 &&
+        ry + safeCellPx >= -2 &&
+        ry <= viewport.height + 2
+      ) {
+        onScreenCount += 1;
+      }
     }
   }
+
+  const lodDecision = resolveWorldMapLod(safeCellPx, onScreenCount);
+  const wantTerrainTiles = onScreenCount > 0 && !lodDecision.isOverview;
 
   return {
     startWx,
@@ -806,5 +831,6 @@ export function computeSeamlessVisibleWindow(
     cells,
     lod,
     cellPx: safeCellPx,
+    wantTerrainTiles,
   };
 }

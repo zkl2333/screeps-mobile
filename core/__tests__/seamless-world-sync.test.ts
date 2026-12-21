@@ -387,16 +387,32 @@ test('buildVisibleRoomWindowFromMessage converts outbound visibleWindowChanged t
     rooms: ['W0N0', 'E0N0', 'W0S0', 'E0S0'],
     lod: 'detail',
     cellPx: 96,
+    wantTerrainTiles: true,
   });
 
   assert.equal(win.cols, 2);
   assert.equal(win.rows, 2);
   assert.equal(win.lod, 'detail');
   assert.equal(win.cellPx, 96);
+  assert.equal(win.wantTerrainTiles, true);
   assert.deepEqual(win.rooms, ['W0N0', 'E0N0', 'W0S0', 'E0S0']);
   assert.equal(win.cells.length, 4);
   assert.deepEqual(win.cells[0], {wx: -1, wy: -1, roomName: 'W0N0', sectorKind: 'highway'});
   assert.deepEqual(win.cells[3], {wx: 0, wy: 0, roomName: 'E0S0', sectorKind: 'highway'});
+
+  const legacyWin = buildVisibleRoomWindowFromMessage({
+    type: 'visibleWindowChanged',
+    startWx: -1,
+    endWx: 0,
+    startWy: -1,
+    endWy: 0,
+    cols: 2,
+    rows: 2,
+    rooms: ['W0N0', 'E0N0', 'W0S0', 'E0S0'],
+    lod: 'overview',
+    cellPx: 17,
+  });
+  assert.equal('wantTerrainTiles' in legacyWin, false);
 });
 
 test('computeWorldDataDelta payloads apply cleanly to WorldMapRenderer across initial load and shard switch', () => {
@@ -815,6 +831,37 @@ test('resolveViewportTileLod and shouldFetchViewportMapTiles handle mid-zoom, ov
     assert.equal(resolveViewportTileLod(standardFallback), 'terrain');
     assert.equal(shouldFetchViewportMapTiles(standardFallback), true);
   }
+
+  // Authoritative wantTerrainTiles overrides legacy overscan approximation in both directions
+  const authTrueWin = {
+    rooms: rooms200,
+    cols: 20,
+    rows: 10,
+    lod: 'overview' as const,
+    cellPx: 17.5,
+    wantTerrainTiles: true,
+  };
+  assert.equal(resolveViewportTileLod(authTrueWin), 'terrain');
+  assert.equal(shouldFetchViewportMapTiles(authTrueWin), true);
+  assert.equal(shouldFetchViewportFallbackTerrains(authTrueWin), true);
+
+  const authFalseWin = {
+    rooms: rooms200,
+    cols: 20,
+    rows: 10,
+    lod: 'detail' as const,
+    cellPx: 88,
+    wantTerrainTiles: false,
+  };
+  assert.equal(resolveViewportTileLod(authFalseWin), 'overview');
+  assert.equal(shouldFetchViewportMapTiles(authFalseWin), false);
+  assert.equal(shouldFetchViewportFallbackTerrains(authFalseWin), false);
+
+  // Empty rooms remain overview even if wantTerrainTiles is true
+  assert.equal(
+    resolveViewportTileLod({rooms: [], cols: 0, rows: 0, lod: 'detail', cellPx: 88, wantTerrainTiles: true}),
+    'overview',
+  );
 });
 
 test('selectNextFallbackTerrainBatch prioritizes forced rooms, orders viewport center-out, and drains >24 rooms across batches', () => {

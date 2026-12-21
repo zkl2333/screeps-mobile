@@ -670,6 +670,9 @@ export function buildVisibleRoomWindowFromMessage(
     cells,
     lod: msg.lod,
     cellPx: msg.cellPx,
+    ...(typeof msg.wantTerrainTiles === 'boolean'
+      ? {wantTerrainTiles: msg.wantTerrainTiles}
+      : {}),
   };
 }
 
@@ -678,14 +681,21 @@ export const FALLBACK_TERRAIN_RETRY_COOLDOWN_MS = 15_000;
 
 export type ViewportTileLod = 'terrain' | 'overview';
 
+type ViewportTileLodInput = Pick<
+  VisibleRoomWindow,
+  'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx' | 'wantTerrainTiles'
+>;
+
 /**
- * Resolves the binary terrain/tile LOD for a visible world window using the same
- * thresholds and 1-room overscan approximation as `WorldMapRenderer`.
+ * Resolves the binary terrain/tile LOD for a visible world window.
+ * Uses the renderer-supplied `wantTerrainTiles` flag as the single source of truth when present,
+ * falling back to the overscan-based `resolveWorldMapLod` estimate for legacy messages.
  */
-export function resolveViewportTileLod(
-  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
-): ViewportTileLod {
+export function resolveViewportTileLod(win: ViewportTileLodInput): ViewportTileLod {
   if (!win.rooms || win.rooms.length === 0) return 'overview';
+  if (typeof win.wantTerrainTiles === 'boolean') {
+    return win.wantTerrainTiles ? 'terrain' : 'overview';
+  }
   const effectiveCellPx =
     typeof win.cellPx === 'number' && Number.isFinite(win.cellPx) && win.cellPx > 0
       ? win.cellPx
@@ -705,9 +715,7 @@ export function resolveViewportTileLod(
  * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
  * and should trigger PNG map tile prefetch, progress reporting, or retry monitoring.
  */
-export function shouldFetchViewportMapTiles(
-  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
-): boolean {
+export function shouldFetchViewportMapTiles(win: ViewportTileLodInput): boolean {
   return resolveViewportTileLod(win) === 'terrain';
 }
 
@@ -715,9 +723,7 @@ export function shouldFetchViewportMapTiles(
  * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
  * and should trigger fallback terrain loading on servers without static PNG tiles.
  */
-export function shouldFetchViewportFallbackTerrains(
-  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
-): boolean {
+export function shouldFetchViewportFallbackTerrains(win: ViewportTileLodInput): boolean {
   return shouldFetchViewportMapTiles(win);
 }
 

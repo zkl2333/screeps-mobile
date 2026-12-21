@@ -1229,3 +1229,25 @@ test('createDemoWorldMapState attaches multiline emoji signs with datetime and r
     setActiveLocale(prevLocale);
   }
 });
+
+test('normalizeMapStatsResponse preserves user.color for string and numeric values', () => {
+  const result = normalizeMapStatsResponse(
+    {
+      users: {
+        keyA: {_id: 'uA', username: 'Alice', color: '#12AB34', badge: {color1: '#FF0000'}},
+        uB: {_id: 'uB', username: 'Bob', color: 0x3366ff, badge: null},
+        uC: {_id: 'uC', username: 'Carol', color: null, badge: {color1: '#AABBCC'}},
+        uD: {_id: 'uD', username: 'Dave', color: {invalid: true}},
+      },
+      stats: {},
+    },
+    'shard0',
+    'owner0',
+  );
+
+  assert.equal(result.users.uA?.color, '#12AB34');
+  assert.equal(result.users.keyA?.color, '#12AB34');
+  assert.equal(result.users.uB?.color, 0x3366ff);
+  assert.equal('color' in (result.users.uC ?? {}), false);
+  assert.equal('color' in (result.users.uD ?? {}), false);
+});

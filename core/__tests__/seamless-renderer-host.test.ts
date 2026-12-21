@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type {RoomMap2Data} from '../room-map2.ts';
+import {resolveUnitPixelColor, type RoomMap2Data} from '../room-map2.ts';
 import {getWorldBoundsFromSize} from '../world-coords.ts';
 import {
   mergePendingSeamlessFrame,
@@ -1143,6 +1143,210 @@ test('resolveOwnerModeCellTint keeps terrain-visible owner0 clean and applies so
   assert.ok(resolveOwnerModeCellTint('sk', undefined, true, false));
   assert.ok(resolveOwnerModeCellTint('normal', claimedOwned, true, true));
   assert.equal(resolveOwnerModeCellTint('normal', undefined, true, false), null);
+
+  // Badge mode: user.color wins over badge.color1, dark colors lift to >= 0.4 lightness, NPC=#FF9600, missing=#EB5547
+  const reservedOwned = {ownerUserId: 'u1', ownerLevel: 0, isClaimed: false};
+  const expectedCustom = resolveUnitPixelColor('u1', {
+    mode: 'badge',
+    currentUserId: 'u1',
+    user: {color: '#38BDF8', badge: {color1: '#FF0000'}},
+  });
+  assert.equal(
+    resolveOwnerModeCellTint('normal', claimedOwned, true, true, {
+      unitsColorMode: 'badge',
+      currentUserId: 'u1',
+      user: {username: 'Alice', color: '#38BDF8', badge: {color1: '#FF0000'}},
+    }),
+    `${expectedCustom}78`,
+  );
+  assert.equal(
+    resolveOwnerModeCellTint('normal', reservedOwned, true, false, {
+      unitsColorMode: 'badge',
+      currentUserId: 'other',
+      user: {username: 'Alice', color: '#38BDF8', badge: {color1: '#FF0000'}},
+    }),
+    `${expectedCustom}36`,
+  );
+
+  const darkBadgeExpected = resolveUnitPixelColor('u2', {
+    mode: 'badge',
+    currentUserId: 'u1',
+    user: {badge: {color1: '#050520'}},
+  });
+  assert.equal(
+    resolveOwnerModeCellTint('normal', {ownerUserId: 'u2', ownerLevel: 4, isClaimed: true}, true, false, {
+      unitsColorMode: 'badge',
+      currentUserId: 'u1',
+      user: {username: 'Bob', badge: {color1: '#050520'}},
+    }),
+    `${darkBadgeExpected}64`,
+  );
+  assert.equal(
+    resolveOwnerModeCellTint('normal', {ownerUserId: '2', ownerLevel: 4, isClaimed: true}, true, false, {
+      unitsColorMode: 'badge',
+      currentUserId: 'u1',
+    }),
+    '#FF960064',
+  );
+  assert.equal(
+    resolveOwnerModeCellTint('normal', {ownerUserId: 'uNoBadge', ownerLevel: 4, isClaimed: true}, true, false, {
+      unitsColorMode: 'badge',
+      currentUserId: 'u1',
+      user: {username: 'NoBadge'},
+    }),
+    '#EB554764',
+  );
+
+  // Classic mode: own user is #00FF00, others follow deterministic classic red palette
+  assert.equal(
+    resolveOwnerModeCellTint('normal', claimedOwned, true, true, {
+      unitsColorMode: 'classic',
+      currentUserId: 'u1',
+      user: {username: 'Alice', color: '#38BDF8'},
+    }),
+    '#00FF0078',
+  );
+  const classicOther = resolveUnitPixelColor('u2', {mode: 'classic', currentUserId: 'u1'});
+  assert.equal(
+    resolveOwnerModeCellTint('normal', {ownerUserId: 'u2', ownerLevel: 4, isClaimed: true}, true, false, {
+      unitsColorMode: 'classic',
+      currentUserId: 'u1',
+      user: {username: 'Bob', color: '#38BDF8'},
+    }),
+    `${classicOther}64`,
+  );
+});
+
+test('WorldMapRenderer returns authoritative wantTerrainTiles and unifies player fallback badge and tint colors', t => {
+  installFakeDom(t);
+
+  const fillCalls: string[] = [];
+  const canvas = createFakeCanvas();
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillRect = (() => {
+    fillCalls.push(String(ctx.fillStyle));
+  }) as unknown as CanvasRenderingContext2D['fillRect'];
+  ctx.fill = (() => {
+    fillCalls.push(String(ctx.fillStyle));
+  }) as unknown as CanvasRenderingContext2D['fill'];
+
+  const renderer = new WorldMapRenderer({
+    canvas,
+    pngTileMaxVisibleRooms: 4,
+    onAssetLoaded: () => {},
+  });
+  t.after(() => renderer.destroy());
+
+  const smallBounds = getWorldBoundsFromSize(10, 10);
+  renderer.initWorld({
+    shard: 'shard0',
+    bounds: smallBounds,
+    currentUserId: 'uMe',
+    displayMode: 'owner0',
+    tileBaseUrl: null,
+    unitsColorMode: 'badge',
+  });
+  const meUser = {id: 'uMe', username: 'Alice', color: '#22C55E', badge: {color1: '#112233'}};
+  const otherUser = {id: 'uOther', username: 'Bob', badge: {color1: '#101040'}};
+  renderer.applyWorldData({
+    rooms: {
+      E1S1: {
+        roomName: 'E1S1',
+        ownerUserId: 'uMe',
+        ownerLevel: 6,
+        isClaimed: true,
+        metrics: {energyHarvested8: 1000},
+      },
+      E2S1: {
+        roomName: 'E2S1',
+        ownerUserId: 'uOther',
+        ownerLevel: 5,
+        isClaimed: true,
+        metrics: {energyHarvested8: 900},
+      },
+    },
+    users: {
+      uMe: meUser,
+      uOther: otherUser,
+    },
+    statsMax: {energyHarvested8: 1000},
+  });
+
+  // 1) Authoritative wantTerrainTiles honors instance pngTileMaxVisibleRooms=4
+  const manyVisible = renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 25},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(manyVisible.wantTerrainTiles, false);
+
+  const fewVisible = renderer.render({
+    viewport: {width: 100, height: 100},
+    dpr: 1,
+    camera: {offsetX: -10, offsetY: -10, cellPx: 60},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.equal(fewVisible.wantTerrainTiles, true);
+
+  // 2) badge mode: overview tint + missing-badge fallback disc in owner0 & stats layer match resolveUnitPixelColor
+  const meBadgeHex = resolveUnitPixelColor('uMe', {mode: 'badge', currentUserId: 'uMe', user: meUser});
+  const otherBadgeHex = resolveUnitPixelColor('uOther', {mode: 'badge', currentUserId: 'uMe', user: otherUser});
+
+  fillCalls.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 16},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.ok(fillCalls.includes(`${meBadgeHex}78`), `expected me overview tint ${meBadgeHex}78`);
+  assert.ok(fillCalls.includes(`${otherBadgeHex}64`), `expected other overview tint ${otherBadgeHex}64`);
+  assert.ok(fillCalls.includes(meBadgeHex), `expected me fallback badge fill ${meBadgeHex}`);
+  assert.ok(fillCalls.includes(otherBadgeHex), `expected other fallback badge fill ${otherBadgeHex}`);
+
+  renderer.applyWorldData({displayMode: 'energyHarvested8'});
+  fillCalls.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 40},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.ok(fillCalls.includes(meBadgeHex), `expected stats fallback badge fill ${meBadgeHex}`);
+  assert.ok(fillCalls.includes(otherBadgeHex), `expected stats fallback badge fill ${otherBadgeHex}`);
+
+  // 3) classic mode: switches both overview tint and fallback badge discs
+  const otherClassicHex = resolveUnitPixelColor('uOther', {mode: 'classic', currentUserId: 'uMe'});
+  renderer.applyWorldData({displayMode: 'owner0', unitsColorMode: 'classic'});
+  fillCalls.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 16},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.ok(fillCalls.includes('#00FF0078'));
+  assert.ok(fillCalls.includes(`${otherClassicHex}64`));
+  assert.ok(fillCalls.includes('#00FF00'));
+  assert.ok(fillCalls.includes(otherClassicHex));
+
+  renderer.applyWorldData({displayMode: 'energyHarvested8'});
+  fillCalls.length = 0;
+  renderer.render({
+    viewport: {width: 200, height: 200},
+    dpr: 1,
+    camera: {offsetX: 0, offsetY: 0, cellPx: 40},
+    focusedRoom: null,
+    liveStageVisible: false,
+  });
+  assert.ok(fillCalls.includes('#00FF00'));
+  assert.ok(fillCalls.includes(otherClassicHex));
 });
 
 test('WorldMapRenderer omits cross-wall grid lines and always-on room/RCL text across zoom levels', t => {
