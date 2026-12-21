@@ -1,7 +1,7 @@
 import {usePathname, useRouter} from 'expo-router';
 import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
-import {ChevronDown, ChevronRight, Cpu, LayoutGrid, List, Mail, PencilLine, Settings, Star} from 'lucide-react-native';
+import {ChevronRight, Cpu, LayoutGrid, List, Mail, PencilLine, Settings, Star} from 'lucide-react-native';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -59,7 +59,6 @@ import {AuthExpiredBanner} from '@/components/AuthExpiredBanner';
 import {OverviewStatsChart, type OverviewChartStyle} from '@/components/OverviewStatsChart';
 import {PlayerBadge} from '@/components/PlayerBadge';
 import {ProgressBar} from '@/components/ProgressBar';
-import {QuickSwitchServerSheet} from '@/components/QuickSwitchServerSheet';
 import {RateLimitPill} from '@/components/RateLimitPill';
 import {ResourceIcon} from '@/components/ResourceIcon';
 import {RoomBookmarkNoteModal} from '@/components/RoomBookmarkNoteModal';
@@ -156,12 +155,10 @@ export default function OverviewScreen() {
   const [chartStyle, setChartStyle] = useState<OverviewChartStyle>('bar');
   const [roomsSectionTab, setRoomsSectionTab] = useState<OverviewRoomsSectionTab>('owned');
   const [editingBookmark, setEditingBookmark] = useState<RoomBookmark | null>(null);
-  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   useEffect(() => {
     setEditingBookmark(null);
-    setQuickSwitchOpen(false);
   }, [activeProfileId, mode]);
 
   useEffect(() => {
@@ -614,15 +611,15 @@ export default function OverviewScreen() {
     <View style={styles.headerSections}>
       <View style={styles.headerBlock}>
         <View style={styles.largeHeader}>
-          <View style={styles.commanderIdentityRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('screens.overview.openAccountA11y')}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                router.push('/account');
-              }}
-              style={({pressed}) => ({opacity: pressed ? 0.72 : 1, flexShrink: 0})}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('screens.overview.openAccountA11y')}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              router.push('/account');
+            }}
+            style={({pressed}) => [styles.commanderIdentityRow, {opacity: pressed ? 0.72 : 1}]}>
+            <View style={styles.commanderAvatarWrap}>
               <PlayerBadge
                 username={overview?.account.username ?? username}
                 badge={overview?.account.badge ?? badge}
@@ -631,42 +628,22 @@ export default function OverviewScreen() {
                 mode={mode}
                 size={44}
               />
-            </Pressable>
-            <View style={styles.largeHeaderLeft}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('screens.overview.openAccountA11y')}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  router.push('/account');
-                }}
-                style={({pressed}) => ({opacity: pressed ? 0.72 : 1})}>
-                <Text
-                  style={[styles.largeTitle, {color: palette.textPrimary}]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.78}>
-                  {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('screens.overview.quickSwitchA11y')}
-                hitSlop={4}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setQuickSwitchOpen(true);
-                }}
-                style={({pressed}) => [styles.topSubRow, {opacity: pressed ? 0.68 : 1}]}>
-                <StatusPill
-                  compact
-                  tone={connectionBadge.tone}
-                  label={`${serverLabel} · ${connectionBadge.label}`}
-                />
-                <ChevronDown size={13} color={palette.textSecondary} />
-              </Pressable>
             </View>
-          </View>
+            <View style={styles.largeHeaderLeft}>
+              <Text
+                style={[styles.largeTitle, {color: palette.textPrimary}]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}>
+                {overview?.account.username ?? username ?? t('screens.overview.fallbackTitle')}
+              </Text>
+              <StatusPill
+                compact
+                tone={connectionBadge.tone}
+                label={`${serverLabel} · ${connectionBadge.label}`}
+              />
+            </View>
+          </Pressable>
 
           <View style={styles.headerActions}>
             {sppEnabled ? (
@@ -1937,11 +1914,6 @@ export default function OverviewScreen() {
         }
       />
 
-      <QuickSwitchServerSheet
-        visible={quickSwitchOpen}
-        onClose={() => setQuickSwitchOpen(false)}
-      />
-
       <RoomBookmarkNoteModal
         visible={Boolean(editingBookmark)}
         roomName={editingBookmark?.roomName ?? ''}
@@ -1988,6 +1960,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: SPACING.sm,
   },
+  commanderAvatarWrap: {
+    flexShrink: 0,
+  },
   largeHeaderLeft: {
     flex: 1,
     minWidth: 0,
@@ -1997,12 +1972,6 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.largeTitle,
     fontSize: 24,
     lineHeight: 29,
-  },
-  topSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 4,
   },
   rateLimitPill: {
     alignSelf: 'flex-start',
