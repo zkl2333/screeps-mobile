@@ -24,8 +24,8 @@ import {useTheme} from '@/theme/useTheme';
 import {getCachedTerrain, subscribeTerrainCache} from '@/utils/cache-manager';
 import {
   ensureMapTile,
-  getCachedMapTileDataUri,
-  getMapTileSnapshot,
+  getMapTileSnapshotForSyncKey,
+  getMapTileSyncKey,
   subscribeMapTileCache,
 } from '@/utils/map-tile-cache';
 import {useServerCapabilities} from '@/utils/server-capabilities';
@@ -96,8 +96,7 @@ export function RoomTerrainThumb({
 
   const getTileSyncKey = useCallback(() => {
     if (!tileUrl) return '';
-    const snap = getMapTileSnapshot(serverUrl, effectiveMapScope, shard, roomName);
-    return `${snap.key ?? ''}|${snap.status}|${snap.failureCount}|${snap.nextRetryAt}|${snap.dataUri ? 1 : 0}`;
+    return getMapTileSyncKey(serverUrl, effectiveMapScope, shard, roomName);
   }, [effectiveMapScope, roomName, serverUrl, shard, tileUrl]);
 
   const tileSyncKey = useSyncExternalStore(
@@ -106,25 +105,20 @@ export function RoomTerrainThumb({
     getTileSyncKey,
   );
 
-  const cachedTileDataUri = useMemo(() => {
-    if (!tileUrl) return null;
-    void tileSyncKey;
-    return getCachedMapTileDataUri(serverUrl, effectiveMapScope, shard, roomName);
-  }, [effectiveMapScope, roomName, serverUrl, shard, tileSyncKey, tileUrl]);
-
-  const tileSnapshot = useMemo(() => {
-    if (!tileUrl) {
-      return {
-        key: null,
-        status: 'idle' as const,
-        dataUri: null,
-        failureCount: 0,
-        nextRetryAt: 0,
-      };
-    }
-    void tileSyncKey;
-    return getMapTileSnapshot(serverUrl, effectiveMapScope, shard, roomName);
-  }, [effectiveMapScope, roomName, serverUrl, shard, tileSyncKey, tileUrl]);
+  const tileSnapshot = useMemo(
+    () =>
+      tileUrl
+        ? getMapTileSnapshotForSyncKey(tileSyncKey, serverUrl, effectiveMapScope, shard, roomName)
+        : {
+            key: null,
+            status: 'idle' as const,
+            dataUri: null,
+            failureCount: 0,
+            nextRetryAt: 0,
+          },
+    [effectiveMapScope, roomName, serverUrl, shard, tileSyncKey, tileUrl],
+  );
+  const cachedTileDataUri = tileSnapshot.dataUri;
 
   useEffect(() => {
     if (!tileUrl || cachedTileDataUri) return;

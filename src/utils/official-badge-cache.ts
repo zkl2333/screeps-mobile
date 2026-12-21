@@ -70,6 +70,24 @@ export function getOfficialBadgeSnapshot(
   return sharedBadgeStore.getSnapshot(serverUrl, username);
 }
 
+export function getOfficialBadgeSnapshotForRevision(
+  revision: number,
+  serverUrl: string | null | undefined,
+  username: string | null | undefined,
+): OfficialBadgeEntrySnapshot {
+  if (revision < 0) {
+    return {
+      key: null,
+      status: 'idle',
+      xml: null,
+      dataUri: null,
+      isStale: false,
+      hydrated: false,
+    };
+  }
+  return sharedBadgeStore.getSnapshot(serverUrl, username);
+}
+
 export function getOfficialBadgeRenderToken(
   serverUrl: string | null | undefined,
   username: string | null | undefined,

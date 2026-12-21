@@ -9,6 +9,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import {
   ActivityIndicator,
@@ -95,14 +96,19 @@ import {useOverviewStore} from '@/stores/useOverviewStore';
 import {mapRoomKey} from '@/stores/useWorldMapStore';
 import {registerCacheClearHook} from '@/utils/cache-manager';
 import {
-  getCachedMapTileDataUri,
-  getMapTileSnapshot,
+  getCachedMapTileDataUriForRevision,
+  getMapTileCacheRevision,
+  getMapTileSnapshotForRevision,
+  getMapTileSourceHealth,
   prefetchMapTiles,
+  pruneUnneededMapTiles,
   subscribeMapTileCache,
 } from '@/utils/map-tile-cache';
 import {
   getFallbackBadgeDataUri,
+  getOfficialBadgeCacheRevision,
   getOfficialBadgeSnapshot,
+  getOfficialBadgeSnapshotForRevision,
   isOfficialBadgeCacheHydrated,
   prefetchOfficialBadges,
   subscribeOfficialBadgeCache,
@@ -300,8 +306,16 @@ export const SeamlessWorldWebView = forwardRef<
         }
       : null,
   );
-  const [badgeRevision, setBadgeRevision] = useState(0);
-  const [tileRevision, setTileRevision] = useState(0);
+  const badgeRevision = useSyncExternalStore(
+    subscribeOfficialBadgeCache,
+    getOfficialBadgeCacheRevision,
+    getOfficialBadgeCacheRevision,
+  );
+  const tileRevision = useSyncExternalStore(
+    subscribeMapTileCache,
+    getMapTileCacheRevision,
+    getMapTileCacheRevision,
+  );
   const [tileCacheResetRevision, setTileCacheResetRevision] = useState(0);
   const [visibleRooms, setVisibleRooms] = useState<string[]>([]);
   const [viewportTileLod, setViewportTileLod] = useState<ViewportTileLod>('overview');
@@ -645,25 +659,10 @@ export const SeamlessWorldWebView = forwardRef<
     [roomsByKey, selectedRoomName, shard, usersById, visibleRooms],
   );
 
-  // Subscribe to shared official badge cache so disk hydration & cross-screen loads refresh world/room badges
-  useEffect(() => {
-    return subscribeOfficialBadgeCache(() => {
-      setBadgeRevision(n => n + 1);
-    });
-  }, []);
-
-  // Subscribe to shared persistent map tile cache and manual/season tile cache clears
-  useEffect(() => {
-    return subscribeMapTileCache(() => {
-      setTileRevision(n => n + 1);
-    });
-  }, []);
-
   useEffect(() => {
     return registerCacheClearHook('tiles', () => {
       fallbackNotifiedTilesRef.current.clear();
       setTileCacheResetRevision(n => n + 1);
-      setTileRevision(n => n + 1);
     });
   }, []);
 
@@ -688,8 +687,6 @@ export const SeamlessWorldWebView = forwardRef<
   }, [customMapTileBaseUrl, managedTileCache, serverUrl, shard, viewportTileLod, visibleRooms]);
 
   const viewportTileProgress = useMemo<ViewportTileProgress>(() => {
-    void tileRevision;
-    void tileCacheResetRevision;
     if (engineError || !managedTileCache || !serverUrl || viewportTileLod !== 'terrain') {
       return EMPTY_VIEWPORT_TILE_PROGRESS;
     }
@@ -697,6 +694,7 @@ export const SeamlessWorldWebView = forwardRef<
     if (rawItems.length === 0) {
       return EMPTY_VIEWPORT_TILE_PROGRESS;
     }
+    const sourceHealth = getMapTileSourceHealth(serverUrl, mapScope, shard);
     const progressItems = [];
     for (let i = 0; i < rawItems.length; i++) {
       const roomName = rawItems[i].roomName;
@@ -707,7 +705,14 @@ export const SeamlessWorldWebView = forwardRef<
       }
       const terrain = terrainsByKey[key];
       const hasTerrainFallback = typeof terrain === 'string' && terrain.length === 2500;
-      const snap = getMapTileSnapshot(serverUrl, mapScope, shard, roomName);
+      const snap = getMapTileSnapshotForRevision(
+        tileRevision,
+        tileCacheResetRevision,
+        serverUrl,
+        mapScope,
+        shard,
+        roomName,
+      );
       progressItems.push({
         roomName,
         snapshot: snap,
@@ -718,6 +723,7 @@ export const SeamlessWorldWebView = forwardRef<
       enabled: managedTileCache && Boolean(serverUrl),
       isOverview: false,
       items: progressItems,
+      fastFallbackActive: sourceHealth.fastFallbackActive,
     });
   }, [
     buildVisibleTilePrefetchItems,
@@ -749,42 +755,7 @@ export const SeamlessWorldWebView = forwardRef<
     };
   }, []);
 
-  // Prefetch visible map tiles in RN persistent storage (center-out, non-overview only)
-  useEffect(() => {
-    if (engineError || !managedTileCache || !serverUrl) return;
-    const items = buildVisibleTilePrefetchItems();
-    if (items.length === 0) return;
-    let cancelled = false;
-    const visibleSet = new Set(items.map(item => item.roomName));
-    prefetchMapTiles({
-      serverUrl,
-      scope: mapScope,
-      shard,
-      items,
-      isCancelled: () => cancelled,
-      isRoomStillNeeded: roomName => visibleSet.has(roomName),
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    buildVisibleTilePrefetchItems,
-    engineError,
-    managedTileCache,
-    mapScope,
-    serverUrl,
-    shard,
-    tileCacheResetRevision,
-  ]);
-
   const isMountedRef = useRef(true);
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
   const tileRetryContextKey = useMemo(
     () =>
       buildMapTileRetryContextKey({
@@ -801,34 +772,124 @@ export const SeamlessWorldWebView = forwardRef<
     contextKey: tileRetryContextKey,
     visibleRooms: new Set<string>(),
   });
-  latestTileRetryContextRef.current = {
-    active:
-      !engineError &&
-      managedTileCache &&
-      Boolean(serverUrl) &&
-      viewportTileLod === 'terrain',
-    contextKey: tileRetryContextKey,
-    visibleRooms: new Set(visibleRooms.map(room => room.trim().toUpperCase()).filter(Boolean)),
-  };
+  const isTilePrefetchActive =
+    !engineError &&
+    managedTileCache &&
+    Boolean(serverUrl) &&
+    viewportTileLod === 'terrain';
+  const activeVisibleTileRoomsSig = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < visibleRooms.length; i++) {
+      const roomName = visibleRooms[i].trim().toUpperCase();
+      if (!roomName || seen.has(roomName)) continue;
+      const status = roomsByKey[mapRoomKey(shard, roomName)]?.status;
+      if (status === 'closed' || status === 'out of borders') continue;
+      seen.add(roomName);
+      names.push(roomName);
+    }
+    names.sort();
+    return names.join(',');
+  }, [roomsByKey, shard, visibleRooms]);
+  const activeVisibleTileRooms = useMemo(
+    () => new Set(activeVisibleTileRoomsSig ? activeVisibleTileRoomsSig.split(',') : []),
+    [activeVisibleTileRoomsSig],
+  );
 
-  // Monitor tile failures: trigger rapid fallback terrain fetch on first failure and auto-retry backoff.
+  useEffect(() => {
+    latestTileRetryContextRef.current = {
+      active: isTilePrefetchActive,
+      contextKey: tileRetryContextKey,
+      visibleRooms: activeVisibleTileRooms,
+    };
+  }, [activeVisibleTileRooms, isTilePrefetchActive, tileRetryContextKey]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      latestTileRetryContextRef.current = {
+        ...latestTileRetryContextRef.current,
+        active: false,
+      };
+      pruneUnneededMapTiles();
+    };
+  }, []);
+
+  // Prefetch visible map tiles in RN persistent storage (center-out, non-overview only).
+  // Keep liveness tied to `latestTileRetryContextRef` so overlapping rooms stay in-flight across
+  // pans while scrolled-out or out-of-borders rooms are aborted immediately to free slots.
+  useEffect(() => {
+    if (!isTilePrefetchActive || !serverUrl) {
+      pruneUnneededMapTiles();
+      return;
+    }
+    const items = buildVisibleTilePrefetchItems();
+    if (items.length === 0) {
+      pruneUnneededMapTiles();
+      return;
+    }
+    const liveness = createMapTileRetryLivenessGuard(tileRetryContextKey, () => {
+      const latest = latestTileRetryContextRef.current;
+      return isMountedRef.current ? latest : {...latest, active: false};
+    });
+    prefetchMapTiles({
+      serverUrl,
+      scope: mapScope,
+      shard,
+      items,
+      isCancelled: liveness.isCancelled,
+      isRoomStillNeeded: liveness.isRoomStillNeeded,
+    });
+    pruneUnneededMapTiles();
+  }, [
+    activeVisibleTileRooms,
+    buildVisibleTilePrefetchItems,
+    isTilePrefetchActive,
+    mapScope,
+    serverUrl,
+    shard,
+    tileCacheResetRevision,
+    tileRetryContextKey,
+  ]);
+
+  // Monitor tile failures: trigger rapid fallback terrain fetch on first failure (or immediately for
+  // new rooms when the tile source enters fast-fallback mode) and auto-retry with backoff.
   // Keep queued retry task liveness decoupled from `tileRevision` effect cleanups so enqueueing retries
   // (which synchronously bumps `tileRevision`) never self-cancels tasks beyond the concurrency limit.
   useEffect(() => {
-    void tileRevision;
-    if (engineError || !managedTileCache || !serverUrl || viewportTileLod !== 'terrain') return;
+    if (!isTilePrefetchActive || !serverUrl) return;
     const items = buildVisibleTilePrefetchItems();
     if (items.length === 0) return;
 
-    const snapshots = items.map(item => {
-      const snap = getMapTileSnapshot(serverUrl, mapScope, shard, item.roomName);
-      return {
+    const sourceHealth = getMapTileSourceHealth(serverUrl, mapScope, shard);
+    const snapshots = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const key = mapRoomKey(shard, item.roomName);
+      const roomStatus = roomsByKey[key]?.status;
+      if (roomStatus === 'closed' || roomStatus === 'out of borders') continue;
+      const snap = getMapTileSnapshotForRevision(
+        tileRevision,
+        tileCacheResetRevision,
+        serverUrl,
+        mapScope,
+        shard,
+        item.roomName,
+      );
+      if (sourceHealth.fastFallbackActive && snap.status !== 'failed') {
+        const terrain = terrainsByKey[key];
+        if (typeof terrain === 'string' && terrain.length === 2500) {
+          continue;
+        }
+      }
+      snapshots.push({
         roomName: item.roomName,
         status: snap.status,
         failureCount: snap.failureCount,
         nextRetryAt: snap.nextRetryAt,
-      };
-    });
+      });
+    }
 
     const evaluation = evaluateMapTileFailures({
       shard,
@@ -836,6 +897,7 @@ export const SeamlessWorldWebView = forwardRef<
       snapshots,
       notifiedKeys: fallbackNotifiedTilesRef.current,
       nowMs: Date.now(),
+      fastFallbackActive: sourceHealth.fastFallbackActive,
     });
 
     for (let i = 0; i < evaluation.fallbackRoomsToNotify.length; i++) {
@@ -870,19 +932,18 @@ export const SeamlessWorldWebView = forwardRef<
     };
   }, [
     buildVisibleTilePrefetchItems,
-    engineError,
-    managedTileCache,
+    isTilePrefetchActive,
     mapScope,
+    roomsByKey,
     serverUrl,
     shard,
+    terrainsByKey,
+    tileCacheResetRevision,
     tileRetryContextKey,
     tileRevision,
-    viewportTileLod,
   ]);
 
   const tileDataUrisByKey = useMemo(() => {
-    void tileRevision;
-    void tileCacheResetRevision;
     if (!managedTileCache || !serverUrl) return {};
     const map: Record<string, string> = {};
     const candidateRooms = new Set<string>(visibleRooms);
@@ -893,7 +954,14 @@ export const SeamlessWorldWebView = forwardRef<
       if (roomName) candidateRooms.add(roomName);
     }
     for (const roomName of candidateRooms) {
-      const dataUri = getCachedMapTileDataUri(serverUrl, mapScope, shard, roomName);
+      const dataUri = getCachedMapTileDataUriForRevision(
+        tileRevision,
+        tileCacheResetRevision,
+        serverUrl,
+        mapScope,
+        shard,
+        roomName,
+      );
       if (dataUri) {
         map[mapRoomKey(shard, roomName)] = dataUri;
       }
@@ -969,7 +1037,6 @@ export const SeamlessWorldWebView = forwardRef<
   // - In live mode: only include cached official SVGs, or fallback after explicit fetch failure (never flash fake badges while loading).
   // - In demo / non-live mode: use procedural fallbacks when badge metadata exists.
   const badgesByUsername = useMemo(() => {
-    void badgeRevision;
     const map: Record<string, string> = {};
     const hasServerUrl = Boolean(serverUrl);
     let invaderUser: MapRoomUser | undefined;
@@ -979,7 +1046,9 @@ export const SeamlessWorldWebView = forwardRef<
       }
     }
     const invaderSnapshot =
-      mode === 'live' && serverUrl ? getOfficialBadgeSnapshot(serverUrl, 'Invader') : null;
+      mode === 'live' && serverUrl
+        ? getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, 'Invader')
+        : null;
     const invaderUri = resolveWebViewBadgeUri({
       mode,
       hasServerUrl,
@@ -1003,7 +1072,7 @@ export const SeamlessWorldWebView = forwardRef<
       const canFetch = shouldFetchOfficialBadge(uid, uname);
       const snapshot =
         mode === 'live' && serverUrl && canFetch
-          ? getOfficialBadgeSnapshot(serverUrl, uname)
+          ? getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, uname)
           : null;
       const resolvedUri = resolveWebViewBadgeUri({
         mode,
@@ -1175,7 +1244,6 @@ export const SeamlessWorldWebView = forwardRef<
   ]);
 
   const liveOwnerBadgeMap = useMemo(() => {
-    void badgeRevision;
     if (mode !== 'live' || !serverUrl || !focusedLiveRoom || !isLiveStoreMatched) {
       return undefined;
     }
@@ -1184,7 +1252,7 @@ export const SeamlessWorldWebView = forwardRef<
       if (isSourceKeeperUser(uid, user?.username)) continue;
       const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
       if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) continue;
-      const snapshot = getOfficialBadgeSnapshot(serverUrl, badgeUsername);
+      const snapshot = getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, badgeUsername);
       const uri = resolveWebViewBadgeUri({
         mode,
         hasServerUrl: true,
@@ -1201,7 +1269,7 @@ export const SeamlessWorldWebView = forwardRef<
       }
     }
     if (!map.Invader) {
-      const invaderSnapshot = getOfficialBadgeSnapshot(serverUrl, 'Invader');
+      const invaderSnapshot = getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, 'Invader');
       const invaderUri = hasInvaderInLiveRoom
         ? resolveWebViewBadgeUri({
             mode,

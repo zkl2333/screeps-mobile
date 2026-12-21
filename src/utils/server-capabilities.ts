@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useCallback, useEffect, useSyncExternalStore} from 'react';
 
 import {normalizeCacheServerUrl} from '@core/cache-keys';
 import {normalizeMapTileScope} from '@core/map-tile-cache';
@@ -124,6 +124,51 @@ export function registerServerMapScopeChangeHook(
   return () => {
     scopeChangeHooks.delete(hook);
   };
+}
+
+export interface ServerCapabilitiesSnapshot {
+  mapTileBaseUrl: string | null;
+  mapScope: string;
+}
+
+const DEFAULT_SERVER_CAPABILITIES_SNAPSHOT: ServerCapabilitiesSnapshot = {
+  mapTileBaseUrl: null,
+  mapScope: 'official',
+};
+
+const SNAPSHOT_CACHE_MAX_ENTRIES = 64;
+const snapshotByServerKey = new Map<string, ServerCapabilitiesSnapshot>();
+
+function getServerCapabilitiesSnapshot(
+  serverUrl: string | null | undefined,
+  mode: 'live' | 'demo' | 'unauthenticated' | undefined,
+): ServerCapabilitiesSnapshot {
+  if (mode !== 'live' || !serverUrl) {
+    return DEFAULT_SERVER_CAPABILITIES_SNAPSHOT;
+  }
+  const serverKey = normalizeCacheServerUrl(serverUrl);
+  if (!serverKey) {
+    return DEFAULT_SERVER_CAPABILITIES_SNAPSHOT;
+  }
+  const mapTileBaseUrl = getCachedServerMapTileBaseUrl(serverUrl);
+  const mapScope = getCachedServerMapScope(serverUrl);
+  const prev = snapshotByServerKey.get(serverKey);
+  if (prev && prev.mapTileBaseUrl === mapTileBaseUrl && prev.mapScope === mapScope) {
+    return prev;
+  }
+  const next: ServerCapabilitiesSnapshot = {mapTileBaseUrl, mapScope};
+  if (snapshotByServerKey.size >= SNAPSHOT_CACHE_MAX_ENTRIES && !snapshotByServerKey.has(serverKey)) {
+    const firstKey = snapshotByServerKey.keys().next().value;
+    if (firstKey !== undefined) {
+      snapshotByServerKey.delete(firstKey);
+    }
+  }
+  snapshotByServerKey.set(serverKey, next);
+  return next;
+}
+
+export function isServerCapabilitiesCacheHydrated(): boolean {
+  return capabilitiesCache.isHydrated();
 }
 
 export function hydrateServerCapabilitiesCache(): Promise<void> {
@@ -253,6 +298,7 @@ export async function clearServerCapabilitiesCache(): Promise<void> {
   cacheGeneration += 1;
   refreshedInSession.clear();
   inFlightByServer.clear();
+  snapshotByServerKey.clear();
   retryScheduler.reset();
   await capabilitiesCache.clear();
   notifyListeners();
@@ -260,35 +306,36 @@ export async function clearServerCapabilitiesCache(): Promise<void> {
 
 /**
  * React hook returning both cached dynamic `mapTileBaseUrl` and `mapScope` for the given live server,
- * automatically triggering `/api/version` resolution & re-rendering when updated.
+ * automatically triggering cache hydration & `/api/version` resolution and re-rendering when updated.
+ * Uses `useSyncExternalStore` with a per-server cached snapshot reference so React Compiler never
+ * freezes initial unhydrated values.
  */
 export function useServerCapabilities(
   serverUrl: string | null | undefined,
   token: string | null | undefined,
   mode: 'live' | 'demo' | 'unauthenticated' | undefined,
-): {mapTileBaseUrl: string | null; mapScope: string} {
-  const [, setRevision] = useState(0);
-
-  useEffect(() => {
-    return subscribeServerCapabilities(() => {
-      setRevision(n => n + 1);
-    });
-  }, []);
+): ServerCapabilitiesSnapshot {
+  const getSnapshot = useCallback(
+    () => getServerCapabilitiesSnapshot(serverUrl, mode),
+    [mode, serverUrl],
+  );
+  const snapshot = useSyncExternalStore(
+    subscribeServerCapabilities,
+    getSnapshot,
+    getSnapshot,
+  );
 
   useEffect(() => {
     if (mode !== 'live' || !serverUrl) return;
+    if (!capabilitiesCache.isHydrated()) {
+      void hydrateServerCapabilitiesCache();
+    }
     const releaseWatcher = retryScheduler.addWatcher(serverUrl, token);
     void ensureServerMapTileBaseUrl(serverUrl, token);
     return releaseWatcher;
   }, [mode, serverUrl, token]);
 
-  if (mode !== 'live' || !serverUrl) {
-    return {mapTileBaseUrl: null, mapScope: 'official'};
-  }
-  return {
-    mapTileBaseUrl: getCachedServerMapTileBaseUrl(serverUrl),
-    mapScope: getCachedServerMapScope(serverUrl),
-  };
+  return snapshot;
 }
 
 /**

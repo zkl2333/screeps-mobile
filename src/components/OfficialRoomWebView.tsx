@@ -9,6 +9,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import {Animated, Platform, StyleSheet, View} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
@@ -42,7 +43,8 @@ import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useTheme} from '@/theme/useTheme';
 import {
   getFallbackBadgeDataUri,
-  getOfficialBadgeSnapshot,
+  getOfficialBadgeCacheRevision,
+  getOfficialBadgeSnapshotForRevision,
   prefetchOfficialBadges,
   subscribeOfficialBadgeCache,
 } from '@/utils/official-badge-cache';
@@ -119,7 +121,11 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     const [fallbackReason, setFallbackReason] = useState<string | null>(
       Platform.OS === 'web' ? tCore('components.webviews.roomWebFallback') : null,
     );
-    const [badgeRevision, setBadgeRevision] = useState(0);
+    const badgeRevision = useSyncExternalStore(
+      subscribeOfficialBadgeCache,
+      getOfficialBadgeCacheRevision,
+      getOfficialBadgeCacheRevision,
+    );
 
     const overlayOpacity = useRef(new Animated.Value(1)).current;
     const recoveryGuardRef = useRef(new WebViewRecoveryGuard());
@@ -216,13 +222,6 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       return false;
     }, [roomState.objects, roomState.users]);
 
-    // Subscribe to shared badge cache so hydration and cross-surface fetches refresh room badges
-    useEffect(() => {
-      return subscribeOfficialBadgeCache(() => {
-        setBadgeRevision(n => n + 1);
-      });
-    }, []);
-
     // Prefetch official player badge SVGs in live mode
     useEffect(() => {
       if (authMode !== 'live' || !serverUrl) return;
@@ -253,14 +252,13 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     }, [authMode, hasInvaderInRoom, roomState.users, serverUrl, token]);
 
     const ownerBadgeMap = useMemo(() => {
-      void badgeRevision;
       if (authMode !== 'live' || !serverUrl) return undefined;
       const map: Record<string, string> = {};
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
         if (isSourceKeeperUser(uid, user?.username)) continue;
         const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
         if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) continue;
-        const snapshot = getOfficialBadgeSnapshot(serverUrl, badgeUsername);
+        const snapshot = getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, badgeUsername);
         const uri = resolveWebViewBadgeUri({
           mode: authMode,
           hasServerUrl: true,
@@ -277,7 +275,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         }
       }
       if (!map.Invader) {
-        const invaderSnapshot = getOfficialBadgeSnapshot(serverUrl, 'Invader');
+        const invaderSnapshot = getOfficialBadgeSnapshotForRevision(badgeRevision, serverUrl, 'Invader');
         const invaderUri = hasInvaderInRoom
           ? resolveWebViewBadgeUri({
               mode: authMode,

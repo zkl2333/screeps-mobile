@@ -1,10 +1,14 @@
 import type {PersistentCacheStats} from '@core/persistent-cache';
 import {
+  EMPTY_MAP_TILE_SNAPSHOT,
   encodeMapTileBytesToDataUri,
   MAP_TILE_DEFAULT_TIMEOUT_MS,
   MapTileCacheStore,
+  parseMapTileSyncKey,
+  serializeMapTileSyncKey,
   type EnsureMapTileParams,
   type MapTileCacheSnapshot,
+  type MapTileSourceHealth,
   type PrefetchMapTilesParams,
 } from '@core/map-tile-cache';
 
@@ -85,6 +89,82 @@ export function getMapTileSnapshot(
   roomName: string | null | undefined,
 ): MapTileCacheSnapshot {
   return mapTileStore.getSnapshot(serverUrl, scope, shard, roomName);
+}
+
+export function getMapTileSyncKey(
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+  roomName: string | null | undefined,
+): string {
+  return serializeMapTileSyncKey(mapTileStore.getSnapshot(serverUrl, scope, shard, roomName));
+}
+
+export function getMapTileSnapshotForSyncKey(
+  syncKey: string,
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+  roomName: string | null | undefined,
+): MapTileCacheSnapshot {
+  if (!syncKey) return EMPTY_MAP_TILE_SNAPSHOT;
+  const parsed = parseMapTileSyncKey(syncKey);
+  if (parsed.status !== 'ready') {
+    return parsed;
+  }
+  const dataUri = mapTileStore.getCachedDataUri(serverUrl, scope, shard, roomName);
+  if (!dataUri) {
+    return {
+      key: parsed.key,
+      status: 'idle',
+      dataUri: null,
+      failureCount: 0,
+      nextRetryAt: 0,
+    };
+  }
+  return {
+    key: parsed.key,
+    status: 'ready',
+    dataUri,
+    failureCount: 0,
+    nextRetryAt: 0,
+  };
+}
+
+export function getMapTileSnapshotForRevision(
+  revision: number,
+  resetRevision: number,
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+  roomName: string | null | undefined,
+): MapTileCacheSnapshot {
+  if (revision < 0 || resetRevision < 0) return EMPTY_MAP_TILE_SNAPSHOT;
+  return mapTileStore.getSnapshot(serverUrl, scope, shard, roomName);
+}
+
+export function getCachedMapTileDataUriForRevision(
+  revision: number,
+  resetRevision: number,
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+  roomName: string | null | undefined,
+): string | null {
+  if (revision < 0 || resetRevision < 0) return null;
+  return mapTileStore.getCachedDataUri(serverUrl, scope, shard, roomName);
+}
+
+export function getMapTileSourceHealth(
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+): MapTileSourceHealth {
+  return mapTileStore.getSourceHealth(serverUrl, scope, shard);
+}
+
+export function pruneUnneededMapTiles(): number {
+  return mapTileStore.pruneUnneededInFlight();
 }
 
 export function ensureMapTile(params: EnsureMapTileParams): Promise<string | null> {

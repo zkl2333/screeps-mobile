@@ -2,7 +2,7 @@ import type {OfficialBadgeParams} from './badge.ts';
 import {formatPercent, formatTicks} from './format.ts';
 import {t, tDynamic, type SupportedLocale} from './i18n/index.ts';
 import {getDemoWorldMapRoomSkin} from './room-decorations.ts';
-import {inferServerPreset, isValidRoomName, isValidShard} from './screeps-routing.ts';
+import {inferServerPreset, isSeasonServerConfig, isValidRoomName, isValidShard} from './screeps-routing.ts';
 import {generateMockTerrainEncoded} from './terrain.ts';
 import {
   heatMetrics,
@@ -956,6 +956,27 @@ function extractStatsMax(
 export interface NormalizeMapStatsOptions {
   requestedRooms?: readonly string[];
   markMissingAsOutOfBorders?: boolean;
+}
+
+/**
+ * Returns true when a server/shard may omit absent rooms from `/api/game/map-stats`
+ * responses (custom/private servers and non-rectangular clipped seasonal maps).
+ * Persistent official shards (`shard0`..`shard3`) return false.
+ */
+export function shouldMarkMissingStatsAsOutOfBorders(params: {
+  serverUrl?: string | null;
+  shard?: string | null;
+}): boolean {
+  const serverUrl = typeof params.serverUrl === 'string' ? params.serverUrl.trim() : '';
+  const shard = typeof params.shard === 'string' ? params.shard.trim() : '';
+  if (shard === 'shardSeason') return true;
+  if (serverUrl && (inferServerPreset(serverUrl) === 'season' || isSeasonServerConfig({serverUrl}))) {
+    return true;
+  }
+  if (serverUrl && inferServerPreset(serverUrl) === 'custom') {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeMapStatsResponse(

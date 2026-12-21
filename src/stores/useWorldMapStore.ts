@@ -48,6 +48,7 @@ import {
   normalizeMapStatsResponse,
   normalizeWorldMapDisplayMode,
   normalizeWorldMapPreferences,
+  shouldMarkMissingStatsAsOutOfBorders,
   type MapRoomStat,
   type MapRoomUser,
   type WorldMapDisplayMode,
@@ -807,10 +808,12 @@ export const useWorldMapStore = create<WorldMapState>((set, get) => {
           }
           if (isStale()) return;
 
-          const isCustomServer = inferServerPreset(params.serverUrl) === 'custom';
           const normalized = normalizeMapStatsResponse(payload, targetShard, targetMode, {
             requestedRooms: chunk,
-            markMissingAsOutOfBorders: isCustomServer,
+            markMissingAsOutOfBorders: shouldMarkMissingStatsAsOutOfBorders({
+              serverUrl: params.serverUrl,
+              shard: targetShard,
+            }),
           });
           if (normalized.statsMax > chunkStatsMax) {
             chunkStatsMax = normalized.statsMax;

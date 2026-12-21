@@ -5,6 +5,7 @@ import {
   buildMapTileCacheKey,
   buildMapTileFallbackNotifKey,
   buildMapTileRetryContextKey,
+  buildMapTileSourceKey,
   createMapTileRetryLivenessGuard,
   detectMapTileMime,
   encodeMapTileBytesToDataUri,
@@ -16,7 +17,10 @@ import {
   matchesMapTileServer,
   normalizeMapTileScope,
   parseMapTileCacheKey,
+  parseMapTileSyncKey,
+  reduceMapTileSourceHealth,
   resolveTileProgressVisibilityAction,
+  serializeMapTileSyncKey,
   summarizeViewportTileProgress,
   type MapTileRetryContext,
 } from '../map-tile-cache.ts';
@@ -783,4 +787,419 @@ test('buildMapTileRetryContextKey with resolveViewportTileLod keeps in-flight re
     active: false,
   };
   assert.equal(liveness.isCancelled(), true);
+});
+
+test('MapTileCacheStore aborts scrolled-out in-flight requests immediately, frees slots, and does not record failure backoff', async () => {
+  const samplePng = encodeMapTileBytesToDataUri(makePngBytes(0x41))!;
+  const abortedUrls: string[] = [];
+  const started: string[] = [];
+  const signals = new Map<string, AbortSignal>();
+  const resolvers = new Map<string, (val: string | null) => void>();
+
+  const store = new MapTileCacheStore({
+    maxConcurrency: 2,
+    retryDelaysMs: [5_000],
+    fetcher: (url, signal) =>
+      new Promise(resolve => {
+        started.push(url);
+        resolvers.set(url, resolve);
+        if (signal) {
+          signals.set(url, signal);
+          signal.addEventListener(
+            'abort',
+            () => {
+              abortedUrls.push(url);
+            },
+            {once: true},
+          );
+        }
+      }),
+  });
+
+  let visible = new Set(['W1N1', 'W2N2']);
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [
+      {roomName: 'W1N1', tileUrl: 'url:W1N1', priority: 0},
+      {roomName: 'W2N2', tileUrl: 'url:W2N2', priority: 1},
+    ],
+    isRoomStillNeeded: roomName => visible.has(roomName),
+  });
+
+  assert.deepEqual(started, ['url:W1N1', 'url:W2N2']);
+  assert.equal(signals.get('url:W1N1')?.aborted, false);
+  assert.equal(signals.get('url:W2N2')?.aborted, false);
+
+  // Pan completely away to W3N3, W4N4 before old hung S3 requests resolve
+  visible = new Set(['W3N3', 'W4N4']);
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [
+      {roomName: 'W3N3', tileUrl: 'url:W3N3', priority: 0},
+      {roomName: 'W4N4', tileUrl: 'url:W4N4', priority: 1},
+    ],
+    isRoomStillNeeded: roomName => visible.has(roomName),
+  });
+
+  // Both scrolled-out requests abort immediately and new rooms start immediately
+  assert.deepEqual(abortedUrls.sort(), ['url:W1N1', 'url:W2N2']);
+  assert.deepEqual(started, ['url:W1N1', 'url:W2N2', 'url:W3N3', 'url:W4N4']);
+
+  // Aborted rooms must NOT have failure backoff or increment source consecutive failures
+  assert.equal(
+    store.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W1N1').status,
+    'idle',
+  );
+  assert.equal(
+    store.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W1N1').failureCount,
+    0,
+  );
+  assert.deepEqual(
+    store.getSourceHealth('https://screeps.com/season', 'season12', 'shardSeason'),
+    {consecutiveFailures: 0, fastFallbackActive: false},
+  );
+
+  // Late rejection/resolution from old aborted promises must not poison cache or source health
+  resolvers.get('url:W1N1')?.(null);
+  resolvers.get('url:W2N2')?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.equal(
+    store.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W1N1').status,
+    'idle',
+  );
+  assert.equal(
+    store.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W2N2').status,
+    'idle',
+  );
+
+  // New rooms succeed cleanly
+  resolvers.get('url:W3N3')?.(samplePng);
+  resolvers.get('url:W4N4')?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(
+    store.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W3N3').status,
+    'ready',
+  );
+
+  // Panning back to W1N1 immediately re-requests it with no backoff wait
+  visible = new Set(['W1N1']);
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [{roomName: 'W1N1', tileUrl: 'url:W1N1', priority: 0}],
+    isRoomStillNeeded: roomName => visible.has(roomName),
+  });
+  assert.equal(started.filter(u => u === 'url:W1N1').length, 2);
+});
+
+test('MapTileCacheStore keeps shared in-flight requests alive when another subscriber still needs them', async () => {
+  const samplePng = encodeMapTileBytesToDataUri(makePngBytes(0x52))!;
+  let abortCount = 0;
+  const resolveBox: {fn: ((val: string | null) => void) | null} = {fn: null};
+  let capturedSignal: AbortSignal | undefined;
+
+  const store = new MapTileCacheStore({
+    maxConcurrency: 1,
+    fetcher: (_url, signal) =>
+      new Promise(resolve => {
+        capturedSignal = signal;
+        resolveBox.fn = resolve;
+        signal?.addEventListener('abort', () => {
+          abortCount += 1;
+        });
+      }),
+  });
+
+  let viewportNeeds = true;
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [{roomName: 'W1N1', tileUrl: 'url:W1N1', priority: 0}],
+    isRoomStillNeeded: () => viewportNeeds,
+  });
+
+  // Thumbnail joins the same in-flight key with its own still-needed predicate
+  let thumbNeeds = true;
+  const thumbPromise = store.ensureTile({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    roomName: 'W1N1',
+    tileUrl: 'url:W1N1',
+    isStillNeeded: () => thumbNeeds,
+  });
+
+  // Viewport pans away -> thumbnail still needs W1N1, so request must stay alive
+  viewportNeeds = false;
+  assert.equal(store.pruneUnneededInFlight(), 0);
+  assert.equal(capturedSignal?.aborted, false);
+  assert.equal(abortCount, 0);
+
+  // Thumbnail unmounts too -> now both callers are gone, so request aborts immediately
+  thumbNeeds = false;
+  assert.equal(store.pruneUnneededInFlight(), 1);
+  assert.equal(capturedSignal?.aborted, true);
+  assert.equal(abortCount, 1);
+  assert.equal(await thumbPromise, null);
+  resolveBox.fn?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  // Real failure (external signal NOT aborted) DOES record failure backoff
+  const failStore = new MapTileCacheStore({
+    maxConcurrency: 1,
+    retryDelaysMs: [3_000],
+    fetcher: async (_url, signal) => {
+      assert.equal(signal?.aborted, false);
+      return null;
+    },
+  });
+  await failStore.ensureTile({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    roomName: 'W9N9',
+    tileUrl: 'url:W9N9',
+  });
+  const failSnap = failStore.getSnapshot('https://screeps.com/season', 'season12', 'shardSeason', 'W9N9');
+  assert.equal(failSnap.status, 'failed');
+  assert.equal(failSnap.failureCount, 1);
+  assert.equal(
+    failStore.getSourceHealth('https://screeps.com/season', 'season12', 'shardSeason').consecutiveFailures,
+    1,
+  );
+});
+
+test('MapTileCacheStore aborts in-flight requests on deleteByServer, pruneServerOtherScopes, and clear without failure backoff', async () => {
+  const aborted: string[] = [];
+  const store = new MapTileCacheStore({
+    maxConcurrency: 4,
+    fetcher: (url, signal) =>
+      new Promise(() => {
+        signal?.addEventListener('abort', () => aborted.push(url));
+      }),
+  });
+
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: [{roomName: 'W1N1', tileUrl: 's12:W1N1'}],
+  });
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season13',
+    shard: 'shardSeason',
+    items: [{roomName: 'W1N1', tileUrl: 's13:W1N1'}],
+  });
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com',
+    scope: 'official',
+    shard: 'shard0',
+    items: [{roomName: 'W1N1', tileUrl: 'off:W1N1'}],
+  });
+
+  // Pruning stale scope cancels only season12
+  store.pruneServerOtherScopes('https://screeps.com/season', 'season13');
+  assert.deepEqual(aborted, ['s12:W1N1']);
+
+  // Deleting server cancels only remaining season13 request
+  store.deleteByServer('https://screeps.com/season');
+  assert.deepEqual(aborted, ['s12:W1N1', 's13:W1N1']);
+
+  // Clear cancels official request
+  await store.clear();
+  assert.deepEqual(aborted, ['s12:W1N1', 's13:W1N1', 'off:W1N1']);
+  assert.deepEqual(
+    store.getSourceHealth('https://screeps.com', 'official', 'shard0'),
+    {consecutiveFailures: 0, fastFallbackActive: false},
+  );
+});
+
+test('reduceMapTileSourceHealth and MapTileCacheStore transition into fast fallback after consecutive failures and recover on one success', async () => {
+  // Pure reducer transitions
+  let health = reduceMapTileSourceHealth(undefined, 'failure', 3);
+  assert.deepEqual(health, {consecutiveFailures: 1, fastFallbackActive: false});
+  health = reduceMapTileSourceHealth(health, 'failure', 3);
+  assert.deepEqual(health, {consecutiveFailures: 2, fastFallbackActive: false});
+  health = reduceMapTileSourceHealth(health, 'failure', 3);
+  assert.deepEqual(health, {consecutiveFailures: 3, fastFallbackActive: true});
+  health = reduceMapTileSourceHealth(health, 'success', 3);
+  assert.deepEqual(health, {consecutiveFailures: 0, fastFallbackActive: false});
+  assert.notEqual(
+    buildMapTileSourceKey('https://screeps.com/season', 'season12', 'shardSeason'),
+    buildMapTileSourceKey('https://screeps.com', 'official', 'shard0'),
+  );
+
+  // Store-level fast fallback + concurrency convergence + instant recovery
+  const samplePng = encodeMapTileBytesToDataUri(makePngBytes(0x63))!;
+  let activeCount = 0;
+  let peakWhileFallback = 0;
+  const resolvers: Array<(val: string | null) => void> = [];
+
+  const store = new MapTileCacheStore({
+    maxConcurrency: 4,
+    fastFallbackThreshold: 3,
+    fastFallbackConcurrency: 2,
+    retryDelaysMs: [10_000],
+    fetcher: url => {
+      if (url.startsWith('fail:')) {
+        return Promise.resolve(null);
+      }
+      activeCount += 1;
+      if (activeCount > peakWhileFallback) {
+        peakWhileFallback = activeCount;
+      }
+      return new Promise(resolve => {
+        resolvers.push(val => {
+          activeCount -= 1;
+          resolve(val);
+        });
+      });
+    },
+  });
+
+  // Trigger 3 consecutive failures on season shard
+  await Promise.all([
+    store.ensureTile({
+      serverUrl: 'https://screeps.com/season',
+      scope: 'season12',
+      shard: 'shardSeason',
+      roomName: 'W1N1',
+      tileUrl: 'fail:W1N1',
+    }),
+    store.ensureTile({
+      serverUrl: 'https://screeps.com/season',
+      scope: 'season12',
+      shard: 'shardSeason',
+      roomName: 'W2N2',
+      tileUrl: 'fail:W2N2',
+    }),
+    store.ensureTile({
+      serverUrl: 'https://screeps.com/season',
+      scope: 'season12',
+      shard: 'shardSeason',
+      roomName: 'W3N3',
+      tileUrl: 'fail:W3N3',
+    }),
+  ]);
+  assert.deepEqual(
+    store.getSourceHealth('https://screeps.com/season', 'season12', 'shardSeason'),
+    {consecutiveFailures: 3, fastFallbackActive: true},
+  );
+  // Official shard health remains isolated and unaffected
+  assert.deepEqual(
+    store.getSourceHealth('https://screeps.com', 'official', 'shard0'),
+    {consecutiveFailures: 0, fastFallbackActive: false},
+  );
+
+  // While in fast fallback, 5 queued rooms converge to fastFallbackConcurrency = 2
+  store.prefetchTiles({
+    serverUrl: 'https://screeps.com/season',
+    scope: 'season12',
+    shard: 'shardSeason',
+    items: ['E1N1', 'E2N2', 'E3N3', 'E4N4', 'E5N5'].map((roomName, i) => ({
+      roomName,
+      tileUrl: `probe:${roomName}`,
+      priority: i,
+    })),
+  });
+  assert.equal(activeCount, 2);
+  assert.equal(peakWhileFallback, 2);
+
+  // One probe succeeds -> resets health immediately and opens up remaining concurrency slots
+  resolvers.shift()?.(samplePng);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(
+    store.getSourceHealth('https://screeps.com/season', 'season12', 'shardSeason'),
+    {consecutiveFailures: 0, fastFallbackActive: false},
+  );
+  // All 4 remaining probes are now active (full maxConcurrency = 4)
+  assert.equal(activeCount, 4);
+  while (resolvers.length > 0) {
+    resolvers.shift()?.(samplePng);
+  }
+  await new Promise(resolve => setTimeout(resolve, 10));
+});
+
+test('evaluateMapTileFailures and summarizeViewportTileProgress handle fastFallbackActive for new rooms', () => {
+  const evalNormal = evaluateMapTileFailures({
+    shard: 'shardSeason',
+    mapScope: 'season12',
+    nowMs: 1_000,
+    notifiedKeys: new Set(),
+    fastFallbackActive: false,
+    snapshots: [
+      {roomName: 'W1N1', status: 'loading', failureCount: 0, nextRetryAt: 0},
+      {roomName: 'W2N2', status: 'idle', failureCount: 0, nextRetryAt: 0},
+    ],
+  });
+  assert.deepEqual(evalNormal.fallbackRoomsToNotify, []);
+
+  const evalFast = evaluateMapTileFailures({
+    shard: 'shardSeason',
+    mapScope: 'season12',
+    nowMs: 1_000,
+    notifiedKeys: new Set(),
+    fastFallbackActive: true,
+    snapshots: [
+      {roomName: 'W1N1', status: 'loading', failureCount: 0, nextRetryAt: 0},
+      {roomName: 'W2N2', status: 'idle', failureCount: 0, nextRetryAt: 0},
+      {roomName: 'W3N3', status: 'ready', failureCount: 0, nextRetryAt: 0},
+    ],
+  });
+  assert.deepEqual(
+    evalFast.fallbackRoomsToNotify.map(x => x.roomName),
+    ['W1N1', 'W2N2'],
+  );
+
+  // Progress capsule switches to fallback_retrying immediately when fast fallback has terrain ready
+  const progress = summarizeViewportTileProgress({
+    enabled: true,
+    isOverview: false,
+    fastFallbackActive: true,
+    items: [
+      {roomName: 'W1N1', snapshot: {status: 'loading', dataUri: null}, hasTerrainFallback: true},
+      {roomName: 'W2N2', snapshot: {status: 'loading', dataUri: null}, hasTerrainFallback: true},
+    ],
+  });
+  assert.equal(progress.phase, 'fallback_retrying');
+});
+
+test('serializeMapTileSyncKey and parseMapTileSyncKey round-trip tile metadata accurately', () => {
+  const readyKey = serializeMapTileSyncKey({
+    key: 'https://screeps.com/season|season12|shardSeason|W1N1',
+    status: 'ready',
+    dataUri: 'data:image/png;base64,ABCDEFGH',
+    failureCount: 0,
+    nextRetryAt: 0,
+  });
+  assert.deepEqual(parseMapTileSyncKey(readyKey), {
+    key: 'https://screeps.com/season|season12|shardSeason|W1N1',
+    status: 'ready',
+    dataUri: null,
+    failureCount: 0,
+    nextRetryAt: 0,
+  });
+
+  const failedKey = serializeMapTileSyncKey({
+    key: 'https://screeps.com/season|season12|shardSeason|W2N2',
+    status: 'failed',
+    dataUri: null,
+    failureCount: 3,
+    nextRetryAt: 123456,
+  });
+  assert.deepEqual(parseMapTileSyncKey(failedKey), {
+    key: 'https://screeps.com/season|season12|shardSeason|W2N2',
+    status: 'failed',
+    dataUri: null,
+    failureCount: 3,
+    nextRetryAt: 123456,
+  });
 });

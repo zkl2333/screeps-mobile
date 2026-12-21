@@ -39,6 +39,7 @@ import {
   normalizeWorldMapDisplayMode,
   normalizeWorldMapPreferences,
   partitionWorldMapDisplayModes,
+  shouldMarkMissingStatsAsOutOfBorders,
 } from '../world-map.ts';
 import {
   heatMetrics,
@@ -1250,4 +1251,19 @@ test('normalizeMapStatsResponse preserves user.color for string and numeric valu
   assert.equal(result.users.uB?.color, 0x3366ff);
   assert.equal('color' in (result.users.uC ?? {}), false);
   assert.equal('color' in (result.users.uD ?? {}), false);
+});
+
+test('shouldMarkMissingStatsAsOutOfBorders marks custom and season servers true while keeping official shards false', () => {
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com', shard: 'shard0'}), false);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com', shard: 'shard1'}), false);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com', shard: 'shard2'}), false);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com', shard: 'shard3'}), false);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com/ptr', shard: 'shard0'}), false);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com/season', shard: 'shardSeason'}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com/season/api', shard: 'shardSeason'}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com/season', shard: undefined}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://screeps.com', shard: 'shardSeason'}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'https://private.screeps.example', shard: 'shard0'}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: 'http://192.168.1.50:21025', shard: 'shard0'}), true);
+  assert.equal(shouldMarkMissingStatsAsOutOfBorders({serverUrl: '', shard: 'shard0'}), false);
 });

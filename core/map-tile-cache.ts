@@ -13,7 +13,27 @@ export const MAP_TILE_DEFAULT_CONCURRENCY = 8;
 export const MAP_TILE_DEFAULT_TIMEOUT_MS = 5000;
 export const MAP_TILE_RETRY_DELAYS_MS = [1500, 4000, 20000] as const;
 export const MAP_TILE_TERRAIN_FALLBACK_FAILURE_THRESHOLD = 1;
+export const MAP_TILE_SOURCE_FAST_FALLBACK_THRESHOLD = 3;
+export const MAP_TILE_SOURCE_FAST_FALLBACK_CONCURRENCY = 2;
 export const MAP_TILE_MAX_BYTE_LENGTH = 512 * 1024;
+
+export interface MapTileSourceHealth {
+  consecutiveFailures: number;
+  fastFallbackActive: boolean;
+}
+
+const EMPTY_TILE_SOURCE_HEALTH: MapTileSourceHealth = {
+  consecutiveFailures: 0,
+  fastFallbackActive: false,
+};
+
+export const EMPTY_MAP_TILE_SNAPSHOT: MapTileCacheSnapshot = {
+  key: null,
+  status: 'idle',
+  dataUri: null,
+  failureCount: 0,
+  nextRetryAt: 0,
+};
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const DATA_URI_PATTERN = /^data:image\/(png|webp);base64,([A-Za-z0-9+/=]{8,})$/;
@@ -95,6 +115,7 @@ export function summarizeViewportTileProgress(params: {
   enabled: boolean;
   isOverview: boolean;
   items: readonly ViewportTileProgressItemInput[];
+  fastFallbackActive?: boolean;
 }): ViewportTileProgress {
   if (!params.enabled || params.isOverview || params.items.length === 0) {
     return EMPTY_VIEWPORT_TILE_PROGRESS;
@@ -141,6 +162,10 @@ export function summarizeViewportTileProgress(params: {
     phase = 'ready';
   } else if (failed > 0 && loading === 0) {
     phase = terrainFallbackReady > 0 ? 'fallback_retrying' : 'retrying';
+  } else if (params.fastFallbackActive && terrainFallbackReady > 0) {
+    phase = 'fallback_retrying';
+  } else if (params.fastFallbackActive && failed > 0) {
+    phase = 'retrying';
   } else if (failed > 0 && failedWithFallback > 0 && failed >= loading) {
     phase = 'fallback_retrying';
   } else {
@@ -227,6 +252,19 @@ export interface MapTileCacheStoreOptions {
   persistDebounceMs?: number;
   maxConcurrency?: number;
   retryDelaysMs?: readonly number[];
+  fastFallbackThreshold?: number;
+  fastFallbackConcurrency?: number;
+}
+
+type LivenessCheck = () => boolean;
+const ALWAYS_NEEDED: LivenessCheck = () => true;
+
+function isTaskStillNeeded(checks: readonly LivenessCheck[]): boolean {
+  if (checks.length === 0) return true;
+  for (let i = 0; i < checks.length; i++) {
+    if (checks[i]()) return true;
+  }
+  return false;
 }
 
 interface FailureRecord {
@@ -236,15 +274,30 @@ interface FailureRecord {
 
 interface QueuedTileTask {
   key: string;
+  sourceKey: string;
   tileUrl: string;
   priority: number;
   order: number;
   generation: number;
   force: boolean;
-  isStillNeeded?: () => boolean;
+  livenessChecks: LivenessCheck[];
   resolveList: Array<(value: string | null) => void>;
-  onLoaded?: (dataUri: string) => void;
-  onFailed?: (info: {failureCount: number; nextRetryAt: number}) => void;
+  onLoadedList: Array<(dataUri: string) => void>;
+  onFailedList: Array<(info: {failureCount: number; nextRetryAt: number}) => void>;
+}
+
+interface ActiveTileTask {
+  key: string;
+  sourceKey: string;
+  tileUrl: string;
+  generation: number;
+  controller: AbortController;
+  abortedByCancel: boolean;
+  promise: Promise<string | null>;
+  livenessChecks: LivenessCheck[];
+  resolveList: Array<(value: string | null) => void>;
+  onLoadedList: Array<(dataUri: string) => void>;
+  onFailedList: Array<(info: {failureCount: number; nextRetryAt: number}) => void>;
 }
 
 function sanitizeKeySegment(raw: string | null | undefined): string {
@@ -255,6 +308,64 @@ function sanitizeKeySegment(raw: string | null | undefined): string {
 export function normalizeMapTileScope(rawScope: string | null | undefined): string {
   const clean = sanitizeKeySegment(rawScope).replace(/\/+$/, '');
   return clean || 'official';
+}
+
+export function buildMapTileSourceKey(
+  serverUrl: string | null | undefined,
+  scope: string | null | undefined,
+  shard: string | null | undefined,
+): string | null {
+  const cleanServer = normalizeCacheServerUrl(serverUrl);
+  const cleanShard = sanitizeKeySegment(shard);
+  if (!cleanServer || !cleanShard) return null;
+  const cleanScope = normalizeMapTileScope(scope);
+  return `${cleanServer}|${cleanScope}|${cleanShard}`;
+}
+
+export function reduceMapTileSourceHealth(
+  prev: MapTileSourceHealth | undefined,
+  outcome: 'success' | 'failure',
+  threshold = MAP_TILE_SOURCE_FAST_FALLBACK_THRESHOLD,
+): MapTileSourceHealth {
+  const safeThreshold = Math.max(1, Math.floor(threshold));
+  if (outcome === 'success') {
+    if (!prev || (prev.consecutiveFailures === 0 && !prev.fastFallbackActive)) {
+      return prev ?? EMPTY_TILE_SOURCE_HEALTH;
+    }
+    return {consecutiveFailures: 0, fastFallbackActive: false};
+  }
+  const nextCount = (prev?.consecutiveFailures ?? 0) + 1;
+  return {
+    consecutiveFailures: nextCount,
+    fastFallbackActive: nextCount >= safeThreshold,
+  };
+}
+
+export function serializeMapTileSyncKey(snapshot: MapTileCacheSnapshot): string {
+  const dataMarker = snapshot.dataUri ? snapshot.dataUri.length : 0;
+  return `${snapshot.key ?? ''}|${snapshot.status}|${snapshot.failureCount}|${snapshot.nextRetryAt}|${dataMarker}`;
+}
+
+export function parseMapTileSyncKey(syncKey: string): MapTileCacheSnapshot {
+  if (!syncKey) return EMPTY_MAP_TILE_SNAPSHOT;
+  const parts = syncKey.split('|');
+  if (parts.length < 5) return EMPTY_MAP_TILE_SNAPSHOT;
+  const dataMarker = Number(parts[parts.length - 1]);
+  const nextRetryAt = Number(parts[parts.length - 2]);
+  const failureCount = Number(parts[parts.length - 3]);
+  const rawStatus = parts[parts.length - 4];
+  const key = parts.slice(0, parts.length - 4).join('|') || null;
+  const status: MapTileCacheSnapshot['status'] =
+    rawStatus === 'loading' || rawStatus === 'ready' || rawStatus === 'failed'
+      ? rawStatus
+      : 'idle';
+  return {
+    key,
+    status: status === 'ready' && !(dataMarker > 0) ? 'idle' : status,
+    dataUri: null,
+    failureCount: Number.isFinite(failureCount) && failureCount >= 0 ? failureCount : 0,
+    nextRetryAt: Number.isFinite(nextRetryAt) && nextRetryAt >= 0 ? nextRetryAt : 0,
+  };
 }
 
 export function buildMapTileRetryContextKey(params: {
@@ -289,6 +400,7 @@ export function evaluateMapTileFailures(params: {
   failureThreshold?: number;
   minRetryDelayMs?: number;
   retryJitterBufferMs?: number;
+  fastFallbackActive?: boolean;
 }): MapTileFailureEvaluation {
   const threshold = Math.max(
     1,
@@ -303,11 +415,14 @@ export function evaluateMapTileFailures(params: {
 
   for (let i = 0; i < params.snapshots.length; i++) {
     const snap = params.snapshots[i];
-    if (snap.status !== 'failed') continue;
     const roomName = sanitizeKeySegment(snap.roomName).toUpperCase();
     if (!roomName) continue;
 
-    if (snap.failureCount >= threshold) {
+    const shouldTriggerFallback =
+      (snap.status === 'failed' && snap.failureCount >= threshold) ||
+      (Boolean(params.fastFallbackActive) && snap.status !== 'ready');
+
+    if (shouldTriggerFallback) {
       const notifKey = buildMapTileFallbackNotifKey(params.shard, params.mapScope, roomName);
       if (!params.notifiedKeys.has(notifKey) && !seenFallbackKeys.has(notifKey)) {
         seenFallbackKeys.add(notifKey);
@@ -315,7 +430,7 @@ export function evaluateMapTileFailures(params: {
       }
     }
 
-    if (snap.nextRetryAt > 0 && snap.nextRetryAt < earliestRetryAt) {
+    if (snap.status === 'failed' && snap.nextRetryAt > 0 && snap.nextRetryAt < earliestRetryAt) {
       earliestRetryAt = snap.nextRetryAt;
     }
   }
@@ -458,14 +573,17 @@ export class MapTileCacheStore {
   private readonly now: () => number;
   private readonly maxConcurrency: number;
   private readonly retryDelaysMs: readonly number[];
+  private readonly fastFallbackThreshold: number;
+  private readonly fastFallbackConcurrency: number;
 
   private revision = 0;
   private sessionGeneration = 0;
   private queueSeq = 0;
   private readonly listeners = new Set<() => void>();
   private readonly failuresByKey = new Map<string, FailureRecord>();
+  private readonly sourceHealthByKey = new Map<string, MapTileSourceHealth>();
   private readonly queuedByKey = new Map<string, QueuedTileTask>();
-  private readonly inFlightByKey = new Map<string, Promise<string | null>>();
+  private readonly inFlightByKey = new Map<string, ActiveTileTask>();
 
   constructor(options: MapTileCacheStoreOptions = {}) {
     this.now = options.now ?? (() => Date.now());
@@ -478,6 +596,17 @@ export class MapTileCacheStore {
       options.retryDelaysMs && options.retryDelaysMs.length > 0
         ? options.retryDelaysMs
         : MAP_TILE_RETRY_DELAYS_MS;
+    this.fastFallbackThreshold = Math.max(
+      1,
+      Math.floor(options.fastFallbackThreshold ?? MAP_TILE_SOURCE_FAST_FALLBACK_THRESHOLD),
+    );
+    this.fastFallbackConcurrency = Math.max(
+      1,
+      Math.min(
+        this.maxConcurrency,
+        Math.floor(options.fastFallbackConcurrency ?? MAP_TILE_SOURCE_FAST_FALLBACK_CONCURRENCY),
+      ),
+    );
 
     this.cache = new PersistentJsonCache<string>({
       storage: options.storage ?? null,
@@ -536,6 +665,16 @@ export class MapTileCacheStore {
 
   public getStats(): PersistentCacheStats {
     return this.cache.getStats();
+  }
+
+  public getSourceHealth(
+    serverUrl: string | null | undefined,
+    scope: string | null | undefined,
+    shard: string | null | undefined,
+  ): MapTileSourceHealth {
+    const sourceKey = buildMapTileSourceKey(serverUrl, scope, shard);
+    if (!sourceKey) return EMPTY_TILE_SOURCE_HEALTH;
+    return this.sourceHealthByKey.get(sourceKey) ?? EMPTY_TILE_SOURCE_HEALTH;
   }
 
   public getCachedDataUri(
@@ -657,9 +796,15 @@ export class MapTileCacheStore {
       }
     }
 
+    const sourceKey = buildMapTileSourceKey(params.serverUrl, params.scope, params.shard);
+    const livenessCheck: LivenessCheck = params.isStillNeeded ?? ALWAYS_NEEDED;
+
     const existingFlight = this.inFlightByKey.get(key);
     if (existingFlight) {
-      return existingFlight;
+      existingFlight.livenessChecks.push(livenessCheck);
+      return new Promise(resolve => {
+        existingFlight.resolveList.push(resolve);
+      });
     }
 
     const nowMs = this.now();
@@ -679,9 +824,7 @@ export class MapTileCacheStore {
       if (priority < existingQueue.priority) {
         existingQueue.priority = priority;
       }
-      if (params.isStillNeeded) {
-        existingQueue.isStillNeeded = params.isStillNeeded;
-      }
+      existingQueue.livenessChecks.push(livenessCheck);
       if (force) {
         existingQueue.force = true;
       }
@@ -693,13 +836,16 @@ export class MapTileCacheStore {
     return new Promise(resolve => {
       this.queuedByKey.set(key, {
         key,
+        sourceKey: sourceKey ?? key,
         tileUrl: cleanUrl,
         priority,
         order: ++this.queueSeq,
         generation: this.sessionGeneration,
         force,
-        isStillNeeded: params.isStillNeeded,
+        livenessChecks: [livenessCheck],
         resolveList: [resolve],
+        onLoadedList: [],
+        onFailedList: [],
       });
       this.notifyChange();
       this.pumpQueue();
@@ -713,6 +859,7 @@ export class MapTileCacheStore {
     if (params.isCancelled?.()) return;
 
     const cleanScope = normalizeMapTileScope(params.scope);
+    const sourceKey = buildMapTileSourceKey(cleanServer, cleanScope, cleanShard) ?? `${cleanServer}|${cleanScope}|${cleanShard}`;
     const nowMs = this.now();
     const force = Boolean(params.force);
     let enqueuedAny = false;
@@ -735,7 +882,25 @@ export class MapTileCacheStore {
         }
       }
 
-      if (this.inFlightByKey.has(key)) continue;
+      const livenessCheck: LivenessCheck = params.isRoomStillNeeded
+        ? () => !params.isCancelled?.() && Boolean(params.isRoomStillNeeded?.(roomName))
+        : params.isCancelled
+          ? () => !params.isCancelled?.()
+          : ALWAYS_NEEDED;
+
+      const existingFlight = this.inFlightByKey.get(key);
+      if (existingFlight) {
+        existingFlight.livenessChecks.push(livenessCheck);
+        if (params.onTileLoaded) {
+          const nextCb = params.onTileLoaded;
+          existingFlight.onLoadedList.push(dataUri => nextCb(roomName, dataUri));
+        }
+        if (params.onTileFailed) {
+          const nextFail = params.onTileFailed;
+          existingFlight.onFailedList.push(info => nextFail(roomName, info));
+        }
+        continue;
+      }
 
       if (!force) {
         const failure = this.failuresByKey.get(key);
@@ -747,11 +912,6 @@ export class MapTileCacheStore {
       }
 
       const priority = Number.isFinite(item.priority) ? (item.priority as number) : i;
-      const isStillNeeded = params.isRoomStillNeeded
-        ? () => !params.isCancelled?.() && Boolean(params.isRoomStillNeeded?.(roomName))
-        : params.isCancelled
-          ? () => !params.isCancelled?.()
-          : undefined;
 
       const existing = this.queuedByKey.get(key);
       if (existing) {
@@ -759,43 +919,34 @@ export class MapTileCacheStore {
         if (priority < existing.priority) {
           existing.priority = priority;
         }
-        if (isStillNeeded) {
-          existing.isStillNeeded = isStillNeeded;
-        }
+        existing.livenessChecks.push(livenessCheck);
         if (params.onTileLoaded) {
-          const prevCb = existing.onLoaded;
           const nextCb = params.onTileLoaded;
-          existing.onLoaded = dataUri => {
-            prevCb?.(dataUri);
-            nextCb(roomName, dataUri);
-          };
+          existing.onLoadedList.push(dataUri => nextCb(roomName, dataUri));
         }
         if (params.onTileFailed) {
-          const prevFail = existing.onFailed;
           const nextFail = params.onTileFailed;
-          existing.onFailed = info => {
-            prevFail?.(info);
-            nextFail(roomName, info);
-          };
+          existing.onFailedList.push(info => nextFail(roomName, info));
         }
         continue;
       }
 
       this.queuedByKey.set(key, {
         key,
+        sourceKey,
         tileUrl,
         priority,
         order: ++this.queueSeq,
         generation: this.sessionGeneration,
         force,
-        isStillNeeded,
+        livenessChecks: [livenessCheck],
         resolveList: [],
-        onLoaded: params.onTileLoaded
-          ? dataUri => params.onTileLoaded?.(roomName, dataUri)
-          : undefined,
-        onFailed: params.onTileFailed
-          ? info => params.onTileFailed?.(roomName, info)
-          : undefined,
+        onLoadedList: params.onTileLoaded
+          ? [dataUri => params.onTileLoaded?.(roomName, dataUri)]
+          : [],
+        onFailedList: params.onTileFailed
+          ? [info => params.onTileFailed?.(roomName, info)]
+          : [],
       });
       enqueuedAny = true;
     }
@@ -806,10 +957,70 @@ export class MapTileCacheStore {
     this.pumpQueue();
   }
 
+  private abortActiveTask(active: ActiveTileTask): void {
+    active.abortedByCancel = true;
+    if (this.inFlightByKey.get(active.key) === active) {
+      this.inFlightByKey.delete(active.key);
+    }
+    active.controller.abort();
+    const resolvers = active.resolveList;
+    active.resolveList = [];
+    for (let i = 0; i < resolvers.length; i++) {
+      resolvers[i](null);
+    }
+  }
+
+  /**
+   * Immediately aborts in-flight tile requests that are no longer needed by any caller
+   * (e.g. scrolled out of viewport), freeing concurrency slots without recording failure backoff.
+   */
+  public pruneUnneededInFlight(): number {
+    let aborted = 0;
+    for (const active of Array.from(this.inFlightByKey.values())) {
+      if (
+        active.generation !== this.sessionGeneration ||
+        !isTaskStillNeeded(active.livenessChecks)
+      ) {
+        this.abortActiveTask(active);
+        aborted += 1;
+      }
+    }
+    if (aborted > 0) {
+      this.notifyChange();
+      this.pumpQueue();
+    }
+    return aborted;
+  }
+
+  private countInFlightForSource(sourceKey: string): number {
+    let count = 0;
+    for (const active of this.inFlightByKey.values()) {
+      if (active.sourceKey === sourceKey) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private pumpQueue(): void {
+    // Abort unneeded in-flight requests first so freed slots are immediately reusable
+    let abortedInFlight = false;
+    for (const active of Array.from(this.inFlightByKey.values())) {
+      if (
+        active.generation !== this.sessionGeneration ||
+        !isTaskStillNeeded(active.livenessChecks)
+      ) {
+        this.abortActiveTask(active);
+        abortedInFlight = true;
+      }
+    }
+
     // Drop queued tasks no longer needed before picking highest-priority work
     for (const [key, task] of Array.from(this.queuedByKey.entries())) {
-      if (task.generation !== this.sessionGeneration || task.isStillNeeded?.() === false) {
+      if (
+        task.generation !== this.sessionGeneration ||
+        !isTaskStillNeeded(task.livenessChecks)
+      ) {
         this.queuedByKey.delete(key);
         for (const resolve of task.resolveList) {
           resolve(null);
@@ -817,9 +1028,20 @@ export class MapTileCacheStore {
       }
     }
 
+    if (abortedInFlight) {
+      this.notifyChange();
+    }
+
     while (this.inFlightByKey.size < this.maxConcurrency && this.queuedByKey.size > 0) {
       let bestTask: QueuedTileTask | null = null;
       for (const task of this.queuedByKey.values()) {
+        const sourceHealth = this.sourceHealthByKey.get(task.sourceKey);
+        if (
+          sourceHealth?.fastFallbackActive &&
+          this.countInFlightForSource(task.sourceKey) >= this.fastFallbackConcurrency
+        ) {
+          continue;
+        }
         if (
           !bestTask ||
           task.priority < bestTask.priority ||
@@ -833,7 +1055,7 @@ export class MapTileCacheStore {
       this.queuedByKey.delete(bestTask.key);
       if (
         bestTask.generation !== this.sessionGeneration ||
-        bestTask.isStillNeeded?.() === false
+        !isTaskStillNeeded(bestTask.livenessChecks)
       ) {
         for (const resolve of bestTask.resolveList) {
           resolve(null);
@@ -845,43 +1067,86 @@ export class MapTileCacheStore {
     }
   }
 
+  private recordSourceOutcome(sourceKey: string, outcome: 'success' | 'failure'): void {
+    const prev = this.sourceHealthByKey.get(sourceKey);
+    const next = reduceMapTileSourceHealth(prev, outcome, this.fastFallbackThreshold);
+    if (next.consecutiveFailures === 0 && !next.fastFallbackActive) {
+      this.sourceHealthByKey.delete(sourceKey);
+    } else {
+      this.sourceHealthByKey.set(sourceKey, next);
+    }
+  }
+
   private startTask(task: QueuedTileTask): void {
+    const controller = new AbortController();
+    const active: ActiveTileTask = {
+      key: task.key,
+      sourceKey: task.sourceKey,
+      tileUrl: task.tileUrl,
+      generation: task.generation,
+      controller,
+      abortedByCancel: false,
+      promise: Promise.resolve(null),
+      livenessChecks: task.livenessChecks.slice(),
+      resolveList: task.resolveList.slice(),
+      onLoadedList: task.onLoadedList.slice(),
+      onFailedList: task.onFailedList.slice(),
+    };
+
     const flightPromise = (async (): Promise<string | null> => {
       try {
-        const result = await this.fetcher(task.tileUrl);
-        if (task.generation !== this.sessionGeneration) {
+        const result = await this.fetcher(active.tileUrl, controller.signal);
+        if (
+          active.abortedByCancel ||
+          controller.signal.aborted ||
+          active.generation !== this.sessionGeneration
+        ) {
           return null;
         }
         if (isValidMapTileDataUri(result)) {
           const cleanUri = result.trim();
-          this.failuresByKey.delete(task.key);
-          this.cache.set(task.key, cleanUri);
-          task.onLoaded?.(cleanUri);
+          this.failuresByKey.delete(active.key);
+          this.recordSourceOutcome(active.sourceKey, 'success');
+          this.cache.set(active.key, cleanUri);
+          for (let i = 0; i < active.onLoadedList.length; i++) {
+            active.onLoadedList[i](cleanUri);
+          }
           return cleanUri;
         }
-        this.recordFailure(task);
+        this.recordFailure(active);
         return null;
       } catch {
-        if (task.generation === this.sessionGeneration) {
-          this.recordFailure(task);
+        if (
+          !active.abortedByCancel &&
+          !controller.signal.aborted &&
+          active.generation === this.sessionGeneration
+        ) {
+          this.recordFailure(active);
         }
         return null;
       } finally {
-        this.inFlightByKey.delete(task.key);
-        this.notifyChange();
-        this.pumpQueue();
+        if (this.inFlightByKey.get(active.key) === active) {
+          this.inFlightByKey.delete(active.key);
+        }
+        if (!active.abortedByCancel) {
+          this.notifyChange();
+          this.pumpQueue();
+        }
       }
     })();
 
-    this.inFlightByKey.set(task.key, flightPromise);
+    active.promise = flightPromise;
+    this.inFlightByKey.set(active.key, active);
     void flightPromise.then(val => {
-      for (const resolve of task.resolveList) {
-        resolve(val);
+      const resolvers = active.resolveList;
+      active.resolveList = [];
+      for (let i = 0; i < resolvers.length; i++) {
+        resolvers[i](val);
       }
     });
   }
 
-  private recordFailure(task: QueuedTileTask): void {
+  private recordFailure(task: ActiveTileTask): void {
     const prev = this.failuresByKey.get(task.key);
     const nextCount = (prev?.failureCount ?? 0) + 1;
     const delayMs =
@@ -889,7 +1154,10 @@ export class MapTileCacheStore {
     const nextRetryAt = this.now() + delayMs;
     const info = {failureCount: nextCount, nextRetryAt};
     this.failuresByKey.set(task.key, info);
-    task.onFailed?.(info);
+    this.recordSourceOutcome(task.sourceKey, 'failure');
+    for (let i = 0; i < task.onFailedList.length; i++) {
+      task.onFailedList[i](info);
+    }
   }
 
   public deleteByServer(serverUrl: string | null | undefined): number {
@@ -901,6 +1169,11 @@ export class MapTileCacheStore {
         this.failuresByKey.delete(key);
       }
     }
+    for (const sourceKey of Array.from(this.sourceHealthByKey.keys())) {
+      if (sourceKey.startsWith(`${cleanServer}|`)) {
+        this.sourceHealthByKey.delete(sourceKey);
+      }
+    }
     for (const [key, task] of Array.from(this.queuedByKey.entries())) {
       if (matchesMapTileServer(key, cleanServer)) {
         this.queuedByKey.delete(key);
@@ -909,7 +1182,19 @@ export class MapTileCacheStore {
         }
       }
     }
-    return this.cache.deleteWhere(key => matchesMapTileServer(key, cleanServer));
+    let abortedAny = false;
+    for (const active of Array.from(this.inFlightByKey.values())) {
+      if (matchesMapTileServer(active.key, cleanServer)) {
+        this.abortActiveTask(active);
+        abortedAny = true;
+      }
+    }
+    const deleted = this.cache.deleteWhere(key => matchesMapTileServer(key, cleanServer));
+    if (abortedAny) {
+      this.notifyChange();
+      this.pumpQueue();
+    }
+    return deleted;
   }
 
   public pruneServerOtherScopes(
@@ -928,10 +1213,19 @@ export class MapTileCacheStore {
         parsed.scope !== cleanActiveScope
       );
     };
+    const isStaleSourceKey = (sourceKey: string): boolean => {
+      const parts = sourceKey.split('|');
+      return parts.length >= 2 && parts[0] === cleanServer && parts[1] !== cleanActiveScope;
+    };
 
     for (const key of Array.from(this.failuresByKey.keys())) {
       if (isStaleScopeKey(key)) {
         this.failuresByKey.delete(key);
+      }
+    }
+    for (const sourceKey of Array.from(this.sourceHealthByKey.keys())) {
+      if (isStaleSourceKey(sourceKey)) {
+        this.sourceHealthByKey.delete(sourceKey);
       }
     }
     for (const [key, task] of Array.from(this.queuedByKey.entries())) {
@@ -942,18 +1236,34 @@ export class MapTileCacheStore {
         }
       }
     }
-    return this.cache.deleteWhere(isStaleScopeKey);
+    let abortedAny = false;
+    for (const active of Array.from(this.inFlightByKey.values())) {
+      if (isStaleScopeKey(active.key)) {
+        this.abortActiveTask(active);
+        abortedAny = true;
+      }
+    }
+    const deleted = this.cache.deleteWhere(isStaleScopeKey);
+    if (abortedAny) {
+      this.notifyChange();
+      this.pumpQueue();
+    }
+    return deleted;
   }
 
   public async clear(): Promise<void> {
     this.sessionGeneration += 1;
     this.failuresByKey.clear();
+    this.sourceHealthByKey.clear();
     for (const task of this.queuedByKey.values()) {
       for (const resolve of task.resolveList) {
         resolve(null);
       }
     }
     this.queuedByKey.clear();
+    for (const active of Array.from(this.inFlightByKey.values())) {
+      this.abortActiveTask(active);
+    }
     this.inFlightByKey.clear();
     await this.cache.clear();
     this.notifyChange();
