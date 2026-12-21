@@ -11,9 +11,11 @@ import {
   FALLBACK_TERRAIN_RETRY_COOLDOWN_MS,
   resolveOfficialTileBaseUrl,
   resolveSeamlessWebViewBootState,
+  resolveViewportTileLod,
   selectNextFallbackTerrainBatch,
   selectSkinnedRoomsNeedingTerrain,
   shouldFetchViewportFallbackTerrains,
+  shouldFetchViewportMapTiles,
   shouldSyncLiveRoomSession,
   type SeamlessBootStage,
   type SeamlessWorldSyncState,
@@ -734,6 +736,85 @@ test('shouldFetchViewportFallbackTerrains aligns with WorldMapRenderer LOD thres
     }),
     false,
   );
+});
+
+test('resolveViewportTileLod and shouldFetchViewportMapTiles handle mid-zoom, overscan, empty rooms, and missing cellPx', () => {
+  const makeRooms = (cols: number, rows: number) =>
+    Array.from({length: cols * rows}, (_, idx) => `E${idx % cols}S${Math.floor(idx / cols)}`);
+
+  const rooms200 = makeRooms(20, 10);
+  // Mid-zoom range (18pt <= cellPx < 56pt) with legacy overview lod must keep tiles active
+  for (const cellPx of [18, 24, 40, 55]) {
+    const win = {rooms: rooms200, cols: 20, rows: 10, lod: 'overview' as const, cellPx};
+    assert.equal(resolveViewportTileLod(win), 'terrain');
+    assert.equal(shouldFetchViewportMapTiles(win), true);
+    assert.equal(shouldFetchViewportFallbackTerrains(win), true);
+  }
+
+  // True macro overview (cellPx < 18) must disable tiles
+  const belowThresholdWin = {
+    rooms: rooms200,
+    cols: 20,
+    rows: 10,
+    lod: 'overview' as const,
+    cellPx: 17.9,
+  };
+  assert.equal(resolveViewportTileLod(belowThresholdWin), 'overview');
+  assert.equal(shouldFetchViewportMapTiles(belowThresholdWin), false);
+  assert.equal(shouldFetchViewportFallbackTerrains(belowThresholdWin), false);
+
+  // Overscan stripping: 24x22 = 528 raw rooms -> 22x20 = 440 approx on-screen rooms (<= 450)
+  const overscanAllowed = {
+    rooms: makeRooms(24, 22),
+    cols: 24,
+    rows: 22,
+    lod: 'overview' as const,
+    cellPx: 24,
+  };
+  assert.equal(resolveViewportTileLod(overscanAllowed), 'terrain');
+  assert.equal(shouldFetchViewportMapTiles(overscanAllowed), true);
+  assert.equal(shouldFetchViewportFallbackTerrains(overscanAllowed), true);
+
+  // Overscan stripping: 25x23 = 575 raw rooms -> 23x21 = 483 approx on-screen rooms (> 450)
+  const overscanExceeded = {
+    rooms: makeRooms(25, 23),
+    cols: 25,
+    rows: 23,
+    lod: 'overview' as const,
+    cellPx: 24,
+  };
+  assert.equal(resolveViewportTileLod(overscanExceeded), 'overview');
+  assert.equal(shouldFetchViewportMapTiles(overscanExceeded), false);
+  assert.equal(shouldFetchViewportFallbackTerrains(overscanExceeded), false);
+
+  // Empty room list always resolves to overview even at detail zoom
+  const emptyWin = {rooms: [], cols: 0, rows: 0, lod: 'detail' as const, cellPx: 88};
+  assert.equal(resolveViewportTileLod(emptyWin), 'overview');
+  assert.equal(shouldFetchViewportMapTiles(emptyWin), false);
+  assert.equal(shouldFetchViewportFallbackTerrains(emptyWin), false);
+
+  // Missing or invalid cellPx falls back to legacy win.lod
+  for (const badCellPx of [undefined, 0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const overviewFallback = {
+      rooms: rooms200,
+      cols: 20,
+      rows: 10,
+      lod: 'overview' as const,
+      cellPx: badCellPx,
+    };
+    assert.equal(resolveViewportTileLod(overviewFallback), 'overview');
+    assert.equal(shouldFetchViewportMapTiles(overviewFallback), false);
+
+    const standardFallback = {
+      rooms: rooms200,
+      cols: 20,
+      rows: 10,
+      lod: 'standard' as const,
+      cellPx: badCellPx,
+    };
+    assert.equal(resolveViewportTileLod(standardFallback), 'terrain');
+    assert.equal(shouldFetchViewportMapTiles(standardFallback), true);
+  }
 });
 
 test('selectNextFallbackTerrainBatch prioritizes forced rooms, orders viewport center-out, and drains >24 rooms across batches', () => {

@@ -73,8 +73,10 @@ import {
   computeWorldDataDelta,
   resolveOfficialTileBaseUrl,
   resolveSeamlessWebViewBootState,
+  resolveViewportTileLod,
   type SeamlessBootStage,
   type SeamlessWorldSyncState,
+  type ViewportTileLod,
 } from '@core/seamless-world-sync';
 import {WebViewRecoveryGuard} from '@core/webview-recovery';
 import {formatRoomName, parseRoomName, type VisibleRoomWindow, type WorldBounds} from '@core/world-coords';
@@ -302,7 +304,7 @@ export const SeamlessWorldWebView = forwardRef<
   const [tileRevision, setTileRevision] = useState(0);
   const [tileCacheResetRevision, setTileCacheResetRevision] = useState(0);
   const [visibleRooms, setVisibleRooms] = useState<string[]>([]);
-  const [visibleWindowLod, setVisibleWindowLod] = useState<VisibleRoomWindow['lod']>('overview');
+  const [viewportTileLod, setViewportTileLod] = useState<ViewportTileLod>('overview');
   const visibleWindowCenterRef = useRef<{wx: number; wy: number}>({wx: 0, wy: 0});
   const fallbackNotifiedTilesRef = useRef(new Set<string>());
   const latestOnTileImageErrorRef = useRef(onTileImageError);
@@ -666,7 +668,7 @@ export const SeamlessWorldWebView = forwardRef<
   }, []);
 
   const buildVisibleTilePrefetchItems = useCallback(() => {
-    if (!managedTileCache || !serverUrl || visibleWindowLod === 'overview' || visibleRooms.length === 0) {
+    if (!managedTileCache || !serverUrl || viewportTileLod !== 'terrain' || visibleRooms.length === 0) {
       return [];
     }
     const center = visibleWindowCenterRef.current;
@@ -683,12 +685,12 @@ export const SeamlessWorldWebView = forwardRef<
       items.push({roomName, tileUrl: url, priority: distSq});
     }
     return items;
-  }, [customMapTileBaseUrl, managedTileCache, serverUrl, shard, visibleRooms, visibleWindowLod]);
+  }, [customMapTileBaseUrl, managedTileCache, serverUrl, shard, viewportTileLod, visibleRooms]);
 
   const viewportTileProgress = useMemo<ViewportTileProgress>(() => {
     void tileRevision;
     void tileCacheResetRevision;
-    if (engineError || !managedTileCache || !serverUrl || visibleWindowLod === 'overview') {
+    if (engineError || !managedTileCache || !serverUrl || viewportTileLod !== 'terrain') {
       return EMPTY_VIEWPORT_TILE_PROGRESS;
     }
     const rawItems = buildVisibleTilePrefetchItems();
@@ -728,7 +730,7 @@ export const SeamlessWorldWebView = forwardRef<
     terrainsByKey,
     tileCacheResetRevision,
     tileRevision,
-    visibleWindowLod,
+    viewportTileLod,
   ]);
 
   useEffect(() => {
@@ -789,10 +791,10 @@ export const SeamlessWorldWebView = forwardRef<
         serverUrl,
         mapScope,
         shard,
-        lod: visibleWindowLod,
+        lod: viewportTileLod,
         tileBaseUrl,
       }),
-    [mapScope, serverUrl, shard, tileBaseUrl, visibleWindowLod],
+    [mapScope, serverUrl, shard, tileBaseUrl, viewportTileLod],
   );
   const latestTileRetryContextRef = useRef<MapTileRetryContext>({
     active: false,
@@ -804,7 +806,7 @@ export const SeamlessWorldWebView = forwardRef<
       !engineError &&
       managedTileCache &&
       Boolean(serverUrl) &&
-      visibleWindowLod !== 'overview',
+      viewportTileLod === 'terrain',
     contextKey: tileRetryContextKey,
     visibleRooms: new Set(visibleRooms.map(room => room.trim().toUpperCase()).filter(Boolean)),
   };
@@ -814,7 +816,7 @@ export const SeamlessWorldWebView = forwardRef<
   // (which synchronously bumps `tileRevision`) never self-cancels tasks beyond the concurrency limit.
   useEffect(() => {
     void tileRevision;
-    if (engineError || !managedTileCache || !serverUrl || visibleWindowLod === 'overview') return;
+    if (engineError || !managedTileCache || !serverUrl || viewportTileLod !== 'terrain') return;
     const items = buildVisibleTilePrefetchItems();
     if (items.length === 0) return;
 
@@ -875,7 +877,7 @@ export const SeamlessWorldWebView = forwardRef<
     shard,
     tileRetryContextKey,
     tileRevision,
-    visibleWindowLod,
+    viewportTileLod,
   ]);
 
   const tileDataUrisByKey = useMemo(() => {
@@ -1519,7 +1521,8 @@ export const SeamlessWorldWebView = forwardRef<
             wx: Number.isFinite(centerWx) ? centerWx : 0,
             wy: Number.isFinite(centerWy) ? centerWy : 0,
           };
-          setVisibleWindowLod(prev => (prev === win.lod ? prev : win.lod));
+          const nextTileLod = resolveViewportTileLod(win);
+          setViewportTileLod(prev => (prev === nextTileLod ? prev : nextTileLod));
           if (gridSig !== lastVisibleGridSigRef.current) {
             lastVisibleGridSigRef.current = gridSig;
             setVisibleRooms(win.rooms);

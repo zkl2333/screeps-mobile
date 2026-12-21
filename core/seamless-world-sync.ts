@@ -676,14 +676,16 @@ export function buildVisibleRoomWindowFromMessage(
 export const FALLBACK_TERRAIN_BATCH_CONCURRENCY = 5;
 export const FALLBACK_TERRAIN_RETRY_COOLDOWN_MS = 15_000;
 
+export type ViewportTileLod = 'terrain' | 'overview';
+
 /**
- * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
- * and should trigger fallback terrain loading on servers without static PNG tiles.
+ * Resolves the binary terrain/tile LOD for a visible world window using the same
+ * thresholds and 1-room overscan approximation as `WorldMapRenderer`.
  */
-export function shouldFetchViewportFallbackTerrains(
+export function resolveViewportTileLod(
   win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
-): boolean {
-  if (!win.rooms || win.rooms.length === 0) return false;
+): ViewportTileLod {
+  if (!win.rooms || win.rooms.length === 0) return 'overview';
   const effectiveCellPx =
     typeof win.cellPx === 'number' && Number.isFinite(win.cellPx) && win.cellPx > 0
       ? win.cellPx
@@ -694,7 +696,29 @@ export function shouldFetchViewportFallbackTerrains(
   const approxCols = win.cols > 2 ? win.cols - 2 : Math.max(1, win.cols);
   const approxRows = win.rows > 2 ? win.rows - 2 : Math.max(1, win.rows);
   const approxVisibleCount = Math.min(win.rooms.length, approxCols * approxRows);
-  return !resolveWorldMapLod(effectiveCellPx, approxVisibleCount).isOverview;
+  return resolveWorldMapLod(effectiveCellPx, approxVisibleCount).isOverview
+    ? 'overview'
+    : 'terrain';
+}
+
+/**
+ * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
+ * and should trigger PNG map tile prefetch, progress reporting, or retry monitoring.
+ */
+export function shouldFetchViewportMapTiles(
+  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
+): boolean {
+  return resolveViewportTileLod(win) === 'terrain';
+}
+
+/**
+ * Decides whether a visible world window is in a terrain-displaying LOD (non-overview)
+ * and should trigger fallback terrain loading on servers without static PNG tiles.
+ */
+export function shouldFetchViewportFallbackTerrains(
+  win: Pick<VisibleRoomWindow, 'rooms' | 'cols' | 'rows' | 'lod' | 'cellPx'>,
+): boolean {
+  return shouldFetchViewportMapTiles(win);
 }
 
 export interface SelectFallbackTerrainBatchParams {

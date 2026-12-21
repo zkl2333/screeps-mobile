@@ -21,6 +21,7 @@ import {
   type MapTileRetryContext,
 } from '../map-tile-cache.ts';
 import type {PersistentCacheStorage} from '../persistent-cache.ts';
+import {resolveViewportTileLod} from '../seamless-world-sync.ts';
 
 function makePngBytes(extraByte = 0x01): Uint8Array {
   return new Uint8Array([
@@ -718,4 +719,68 @@ test('isViewportTileProgressEqual and resolveTileProgressVisibilityAction drive 
   assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'loading', currentlyVisible: false}), 'schedule_show');
   assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'loading', currentlyVisible: true}), 'show_immediately');
   assert.equal(resolveTileProgressVisibilityAction({nextPhase: 'fallback_retrying', currentlyVisible: true}), 'show_immediately');
+});
+
+test('buildMapTileRetryContextKey with resolveViewportTileLod keeps in-flight retries alive across mid-zoom tweaks', () => {
+  const rooms = Array.from({length: 120}, (_, idx) => `E${idx % 12}S${Math.floor(idx / 12)}`);
+  const makeKeyForCellPx = (cellPx: number) => {
+    const lod = resolveViewportTileLod({
+      rooms,
+      cols: 12,
+      rows: 10,
+      lod: cellPx >= 56 ? 'standard' : 'overview',
+      cellPx,
+    });
+    return {
+      lod,
+      contextKey: buildMapTileRetryContextKey({
+        serverUrl: 'https://screeps.com',
+        mapScope: 'official',
+        shard: 'shard0',
+        lod,
+        tileBaseUrl: 'https://d3os7yzy2aylw5.cloudfront.net/map/',
+      }),
+    };
+  };
+
+  const at24 = makeKeyForCellPx(24);
+  const at40 = makeKeyForCellPx(40);
+  const at55 = makeKeyForCellPx(55);
+  const at64 = makeKeyForCellPx(64);
+  const at17 = makeKeyForCellPx(17);
+
+  assert.equal(at24.lod, 'terrain');
+  assert.equal(at40.contextKey, at24.contextKey);
+  assert.equal(at55.contextKey, at24.contextKey);
+  assert.equal(at64.contextKey, at24.contextKey);
+  assert.equal(at17.lod, 'overview');
+  assert.notEqual(at17.contextKey, at24.contextKey);
+
+  let currentContext: MapTileRetryContext = {
+    active: true,
+    contextKey: at24.contextKey,
+    visibleRooms: new Set(rooms),
+  };
+  const liveness = createMapTileRetryLivenessGuard(at24.contextKey, () => currentContext);
+
+  // Subtle zoom adjustments within 18-55pt (or crossing 56pt) must not cancel the queued retry
+  currentContext = {...currentContext, contextKey: at40.contextKey};
+  assert.equal(liveness.isCancelled(), false);
+  currentContext = {...currentContext, contextKey: at55.contextKey};
+  assert.equal(liveness.isCancelled(), false);
+  currentContext = {...currentContext, contextKey: at64.contextKey};
+  assert.equal(liveness.isCancelled(), false);
+
+  // Zooming out below 18pt into true overview changes contextKey and cancels the retry
+  currentContext = {
+    active: true,
+    contextKey: at17.contextKey,
+    visibleRooms: new Set(rooms),
+  };
+  assert.equal(liveness.isCancelled(), true);
+  currentContext = {
+    ...currentContext,
+    active: false,
+  };
+  assert.equal(liveness.isCancelled(), true);
 });
