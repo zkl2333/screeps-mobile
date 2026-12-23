@@ -7,8 +7,8 @@ import {
 import {utf8ToBase64} from './official-renderer-bridge.ts';
 import {estimateUtf8ByteLength} from './persistent-cache.ts';
 
-export const BADGE_CACHE_SCHEMA_VERSION = 1;
-export const BADGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (stale-while-revalidate)
+export const BADGE_CACHE_SCHEMA_VERSION = 2;
+export const BADGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (stale-while-revalidate)
 export const BADGE_CACHE_MAX_ENTRIES = 1000;
 export const BADGE_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 export const BADGE_STALE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -26,12 +26,14 @@ export interface BadgeCacheEntry {
   dataUri: string | null;
   fetchedAt: number;
   accessedAt: number;
+  badgeFingerprint?: string;
 }
 
 export interface PersistedBadgeEntry {
   xml: string;
   fetchedAt: number;
   accessedAt: number;
+  badgeFingerprint?: string;
 }
 
 export interface PersistedBadgeCachePayload {
@@ -45,6 +47,7 @@ export interface OfficialBadgeEntrySnapshot {
   xml: string | null;
   dataUri: string | null;
   isStale: boolean;
+  needsRevalidate: boolean;
   hydrated: boolean;
 }
 
@@ -63,6 +66,7 @@ export type OfficialBadgeFetcher = (params: {
   serverUrl: string;
   token?: string | null;
   username: string;
+  noCache?: boolean;
 }) => Promise<string | null>;
 
 export interface OfficialBadgeCacheStoreOptions {
@@ -83,12 +87,15 @@ export interface EnsureOfficialBadgeParams {
   serverUrl: string;
   token?: string | null;
   username: string;
+  badgeFingerprint?: string | null;
+  forceRefresh?: boolean;
 }
 
 export interface PrefetchOfficialBadgesStoreParams {
   serverUrl: string;
   token?: string | null;
   usernames: Iterable<string>;
+  badgeFingerprintsByUsername?: Record<string, string | null | undefined>;
   concurrency?: number;
   isCancelled?: () => boolean;
   onBadgeLoaded?: (username: string, dataUri: string) => void;
@@ -303,6 +310,12 @@ export function resolveWebViewBadgeUri(params: ResolveWebViewBadgeUriParams): st
   return null;
 }
 
+function normalizeBadgeFingerprint(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 256 ? trimmed : null;
+}
+
 export function serializeBadgeCacheEntries(
   entries: Map<string, BadgeCacheEntry>,
   maxEntries = BADGE_CACHE_MAX_ENTRIES,
@@ -313,10 +326,12 @@ export function serializeBadgeCacheEntries(
 
   const outEntries: Record<string, PersistedBadgeEntry> = {};
   for (const [key, entry] of kept) {
+    const fingerprint = normalizeBadgeFingerprint(entry.badgeFingerprint);
     outEntries[key] = {
       xml: entry.xml,
       fetchedAt: entry.fetchedAt,
       accessedAt: entry.accessedAt,
+      ...(fingerprint ? {badgeFingerprint: fingerprint} : {}),
     };
   }
 
@@ -405,6 +420,15 @@ export function deserializeBadgeCachePayload(
       corrupted = true;
     }
 
+    const badgeFingerprint = normalizeBadgeFingerprint(item.badgeFingerprint);
+    if (
+      item.badgeFingerprint !== undefined &&
+      item.badgeFingerprint !== null &&
+      item.badgeFingerprint !== badgeFingerprint
+    ) {
+      corrupted = true;
+    }
+
     const sep = rawKey.indexOf('|');
     const key = buildOfficialBadgeCacheKey(rawKey.slice(0, sep), rawKey.slice(sep + 1));
     if (!key) {
@@ -413,9 +437,14 @@ export function deserializeBadgeCachePayload(
     }
     const prev = merged.get(key);
     if (key !== rawKey || prev) corrupted = true; // Rewrite legacy keys on the next flush.
-    const latest = prev && prev.fetchedAt > fetchedAt
-      ? prev
-      : {xml: cleanedXml, dataUri: null, fetchedAt, accessedAt};
+    const parsedEntry: BadgeCacheEntry = {
+      xml: cleanedXml,
+      dataUri: null,
+      fetchedAt,
+      accessedAt,
+      ...(badgeFingerprint ? {badgeFingerprint} : {}),
+    };
+    const latest = prev && prev.fetchedAt > fetchedAt ? prev : parsedEntry;
     latest.accessedAt = Math.max(accessedAt, prev?.accessedAt ?? 0);
     merged.set(key, latest);
   }
@@ -436,6 +465,9 @@ interface QueuedFetchTask {
   token?: string | null;
   username: string;
   isBackgroundRevalidate: boolean;
+  forceRefresh: boolean;
+  noCache: boolean;
+  requestedFingerprint: string | null;
   isStillNeededChecks: Array<() => boolean>;
   resolve: (xml: string | null) => void;
   promise: Promise<string | null>;
@@ -456,7 +488,7 @@ export class OfficialBadgeCacheStore {
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly failureUntil = new Map<string, number>();
   private readonly staleRefreshCooldownUntil = new Map<string, number>();
-  private readonly inFlight = new Map<string, Promise<string | null>>();
+  private readonly inFlight = new Map<string, {promise: Promise<string | null>; noCache: boolean}>();
   private readonly queuedByKey = new Map<string, QueuedFetchTask>();
   private readonly queue: QueuedFetchTask[] = [];
   private activeWorkers = 0;
@@ -666,9 +698,37 @@ export class OfficialBadgeCacheStore {
     this.emitChange();
   }
 
+  private evaluateRefreshNeed(
+    key: string,
+    entry: BadgeCacheEntry,
+    nowMs: number,
+    requestedFingerprint?: string | null,
+  ): {isStale: boolean; needsRevalidate: boolean; useNoCache: boolean} {
+    const entryFp = entry.badgeFingerprint;
+    const reqFp = normalizeBadgeFingerprint(requestedFingerprint);
+    const onCooldown = (this.staleRefreshCooldownUntil.get(key) ?? 0) > nowMs;
+
+    if (entryFp && reqFp) {
+      if (entryFp !== reqFp) {
+        return {isStale: true, needsRevalidate: !onCooldown, useNoCache: true};
+      }
+      return {isStale: false, needsRevalidate: false, useNoCache: false};
+    }
+
+    // No caller fingerprint or entry has no fingerprint yet:
+    // fall back to 24h TTL SWR without binding reqFp prior to fetching.
+    const isStale = nowMs - entry.fetchedAt > this.ttlMs;
+    return {
+      isStale,
+      needsRevalidate: isStale && !onCooldown,
+      useNoCache: false,
+    };
+  }
+
   public getSnapshot(
     serverUrl: string | null | undefined,
     username: string | null | undefined,
+    badgeFingerprint?: string | null,
   ): OfficialBadgeEntrySnapshot {
     const key = buildOfficialBadgeCacheKey(serverUrl, username);
     const hydrated = this.hydrationState === 'hydrated';
@@ -679,6 +739,7 @@ export class OfficialBadgeCacheStore {
         xml: null,
         dataUri: null,
         isStale: false,
+        needsRevalidate: false,
         hydrated,
       };
     }
@@ -687,13 +748,14 @@ export class OfficialBadgeCacheStore {
     const entry = this.entries.get(key);
     if (entry) {
       this.touchEntry(key, entry);
-      const isStale = nowMs - entry.fetchedAt > this.ttlMs;
+      const evaluation = this.evaluateRefreshNeed(key, entry, nowMs, badgeFingerprint);
       return {
         key,
         status: 'ready',
         xml: entry.xml,
         dataUri: this.ensureEntryDataUri(entry),
-        isStale,
+        isStale: evaluation.isStale,
+        needsRevalidate: evaluation.needsRevalidate,
         hydrated,
       };
     }
@@ -705,6 +767,7 @@ export class OfficialBadgeCacheStore {
         xml: null,
         dataUri: null,
         isStale: false,
+        needsRevalidate: false,
         hydrated,
       };
     }
@@ -717,6 +780,7 @@ export class OfficialBadgeCacheStore {
         xml: null,
         dataUri: null,
         isStale: false,
+        needsRevalidate: false,
         hydrated,
       };
     }
@@ -730,6 +794,7 @@ export class OfficialBadgeCacheStore {
       xml: null,
       dataUri: null,
       isStale: false,
+      needsRevalidate: false,
       hydrated,
     };
   }
@@ -809,25 +874,54 @@ export class OfficialBadgeCacheStore {
     this.queue.unshift(queued);
   }
 
-  public async seedBadgeXml(serverUrl: string, username: string, xml: string): Promise<void> {
+  public async seedBadgeXml(
+    serverUrl: string,
+    username: string,
+    xml: string,
+    badgeFingerprint?: string | null,
+  ): Promise<void> {
     const key = buildOfficialBadgeCacheKey(serverUrl, username);
     if (!key || xml.length > BADGE_CACHE_MAX_XML_LENGTH) return;
     const epoch = this.clearEpoch;
     if (!this.isHydrated()) await this.hydrate();
-    if (epoch !== this.clearEpoch || this.entries.has(key)) return;
+    if (epoch !== this.clearEpoch) return;
     const cleaned = sanitizeSvgXml(xml);
     if (!cleaned) return;
+    const normalizedFp = normalizeBadgeFingerprint(badgeFingerprint);
     const now = this.now();
-    this.entries.set(key, {xml: cleaned, dataUri: null, fetchedAt: now, accessedAt: now});
+    const existing = this.entries.get(key);
+
+    if (existing) {
+      if (existing.xml === cleaned) {
+        if (normalizedFp && existing.badgeFingerprint !== normalizedFp) {
+          existing.badgeFingerprint = normalizedFp;
+          this.touchEntry(key, existing);
+          this.cachedSerializedBytes = null;
+          this.schedulePersist();
+        }
+        return;
+      }
+      this.entries.delete(key);
+    }
+
+    const nextEntry: BadgeCacheEntry = {
+      xml: cleaned,
+      dataUri: null,
+      fetchedAt: now,
+      accessedAt: now,
+      ...(normalizedFp ? {badgeFingerprint: normalizedFp} : {}),
+    };
+    this.entries.set(key, nextEntry);
     this.evictLruIfNeeded();
     this.failureUntil.delete(key);
+    this.staleRefreshCooldownUntil.delete(key);
+    this.inFlight.delete(key);
     this.cachedSerializedBytes = null;
     this.schedulePersist();
     const queued = this.queuedByKey.get(key);
     if (queued) {
       this.queue.splice(this.queue.indexOf(queued), 1);
       this.queuedByKey.delete(key);
-      this.inFlight.delete(key);
       queued.resolve(cleaned);
     }
     this.emitChange();
@@ -848,8 +942,11 @@ export class OfficialBadgeCacheStore {
       serverUrl: cleanServer,
       token: params.token,
       canonicalUsername: canonical,
+      badgeFingerprint: normalizeBadgeFingerprint(params.badgeFingerprint),
+      forceRefresh: Boolean(params.forceRefresh),
       priority: params.priority ?? 'normal',
       isStillNeeded: params.isStillNeeded ?? (() => true),
+      isFollowUp: false,
     });
   }
 
@@ -872,13 +969,26 @@ export class OfficialBadgeCacheStore {
       if (!canonical || seen.has(canonical)) continue;
       seen.add(canonical);
 
+      const reqFp = normalizeBadgeFingerprint(
+        params.badgeFingerprintsByUsername?.[canonical] ??
+          params.badgeFingerprintsByUsername?.[rawName],
+      );
+
       const key = `${cleanServer}|${canonical}`;
       const existingEntry = this.entries.get(key);
       if (existingEntry) {
         this.touchEntry(key, existingEntry);
-        const nowMs = this.now();
-        if (nowMs - existingEntry.fetchedAt > this.ttlMs) {
-          this.scheduleBackgroundRevalidate(key, cleanServer, params.token, canonical);
+        const evaluation = this.evaluateRefreshNeed(key, existingEntry, this.now(), reqFp);
+        if (evaluation.needsRevalidate) {
+          this.scheduleBackgroundRevalidate({
+            key,
+            serverUrl: cleanServer,
+            token: params.token,
+            canonicalUsername: canonical,
+            requestedFingerprint: reqFp,
+            noCache: evaluation.useNoCache,
+            priority: 'normal',
+          });
         }
         continue;
       }
@@ -887,8 +997,11 @@ export class OfficialBadgeCacheStore {
         serverUrl: cleanServer,
         token: params.token,
         canonicalUsername: canonical,
+        badgeFingerprint: reqFp,
+        forceRefresh: false,
         priority: 'normal',
         isStillNeeded: () => !params.isCancelled?.(),
+        isFollowUp: false,
       }).then(xml => {
         if (!xml || params.isCancelled?.()) return;
         const uri = this.getCachedDataUri(cleanServer, canonical);
@@ -909,22 +1022,31 @@ export class OfficialBadgeCacheStore {
     serverUrl: string;
     token?: string | null;
     canonicalUsername: string;
+    badgeFingerprint: string | null;
+    forceRefresh: boolean;
     priority: 'high' | 'normal';
     isStillNeeded: () => boolean;
+    isFollowUp: boolean;
   }): Promise<string | null> {
-    const key = `${normalizeBadgeServerUrl(params.serverUrl)}|${params.canonicalUsername}`;
+    const cleanServer = normalizeBadgeServerUrl(params.serverUrl);
+    const key = `${cleanServer}|${params.canonicalUsername}`;
     const nowMs = this.now();
+    const startClearEpoch = this.clearEpoch;
 
     const cached = this.entries.get(key);
-    if (cached) {
+    if (cached && !params.forceRefresh) {
       this.touchEntry(key, cached);
-      if (nowMs - cached.fetchedAt > this.ttlMs) {
-        this.scheduleBackgroundRevalidate(
+      const evaluation = this.evaluateRefreshNeed(key, cached, nowMs, params.badgeFingerprint);
+      if (evaluation.needsRevalidate) {
+        this.scheduleBackgroundRevalidate({
           key,
-          params.serverUrl,
-          params.token,
-          params.canonicalUsername,
-        );
+          serverUrl: cleanServer,
+          token: params.token,
+          canonicalUsername: params.canonicalUsername,
+          requestedFingerprint: params.badgeFingerprint,
+          noCache: evaluation.useNoCache,
+          priority: params.priority,
+        });
       }
       return Promise.resolve(cached.xml);
     }
@@ -932,19 +1054,49 @@ export class OfficialBadgeCacheStore {
     const queued = this.queuedByKey.get(key);
     if (queued) {
       if (params.priority === 'high') {
-        this.prioritizeQueuedBadge(params.serverUrl, params.canonicalUsername, params.isStillNeeded);
+        this.prioritizeQueuedBadge(cleanServer, params.canonicalUsername, params.isStillNeeded);
       } else {
         queued.isStillNeededChecks.push(params.isStillNeeded);
       }
       if (params.token && !queued.token) {
         queued.token = params.token;
       }
+      if (params.badgeFingerprint) {
+        queued.requestedFingerprint = params.badgeFingerprint;
+      }
+      if (params.forceRefresh) {
+        queued.forceRefresh = true;
+        queued.noCache = true;
+      }
       return queued.promise;
     }
 
     const active = this.inFlight.get(key);
     if (active) {
-      return active;
+      if (params.forceRefresh && !params.isFollowUp && !active.noCache) {
+        return active.promise.then(() => {
+          if (this.clearEpoch !== startClearEpoch) return null;
+          return this.requestKey({...params, isFollowUp: true});
+        });
+      }
+      return active.promise;
+    }
+
+    if (params.forceRefresh) {
+      this.failureUntil.delete(key);
+      this.staleRefreshCooldownUntil.delete(key);
+      return this.enqueueFetch({
+        key,
+        serverUrl: cleanServer,
+        token: params.token,
+        username: params.canonicalUsername,
+        priority: 'high',
+        isBackgroundRevalidate: Boolean(cached),
+        forceRefresh: true,
+        noCache: true,
+        requestedFingerprint: params.badgeFingerprint,
+        isStillNeeded: params.isStillNeeded,
+      });
     }
 
     const failUntil = this.failureUntil.get(key) ?? 0;
@@ -957,32 +1109,54 @@ export class OfficialBadgeCacheStore {
 
     return this.enqueueFetch({
       key,
-      serverUrl: params.serverUrl,
+      serverUrl: cleanServer,
       token: params.token,
       username: params.canonicalUsername,
       priority: params.priority,
       isBackgroundRevalidate: false,
+      forceRefresh: false,
+      noCache: false,
+      requestedFingerprint: params.badgeFingerprint,
       isStillNeeded: params.isStillNeeded,
     });
   }
 
-  private scheduleBackgroundRevalidate(
-    key: string,
-    serverUrl: string,
-    token: string | null | undefined,
-    canonicalUsername: string,
-  ): void {
-    if (this.inFlight.has(key) || this.queuedByKey.has(key)) return;
-    const cooldownUntil = this.staleRefreshCooldownUntil.get(key) ?? 0;
-    if (cooldownUntil > this.now()) return;
+  private scheduleBackgroundRevalidate(params: {
+    key: string;
+    serverUrl: string;
+    token: string | null | undefined;
+    canonicalUsername: string;
+    requestedFingerprint: string | null;
+    noCache: boolean;
+    priority: 'high' | 'normal';
+  }): void {
+    const queued = this.queuedByKey.get(params.key);
+    if (queued) {
+      if (params.requestedFingerprint) {
+        queued.requestedFingerprint = params.requestedFingerprint;
+      }
+      if (params.noCache) {
+        queued.noCache = true;
+      }
+      if (params.token && !queued.token) {
+        queued.token = params.token;
+      }
+      return;
+    }
+
+    if (this.inFlight.has(params.key)) return;
+    if ((this.staleRefreshCooldownUntil.get(params.key) ?? 0) > this.now()) return;
 
     void this.enqueueFetch({
-      key,
-      serverUrl,
-      token,
-      username: canonicalUsername,
-      priority: 'normal',
+      key: params.key,
+      serverUrl: params.serverUrl,
+      token: params.token,
+      username: params.canonicalUsername,
+      priority: params.priority,
       isBackgroundRevalidate: true,
+      forceRefresh: false,
+      noCache: params.noCache,
+      requestedFingerprint: params.requestedFingerprint,
       isStillNeeded: () => true,
     });
   }
@@ -993,6 +1167,9 @@ export class OfficialBadgeCacheStore {
     token?: string | null;
     username: string;
     isBackgroundRevalidate: boolean;
+    forceRefresh: boolean;
+    noCache: boolean;
+    requestedFingerprint: string | null;
     priority: 'high' | 'normal';
     isStillNeeded: () => boolean;
   }): Promise<string | null> {
@@ -1007,12 +1184,15 @@ export class OfficialBadgeCacheStore {
       token: params.token,
       username: params.username,
       isBackgroundRevalidate: params.isBackgroundRevalidate,
+      forceRefresh: params.forceRefresh,
+      noCache: params.noCache,
+      requestedFingerprint: params.requestedFingerprint,
       isStillNeededChecks: [params.isStillNeeded],
       resolve: resolveFn,
       promise,
     };
 
-    this.inFlight.set(params.key, promise);
+    this.inFlight.set(params.key, {promise, noCache: params.noCache});
     this.queuedByKey.set(params.key, task);
     if (params.priority === 'high') {
       this.queue.unshift(task);
@@ -1062,16 +1242,20 @@ export class OfficialBadgeCacheStore {
 
   private async executeTask(task: QueuedFetchTask): Promise<void> {
     const startClearEpoch = this.clearEpoch;
-    let resolvedXml: string | null = null;
     try {
       const rawXml = await this.fetcher({
         serverUrl: task.serverUrl,
         token: task.token,
         username: task.username,
+        ...(task.noCache ? {noCache: true} : {}),
       });
 
       if (this.clearEpoch !== startClearEpoch) {
         task.resolve(null);
+        return;
+      }
+      if (this.inFlight.get(task.key)?.promise !== task.promise) {
+        task.resolve(this.entries.get(task.key)?.xml ?? null);
         return;
       }
 
@@ -1084,11 +1268,15 @@ export class OfficialBadgeCacheStore {
         const nowMs = this.now();
         const prev = this.entries.get(task.key);
         const xmlChanged = !prev || prev.xml !== cleaned;
+        const nextFingerprint =
+          task.requestedFingerprint ?? (!xmlChanged ? prev?.badgeFingerprint : undefined);
+
         const nextEntry: BadgeCacheEntry = {
           xml: cleaned,
           dataUri: xmlChanged ? null : prev.dataUri,
           fetchedAt: nowMs,
           accessedAt: nowMs,
+          ...(nextFingerprint ? {badgeFingerprint: nextFingerprint} : {}),
         };
 
         this.entries.delete(task.key);
@@ -1099,13 +1287,12 @@ export class OfficialBadgeCacheStore {
         this.cachedSerializedBytes = null;
         this.schedulePersist();
 
-        resolvedXml = cleaned;
         this.inFlight.delete(task.key);
 
         if (xmlChanged || !task.isBackgroundRevalidate) {
           this.emitChange();
         }
-        task.resolve(resolvedXml);
+        task.resolve(cleaned);
         return;
       }
 
@@ -1114,6 +1301,10 @@ export class OfficialBadgeCacheStore {
     } catch {
       if (this.clearEpoch !== startClearEpoch) {
         task.resolve(null);
+        return;
+      }
+      if (this.inFlight.get(task.key)?.promise !== task.promise) {
+        task.resolve(this.entries.get(task.key)?.xml ?? null);
         return;
       }
       this.handleTaskFailure(task);
@@ -1126,8 +1317,10 @@ export class OfficialBadgeCacheStore {
     this.inFlight.delete(task.key);
 
     if (task.isBackgroundRevalidate && this.entries.has(task.key)) {
-      // Preserve existing stale SVG so the UI never flashes or degrades on transient refresh error
-      this.staleRefreshCooldownUntil.set(task.key, nowMs + this.staleRefreshCooldownMs);
+      // Preserve existing SVG so the UI never flashes or degrades on transient refresh error.
+      if (!task.forceRefresh) {
+        this.staleRefreshCooldownUntil.set(task.key, nowMs + this.staleRefreshCooldownMs);
+      }
       return;
     }
 

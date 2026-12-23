@@ -1297,7 +1297,7 @@ export class ScreepsApiClient {
 
   async getBadgeSvg(
     username: string,
-    options: RequestOptions & {retryDelayMs?: number} = {},
+    options: RequestOptions & {retryDelayMs?: number; noCache?: boolean} = {},
   ): Promise<string | null> {
     const trimmed = String(username ?? '').trim();
     if (!trimmed) return null;
@@ -1305,6 +1305,10 @@ export class ScreepsApiClient {
     const url = new URL(`${resolveApiRoot(this.serverUrl)}/user/badge-svg`);
     url.searchParams.set('username', trimmed);
     const headers: Record<string, string> = {Accept: 'image/svg+xml, text/plain, */*'};
+    const useNoCache = Boolean(options.noCache);
+    if (useNoCache) {
+      headers['Cache-Control'] = 'no-cache';
+    }
 
     const timeoutMs = options.timeoutMs ?? 6_000;
     const delay = options.retryDelayMs ?? 250;
@@ -1315,7 +1319,12 @@ export class ScreepsApiClient {
       options.signal?.addEventListener('abort', cancel, {once: true});
       const timer = timeoutMs > 0 ? setTimeout(cancel, timeoutMs) : null;
       try {
-        const init = {method: 'GET', headers, signal: controller.signal};
+        const init: RequestInit = {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+          ...(useNoCache ? {cache: 'no-cache' as RequestCache} : {}),
+        };
         const response = await this.send('/api/user/badge-svg', url.toString(), init, options);
         const nowMs = Date.now();
         const rateLimit = parseRateLimitHeaders(response.headers, null, nowMs, response.status);

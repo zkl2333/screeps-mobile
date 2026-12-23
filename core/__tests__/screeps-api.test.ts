@@ -858,6 +858,27 @@ test('badge client errors never retry and rate limiting is reported once', async
   }
 });
 
+test('getBadgeSvg sends Cache-Control and fetch cache mode only when noCache is true', async () => {
+  const seen: Array<{headers: Headers; cache?: RequestCache}> = [];
+  const api = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com',
+    fetch: async (_, init) => {
+      seen.push({headers: new Headers(init?.headers), cache: init?.cache});
+      return new Response(badgeXml, {status: 200});
+    },
+  });
+
+  assert.equal(await api.getBadgeSvg('Alice'), badgeXml);
+  assert.equal(seen[0].headers.get('If-None-Match'), null);
+  assert.equal(seen[0].headers.get('Cache-Control'), null);
+  assert.equal(seen[0].cache, undefined);
+
+  assert.equal(await api.getBadgeSvg('Alice', {noCache: true}), badgeXml);
+  assert.equal(seen[1].headers.get('If-None-Match'), null);
+  assert.equal(seen[1].headers.get('Cache-Control'), 'no-cache');
+  assert.equal(seen[1].cache, 'no-cache');
+});
+
 test('market reads omit shard routing for account resources and intershard groups', async () => {
   const urls: string[] = [];
   const client = new ScreepsApiClient({

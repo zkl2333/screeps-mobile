@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import {
   buildCustomPathBadgeSvg,
   buildFallbackBadgeSvg,
+  computeBadgeFingerprint,
   isInvaderUser,
   isNpcUserId,
   isSourceKeeperUser,
+  resolveOfficialBadgeColorHex,
   resolveOfficialBadgeUsername,
   sanitizeSvgXml,
   shouldFetchOfficialBadge,
@@ -154,4 +156,65 @@ test('custom paths reject malformed commands, markup, excessive lengths and unsa
   assert.equal(buildCustomPathBadgeSvg({type: {path1: 'M0 0L1 1'}, color2: 'url(#bad)'}), null);
   assert.equal(buildCustomPathBadgeSvg({type: {path2: ' '}}), null);
   assert.equal(buildCustomPathBadgeSvg({type: 5}), null);
+});
+
+test('computeBadgeFingerprint normalizes colors, types, params, flip, custom paths, and empty values', () => {
+  assert.equal(computeBadgeFingerprint(null), null);
+  assert.equal(computeBadgeFingerprint(undefined), null);
+  assert.equal(computeBadgeFingerprint({}), null);
+  assert.equal(computeBadgeFingerprint({color1: '#ff0000'}), null);
+  assert.equal(computeBadgeFingerprint({type: '   '}), null);
+  assert.equal(computeBadgeFingerprint({type: {}}), null);
+  assert.equal(computeBadgeFingerprint({type: {path1: '   ', path2: ''}}), null);
+
+  const hex21 = resolveOfficialBadgeColorHex(21)!;
+  const fpIndexed = computeBadgeFingerprint({
+    type: 5,
+    color1: 21,
+    color2: '#0F0',
+    color3: '#AABBCC',
+    param: 42,
+    flip: true,
+  });
+  const fpNormalized = computeBadgeFingerprint({
+    type: '5',
+    color1: hex21.toUpperCase(),
+    color2: '#00ff00',
+    color3: '#aabbcc',
+    param: 42,
+    flip: true,
+  });
+  assert.ok(fpIndexed);
+  assert.equal(fpIndexed, fpNormalized);
+
+  const fpUnflipped = computeBadgeFingerprint({
+    type: 5,
+    color1: 21,
+    color2: '#0f0',
+    color3: '#aabbcc',
+    param: 42,
+    flip: false,
+  });
+  assert.notEqual(fpIndexed, fpUnflipped);
+
+  // Unknown color falls back to trimmed lowercase string
+  const fpFallbackColorA = computeBadgeFingerprint({type: 2, color1: '  RebeccaPurple '});
+  const fpFallbackColorB = computeBadgeFingerprint({type: 2, color1: 'rebeccapurple'});
+  assert.equal(fpFallbackColorA, fpFallbackColorB);
+
+  // Custom paths hash compactly without embedding raw 30KB path strings
+  const longPath = 'M0 0' + 'L1 1'.repeat(5000);
+  const fpCustomA = computeBadgeFingerprint({type: {path1: longPath}, color1: 1, color2: 2});
+  const fpCustomB = computeBadgeFingerprint({type: {path1: longPath + 'L2 2'}, color1: 1, color2: 2});
+  const fpCustomDup = computeBadgeFingerprint({type: {path1: longPath}, color1: 1, color2: 2});
+  assert.ok(fpCustomA && fpCustomA.includes('custom:') && fpCustomA.length < 128);
+  assert.equal(fpCustomA, fpCustomDup);
+  assert.notEqual(fpCustomA, fpCustomB);
+  assert.notEqual(fpCustomA, computeBadgeFingerprint({type: 1, color1: 1, color2: 2}));
+
+  // Non-finite param normalizes identically to omitted param
+  assert.equal(
+    computeBadgeFingerprint({type: 3, param: Number.NaN}),
+    computeBadgeFingerprint({type: 3}),
+  );
 });

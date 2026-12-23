@@ -102,13 +102,84 @@ const OFFICIAL_COLOR_PALETTE = [
   '#6C757D',
 ] as const;
 
-function hashString(input: string): number {
-  let hash = 2166136261;
+function hashString(input: string, seed = 2166136261): number {
+  let hash = seed >>> 0;
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
+}
+
+function hashStringDigest(input: string): string {
+  const h1 = hashString(input, 2166136261);
+  let h2 = 5381;
+  for (let i = input.length - 1; i >= 0; i--) {
+    h2 = Math.imul(h2, 33) ^ input.charCodeAt(i);
+  }
+  return `${h1.toString(36)}_${(h2 >>> 0).toString(36)}_${input.length.toString(36)}`;
+}
+
+function normalizeFingerprintColor(value: OfficialBadgeParams['color1']): string {
+  if (value === undefined || value === null) return '';
+  const hex = resolveOfficialBadgeColorHex(value);
+  if (hex) return hex;
+  const fallback = String(value).trim().toLowerCase();
+  if (!fallback) return '';
+  return fallback.length > 32 ? `h:${hashStringDigest(fallback)}` : fallback;
+}
+
+/**
+ * Computes a deterministic, compact fingerprint string for official badge metadata.
+ * Returns `null` when `badge` has no usable structure (e.g., missing `type`).
+ * Ensures palette indices (`0..79`) and hex strings of varying case normalize identically,
+ * and hashes custom SVG paths so large path strings are never persisted in cache metadata.
+ */
+export function computeBadgeFingerprint(badge?: OfficialBadgeParams | null): string | null {
+  if (!badge || typeof badge !== 'object' || badge.type === undefined || badge.type === null) {
+    return null;
+  }
+
+  let typeToken: string | null = null;
+  if (typeof badge.type === 'number') {
+    typeToken = Number.isFinite(badge.type) ? `n:${String(badge.type)}` : null;
+  } else if (typeof badge.type === 'string') {
+    const trimmed = badge.type.trim();
+    if (!trimmed) return null;
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const asNum = Number(trimmed);
+      typeToken = Number.isFinite(asNum) ? `n:${String(asNum)}` : null;
+    } else {
+      typeToken = trimmed.length > 48 ? `sh:${hashStringDigest(trimmed)}` : `s:${trimmed}`;
+    }
+  } else if (typeof badge.type === 'object' && !Array.isArray(badge.type)) {
+    const path1 = typeof badge.type.path1 === 'string' ? badge.type.path1.trim() : '';
+    const path2 = typeof badge.type.path2 === 'string' ? badge.type.path2.trim() : '';
+    if (!path1 && !path2) return null;
+    const p1Token = path1 ? hashStringDigest(path1) : '0';
+    const p2Token = path2 ? hashStringDigest(path2) : '0';
+    typeToken = `custom:${p1Token}:${p2Token}`;
+  }
+
+  if (!typeToken) return null;
+
+  const c1 = normalizeFingerprintColor(badge.color1);
+  const c2 = normalizeFingerprintColor(badge.color2);
+  const c3 = normalizeFingerprintColor(badge.color3);
+
+  let param = '';
+  if (typeof badge.param === 'number' && Number.isFinite(badge.param)) {
+    param = String(badge.param);
+  } else if (typeof (badge.param as unknown) === 'string') {
+    const trimmedParam = (badge.param as unknown as string).trim();
+    if (trimmedParam !== '') {
+      const num = Number(trimmedParam);
+      if (Number.isFinite(num)) param = String(num);
+    }
+  }
+
+  const flip = badge.flip ? '1' : '0';
+  return `v1|${typeToken}|${c1}|${c2}|${c3}|${param}|${flip}`;
 }
 
 function resolveBadgeColor(value: string | number | undefined, fallbackIdx: number): string {

@@ -38,12 +38,12 @@ const badgeFileStorage = createPlatformJsonStorage({
 
 const sharedBadgeStore = new OfficialBadgeCacheStore({
   storage: badgeFileStorage,
-  fetcher: async ({serverUrl, token, username}) => {
+  fetcher: async ({serverUrl, token, username, noCache}) => {
     const api = new ScreepsApiClient({
       serverUrl,
       token: token ?? undefined,
     });
-    return api.getBadgeSvg(username);
+    return api.getBadgeSvg(username, {noCache});
   },
 });
 
@@ -66,14 +66,16 @@ export function getOfficialBadgeCacheRevision(): number {
 export function getOfficialBadgeSnapshot(
   serverUrl: string | null | undefined,
   username: string | null | undefined,
+  badgeFingerprint?: string | null,
 ): OfficialBadgeEntrySnapshot {
-  return sharedBadgeStore.getSnapshot(serverUrl, username);
+  return sharedBadgeStore.getSnapshot(serverUrl, username, badgeFingerprint);
 }
 
 export function getOfficialBadgeSnapshotForRevision(
   revision: number,
   serverUrl: string | null | undefined,
   username: string | null | undefined,
+  badgeFingerprint?: string | null,
 ): OfficialBadgeEntrySnapshot {
   if (revision < 0) {
     return {
@@ -82,10 +84,11 @@ export function getOfficialBadgeSnapshotForRevision(
       xml: null,
       dataUri: null,
       isStale: false,
+      needsRevalidate: false,
       hydrated: false,
     };
   }
-  return sharedBadgeStore.getSnapshot(serverUrl, username);
+  return sharedBadgeStore.getSnapshot(serverUrl, username, badgeFingerprint);
 }
 
 export function getOfficialBadgeRenderToken(
@@ -95,8 +98,13 @@ export function getOfficialBadgeRenderToken(
   return sharedBadgeStore.getRenderToken(serverUrl, username);
 }
 
-export function seedBadgeXml(serverUrl: string, username: string, xml: string): Promise<void> {
-  return sharedBadgeStore.seedBadgeXml(serverUrl, username, xml);
+export function seedBadgeXml(
+  serverUrl: string,
+  username: string,
+  xml: string,
+  badgeFingerprint?: string | null,
+): Promise<void> {
+  return sharedBadgeStore.seedBadgeXml(serverUrl, username, xml, badgeFingerprint);
 }
 
 export function prioritizeQueuedBadge(serverUrl: string, username: string, isStillNeeded: () => boolean): void {
@@ -105,6 +113,19 @@ export function prioritizeQueuedBadge(serverUrl: string, username: string, isSti
 
 export function ensureOfficialBadge(params: EnsureOfficialBadgeParams): Promise<string | null> {
   return sharedBadgeStore.ensureBadge(params);
+}
+
+export function forceRefreshOfficialBadge(params: {
+  serverUrl: string;
+  token?: string | null;
+  username: string;
+  badgeFingerprint?: string | null;
+}): Promise<string | null> {
+  return sharedBadgeStore.ensureBadge({
+    ...params,
+    priority: 'high',
+    forceRefresh: true,
+  });
 }
 
 export function getCachedOfficialBadgeXml(

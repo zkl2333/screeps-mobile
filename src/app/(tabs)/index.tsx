@@ -80,6 +80,7 @@ import {useSppPanelStore} from '@/stores/useSppPanelStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+import {forceRefreshOfficialBadge} from '@/utils/official-badge-cache';
 
 let nextOverviewOwnerSeq = 0;
 
@@ -520,6 +521,16 @@ export default function OverviewScreen() {
             {force: true, isPullToRefresh},
           )
         : Promise.resolve();
+      if (isPullToRefresh && mode === 'live' && serverUrl) {
+        const currentUsername = (overview?.account.username ?? username)?.trim();
+        if (currentUsername) {
+          void forceRefreshOfficialBadge({
+            serverUrl,
+            token,
+            username: currentUsername,
+          });
+        }
+      }
       const [snap] = await Promise.all([overviewPromise, powerCreepsPromise]);
       const auth = useAuthStore.getState();
       if (snap?.shardTimes && auth.mode === mode && auth.activeProfileId === activeProfileId) {
@@ -531,6 +542,7 @@ export default function OverviewScreen() {
       defaultShard,
       fetchPowerCreeps,
       mode,
+      overview?.account.username,
       powerCreepsLoaded,
       recordShardTimes,
       refreshOverview,
@@ -538,6 +550,7 @@ export default function OverviewScreen() {
       serverUrl,
       token,
       userId,
+      username,
     ],
   );
 

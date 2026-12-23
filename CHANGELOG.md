@@ -7,6 +7,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+- **Smart player badge cache refresh**: Replaced 7-day-only badge caching with `user.badge` fingerprint invalidation (immediately refreshing when a player's badge parameters or custom SVG path change), 24-hour stale-while-revalidate background updates (upgrading the cache schema to v2 so legacy cache files refresh cleanly), and pull-to-refresh force reload (with `Cache-Control: no-cache`) on Overview and Player Profile sheets; also fixed `PlayerBadge` and World Map skipping background revalidation for stale cached badges.
 - **Fix Season room history replay 404**: Updated the Season (`shardSeason`) room history chunk URL builder to request the root `/room-history/shardSeason/{room}/{base}.json` path instead of the `/season/room-history/...` prefix, resolving HTTP 404 failures when loading Seasonal server replays.
 - **Restored 5-tab layout with Account tab, Explore (PvP & Leaderboard) & Terminal Hub**: Kept the familiar 5-tab bottom bar (**Overview**, **World**, **Terminal**, **Market**, **Account** with unread Messages badge) while moving **Explore** (combining the live **PvP** battle feed with time-window/Shard filters and direct room jumps, plus **Leaderboard**) to a dedicated stack screen reachable from **Account** and the World Map PvP button; grouped **Console**, **Branches**, and **Web Shortcuts** into the **Terminal** hub with unified header actions; added an **Assets** shortcut and refined Overview room/bookmark navigation.
 - **Console Shard defaults & UX polish**: Improved default target Shard selection in Console (prioritizing active Shards with owned rooms or live CPU allocation instead of stale defaults), refined Terminal, Leaderboard, Messages, and Account & Settings interactions, and unified Overview's top-left avatar, username, and connection status pill into a single entry to **Account & Settings** without a duplicate quick-switch sheet.
@@ -23,6 +24,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Fixed duplicated parentheses in Simplified Chinese resource names on the detail sheet (e.g. `氧 (Oxygen) (O)`).
 
 ### 简体中文
+- **头像缓存智能刷新**：将原先最长 7 天不主动更新的徽章缓存升级为基于 `user.badge` 参数指纹的即时失效机制（玩家修改头像配色、图案或自定义 SVG 路径后立即后台拉新），配合 24 小时 SWR 后台静默更新（缓存结构升至 v2，旧缓存自动平滑重建），并在总览与玩家资料卡接入下拉强制刷新（携带 `Cache-Control: no-cache` 绕过系统 HTTP 缓存）；同时修复 `PlayerBadge` 与世界大地图跳过过期徽章后台刷新的问题。
 - **修复赛季服房间回放 404**：修正赛季服（`shardSeason`）房间历史回放分块请求路径，改为直接请求根路径 `/room-history/shardSeason/{room}/{base}.json`（去掉多余的 `/season` 前缀），解决赛季服房间回放拉取返回 HTTP 404 的问题。
 - **底栏保持总览/世界/终端/市场/账户，新增 PvP 动态与终端中心**：底部 5 个标签页维持**总览**、**世界**、**终端**、**市场**、**账户**（最右账户保留站内信未读角标），将**探索**（集成实时 **PvP** 战报动态、时间窗口/Shard 筛选与直达房间，以及**排行榜**）作为二级页从**账户**页与世界大地图 PvP 按钮进入；**终端**升级为三段中心，聚合**控制台**、**代码分支**与**常用网页**并统一顶栏操作；总览新增**资产**入口并优化房间/收藏流转。
 - **优化控制台默认 Shard 与多页交互细节**：改进控制台默认目标 Shard 选择逻辑（优先匹配当前有房间或活跃 CPU 分配的 Shard），打磨终端、排行榜、站内信与账号设置交互，并将总览顶栏左侧「头像 + 用户名 + 状态胶囊」收口为直达「账号与设置」页的统一入口，移除重复快切弹窗与多余下拉箭头。

@@ -5,6 +5,7 @@ import {SvgXml} from 'react-native-svg';
 import {
   buildCustomPathBadgeSvg,
   buildFallbackBadgeSvg,
+  computeBadgeFingerprint,
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
   type OfficialBadgeParams,
@@ -19,6 +20,7 @@ import {useTheme} from '@/theme/useTheme';
 import {
   ensureOfficialBadge,
   getOfficialBadgeRenderToken,
+  getOfficialBadgeSnapshot,
   prioritizeQueuedBadge,
   seedBadgeXml,
   subscribeOfficialBadgeCache,
@@ -66,6 +68,7 @@ export function PlayerBadge({
   const shouldUseOfficialCache = mode === 'live' && Boolean(cleanServerUrl) && canFetchOfficial;
 
   const customXml = useMemo(() => buildCustomPathBadgeSvg(badge), [badge]);
+  const badgeFingerprint = useMemo(() => computeBadgeFingerprint(badge), [badge]);
   const getRenderToken = useCallback(
     () =>
       shouldUseOfficialCache
@@ -100,7 +103,7 @@ export function PlayerBadge({
   useEffect(() => {
     if (!shouldUseOfficialCache) return;
     if (customXml) {
-      void seedBadgeXml(cleanServerUrl, queryName, customXml);
+      void seedBadgeXml(cleanServerUrl, queryName, customXml, badgeFingerprint);
       return;
     }
     let cancelled = false;
@@ -109,18 +112,43 @@ export function PlayerBadge({
     return () => {
       cancelled = true;
     };
-  }, [cleanServerUrl, customXml, queryName, shouldUseOfficialCache, token]);
+  }, [badgeFingerprint, cleanServerUrl, customXml, queryName, shouldUseOfficialCache, token]);
 
   useEffect(() => {
-    if (!shouldUseOfficialCache || customXml || cacheStatus !== 'idle') return;
-    void ensureOfficialBadge({
-      serverUrl: cleanServerUrl,
-      token,
-      username: queryName,
-      priority: 'high',
-      isStillNeeded: needed.current,
-    });
-  }, [cacheStatus, cleanServerUrl, customXml, queryName, shouldUseOfficialCache, token]);
+    if (!shouldUseOfficialCache || customXml) return;
+    if (cacheStatus === 'idle') {
+      void ensureOfficialBadge({
+        serverUrl: cleanServerUrl,
+        token,
+        username: queryName,
+        badgeFingerprint,
+        priority: 'high',
+        isStillNeeded: needed.current,
+      });
+      return;
+    }
+    if (cacheStatus === 'ready') {
+      const snap = getOfficialBadgeSnapshot(cleanServerUrl, queryName, badgeFingerprint);
+      if (snap.needsRevalidate) {
+        void ensureOfficialBadge({
+          serverUrl: cleanServerUrl,
+          token,
+          username: queryName,
+          badgeFingerprint,
+          priority: 'high',
+          isStillNeeded: needed.current,
+        });
+      }
+    }
+  }, [
+    badgeFingerprint,
+    cacheStatus,
+    cleanServerUrl,
+    customXml,
+    queryName,
+    shouldUseOfficialCache,
+    token,
+  ]);
 
   const fallbackXml = useMemo(() => {
     if (customXml || presentation.kind !== 'fallback') return null;

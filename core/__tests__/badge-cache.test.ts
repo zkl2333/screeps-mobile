@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   BADGE_CACHE_SCHEMA_VERSION,
+  BADGE_CACHE_TTL_MS,
   buildOfficialBadgeCacheKey,
   collectWorldBadgePrefetchUsernames,
   deserializeBadgeCachePayload,
@@ -627,7 +628,7 @@ test('server keys strip trailing slashes while isolating main, season, PTR, and 
   await store.flushPersistence();
 });
 
-test('seeded badges persist without fetching or replacing existing entries and evict least recently used', async () => {
+test('seeded badges persist without fetching, overwrite on XML change, and evict least recently used', async () => {
   const serverUrl = 'https://screeps.com';
   const storage = createMemoryStorage();
   let fetched = 0;
@@ -635,19 +636,30 @@ test('seeded badges persist without fetching or replacing existing entries and e
   await store.seedBadgeXml(serverUrl, 'bad', '<html/>');
   assert.equal(store.getCachedXml(serverUrl, 'bad'), null);
   for (let i = 0; i < 1000; i++) await store.seedBadgeXml(serverUrl, 'user' + i, SAMPLE_SVG_A);
-  await store.seedBadgeXml(serverUrl, 'user0', SAMPLE_SVG_B);
-  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/', username: 'user0'}), SAMPLE_SVG_A);
+
+  let notifyCount = 0;
+  store.subscribe(() => { notifyCount += 1; });
+
+  // Seeding identical XML with a new fingerprint backfills metadata without emitting UI change
+  await store.seedBadgeXml(serverUrl, 'user0', SAMPLE_SVG_A, 'fp-v1');
+  assert.equal(notifyCount, 0);
+
+  // Seeding changed custom SVG overwrites the existing entry and emits change
+  await store.seedBadgeXml(serverUrl, 'user0', SAMPLE_SVG_B, 'fp-v2');
+  assert.equal(notifyCount, 1);
+  assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/', username: 'user0', badgeFingerprint: 'fp-v2'}), SAMPLE_SVG_B);
   assert.equal(fetched, 0);
   assert.equal(await store.ensureBadge({serverUrl: serverUrl + '/season', username: 'user0'}), null);
   assert.equal(fetched, 1);
-  assert.ok(store.getCachedDataUri(serverUrl, 'user0'));
-  await store.seedBadgeXml(serverUrl, 'user1000', SAMPLE_SVG_B);
+  assert.equal(store.getCachedDataUri(serverUrl, 'user0'), encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_B));
+  await store.seedBadgeXml(serverUrl, 'user1000', SAMPLE_SVG_C);
   await store.flushPersistence();
   const restored = new Map(deserializeBadgeCachePayload(storage.value!).entries);
   assert.equal(restored.size, 1000);
   assert.equal(restored.has(serverUrl + '|user1'), false);
-  assert.equal(restored.get(serverUrl + '|user0')?.xml, SAMPLE_SVG_A);
-  assert.equal(restored.get(serverUrl + '|user1000')?.xml, SAMPLE_SVG_B);
+  assert.equal(restored.get(serverUrl + '|user0')?.xml, SAMPLE_SVG_B);
+  assert.equal(restored.get(serverUrl + '|user0')?.badgeFingerprint, 'fp-v2');
+  assert.equal(restored.get(serverUrl + '|user1000')?.xml, SAMPLE_SVG_C);
 });
 
 test('a local seed completes queued prefetch without network and supplies the shared data URI', async () => {
@@ -938,4 +950,255 @@ test('collectWorldBadgePrefetchUsernames deduplicates owners, filters Source Kee
     }),
     [],
   );
+});
+
+test('deserializeBadgeCachePayload drops v1 payloads and sanitizes optional badgeFingerprint', () => {
+  const v1Payload = JSON.stringify({
+    version: 1,
+    entries: {
+      'https://screeps.com|OldUser': {xml: SAMPLE_SVG_A, fetchedAt: 1000, accessedAt: 2000},
+    },
+  });
+  assert.deepEqual(deserializeBadgeCachePayload(v1Payload), {entries: [], corrupted: true});
+
+  const mixedJson = JSON.stringify({
+    version: BADGE_CACHE_SCHEMA_VERSION,
+    entries: {
+      'https://screeps.com|NoFp': {xml: SAMPLE_SVG_A, fetchedAt: 1000, accessedAt: 2000},
+      'https://screeps.com|BadFp': {
+        xml: SAMPLE_SVG_A,
+        fetchedAt: 1000,
+        accessedAt: 2000,
+        badgeFingerprint: 12345,
+      },
+      'https://screeps.com|ValidFp': {
+        xml: SAMPLE_SVG_B,
+        fetchedAt: 1500,
+        accessedAt: 2500,
+        badgeFingerprint: 'v1|n:5|#111111|#222222|#333333|1|0',
+      },
+    },
+  });
+  const parsed = deserializeBadgeCachePayload(mixedJson);
+  assert.equal(parsed.corrupted, true);
+  const byKey = new Map(parsed.entries);
+  assert.equal(byKey.get('https://screeps.com|NoFp')?.badgeFingerprint, undefined);
+  assert.equal(byKey.get('https://screeps.com|BadFp')?.badgeFingerprint, undefined);
+  assert.equal(
+    byKey.get('https://screeps.com|ValidFp')?.badgeFingerprint,
+    'v1|n:5|#111111|#222222|#333333|1|0',
+  );
+});
+
+test('OfficialBadgeCacheStore 24h SWR refreshes fetchedAt quietly when SVG is unchanged and emits on change', async () => {
+  let nowMs = 1_000_000;
+  const requests: Array<{noCache?: boolean}> = [];
+  let serverSvg = SAMPLE_SVG_A;
+  let notifyCount = 0;
+  const storage = createMemoryStorage();
+
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    now: () => nowMs,
+    ttlMs: BADGE_CACHE_TTL_MS,
+    persistDebounceMs: 0,
+    fetcher: async ({noCache}) => {
+      requests.push({noCache});
+      return serverSvg;
+    },
+  });
+  store.subscribe(() => { notifyCount += 1; });
+
+  await store.hydrate();
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'}), SAMPLE_SVG_A);
+  assert.equal(requests.length, 1);
+
+  // Advance past 24h TTL -> SWR returns old SVG and refreshes in background without emitChange when identical
+  nowMs += BADGE_CACHE_TTL_MS + 1_000;
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').needsRevalidate, true);
+  const beforeUnchangedNotify = notifyCount;
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'}), SAMPLE_SVG_A);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(requests[1].noCache, undefined);
+  assert.equal(notifyCount, beforeUnchangedNotify);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').isStale, false);
+
+  // Advance past 24h TTL again -> changed SVG resets dataUri and emits change
+  nowMs += BADGE_CACHE_TTL_MS + 1_000;
+  serverSvg = SAMPLE_SVG_B;
+  const beforeChangedNotify = notifyCount;
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').xml, SAMPLE_SVG_B);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice').dataUri, encodeOfficialBadgeSvgDataUri(SAMPLE_SVG_B));
+  assert.ok(notifyCount > beforeChangedNotify);
+});
+
+test('fingerprint mismatch triggers immediate noCache refresh while matching fingerprint stays fresh and no-fingerprint entries defer to TTL', async () => {
+  let nowMs = 1_000_000;
+  const requests: Array<{noCache?: boolean}> = [];
+  let failNext = false;
+  let serverSvg = SAMPLE_SVG_A;
+  const storage = createMemoryStorage(
+    JSON.stringify({
+      version: BADGE_CACHE_SCHEMA_VERSION,
+      entries: {
+        'https://screeps.com|NoFp': {xml: SAMPLE_SVG_A, fetchedAt: nowMs, accessedAt: nowMs},
+      },
+    }),
+  );
+
+  const store = new OfficialBadgeCacheStore({
+    storage,
+    now: () => nowMs,
+    ttlMs: BADGE_CACHE_TTL_MS,
+    staleRefreshCooldownMs: 300_000,
+    persistDebounceMs: 0,
+    fetcher: async ({noCache}) => {
+      requests.push({noCache});
+      if (failNext) return null;
+      return serverSvg;
+    },
+  });
+
+  await store.hydrate();
+
+  // Entry without fingerprint must NOT silently bind caller fingerprint before re-fetch
+  assert.equal(
+    store.getSnapshot('https://screeps.com', 'NoFp', 'fp-new').needsRevalidate,
+    false,
+  );
+  await store.flushPersistence();
+  const checkNoFp = new Map(deserializeBadgeCachePayload(storage.value!).entries);
+  assert.equal(checkNoFp.get('https://screeps.com|NoFp')?.badgeFingerprint, undefined);
+
+  // Fetch a fresh entry with fp-1
+  assert.equal(
+    await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice', badgeFingerprint: 'fp-1'}),
+    SAMPLE_SVG_A,
+  );
+  assert.equal(requests.length, 1);
+
+  // Matching fingerprint stays fresh even past 24h TTL -> zero extra network call
+  nowMs += BADGE_CACHE_TTL_MS + 60_000;
+  assert.equal(
+    store.getSnapshot('https://screeps.com', 'Alice', 'fp-1').needsRevalidate,
+    false,
+  );
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice', badgeFingerprint: 'fp-1'});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(requests.length, 1);
+
+  // Mismatched fingerprint triggers immediate noCache fetch; failure enters staleRefreshCooldownUntil
+  failNext = true;
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice', 'fp-2').needsRevalidate, true);
+  assert.equal(
+    await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice', badgeFingerprint: 'fp-2'}),
+    SAMPLE_SVG_A,
+  );
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].noCache, true);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice', 'fp-2').needsRevalidate, false);
+
+  // After cooldown expires, mismatched fingerprint retries with noCache and updates both xml and badgeFingerprint
+  nowMs += 300_000 + 1_000;
+  failNext = false;
+  serverSvg = SAMPLE_SVG_B;
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice', 'fp-2').needsRevalidate, true);
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice', badgeFingerprint: 'fp-2'});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].noCache, true);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice', 'fp-2').xml, SAMPLE_SVG_B);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Alice', 'fp-2').needsRevalidate, false);
+});
+
+test('forceRefresh bypasses TTL/cooldown/negative cache, preserves old SVG during refresh, and follows up non-noCache in-flight fetch', async () => {
+  let nowMs = 1_000_000;
+  const requests: Array<{noCache?: boolean}> = [];
+  let releaseFirst!: () => void;
+  let holdFirst = false;
+  let response: string | null = null;
+
+  const store = new OfficialBadgeCacheStore({
+    now: () => nowMs,
+    ttlMs: BADGE_CACHE_TTL_MS,
+    negativeTtlMs: 60_000,
+    staleRefreshCooldownMs: 300_000,
+    fetcher: async ({noCache}) => {
+      requests.push({noCache});
+      if (holdFirst && requests.length === 1) {
+        await new Promise<void>(resolve => { releaseFirst = resolve; });
+        return SAMPLE_SVG_A;
+      }
+      return response;
+    },
+  });
+
+  await store.hydrate();
+
+  // Negative cache entry should be bypassed by forceRefresh
+  assert.equal(await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Ghost'}), null);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Ghost').status, 'failed');
+  response = SAMPLE_SVG_A;
+  assert.equal(
+    await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Ghost', forceRefresh: true}),
+    SAMPLE_SVG_A,
+  );
+  assert.equal(requests[1].noCache, true);
+
+  // Forced refresh on cached entry keeps old SVG visible until updated and sends noCache
+  requests.length = 0;
+  holdFirst = true;
+  nowMs += BADGE_CACHE_TTL_MS + 1_000;
+  // Trigger a normal stale background revalidate that stalls in flight
+  await store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Ghost'});
+  response = SAMPLE_SVG_B;
+  const forcePromise = store.ensureBadge({
+    serverUrl: 'https://screeps.com',
+    username: 'Ghost',
+    forceRefresh: true,
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].noCache, undefined);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Ghost').xml, SAMPLE_SVG_A);
+  // Release stalled fetch -> forceRefresh follows up with a noCache request
+  releaseFirst?.();
+  const forcedXml = await forcePromise;
+  assert.equal(forcedXml, SAMPLE_SVG_B);
+  assert.equal(requests.length, 2);
+  assert.equal(store.getSnapshot('https://screeps.com', 'Ghost').xml, SAMPLE_SVG_B);
+  assert.equal(requests.at(-1)?.noCache, true);
+});
+
+test('seedBadgeXml prevents late in-flight HTTP success or failure from overwriting or polluting seeded entry', async () => {
+  const resolvers = new Map<string, {resolve: (xml: string | null) => void; reject: (err: Error) => void}>();
+  const store = new OfficialBadgeCacheStore({
+    fetcher: ({username}) =>
+      new Promise<string | null>((resolve, reject) => {
+        resolvers.set(username, {resolve, reject});
+      }),
+  });
+  await store.hydrate();
+
+  // Case 1: late HTTP success must not overwrite custom seed
+  const pendingOk = store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Alice'});
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await store.seedBadgeXml('https://screeps.com', 'Alice', SAMPLE_SVG_B, 'custom-fp');
+  resolvers.get('Alice')!.resolve(SAMPLE_SVG_A);
+  assert.equal(await pendingOk, SAMPLE_SVG_B);
+  assert.equal(store.getCachedXml('https://screeps.com', 'Alice'), SAMPLE_SVG_B);
+
+  // Case 2: late HTTP failure (reject) must not degrade seeded entry or record failure cooldown
+  const pendingFail = store.ensureBadge({serverUrl: 'https://screeps.com', username: 'Bob'});
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await store.seedBadgeXml('https://screeps.com', 'Bob', SAMPLE_SVG_C, 'custom-fp-bob');
+  resolvers.get('Bob')!.reject(new Error('network boom'));
+  assert.equal(await pendingFail, SAMPLE_SVG_C);
+  const bobSnap = store.getSnapshot('https://screeps.com', 'Bob', 'newer-fp');
+  assert.equal(bobSnap.status, 'ready');
+  assert.equal(bobSnap.xml, SAMPLE_SVG_C);
+  assert.equal(bobSnap.needsRevalidate, true);
 });

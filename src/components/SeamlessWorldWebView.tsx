@@ -24,6 +24,7 @@ import {
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
 import {
+  computeBadgeFingerprint,
   isInvaderUser,
   isSourceKeeperUser,
   resolveOfficialBadgeUsername,
@@ -978,8 +979,34 @@ export const SeamlessWorldWebView = forwardRef<
     visibleRooms,
   ]);
 
+  // Build a reference-stable username -> badge fingerprint map so prefetch re-runs only on actual changes.
+  const prevWorldBadgeFingerprintsRef = useRef<Record<string, string>>({});
+  const worldBadgeFingerprints = useMemo(() => {
+    const next: Record<string, string> = {};
+    for (const [uid, user] of Object.entries(usersById)) {
+      if (!user || isSourceKeeperUser(uid, user.username)) continue;
+      const badgeUsername = resolveOfficialBadgeUsername(uid, user.username);
+      if (!badgeUsername || !shouldFetchOfficialBadge(uid, badgeUsername)) continue;
+      const fp = computeBadgeFingerprint(user.badge);
+      if (fp) {
+        next[badgeUsername] = fp;
+      }
+    }
+    const prev = prevWorldBadgeFingerprintsRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(next);
+    if (
+      prevKeys.length === nextKeys.length &&
+      nextKeys.every(k => prev[k] === next[k])
+    ) {
+      return prev;
+    }
+    prevWorldBadgeFingerprintsRef.current = next;
+    return next;
+  }, [usersById]);
+
   // Prefetch official player badge SVGs for visible world owners in live mode
-  // (center-first, skip cached/cooldown, batched without dropping >64 owners;
+  // (center-first, skip fresh/cooldown, revalidate stale or fingerprint-changed entries;
   // do NOT add `badgeRevision` to deps or each loaded badge would cancel the queued batch)
   useEffect(() => {
     if (engineError || mode !== 'live' || !serverUrl || visibleOwnerUsernames.length === 0) {
@@ -1005,8 +1032,12 @@ export const SeamlessWorldWebView = forwardRef<
           processed.add(username);
 
           if (hydrated) {
-            const status = getOfficialBadgeSnapshot(serverUrl, username).status;
-            if (status === 'ready' || status === 'failed') {
+            const snap = getOfficialBadgeSnapshot(
+              serverUrl,
+              username,
+              worldBadgeFingerprints[username],
+            );
+            if (snap.status === 'failed' || (snap.status === 'ready' && !snap.needsRevalidate)) {
               continue;
             }
           }
@@ -1021,6 +1052,7 @@ export const SeamlessWorldWebView = forwardRef<
           serverUrl,
           token,
           usernames: batch,
+          badgeFingerprintsByUsername: worldBadgeFingerprints,
           concurrency: 4,
           isCancelled,
         });
@@ -1031,7 +1063,7 @@ export const SeamlessWorldWebView = forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [engineError, mode, serverUrl, token, visibleOwnerUsernames]);
+  }, [engineError, mode, serverUrl, token, visibleOwnerUsernames, worldBadgeFingerprints]);
 
   // Build world badge URI map:
   // - In live mode: only include cached official SVGs, or fallback after explicit fetch failure (never flash fake badges while loading).
@@ -1209,11 +1241,16 @@ export const SeamlessWorldWebView = forwardRef<
       return;
     }
     const usernames = new Set<string>();
+    const badgeFingerprintsByUsername: Record<string, string> = {};
     for (const [uid, user] of Object.entries(matchedLiveRoomState.users ?? {})) {
       if (isSourceKeeperUser(uid, user?.username)) continue;
       const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
       if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
         usernames.add(badgeUsername);
+        const fp = computeBadgeFingerprint(user?.badge);
+        if (fp) {
+          badgeFingerprintsByUsername[badgeUsername] = fp;
+        }
       }
     }
     if (hasInvaderInLiveRoom) {
@@ -1226,6 +1263,7 @@ export const SeamlessWorldWebView = forwardRef<
       serverUrl,
       token,
       usernames,
+      badgeFingerprintsByUsername,
       concurrency: 4,
       isCancelled: () => cancelled,
     });

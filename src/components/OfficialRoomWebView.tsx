@@ -15,6 +15,7 @@ import {Animated, Platform, StyleSheet, View} from 'react-native';
 import {WebView, type WebViewMessageEvent} from 'react-native-webview';
 
 import {
+  computeBadgeFingerprint,
   isSourceKeeperUser,
   resolveOfficialBadgeUsername,
   shouldFetchOfficialBadge,
@@ -226,11 +227,16 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
     useEffect(() => {
       if (authMode !== 'live' || !serverUrl) return;
       const usernames = new Set<string>();
+      const badgeFingerprintsByUsername: Record<string, string> = {};
       for (const [uid, user] of Object.entries(roomState.users ?? {})) {
         if (isSourceKeeperUser(uid, user?.username)) continue;
         const badgeUsername = resolveOfficialBadgeUsername(uid, user?.username);
         if (badgeUsername && shouldFetchOfficialBadge(uid, badgeUsername)) {
           usernames.add(badgeUsername);
+          const fp = computeBadgeFingerprint(user?.badge);
+          if (fp) {
+            badgeFingerprintsByUsername[badgeUsername] = fp;
+          }
         }
       }
       if (hasInvaderInRoom) {
@@ -243,6 +249,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
         serverUrl,
         token,
         usernames,
+        badgeFingerprintsByUsername,
         isCancelled: () => cancelled,
       });
 

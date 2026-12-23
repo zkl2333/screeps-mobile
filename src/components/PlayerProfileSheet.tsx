@@ -33,6 +33,7 @@ import {useOverviewStore} from '@/stores/useOverviewStore';
 import {useWorldMapStore} from '@/stores/useWorldMapStore';
 import {RADIUS, SPACING, TYPOGRAPHY} from '@/theme/tokens';
 import {useTheme} from '@/theme/useTheme';
+import {forceRefreshOfficialBadge} from '@/utils/official-badge-cache';
 
 interface PlayerProfileSheetProps {
   visible: boolean;
@@ -109,6 +110,13 @@ export function PlayerProfileSheet({
   const handleRefreshProfile = () => {
     if (!profile || mode !== 'live' || loading) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (serverUrl && profile.username) {
+      void forceRefreshOfficialBadge({
+        serverUrl,
+        token,
+        username: profile.username,
+      });
+    }
     void openPlayerProfile(
       {
         serverUrl,
