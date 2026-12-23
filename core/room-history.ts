@@ -149,7 +149,9 @@ export function buildRoomHistoryUrl(
   const serverBase = apiRoot.replace(/\/api\/?$/, '');
 
   if (preset !== 'custom') {
-    return `${serverBase}/room-history/${encodeURIComponent(resolvedShard)}/${encodeURIComponent(cleanRoom)}/${safeBase}.json`;
+    // Seasonal server serves history chunks from the root /room-history path.
+    const historyBase = preset === 'season' ? serverBase.replace(/\/season$/i, '') : serverBase;
+    return `${historyBase}/room-history/${encodeURIComponent(resolvedShard)}/${encodeURIComponent(cleanRoom)}/${safeBase}.json`;
   }
 
   return `${serverBase}/room-history?room=${encodeURIComponent(cleanRoom)}&time=${safeBase}`;

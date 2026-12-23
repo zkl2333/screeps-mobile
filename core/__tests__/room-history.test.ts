@@ -56,7 +56,11 @@ test('buildRoomHistoryUrl builds official, season, PTR, and private server URLs 
   );
   assert.equal(
     buildRoomHistoryUrl('https://screeps.com/season', 'E1S1', 2000),
-    'https://screeps.com/season/room-history/shardSeason/E1S1/2000.json',
+    'https://screeps.com/room-history/shardSeason/E1S1/2000.json',
+  );
+  assert.equal(
+    buildRoomHistoryUrl('https://screeps.com/season/api', 'E11N7', 497900, 'shardSeason'),
+    'https://screeps.com/room-history/shardSeason/E11N7/497900.json',
   );
   assert.equal(
     buildRoomHistoryUrl('https://screeps.com/ptr', 'W0N0', 400, 'shard0'),
@@ -378,6 +382,27 @@ test('ScreepsApiClient.getRoomHistoryChunk supports official URLs, 404 errors, a
   );
   // Official server should NOT retry /api/room-history on 404
   assert.equal(officialCalls.length, 2);
+
+  const seasonCalls: string[] = [];
+  const seasonClient = new ScreepsApiClient({
+    serverUrl: 'https://screeps.com/season',
+    token: 'season-tok',
+    fetch: async input => {
+      seasonCalls.push(String(input));
+      return new Response(JSON.stringify({error: 'not found'}), {
+        status: 404,
+        headers: {'Content-Type': 'application/json'},
+      });
+    },
+  });
+  await assert.rejects(
+    () => seasonClient.getRoomHistoryChunk('E11N7', 497900, 'shardSeason'),
+    err => err instanceof ScreepsApiError && err.status === 404,
+  );
+  // Season server should request the root path directly without any 404 fallback
+  assert.deepEqual(seasonCalls, [
+    'https://screeps.com/room-history/shardSeason/E11N7/497900.json',
+  ]);
 
   const privateCalls: string[] = [];
   const privateClient = new ScreepsApiClient({
