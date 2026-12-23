@@ -7,6 +7,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 ## [Unreleased]
 
 ### English
+- **Fix Season room history replay 404**: Updated the Season (`shardSeason`) room history chunk URL builder to request the root `/room-history/shardSeason/{room}/{base}.json` path instead of the `/season/room-history/...` prefix, resolving HTTP 404 failures when loading Seasonal server replays.
 - **Restored 5-tab layout with Account tab, Explore (PvP & Leaderboard) & Terminal Hub**: Kept the familiar 5-tab bottom bar (**Overview**, **World**, **Terminal**, **Market**, **Account** with unread Messages badge) while moving **Explore** (combining the live **PvP** battle feed with time-window/Shard filters and direct room jumps, plus **Leaderboard**) to a dedicated stack screen reachable from **Account** and the World Map PvP button; grouped **Console**, **Branches**, and **Web Shortcuts** into the **Terminal** hub with unified header actions; added an **Assets** shortcut and refined Overview room/bookmark navigation.
 - **Console Shard defaults & UX polish**: Improved default target Shard selection in Console (prioritizing active Shards with owned rooms or live CPU allocation instead of stale defaults), refined Terminal, Leaderboard, Messages, and Account & Settings interactions, and unified Overview's top-left avatar, username, and connection status pill into a single entry to **Account & Settings** without a duplicate quick-switch sheet.
 - **Fix World Map error when switching servers**: Fixed `Resource can be set only once` errors thrown by PixiJS `BaseTexture` on World Map server switches and asynchronous badge updates by redrawing each tracked badge texture on an isolated offscreen canvas with `baseTexture.update()` (and safely swapping `baseTexture` with listener migration on non-canvas fallbacks), preventing world-data updates from being interrupted.
@@ -22,6 +23,7 @@ This file documents user-facing changes for **Terminal for Screeps** in a single
 - Fixed duplicated parentheses in Simplified Chinese resource names on the detail sheet (e.g. `氧 (Oxygen) (O)`).
 
 ### 简体中文
+- **修复赛季服房间回放 404**：修正赛季服（`shardSeason`）房间历史回放分块请求路径，改为直接请求根路径 `/room-history/shardSeason/{room}/{base}.json`（去掉多余的 `/season` 前缀），解决赛季服房间回放拉取返回 HTTP 404 的问题。
 - **底栏保持总览/世界/终端/市场/账户，新增 PvP 动态与终端中心**：底部 5 个标签页维持**总览**、**世界**、**终端**、**市场**、**账户**（最右账户保留站内信未读角标），将**探索**（集成实时 **PvP** 战报动态、时间窗口/Shard 筛选与直达房间，以及**排行榜**）作为二级页从**账户**页与世界大地图 PvP 按钮进入；**终端**升级为三段中心，聚合**控制台**、**代码分支**与**常用网页**并统一顶栏操作；总览新增**资产**入口并优化房间/收藏流转。
 - **优化控制台默认 Shard 与多页交互细节**：改进控制台默认目标 Shard 选择逻辑（优先匹配当前有房间或活跃 CPU 分配的 Shard），打磨终端、排行榜、站内信与账号设置交互，并将总览顶栏左侧「头像 + 用户名 + 状态胶囊」收口为直达「账号与设置」页的统一入口，移除重复快切弹窗与多余下拉箭头。
 - **修复切换服务器后大地图报错**：修复在进入实时房间后切换服务器或异步刷新玩家徽章时，因重复调用 PixiJS `BaseTexture.setResource` 抛出 `Resource can be set only once` 并中断大地图数据更新的问题；现改为每张徽章纹理复用独立离屏画布原地重绘并调用 `baseTexture.update()`（非画布回退路径安全替换 `baseTexture` 并迁移监听）。
