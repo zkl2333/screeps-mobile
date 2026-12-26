@@ -150,13 +150,16 @@ export function RoomHistoryScrubber({
   const scrubDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevWindowChunksRef = useRef(windowChunks);
   const prevIsDemoRef = useRef(isDemo);
+  const prevSessionKeyRef = useRef(sessionKey);
   const lastWarmKeyRef = useRef<string | null>(null);
 
   const safeChunkSize = chunkSize > 0 ? Math.floor(chunkSize) : HISTORY_CHUNK_SIZE;
   const minTick = isDemo ? (demoFirstTick ?? 0) : 0;
 
   const effectiveAnchor =
-    prevWindowChunksRef.current !== windowChunks || prevIsDemoRef.current !== isDemo
+    prevWindowChunksRef.current !== windowChunks ||
+    prevIsDemoRef.current !== isDemo ||
+    prevSessionKeyRef.current !== sessionKey
       ? null
       : windowStartAnchor;
 
@@ -177,18 +180,35 @@ export function RoomHistoryScrubber({
   useEffect(() => {
     const tierChanged = prevWindowChunksRef.current !== windowChunks;
     const demoChanged = prevIsDemoRef.current !== isDemo;
+    const sessionChanged = prevSessionKeyRef.current !== sessionKey;
     prevWindowChunksRef.current = windowChunks;
     prevIsDemoRef.current = isDemo;
+    prevSessionKeyRef.current = sessionKey;
+
+    if (sessionChanged) {
+      if (scrubDebounceTimerRef.current) {
+        clearTimeout(scrubDebounceTimerRef.current);
+        scrubDebounceTimerRef.current = null;
+      }
+      scrubTickRef.current = null;
+      lastSeekSentRef.current = null;
+      setIsScrubbing(false);
+      setScrubTick(null);
+      setWindowStartAnchor(timelineWindow.start);
+      return;
+    }
 
     if (tierChanged || demoChanged || windowStartAnchor !== timelineWindow.start) {
       if (!isScrubbing || tierChanged || demoChanged) {
         setWindowStartAnchor(timelineWindow.start);
       }
     }
-  }, [isScrubbing, isDemo, timelineWindow.start, windowChunks, windowStartAnchor]);
+  }, [isScrubbing, isDemo, sessionKey, timelineWindow.start, windowChunks, windowStartAnchor]);
 
   useEffect(() => {
-    if (latestTick === null && currentTick === null) return;
+    if ((!isDemo && latestTick === null) || (latestTick === null && currentTick === null)) {
+      return;
+    }
     const warmKey = `${sessionKey ?? ''}:${isDemo ? 'demo' : 'live'}:${safeChunkSize}:${windowChunks}:${timelineWindow.start}:${timelineWindow.end}`;
     if (lastWarmKeyRef.current === warmKey) return;
     lastWarmKeyRef.current = warmKey;

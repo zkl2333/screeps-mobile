@@ -740,10 +740,34 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const summary = activeParams
       ? getOrComputeActivitySummary(activeParams, shard, roomName, cache, chunkSize)
       : null;
-    const nextActivities =
+    let nextActivities =
       summary && state.chunkActivitiesByBase[cache.base] !== summary
         ? {...state.chunkActivitiesByBase, [cache.base]: summary}
         : state.chunkActivitiesByBase;
+    if (activeParams) {
+      const nextBase = cache.base + chunkSize;
+      const tailTick = nextBase - 1;
+      if (cache.frames[tailTick]) {
+        const nextKey = chunkCacheKey(activeParams, shard, roomName, nextBase);
+        const nextCached = chunkLruCache.get(nextKey) ?? null;
+        if (nextCached) {
+          const nextSummary = getOrComputeActivitySummary(
+            activeParams,
+            shard,
+            roomName,
+            nextCached,
+            chunkSize,
+            true,
+          );
+          if (nextActivities[nextBase] !== nextSummary) {
+            if (nextActivities === state.chunkActivitiesByBase) {
+              nextActivities = {...state.chunkActivitiesByBase};
+            }
+            nextActivities[nextBase] = nextSummary;
+          }
+        }
+      }
+    }
     const nextTimestamps =
       cache.timestamp !== null &&
       cache.timestamp > 0 &&
@@ -1350,6 +1374,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     warmWindowChunks: (windowStart, windowEnd) => {
       const state = get();
       if (!state.active || !state.roomName || !activeParams) return;
+      if (!state.isDemo && state.latestTick === null) return;
 
       const params = activeParams;
       const roomName = state.roomName;
