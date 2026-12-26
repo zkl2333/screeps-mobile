@@ -29,13 +29,29 @@ interface MemoryDiskStorage extends HistoryChunkDiskStorage {
   };
   /** When set, `writeChunkFile` waits for this promise before landing. */
   writeGate: Promise<void> | null;
+  /** When set, `clearAll` waits for this promise and only then wipes the disk (mimics a slow recursive delete). */
+  clearGate: Promise<void> | null;
+  /** When set, `deleteChunkFile` waits for this promise before deleting. */
+  deleteGate: Promise<void> | null;
 }
+
+function createGate(): {promise: Promise<void>; release: () => void} {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return {promise, release};
+}
+
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function createMemoryDisk(): MemoryDiskStorage {
   const storage: MemoryDiskStorage = {
     index: null,
     files: new Map(),
     writeGate: null,
+    clearGate: null,
+    deleteGate: null,
     calls: {
       readIndex: 0,
       writeIndex: 0,
@@ -64,6 +80,7 @@ function createMemoryDisk(): MemoryDiskStorage {
     },
     async deleteChunkFile(fileName) {
       storage.calls.deleteChunkFile.push(fileName);
+      if (storage.deleteGate) await storage.deleteGate;
       storage.files.delete(fileName);
     },
     async listChunkFiles() {
@@ -71,6 +88,7 @@ function createMemoryDisk(): MemoryDiskStorage {
     },
     async clearAll() {
       storage.calls.clearAll += 1;
+      if (storage.clearGate) await storage.clearGate;
       storage.index = null;
       storage.files.clear();
     },
@@ -394,4 +412,89 @@ test('without storage the cache is a harmless no-op', async () => {
   assert.equal(await cache.loadChunk(keyOf(1000)), null);
   await cache.flushPersistence();
   await cache.clear();
+});
+
+test('saveChunk right after hydrate of a corrupted index waits for clearAll and is not wiped by it', async () => {
+  const disk = createMemoryDisk();
+  disk.index = '{"version": 2, "entries": [broken';
+  disk.files.set('deadbeefdeadbeef_W9N9_5.json', '{}');
+  const gate = createGate();
+  disk.clearGate = gate.promise;
+
+  const cache = createCache(disk);
+  const saving = cache.hydrate().then(() => save(cache, 1000, 0, 5));
+  await tick();
+  await tick();
+  assert.equal(disk.calls.clearAll, 1);
+  assert.equal(disk.calls.writeChunkFile.length, 0); // hydrate has not been released yet
+  gate.release();
+  await saving;
+  await cache.flushPersistence();
+
+  const fileName = cache.getMeta(keyOf(1000))!.fileName;
+  assert.equal(disk.files.has(fileName), true);
+  assert.equal(disk.files.has('deadbeefdeadbeef_W9N9_5.json'), false);
+  assert.equal(JSON.parse(disk.index!).entries.length, 1);
+
+  const reader = createCache(disk);
+  await reader.hydrate();
+  assert.equal((await reader.loadChunk(keyOf(1000)))?.base, 1000);
+  assert.equal(reader.getMeta(keyOf(1000))?.summary?.maxScore, 5);
+});
+
+test('saveChunk issued while clear() is wiping the directory waits for it and survives', async () => {
+  const disk = createMemoryDisk();
+  const cache = createCache(disk);
+  await save(cache, 1000);
+  await cache.flushPersistence();
+  const gate = createGate();
+  disk.clearGate = gate.promise;
+  const writesBefore = disk.calls.writeChunkFile.length;
+
+  const clearing = cache.clear();
+  await tick();
+  // Sync reads reflect the empty state immediately
+  assert.equal(cache.getEntryCount(), 0);
+  assert.equal(cache.getTotalBytes(), 0);
+  assert.deepEqual(cache.listRoomEntries(SERVER, SHARD, ROOM), []);
+  assert.equal(cache.isHydrated(), false);
+
+  const saving = save(cache, 2000, 0, 3);
+  await tick();
+  await tick();
+  assert.equal(disk.calls.writeChunkFile.length, writesBefore); // still parked behind the clear barrier
+
+  gate.release();
+  await Promise.all([clearing, saving]);
+  await cache.flushPersistence();
+
+  assert.equal(cache.getEntryCount(), 1);
+  assert.equal(disk.files.size, 1);
+  const reader = createCache(disk);
+  await reader.hydrate();
+  assert.deepEqual(
+    reader.listRoomEntries(SERVER, SHARD, ROOM).map(e => e.base),
+    [2000],
+  );
+  assert.equal((await reader.loadChunk(keyOf(2000)))?.base, 2000);
+});
+
+test('orphan sweep re-checks live state and never deletes a chunk saved while it was running', async () => {
+  const disk = createMemoryDisk();
+  const targetName = buildHistoryChunkFileName(keyOf(3000), 3000);
+  disk.files.set('aaaaaaaaaaaaaaaa_W1N1_1.json', '{}');
+  disk.files.set(targetName, '{}');
+  const gate = createGate();
+  disk.deleteGate = gate.promise;
+
+  const cache = createCache(disk);
+  await cache.hydrate();
+  await tick(); // sweep listed both files and is parked on deleting the first orphan
+  await save(cache, 3000);
+  gate.release();
+  await cache.flushPersistence();
+
+  assert.equal(disk.files.has('aaaaaaaaaaaaaaaa_W1N1_1.json'), false);
+  assert.equal(disk.files.has(targetName), true);
+  assert.equal((await cache.loadChunk(keyOf(3000)))?.base, 3000);
 });

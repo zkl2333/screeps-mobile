@@ -328,7 +328,7 @@ export class HistoryChunkCache {
     }
 
     const startEpoch = this.clearEpoch;
-    const task = (async () => {
+    const promise: Promise<void> = (async () => {
       let raw: string | null = null;
       try {
         raw = await storage.readIndex();
@@ -337,12 +337,19 @@ export class HistoryChunkCache {
       }
       if (this.clearEpoch !== startEpoch) return;
 
-      let needsClearAll = false;
+      let discardedIndex = false;
       let needsIndexRewrite = false;
       if (raw !== null && raw.trim() !== '') {
         const parsed = parseHistoryChunkIndex(raw);
         if (parsed === null) {
-          needsClearAll = true;
+          discardedIndex = true;
+          // Wipe the directory BEFORE hydration is released, so a follow-up saveChunk() can never race it.
+          try {
+            await storage.clearAll();
+          } catch {
+            // Non-fatal: stale blobs are collected by the orphan sweep on a later hydrate
+          }
+          if (this.clearEpoch !== startEpoch) return;
         } else {
           this.indexSerializedBytes = estimateUtf8ByteLength(raw);
           const nowMs = this.now();
@@ -359,23 +366,8 @@ export class HistoryChunkCache {
         }
       }
 
-      this.hydrated = true;
-      this.hydrationPromise = null;
-
-      if (needsClearAll) {
-        this.track(
-          (async () => {
-            try {
-              await storage.clearAll();
-            } catch {
-              // Non-fatal: stale blobs get collected by the orphan sweep below on next hydrate
-            }
-          })(),
-        );
-      } else {
-        this.sweepOrphanFiles(startEpoch);
-      }
-      if (needsIndexRewrite || needsClearAll) this.scheduleIndexFlush();
+      if (!discardedIndex) this.sweepOrphanFiles(startEpoch);
+      if (needsIndexRewrite) this.scheduleIndexFlush();
 
       if (storage.cleanupLegacyFiles) {
         this.track(
@@ -388,13 +380,13 @@ export class HistoryChunkCache {
           })(),
         );
       }
-    })();
-
-    this.hydrationPromise = task.finally(() => {
-      this.hydrationPromise = null;
-      this.hydrated = true;
+    })().finally(() => {
+      // A concurrent clear() owns the hydration state once the epoch moved on.
+      if (this.clearEpoch === startEpoch) this.hydrated = true;
+      if (this.hydrationPromise === promise) this.hydrationPromise = null;
     });
-    return this.hydrationPromise;
+    this.hydrationPromise = promise;
+    return promise;
   }
 
   private sweepOrphanFiles(startEpoch: number): void {
@@ -409,10 +401,10 @@ export class HistoryChunkCache {
           return;
         }
         if (this.clearEpoch !== startEpoch) return;
-        const known = new Set<string>();
-        for (const entry of this.entries.values()) known.add(entry.fileName);
         for (const name of names) {
-          if (known.has(name) || this.writingFileNames.has(name)) continue;
+          // Re-check live state on every iteration: a saveChunk may have landed since the listing.
+          if (this.clearEpoch !== startEpoch) return;
+          if (this.writingFileNames.has(name) || this.isFileReferenced(name)) continue;
           try {
             await storage.deleteChunkFile(name);
           } catch {
@@ -565,6 +557,7 @@ export class HistoryChunkCache {
 
   public async clear(): Promise<void> {
     this.clearEpoch += 1;
+    const epoch = this.clearEpoch;
     if (this.indexTimer !== null) {
       clearTimeout(this.indexTimer);
       this.indexTimer = null;
@@ -574,33 +567,54 @@ export class HistoryChunkCache {
     this.loadsInFlight.clear();
     this.totalChunkBytes = 0;
     this.indexSerializedBytes = 0;
-    this.hydrated = true;
 
     const storage = this.storage;
-    if (!storage) return;
-    const epoch = this.clearEpoch;
+    if (!storage) {
+      this.hydrated = true;
+      this.hydrationPromise = null;
+      return;
+    }
 
-    if (this.indexInFlight) {
-      try {
-        await this.indexInFlight;
-      } catch {
-        // Ignore
+    // Disk wipe is a hydration barrier: sync reads already see the empty state, while saveChunk()/loadChunk()
+    // wait in `await hydrate()` until the directory is gone, so nothing they write can be swept away.
+    const previousBarrier = this.hydrationPromise;
+    this.hydrated = false;
+    const barrier: Promise<void> = (async () => {
+      if (previousBarrier) {
+        try {
+          await previousBarrier;
+        } catch {
+          // Ignore
+        }
       }
-    }
-    if (this.pendingOps.size > 0) {
-      await Promise.allSettled(Array.from(this.pendingOps));
-    }
-    if (this.clearEpoch !== epoch) return;
-    try {
-      await storage.clearAll();
-    } catch {
-      // Non-fatal
-    }
-    try {
-      await storage.cleanupLegacyFiles?.();
-    } catch {
-      // Non-fatal
-    }
+      if (this.indexInFlight) {
+        try {
+          await this.indexInFlight;
+        } catch {
+          // Ignore
+        }
+      }
+      if (this.pendingOps.size > 0) {
+        await Promise.allSettled(Array.from(this.pendingOps));
+      }
+      if (this.clearEpoch !== epoch) return; // a newer clear() took over the wipe
+      try {
+        await storage.clearAll();
+      } catch {
+        // Non-fatal
+      }
+      try {
+        await storage.cleanupLegacyFiles?.();
+      } catch {
+        // Non-fatal
+      }
+    })().finally(() => {
+      if (this.clearEpoch === epoch) this.hydrated = true;
+      if (this.hydrationPromise === barrier) this.hydrationPromise = null;
+    });
+    this.hydrationPromise = barrier;
+    await barrier;
+    await this.hydrate();
   }
 
   // ---------------------------------------------------------------------------
@@ -684,6 +698,13 @@ export class HistoryChunkCache {
 
   private isExpired(entry: HistoryChunkIndexEntry, nowMs: number): boolean {
     return nowMs - entry.fetchedAt > this.ttlMs;
+  }
+
+  private isFileReferenced(fileName: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.fileName === fileName) return true;
+    }
+    return false;
   }
 
   private track(promise: Promise<void>): void {
