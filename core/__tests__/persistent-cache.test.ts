@@ -330,3 +330,56 @@ test('PersistentJsonCache invalidates cached byte count when hydrate merges with
   nowMs += 600;
   assert.equal(expiring.getEntryCount(), 0);
 });
+
+test('PersistentJsonCache.flushPersistence evicts oldest entries when serialization throws instead of rejecting', async () => {
+  let now = 1_000;
+  const storage = createMemoryStorage();
+  const cache = new PersistentJsonCache<unknown>({
+    storage,
+    now: () => now,
+    ttlMs: null,
+    persistDebounceMs: 60_000,
+  });
+  const poison = {
+    toJSON() {
+      throw new RangeError('String length exceeds limit');
+    },
+  };
+
+  cache.set('poison', poison);
+  now += 10;
+  cache.set('old', 'v-old');
+  now += 10;
+  cache.set('mid', 'v-mid');
+  now += 10;
+  cache.set('new', 'v-new');
+
+  await assert.doesNotReject(() => cache.flushPersistence());
+
+  assert.equal(cache.get('poison'), null);
+  assert.equal(cache.get('mid'), 'v-mid');
+  assert.equal(cache.get('new'), 'v-new');
+  assert.ok(storage.value);
+  const persisted = JSON.parse(storage.value as string);
+  assert.deepEqual(Object.keys(persisted.entries).sort(), ['mid', 'new']);
+});
+
+test('PersistentJsonCache.flushPersistence abandons the write but keeps memory data when nothing can be serialized', async () => {
+  const storage = createMemoryStorage();
+  const cache = new PersistentJsonCache<unknown>({
+    storage,
+    ttlMs: null,
+    persistDebounceMs: 0,
+  });
+  const originalStringify = JSON.stringify;
+  JSON.stringify = () => {
+    throw new RangeError('String length exceeds limit');
+  };
+  try {
+    cache.set('a', 'x');
+    await assert.doesNotReject(() => cache.flushPersistence());
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+  assert.equal(storage.writeCount, 0);
+});

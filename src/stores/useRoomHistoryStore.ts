@@ -35,14 +35,19 @@ import {roomCache, roomKey, terrainRequests} from '@core/room-session';
 import {ScreepsApiClient, ScreepsApiError} from '@core/screeps-api';
 import {isValidRoomName} from '@core/screeps-routing';
 import {
-  getCachedHistoryChunk,
+  getCachedHistoryChunkMeta,
   getCachedTerrain,
   getCachedUserDirectoryEntry,
   getCachedUsersForServer,
+  hasCachedHistoryChunk,
+  hydrateHistoryChunkCache,
+  listCachedHistoryRoomEntries,
+  loadCachedHistoryChunk,
   registerCacheClearHook,
-  setCachedHistoryChunk,
+  saveCachedHistoryChunk,
   setCachedTerrain,
   setCachedUserDirectoryEntry,
+  updateCachedHistoryChunkSummary,
 } from '@/utils/cache-manager';
 
 export type HistoryPlaybackSpeed = 1 | 2 | 5 | 10;
@@ -104,30 +109,17 @@ function roomCachePrefix(
   return `${server}|${shard}:${roomName}:`;
 }
 
-function getCachedChunk(
-  key: string,
-  liveLookup?: {serverUrl: string; shard: string; roomName: string; baseTick: number} | null,
-): HistoryChunkFrameCache | null {
+/**
+ * Synchronous in-memory lookup only (expanded frames). Disk-backed raw chunks are loaded
+ * asynchronously by `loadPersistedChunkIntoMemory` so the hot path never blocks on I/O.
+ */
+function getCachedChunk(key: string): HistoryChunkFrameCache | null {
   const existing = chunkLruCache.get(key);
-  if (existing) {
-    // Refresh LRU recency
-    chunkLruCache.delete(key);
-    chunkLruCache.set(key, existing);
-    return existing;
-  }
-  if (liveLookup) {
-    const persisted = getCachedHistoryChunk(
-      liveLookup.serverUrl,
-      liveLookup.shard,
-      liveLookup.roomName,
-      liveLookup.baseTick,
-    );
-    if (persisted) {
-      setCachedChunk(key, persisted);
-      return persisted;
-    }
-  }
-  return null;
+  if (!existing) return null;
+  // Refresh LRU recency
+  chunkLruCache.delete(key);
+  chunkLruCache.set(key, existing);
+  return existing;
 }
 
 function setCachedChunk(key: string, cache: HistoryChunkFrameCache): void {
@@ -163,11 +155,7 @@ function getOrComputeActivitySummary(
 
   if (prevBase >= 0) {
     const prevKey = chunkCacheKey(params, shard, roomName, prevBase);
-    const prevChunk =
-      chunkLruCache.get(prevKey) ??
-      (params?.mode === 'live'
-        ? getCachedHistoryChunk(params.serverUrl, shard, roomName, prevBase)
-        : null);
+    const prevChunk = chunkLruCache.get(prevKey);
     const wantedPrevTick = cache.base - 1;
     const frame = prevChunk?.frames[wantedPrevTick];
     if (frame) {
@@ -361,6 +349,49 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     }
   };
 
+  /**
+   * Reads one raw diff file from the cold disk layer (0 network), expands it into the in-memory LRU,
+   * and keeps the hot-index waveform summary in sync. Resolves `null` when the chunk is not on disk
+   * (or the file was missing/corrupted and got self-healed out of the index).
+   */
+  const loadPersistedChunkIntoMemory = async (
+    params: RoomHistoryConnectionParams,
+    roomName: string,
+    shard: string,
+    baseTick: number,
+  ): Promise<HistoryChunkFrameCache | null> => {
+    if (params.mode !== 'live') return null;
+    const key = chunkCacheKey(params, shard, roomName, baseTick);
+    const rawChunk = await loadCachedHistoryChunk(params.serverUrl, shard, roomName, baseTick);
+    if (!rawChunk) return null;
+
+    // Another path may have expanded this chunk while we were reading the file.
+    const raced = getCachedChunk(key);
+    if (raced) return raced;
+
+    const frameCache = buildChunkFrameCache(rawChunk);
+    setCachedChunk(key, frameCache);
+    const persistedSummary = getCachedHistoryChunkMeta(
+      params.serverUrl,
+      shard,
+      roomName,
+      baseTick,
+    )?.summary;
+    if (persistedSummary) {
+      chunkActivityCache.set(key, persistedSummary);
+    } else {
+      const summary = getOrComputeActivitySummary(
+        params,
+        shard,
+        roomName,
+        frameCache,
+        get().chunkSize || HISTORY_CHUNK_SIZE,
+      );
+      updateCachedHistoryChunkSummary(params.serverUrl, shard, roomName, baseTick, summary);
+    }
+    return frameCache;
+  };
+
   const fetchAndCacheChunk = async (
     params: RoomHistoryConnectionParams,
     roomName: string,
@@ -368,12 +399,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     baseTick: number,
   ): Promise<HistoryChunkFrameCache> => {
     const key = chunkCacheKey(params, shard, roomName, baseTick);
-    const cached = getCachedChunk(
-      key,
-      params.mode === 'live'
-        ? {serverUrl: params.serverUrl, shard, roomName, baseTick}
-        : null,
-    );
+    const cached = getCachedChunk(key);
     if (cached) return cached;
 
     if (params.mode === 'demo') {
@@ -391,6 +417,9 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       return frameCache;
     }
 
+    const persisted = await loadPersistedChunkIntoMemory(params, roomName, shard, baseTick);
+    if (persisted) return persisted;
+
     const api = new ScreepsApiClient({
       serverUrl: params.serverUrl,
       token: params.token ?? undefined,
@@ -398,7 +427,22 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const rawChunk = await api.getRoomHistoryChunk(roomName, baseTick, shard || undefined);
     const frameCache = buildChunkFrameCache(rawChunk);
     setCachedChunk(key, frameCache);
-    setCachedHistoryChunk(params.serverUrl, shard, roomName, baseTick, frameCache);
+    const summary = getOrComputeActivitySummary(
+      params,
+      shard,
+      roomName,
+      frameCache,
+      get().chunkSize || HISTORY_CHUNK_SIZE,
+    );
+    // Persist the compact raw diff (50-200 KB) as an independent file; never the expanded frames.
+    void saveCachedHistoryChunk({
+      serverUrl: params.serverUrl,
+      shard,
+      roomName,
+      baseTick,
+      rawChunk,
+      summary,
+    });
     return frameCache;
   };
 
@@ -419,6 +463,13 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     const nextSummary = nextCached
       ? getOrComputeActivitySummary(params, shard, roomName, nextCached, chunkSize, true)
       : null;
+
+    if (params.mode === 'live') {
+      updateCachedHistoryChunkSummary(params.serverUrl, shard, roomName, cache.base, summary);
+      if (nextSummary) {
+        updateCachedHistoryChunkSummary(params.serverUrl, shard, roomName, nextBase, nextSummary);
+      }
+    }
 
     const tailTick = nextBase - 1;
     const tailFrame = cache.frames[tailTick] ?? null;
@@ -471,8 +522,6 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     roomName: string,
     shard: string,
     chunkSize: number,
-    windowStart?: number | null,
-    windowEnd?: number | null,
   ) => {
     const state = get();
     if (!state.active || state.roomName !== roomName || (state.shard ?? '') !== shard) {
@@ -505,28 +554,36 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       }
     };
 
+    const memoryBases = new Set<number>();
     for (const [key, chunk] of chunkLruCache.entries()) {
       if (key.startsWith(prefix)) {
         addChunkMeta(chunk);
+        memoryBases.add(chunk.base);
       }
     }
 
-    if (
-      params.mode === 'live' &&
-      typeof windowStart === 'number' &&
-      typeof windowEnd === 'number' &&
-      Number.isFinite(windowStart) &&
-      Number.isFinite(windowEnd) &&
-      windowEnd >= windowStart
-    ) {
-      const windowBases = listWindowChunkBases(windowStart, windowEnd, chunkSize);
-      for (let i = 0; i < windowBases.length; i += 1) {
-        const base = windowBases[i];
-        const key = chunkCacheKey(params, shard, roomName, base);
-        if (chunkLruCache.has(key)) continue;
-        const persisted = getCachedHistoryChunk(params.serverUrl, shard, roomName, base);
-        if (persisted) {
-          addChunkMeta(persisted);
+    // Hot manifest: every persisted chunk of this room (all window sizes) lights up with zero disk I/O.
+    if (params.mode === 'live') {
+      const entries = listCachedHistoryRoomEntries(params.serverUrl, shard, roomName);
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        basesSet.add(entry.base);
+        if (memoryBases.has(entry.base)) continue;
+        if (entry.summary && nextActivities[entry.base] !== entry.summary) {
+          if (nextActivities === state.chunkActivitiesByBase) {
+            nextActivities = {...state.chunkActivitiesByBase};
+          }
+          nextActivities[entry.base] = entry.summary;
+        }
+        if (
+          entry.chunkTimestamp !== null &&
+          entry.chunkTimestamp > 0 &&
+          nextTimestamps[entry.base] !== entry.chunkTimestamp
+        ) {
+          if (nextTimestamps === state.chunkTimestampsByBase) {
+            nextTimestamps = {...state.chunkTimestampsByBase};
+          }
+          nextTimestamps[entry.base] = entry.chunkTimestamp;
         }
       }
     }
@@ -562,11 +619,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     if (latestTick !== null && targetBase > latestTick) return;
 
     const key = chunkCacheKey(params, shard, roomName, targetBase);
-    if (
-      chunkLruCache.has(key) ||
-      (params.mode === 'live' && getCachedHistoryChunk(params.serverUrl, shard, roomName, targetBase)) ||
-      inFlightPrefetchKeys.has(key)
-    ) {
+    if (chunkLruCache.has(key) || inFlightPrefetchKeys.has(key)) {
       return;
     }
 
@@ -678,11 +731,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     }
     const prevBase = getHistoryChunkBase(wantedPrevTick, chunkSize);
     const key = chunkCacheKey(activeParams, shard, roomName, prevBase);
-    const prevChunk =
-      chunkLruCache.get(key) ??
-      (activeParams?.mode === 'live'
-        ? getCachedHistoryChunk(activeParams.serverUrl, shard, roomName, prevBase)
-        : null);
+    const prevChunk = chunkLruCache.get(key);
     const frame = prevChunk?.frames[wantedPrevTick];
     return frame
       ? {prevObjects: frame, prevTick: wantedPrevTick}
@@ -744,6 +793,15 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       summary && state.chunkActivitiesByBase[cache.base] !== summary
         ? {...state.chunkActivitiesByBase, [cache.base]: summary}
         : state.chunkActivitiesByBase;
+    if (activeParams?.mode === 'live' && summary) {
+      updateCachedHistoryChunkSummary(
+        activeParams.serverUrl,
+        shard,
+        roomName,
+        cache.base,
+        summary,
+      );
+    }
     if (activeParams) {
       const nextBase = cache.base + chunkSize;
       const tailTick = nextBase - 1;
@@ -764,6 +822,15 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
               nextActivities = {...state.chunkActivitiesByBase};
             }
             nextActivities[nextBase] = nextSummary;
+          }
+          if (activeParams.mode === 'live') {
+            updateCachedHistoryChunkSummary(
+              activeParams.serverUrl,
+              shard,
+              roomName,
+              nextBase,
+              nextSummary,
+            );
           }
         }
       }
@@ -868,13 +935,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       }
     };
 
-    // O(1) synchronous path when chunk is already in LRU cache or shared persistent cache
-    const cached = getCachedChunk(
-      key,
-      activeParams.mode === 'live'
-        ? {serverUrl: activeParams.serverUrl, shard, roomName, baseTick: targetBase}
-        : null,
-    );
+    // O(1) synchronous path when the expanded chunk is already in the in-memory LRU cache
+    const cached = getCachedChunk(key);
     if (cached) {
       loadReqSeq += 1;
       const outcome = applyFrameFromCache(cached, targetTick, myEpoch, direction, source);
@@ -1250,9 +1312,11 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       }
 
       try {
+        // Hydrate the hot chunk manifest (tens of KB) in parallel so the timeline lights up on first paint.
         const [timeRes, versionRes] = await Promise.all([
           api.getGameTime(cleanShard || undefined),
           api.getServerVersion().catch(() => null),
+          hydrateHistoryChunkCache().catch(() => undefined),
         ]);
 
         if (myEpoch !== sessionEpoch) return;
@@ -1278,6 +1342,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           currentTick: targetTick,
           chunkBase: getHistoryChunkBase(targetTick, chunkSize),
         });
+        syncTimelineIndexesFromCache(params, cleanRoom, cleanShard, chunkSize);
 
         await performSeek(targetTick, 'nearest', 'init');
         if (myEpoch === sessionEpoch) {
@@ -1382,7 +1447,7 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       const chunkSize = state.chunkSize || HISTORY_CHUNK_SIZE;
 
       // Always hydrate already-cached memory & disk chunks for the visible window (zero network cost).
-      syncTimelineIndexesFromCache(params, roomName, shard, chunkSize, windowStart, windowEnd);
+      syncTimelineIndexesFromCache(params, roomName, shard, chunkSize);
 
       // Network light-warming is strictly restricted to the smallest window (5 chunks) or Demo mode.
       if (!state.isDemo && state.windowChunks !== 5) return;
@@ -1393,40 +1458,67 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       const minBase = getHistoryChunkBase(Math.max(0, minTick), chunkSize);
       const anchorTick = state.currentTick ?? windowStart;
 
-      const missingBases = listWindowChunkBases(windowStart, windowEnd, chunkSize)
+      const windowBases = listWindowChunkBases(windowStart, windowEnd, chunkSize)
         .filter(base => {
           if (base < minBase) return false;
           if (maxTick !== null && base > maxTick) return false;
           const key = chunkCacheKey(params, shard, roomName, base);
-          if (chunkLruCache.has(key) || inFlightPrefetchKeys.has(key)) return false;
-          if (
-            params.mode === 'live' &&
-            getCachedHistoryChunk(params.serverUrl, shard, roomName, base)
-          ) {
-            return false;
-          }
-          return true;
+          return !chunkLruCache.has(key) && !inFlightPrefetchKeys.has(key);
         })
-        .sort((a, b) => Math.abs(a - anchorTick) - Math.abs(b - anchorTick))
+        .sort((a, b) => Math.abs(a - anchorTick) - Math.abs(b - anchorTick));
+
+      // Step 1: chunks already on disk are expanded into the memory LRU (zero network cost) so scrubbing
+      // inside the default 500t window stays on the synchronous fast path.
+      const diskBases =
+        params.mode === 'live'
+          ? windowBases.filter(base => hasCachedHistoryChunk(params.serverUrl, shard, roomName, base))
+          : [];
+      const diskBaseSet = new Set(diskBases);
+      // Step 2: only chunks missing from both memory and disk are fetched, serially and lightly.
+      const missingBases = windowBases
+        .filter(base => !diskBaseSet.has(base))
         .slice(0, WARM_WINDOW_MAX_CHUNKS);
 
-      if (missingBases.length === 0) return;
+      if (diskBases.length === 0 && missingBases.length === 0) return;
 
       warmRunSeq += 1;
       const myWarmSeq = warmRunSeq;
       const myEpoch = sessionEpoch;
 
+      const isWarmStillValid = () => {
+        const curState = get();
+        return (
+          myEpoch === sessionEpoch &&
+          myWarmSeq === warmRunSeq &&
+          curState.active &&
+          (curState.isDemo || curState.windowChunks === 5)
+        );
+      };
+
       void (async () => {
-        for (let i = 0; i < missingBases.length; i += 1) {
-          const curState = get();
-          if (
-            myEpoch !== sessionEpoch ||
-            myWarmSeq !== warmRunSeq ||
-            !curState.active ||
-            (!curState.isDemo && curState.windowChunks !== 5)
-          ) {
-            break;
+        for (let i = 0; i < diskBases.length; i += 1) {
+          if (!isWarmStillValid()) return;
+          const base = diskBases[i];
+          const key = chunkCacheKey(params, shard, roomName, base);
+          if (chunkLruCache.has(key) || inFlightPrefetchKeys.has(key)) continue;
+
+          inFlightPrefetchKeys.add(key);
+          try {
+            const cache = await loadPersistedChunkIntoMemory(params, roomName, shard, base);
+            if (myEpoch !== sessionEpoch) return;
+            if (cache) {
+              recordChunkIntoTimeline(params, roomName, shard, cache, chunkSize);
+              resolveUsersInBackground(cache.userIds, params, myEpoch);
+            }
+          } catch {
+            // Disk warm-up is best-effort; the chunk is re-fetched lazily on demand.
+          } finally {
+            inFlightPrefetchKeys.delete(key);
           }
+        }
+
+        for (let i = 0; i < missingBases.length; i += 1) {
+          if (!isWarmStillValid()) break;
 
           const base = missingBases[i];
           const key = chunkCacheKey(params, shard, roomName, base);

@@ -650,6 +650,30 @@ export class PersistentJsonCache<TValue> {
     }, this.persistDebounceMs);
   }
 
+  /**
+   * Serializes the whole table; if serialization throws (e.g. `RangeError: String length exceeds limit`
+   * on Hermes), evicts the oldest-accessed half of the entries (at least one) and retries until it succeeds
+   * or the table is empty. Returns `null` when persistence must be abandoned for this round.
+   */
+  private serializeForPersistenceSafely(): string | null {
+    for (;;) {
+      try {
+        return serializePersistentCacheEntries(this.entries, this.maxEntries);
+      } catch {
+        if (this.entries.size === 0) return null;
+        const byAge = Array.from(this.entries.entries()).sort(
+          (a, b) => a[1].accessedAt - b[1].accessedAt,
+        );
+        const dropCount = Math.max(1, Math.floor(byAge.length / 2));
+        for (let i = 0; i < dropCount; i += 1) {
+          this.entries.delete(byAge[i][0]);
+        }
+        this.invalidateBytesCache();
+        this.emitChange();
+      }
+    }
+  }
+
   public async flushPersistence(): Promise<void> {
     if (!this.storage) return;
     if (this.persistTimer !== null) {
@@ -675,7 +699,12 @@ export class PersistentJsonCache<TValue> {
           }
           continue;
         }
-        const serialized = serializePersistentCacheEntries(this.entries, this.maxEntries);
+        const serialized = this.serializeForPersistenceSafely();
+        if (serialized === null) {
+          // Even a trimmed cache could not be serialized: skip this write but keep surviving memory entries.
+          this.cachedSerializedBytes = null;
+          continue;
+        }
         this.cachedSerializedBytes =
           this.entries.size === 0 ? 0 : estimateUtf8ByteLength(serialized);
         try {

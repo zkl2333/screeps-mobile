@@ -18,7 +18,6 @@ import {
   PersistentJsonCache,
   type PersistentCacheReadResult,
 } from '@core/persistent-cache';
-import type {HistoryChunkFrameCache} from '@core/room-history';
 import type {ScreepsUserOverviewResponse} from '@core/screeps-api';
 import {isOverviewStatsPayloadValid} from '@core/startup-bootstrap';
 import type {OfficialStatKey, OverviewInterval} from '@core/stats-chart';
@@ -35,6 +34,14 @@ import {
   CACHE_ROOT_DIR_NAME,
   createPlatformJsonStorage,
 } from '@/utils/cache-file-storage';
+import {
+  clearHistoryChunkCache,
+  flushHistoryChunkCachePersistence,
+  getHistoryChunkCacheEntryCount,
+  getHistoryChunkCacheTotalBytes,
+  hydrateHistoryChunkCache,
+  isHistoryChunkCacheHydrated,
+} from '@/utils/history-chunk-disk-cache';
 import {
   clearOfficialBadgeCache,
   flushOfficialBadgeCachePersistence,
@@ -94,8 +101,6 @@ const USER_DIRECTORY_MAX_ENTRIES = 1000;
 const USER_DIRECTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const PLAYER_PROFILE_MAX_ENTRIES = 120;
 const PLAYER_PROFILE_TTL_MS = 3 * 60 * 1000; // 3 minutes (SWR)
-const HISTORY_CHUNK_MAX_ENTRIES = 48;
-const HISTORY_CHUNK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const OVERVIEW_SNAPSHOT_MAX_ENTRIES = 16;
 const OVERVIEW_SNAPSHOT_TTL_MS = 3 * 60 * 1000; // 3 minutes (SWR)
 const OVERVIEW_STATS_MAX_ENTRIES = 32;
@@ -161,15 +166,6 @@ function validatePlayerProfileSummary(raw: unknown): PlayerProfileSummary | null
   return raw as unknown as PlayerProfileSummary;
 }
 
-function validateHistoryChunkFrameCache(raw: unknown): HistoryChunkFrameCache | null {
-  if (!isPlainObject(raw)) return null;
-  if (typeof raw.room !== 'string' || !raw.room.trim()) return null;
-  if (typeof raw.base !== 'number' || !Number.isFinite(raw.base)) return null;
-  if (!Array.isArray(raw.recordedTicks) || !Array.isArray(raw.userIds)) return null;
-  if (!isPlainObject(raw.frames)) return null;
-  return raw as unknown as HistoryChunkFrameCache;
-}
-
 function validateOverviewSnapshot(raw: unknown): OverviewSnapshot | null {
   if (!isPlainObject(raw)) return null;
   if (!isPlainObject(raw.account) || typeof raw.account.username !== 'string') return null;
@@ -194,11 +190,6 @@ const userDirectoryStorage = createPlatformJsonStorage({
 const playerProfileStorage = createPlatformJsonStorage({
   fileName: 'profiles-v1.json',
   webKey: 'profiles_v1',
-});
-
-const historyChunkStorage = createPlatformJsonStorage({
-  fileName: 'history-chunks-v1.json',
-  webKey: 'history_chunks_v1',
 });
 
 const overviewSnapshotStorage = createPlatformJsonStorage({
@@ -234,14 +225,6 @@ export const playerProfileCache = new PersistentJsonCache<PlayerProfileSummary>(
   staleWhileRevalidate: true,
   normalizeKey: normalizePlayerProfileCacheKey,
   validateValue: validatePlayerProfileSummary,
-});
-
-export const historyChunkCache = new PersistentJsonCache<HistoryChunkFrameCache>({
-  storage: historyChunkStorage,
-  maxEntries: HISTORY_CHUNK_MAX_ENTRIES,
-  ttlMs: HISTORY_CHUNK_TTL_MS,
-  staleWhileRevalidate: false,
-  validateValue: validateHistoryChunkFrameCache,
 });
 
 export const overviewSnapshotCache = new PersistentJsonCache<OverviewSnapshot>({
@@ -513,41 +496,21 @@ export function setCachedPlayerProfile(
 // Domain 5: History Chunks + Overview Snapshots
 // ---------------------------------------------------------------------------
 
-export function buildHistoryChunkCacheKey(
-  serverUrl: string | null | undefined,
-  shard: string | null | undefined,
-  roomName: string | null | undefined,
-  baseTick: number,
-): string | null {
-  const cleanServer = normalizeCacheServerUrl(serverUrl);
-  const cleanRoom = typeof roomName === 'string' ? roomName.trim().toUpperCase() : '';
-  if (!cleanServer || !cleanRoom || !Number.isFinite(baseTick)) return null;
-  const cleanShard = typeof shard === 'string' ? shard.trim() : '';
-  return `${cleanServer}|${cleanShard}|${cleanRoom}|${Math.floor(baseTick)}`;
-}
-
-export function getCachedHistoryChunk(
-  serverUrl: string | null | undefined,
-  shard: string | null | undefined,
-  roomName: string | null | undefined,
-  baseTick: number,
-): HistoryChunkFrameCache | null {
-  const key = buildHistoryChunkCacheKey(serverUrl, shard, roomName, baseTick);
-  if (!key) return null;
-  return historyChunkCache.get(key);
-}
-
-export function setCachedHistoryChunk(
-  serverUrl: string | null | undefined,
-  shard: string | null | undefined,
-  roomName: string | null | undefined,
-  baseTick: number,
-  chunk: HistoryChunkFrameCache,
-): void {
-  const key = buildHistoryChunkCacheKey(serverUrl, shard, roomName, baseTick);
-  if (!key) return;
-  historyChunkCache.set(key, chunk);
-}
+export {
+  buildHistoryChunkCacheKey,
+  clearHistoryChunkCache,
+  flushHistoryChunkCachePersistence,
+  getCachedHistoryChunkMeta,
+  getHistoryChunkCacheEntryCount,
+  getHistoryChunkCacheTotalBytes,
+  hasCachedHistoryChunk,
+  hydrateHistoryChunkCache,
+  isHistoryChunkCacheHydrated,
+  listCachedHistoryRoomEntries,
+  loadCachedHistoryChunk,
+  saveCachedHistoryChunk,
+  updateCachedHistoryChunkSummary,
+} from '@/utils/history-chunk-disk-cache';
 
 export function buildOverviewSnapshotCacheKey(
   serverUrl: string | null | undefined,
@@ -647,7 +610,7 @@ export function hydrateAllCaches(): Promise<void> {
       terrainCache.hydrate(),
       userDirectoryCache.hydrate(),
       playerProfileCache.hydrate(),
-      historyChunkCache.hydrate(),
+      hydrateHistoryChunkCache(),
       overviewSnapshotCache.hydrate(),
       overviewStatsCache.hydrate(),
     ]).then(() => undefined);
@@ -663,7 +626,7 @@ export async function flushAllCachePersistence(): Promise<void> {
     terrainCache.flushPersistence(),
     userDirectoryCache.flushPersistence(),
     playerProfileCache.flushPersistence(),
-    historyChunkCache.flushPersistence(),
+    flushHistoryChunkCachePersistence(),
     overviewSnapshotCache.flushPersistence(),
     overviewStatsCache.flushPersistence(),
   ]);
@@ -1005,13 +968,12 @@ export async function measureStorageTotalBytesFast(options?: {
       getFallbackMemoryBytes: () => playerProfileCache.getStats().bytes,
     });
 
+  // Reading the tiny hot index (tens of KB) is cheap and also removes the legacy multi-MB v1 file.
+  if (!isHistoryChunkCacheHydrated()) {
+    await hydrateHistoryChunkCache().catch(() => undefined);
+  }
   const snapshotsBytes =
-    resolveFastManagedBytes({
-      hydrated: historyChunkCache.isHydrated(),
-      diskBytes: historyChunkStorage.getDiskBytes(),
-      getEntryCount: () => historyChunkCache.getEntryCount(),
-      getFallbackMemoryBytes: () => historyChunkCache.getStats().bytes,
-    }) +
+    getHistoryChunkCacheTotalBytes() +
     resolveFastManagedBytes({
       hydrated: overviewSnapshotCache.isHydrated(),
       diskBytes: overviewSnapshotStorage.getDiskBytes(),
@@ -1093,15 +1055,11 @@ export async function measureStorageOverview(
     );
   const profilesEntryCount = userDirEntryCount + profileEntryCount;
 
-  const historyEntryCount = historyChunkCache.getEntryCount();
+  const historyEntryCount = getHistoryChunkCacheEntryCount();
   const overviewEntryCount = overviewSnapshotCache.getEntryCount();
   const overviewSeriesEntryCount = overviewStatsCache.getEntryCount();
   const snapshotsBytes =
-    resolveManagedBytes(
-      historyEntryCount,
-      historyChunkStorage.getDiskBytes(),
-      () => historyChunkCache.getStats().bytes,
-    ) +
+    (historyEntryCount > 0 ? getHistoryChunkCacheTotalBytes() : 0) +
     resolveManagedBytes(
       overviewEntryCount,
       overviewSnapshotStorage.getDiskBytes(),
@@ -1242,7 +1200,7 @@ export async function clearCacheCategory(category: StorageCategoryId): Promise<v
       break;
     case 'snapshots':
       await Promise.all([
-        historyChunkCache.clear(),
+        clearHistoryChunkCache(),
         overviewSnapshotCache.clear(),
         overviewStatsCache.clear(),
       ]);
