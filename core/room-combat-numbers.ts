@@ -11,6 +11,8 @@ export interface RoomCombatNumber {
   amount: number;
   /** Stacking slot within the same tile (0 = primary, 1+ = stacked above). */
   slot: number;
+  /** True only when a creep/powerCreep was conservatively attributed as killed on this tick. */
+  isKill?: boolean;
 }
 
 export type CombatObjectsInput =
@@ -349,6 +351,7 @@ export function computeRoomCombatNumbers(
           y: prev.y,
           kind: 'damage',
           amount: -Math.round(prevHits),
+          isKill: true,
         });
       }
     } else {

@@ -8,9 +8,10 @@ import {
   Clock,
   Pause,
   Play,
+  Swords,
   X,
 } from 'lucide-react-native';
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -23,13 +24,25 @@ import {
   View,
   type GestureResponderEvent,
 } from 'react-native';
+import Svg, {Rect} from 'react-native-svg';
 
 import {formatNumber} from '@core/format';
 import {
   formatEditableNumberDisplay,
   reconcileNumericInputChange,
 } from '@core/market-number-input';
-import {estimateHistoryFrameTimestamp, HISTORY_CHUNK_SIZE} from '@core/room-history';
+import {getHistoryChunkBase, HISTORY_CHUNK_SIZE} from '@core/room-history';
+import {
+  buildTimelineWaveformBuckets,
+  DEFAULT_WAVEFORM_BUCKET_COUNT,
+  formatHistoryWindowSpan,
+  mergeBufferedRanges,
+  resolveHistoryTimelineWindow,
+  resolveScrubPreviewSummary,
+  type HistoryChunkActivitySummary,
+  type HistoryWaveformKind,
+  type HistoryWindowChunkMultiplier,
+} from '@core/room-history-timeline';
 import {AppIcon} from '@/components/AppIcon';
 import {useAppTranslation} from '@/i18n/useAppTranslation';
 import type {HistoryPlaybackSpeed} from '@/stores/useRoomHistoryStore';
@@ -38,14 +51,30 @@ import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
+const TRACK_HIT_HEIGHT = 34;
+const WAVEFORM_TOP = 2;
+const WAVEFORM_MAX_HEIGHT = 18;
+const WAVEFORM_BASELINE_Y = WAVEFORM_TOP + WAVEFORM_MAX_HEIGHT;
+const RAIL_Y = 23;
+const RAIL_HEIGHT = 5;
+const RAIL_CENTER_Y = RAIL_Y + RAIL_HEIGHT / 2;
+const THUMB_SIZE = 16;
+const THUMB_ACTIVE_SIZE = 19;
+const TRACK_SIDE_INSET = 12 + 6; // fullInner paddingHorizontal + scrubberHitArea marginHorizontal
+const BUBBLE_WIDTH = 204;
+const SCRUB_DEBOUNCE_MS = 180;
+const LATEST_EDGE_TOLERANCE_TICKS = 2;
+
 export interface RoomHistoryScrubberProps {
+  sessionKey?: number | string;
   currentTick: number | null;
   latestTick: number | null;
-  chunkBase: number | null;
-  chunkFirstTick: number | null;
-  chunkLastTick: number | null;
+  demoFirstTick: number | null;
   chunkSize: number;
-  chunkTimestamp: number | null;
+  windowChunks: HistoryWindowChunkMultiplier;
+  bufferedChunkBases: number[];
+  chunkActivitiesByBase: Record<number, HistoryChunkActivitySummary>;
+  chunkTimestampsByBase: Record<number, number>;
   playing: boolean;
   speed: HistoryPlaybackSpeed;
   loading: boolean;
@@ -57,24 +86,30 @@ export interface RoomHistoryScrubberProps {
   onStepTick: (delta: number) => void;
   onTogglePlay: () => void;
   onCycleSpeed: () => void;
+  onCycleWindowChunks: () => void;
+  onWarmWindow: (windowStart: number, windowEnd: number) => void;
 }
 
-function formatEstimatedTime(tsMs: number | null): string | null {
+function formatEstimatedTime(tsMs: number | null, short = false): string | null {
   if (tsMs === null || !Number.isFinite(tsMs) || tsMs <= 0) return null;
   const d = new Date(tsMs);
   if (Number.isNaN(d.getTime())) return null;
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (short) return hms;
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hms}`;
 }
 
 export function RoomHistoryScrubber({
+  sessionKey,
   currentTick,
   latestTick,
-  chunkBase,
-  chunkFirstTick,
-  chunkLastTick,
+  demoFirstTick,
   chunkSize,
-  chunkTimestamp,
+  windowChunks,
+  bufferedChunkBases,
+  chunkActivitiesByBase,
+  chunkTimestampsByBase,
   playing,
   speed,
   loading,
@@ -86,6 +121,8 @@ export function RoomHistoryScrubber({
   onStepTick,
   onTogglePlay,
   onCycleSpeed,
+  onCycleWindowChunks,
+  onWarmWindow,
 }: RoomHistoryScrubberProps) {
   const {t, locale} = useAppTranslation();
   const {palette, isDark, appearance} = useTheme();
@@ -93,31 +130,200 @@ export function RoomHistoryScrubber({
   const fallbackBg = isDark ? 'rgba(22, 24, 29, 0.94)' : 'rgba(255, 255, 255, 0.96)';
   const subtleBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
   const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)';
+  const unbufferedRailColor = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)';
+  const bufferedRailColor = isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.22)';
+  const bubbleBg = isDark ? 'rgba(28, 30, 36, 0.96)' : 'rgba(255, 255, 255, 0.97)';
+  const bubbleBorder = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.10)';
 
   const [jumpModalOpen, setJumpModalOpen] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
   const [jumpError, setJumpError] = useState<string | null>(null);
+  const [trackWidth, setTrackWidth] = useState(0);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubTick, setScrubTick] = useState<number | null>(null);
+  const [windowStartAnchor, setWindowStartAnchor] = useState<number | null>(null);
 
   const trackRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const trackMetricsRef = useRef({left: 0, width: 0});
-  const lastScrubTickRef = useRef<number | null>(null);
+  const scrubTickRef = useRef<number | null>(null);
+  const lastSeekSentRef = useRef<number | null>(null);
+  const scrubDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevWindowChunksRef = useRef(windowChunks);
+  const prevIsDemoRef = useRef(isDemo);
+  const lastWarmKeyRef = useRef<string | null>(null);
 
-  const safeChunkSize = chunkSize > 0 ? chunkSize : HISTORY_CHUNK_SIZE;
-  const effectiveBase = chunkBase ?? (currentTick !== null ? Math.floor(currentTick / safeChunkSize) * safeChunkSize : 0);
-  const rangeStart = chunkFirstTick ?? effectiveBase;
-  const rangeEnd = chunkLastTick ?? effectiveBase + safeChunkSize - 1;
+  const safeChunkSize = chunkSize > 0 ? Math.floor(chunkSize) : HISTORY_CHUNK_SIZE;
+  const minTick = isDemo ? (demoFirstTick ?? 0) : 0;
+
+  const effectiveAnchor =
+    prevWindowChunksRef.current !== windowChunks || prevIsDemoRef.current !== isDemo
+      ? null
+      : windowStartAnchor;
+
+  const timelineWindow = useMemo(
+    () =>
+      resolveHistoryTimelineWindow({
+        currentTick,
+        latestTick,
+        minTick,
+        chunkSize: safeChunkSize,
+        windowChunks,
+        currentWindowStart: effectiveAnchor,
+        isDemo,
+      }),
+    [currentTick, effectiveAnchor, isDemo, latestTick, minTick, safeChunkSize, windowChunks],
+  );
+
+  useEffect(() => {
+    const tierChanged = prevWindowChunksRef.current !== windowChunks;
+    const demoChanged = prevIsDemoRef.current !== isDemo;
+    prevWindowChunksRef.current = windowChunks;
+    prevIsDemoRef.current = isDemo;
+
+    if (tierChanged || demoChanged || windowStartAnchor !== timelineWindow.start) {
+      if (!isScrubbing || tierChanged || demoChanged) {
+        setWindowStartAnchor(timelineWindow.start);
+      }
+    }
+  }, [isScrubbing, isDemo, timelineWindow.start, windowChunks, windowStartAnchor]);
+
+  useEffect(() => {
+    if (latestTick === null && currentTick === null) return;
+    const warmKey = `${sessionKey ?? ''}:${isDemo ? 'demo' : 'live'}:${safeChunkSize}:${windowChunks}:${timelineWindow.start}:${timelineWindow.end}`;
+    if (lastWarmKeyRef.current === warmKey) return;
+    lastWarmKeyRef.current = warmKey;
+    onWarmWindow(timelineWindow.start, timelineWindow.end);
+  }, [currentTick, isDemo, latestTick, onWarmWindow, safeChunkSize, sessionKey, timelineWindow.end, timelineWindow.start, windowChunks]);
+
+  useEffect(
+    () => () => {
+      if (scrubDebounceTimerRef.current) {
+        clearTimeout(scrubDebounceTimerRef.current);
+        scrubDebounceTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const bufferedSet = useMemo(() => new Set<number>(bufferedChunkBases), [bufferedChunkBases]);
+
+  const bufferedRanges = useMemo(
+    () =>
+      mergeBufferedRanges({
+        bufferedChunkBases,
+        chunkSize: safeChunkSize,
+        windowStart: timelineWindow.start,
+        windowEnd: timelineWindow.end,
+      }),
+    [bufferedChunkBases, safeChunkSize, timelineWindow.end, timelineWindow.start],
+  );
+
+  const waveformBuckets = useMemo(
+    () =>
+      buildTimelineWaveformBuckets({
+        windowStart: timelineWindow.start,
+        windowEnd: timelineWindow.end,
+        bucketCount: DEFAULT_WAVEFORM_BUCKET_COUNT,
+        chunkSize: safeChunkSize,
+        bufferedChunkBases,
+        summariesByBase: chunkActivitiesByBase,
+      }),
+    [
+      bufferedChunkBases,
+      chunkActivitiesByBase,
+      safeChunkSize,
+      timelineWindow.end,
+      timelineWindow.start,
+    ],
+  );
+
+  const rangeStart = timelineWindow.start;
+  const rangeEnd = timelineWindow.end;
   const rangeSpan = Math.max(1, rangeEnd - rangeStart);
+  const displayedTick = isScrubbing && scrubTick !== null ? scrubTick : currentTick;
   const clampedTick =
-    currentTick !== null
-      ? Math.max(rangeStart, Math.min(rangeEnd, currentTick))
+    displayedTick !== null
+      ? Math.max(rangeStart, Math.min(rangeEnd, displayedTick))
       : rangeStart;
   const progressRatio = Math.max(0, Math.min(1, (clampedTick - rangeStart) / rangeSpan));
 
-  const estimatedTimeLabel = useMemo(() => {
-    if (currentTick === null) return null;
-    const ms = estimateHistoryFrameTimestamp(chunkTimestamp, effectiveBase, currentTick);
-    return formatEstimatedTime(ms);
-  }, [chunkTimestamp, currentTick, effectiveBase]);
+  const windowSpanLabel = useMemo(
+    () => formatHistoryWindowSpan(timelineWindow.span),
+    [timelineWindow.span],
+  );
+
+  const currentSummary = useMemo(() => {
+    if (displayedTick === null) return null;
+    return resolveScrubPreviewSummary({
+      tick: displayedTick,
+      windowStart: rangeStart,
+      windowEnd: rangeEnd,
+      chunkSize: safeChunkSize,
+      bufferedChunkBases,
+      summariesByBase: chunkActivitiesByBase,
+      chunkTimestampsByBase,
+      latestTick,
+    });
+  }, [
+    bufferedChunkBases,
+    chunkActivitiesByBase,
+    chunkTimestampsByBase,
+    displayedTick,
+    latestTick,
+    rangeEnd,
+    rangeStart,
+    safeChunkSize,
+  ]);
+
+  const estimatedTimeLabel = useMemo(
+    () => formatEstimatedTime(currentSummary?.estimatedTimestampMs ?? null, false),
+    [currentSummary?.estimatedTimestampMs],
+  );
+
+  const previewTimeLabel = useMemo(
+    () => formatEstimatedTime(currentSummary?.estimatedTimestampMs ?? null, true),
+    [currentSummary?.estimatedTimestampMs],
+  );
+
+  const isAtLatest =
+    latestTick !== null &&
+    displayedTick !== null &&
+    latestTick - displayedTick <= LATEST_EDGE_TOLERANCE_TICKS;
+
+  const clearScrubDebounce = useCallback(() => {
+    if (scrubDebounceTimerRef.current) {
+      clearTimeout(scrubDebounceTimerRef.current);
+      scrubDebounceTimerRef.current = null;
+    }
+  }, []);
+
+  const applyScrubTarget = useCallback(
+    (target: number) => {
+      scrubTickRef.current = target;
+      setScrubTick(target);
+
+      const targetBase = getHistoryChunkBase(target, safeChunkSize);
+      if (bufferedSet.has(targetBase)) {
+        clearScrubDebounce();
+        if (lastSeekSentRef.current !== target) {
+          lastSeekSentRef.current = target;
+          onSeekTick(target);
+        }
+        return;
+      }
+
+      // Unbuffered segment: preview smoothly without firing network requests during rapid drag.
+      clearScrubDebounce();
+      scrubDebounceTimerRef.current = setTimeout(() => {
+        scrubDebounceTimerRef.current = null;
+        if (lastSeekSentRef.current !== target) {
+          lastSeekSentRef.current = target;
+          onSeekTick(target);
+        }
+      }, SCRUB_DEBOUNCE_MS);
+    },
+    [bufferedSet, clearScrubDebounce, onSeekTick, safeChunkSize],
+  );
 
   const scrubToPageX = useCallback(
     (pageX: number) => {
@@ -125,23 +331,29 @@ export function RoomHistoryScrubber({
       if (width <= 0) return;
       const ratio = Math.max(0, Math.min(1, (pageX - left) / width));
       const target = rangeStart + Math.round(ratio * rangeSpan);
-      if (lastScrubTickRef.current !== target) {
-        lastScrubTickRef.current = target;
-        onSeekTick(target);
+      if (scrubTickRef.current !== target) {
+        applyScrubTarget(target);
       }
     },
-    [onSeekTick, rangeSpan, rangeStart],
+    [applyScrubTarget, rangeSpan, rangeStart],
   );
 
   const handleTrackGrant = useCallback(
     (evt: GestureResponderEvent) => {
       const pageX = evt.nativeEvent.pageX;
-      lastScrubTickRef.current = null;
+      clearScrubDebounce();
+      scrubTickRef.current = null;
+      lastSeekSentRef.current = null;
+      setIsScrubbing(true);
+
       const node = trackRef.current;
       if (node && typeof node.measureInWindow === 'function') {
         node.measureInWindow((x: number, _y: number, width: number) => {
           if (width > 0) {
             trackMetricsRef.current = {left: x, width};
+            if (Math.abs(width - trackWidth) > 0.5) {
+              setTrackWidth(width);
+            }
           }
           scrubToPageX(pageX);
         });
@@ -149,7 +361,7 @@ export function RoomHistoryScrubber({
         scrubToPageX(pageX);
       }
     },
-    [scrubToPageX],
+    [clearScrubDebounce, scrubToPageX, trackWidth],
   );
 
   const handleTrackMove = useCallback(
@@ -158,6 +370,19 @@ export function RoomHistoryScrubber({
     },
     [scrubToPageX],
   );
+
+  const handleTrackRelease = useCallback(() => {
+    clearScrubDebounce();
+    const finalTarget = scrubTickRef.current;
+    setIsScrubbing(false);
+    setScrubTick(null);
+    scrubTickRef.current = null;
+    if (finalTarget !== null && lastSeekSentRef.current !== finalTarget) {
+      lastSeekSentRef.current = finalTarget;
+      onSeekTick(finalTarget);
+    }
+    lastSeekSentRef.current = null;
+  }, [clearScrubDebounce, onSeekTick]);
 
   const handleOpenJumpModal = useCallback(() => {
     void Haptics.selectionAsync();
@@ -193,8 +418,25 @@ export function RoomHistoryScrubber({
     [onSeekTick],
   );
 
+  const waveformColor = useCallback(
+    (kind: HistoryWaveformKind): string => {
+      if (kind === 'combat') return palette.danger;
+      if (kind === 'heal') return palette.success;
+      return palette.warning;
+    },
+    [palette.danger, palette.success, palette.warning],
+  );
+
   const bottomOffset = Math.max(bottomInset, 10) + 6;
   const activeAccent = palette.warning;
+  const thumbSize = isScrubbing ? THUMB_ACTIVE_SIZE : THUMB_SIZE;
+
+  const bubbleLeft = useMemo(() => {
+    const thumbX = TRACK_SIDE_INSET + progressRatio * Math.max(0, trackWidth);
+    const totalDockInnerWidth = Math.max(BUBBLE_WIDTH, trackWidth + TRACK_SIDE_INSET * 2);
+    const maxLeft = Math.max(0, totalDockInnerWidth - BUBBLE_WIDTH);
+    return Math.max(0, Math.min(maxLeft, thumbX - BUBBLE_WIDTH / 2));
+  }, [progressRatio, trackWidth]);
 
   const renderContainer = (inner: React.ReactNode, shellStyle: any) =>
     useGlass ? (
@@ -209,6 +451,83 @@ export function RoomHistoryScrubber({
         {inner}
       </View>
     );
+
+  const renderWaveformSvg = () => {
+    if (trackWidth <= 0) return null;
+    const count = waveformBuckets.length || DEFAULT_WAVEFORM_BUCKET_COUNT;
+    const slotW = trackWidth / count;
+    const gap = slotW > 3.5 ? 1 : 0.5;
+    const barW = Math.max(1.2, slotW - gap);
+    const progressX = Math.max(0, Math.min(trackWidth, progressRatio * trackWidth));
+
+    return (
+      <Svg
+        pointerEvents="none"
+        width={trackWidth}
+        height={TRACK_HIT_HEIGHT}
+        style={styles.scrubberSvg}>
+        {/* Waveform bars rising above the rail */}
+        {waveformBuckets.map(bucket => {
+          if (bucket.intensity <= 0 || bucket.kind === 'none') return null;
+          const barH = Math.max(2.5, bucket.intensity * WAVEFORM_MAX_HEIGHT);
+          const x = bucket.index * slotW + gap * 0.5;
+          const y = WAVEFORM_BASELINE_Y - barH;
+          const passed = x + barW <= progressX + 1;
+          return (
+            <Rect
+              key={bucket.index}
+              x={x}
+              y={y}
+              width={barW}
+              height={barH}
+              rx={Math.min(1.2, barW / 2)}
+              fill={waveformColor(bucket.kind)}
+              fillOpacity={passed ? 0.95 : 0.72}
+            />
+          );
+        })}
+
+        {/* Base unbuffered rail */}
+        <Rect
+          x={0}
+          y={RAIL_Y}
+          width={trackWidth}
+          height={RAIL_HEIGHT}
+          rx={RAIL_HEIGHT / 2}
+          fill={unbufferedRailColor}
+        />
+
+        {/* Buffered chunk segments */}
+        {bufferedRanges.map((seg, idx) => {
+          const x = seg.startRatio * trackWidth;
+          const w = Math.max(2, (seg.endRatio - seg.startRatio) * trackWidth);
+          return (
+            <Rect
+              key={idx}
+              x={x}
+              y={RAIL_Y}
+              width={Math.min(w, trackWidth - x)}
+              height={RAIL_HEIGHT}
+              rx={RAIL_HEIGHT / 2}
+              fill={bufferedRailColor}
+            />
+          );
+        })}
+
+        {/* Active playback progress fill */}
+        {progressX > 0 ? (
+          <Rect
+            x={0}
+            y={RAIL_Y}
+            width={progressX}
+            height={RAIL_HEIGHT}
+            rx={RAIL_HEIGHT / 2}
+            fill={activeAccent}
+          />
+        ) : null}
+      </Svg>
+    );
+  };
 
   // Compact single-row transport bar when Inspector Sheet is open so user can step ticks while inspecting
   const barContent = compact ? (
@@ -280,7 +599,7 @@ export function RoomHistoryScrubber({
     </View>
   ) : (
     <View style={styles.fullInner}>
-      {/* Row 1: Current Tick (tap to jump) + Right-Aligned Timestamp & Chunk Range */}
+      {/* Row 1: Current Tick (tap to jump) + Right-Aligned Timestamp, Window Range & Latest Status Dot */}
       <View style={styles.metaRow}>
         <Pressable
           accessibilityRole="button"
@@ -292,23 +611,68 @@ export function RoomHistoryScrubber({
           ]}>
           <Clock size={12} color={activeAccent} />
           <Text style={[styles.tickJumpText, {color: palette.textPrimary}]} numberOfLines={1}>
-            {currentTick !== null ? `#${formatNumber(currentTick, 'full', locale)}` : '#—'}
+            {displayedTick !== null ? `#${formatNumber(displayedTick, 'full', locale)}` : '#—'}
           </Text>
           {loading ? <ActivityIndicator size="small" color={activeAccent} style={styles.miniSpinner} /> : null}
         </Pressable>
 
         <View style={styles.chunkInfoGroup}>
-          {isDemo ? (
-            <View style={[styles.demoTag, {backgroundColor: palette.accentSoft}]}>
-              <Text style={[styles.demoTagText, {color: palette.accent}]}>
-                {t('components.historyScrubber.demoReplayTag')}
+          <View style={styles.metaTopRightLine}>
+            {isDemo ? (
+              <View style={[styles.demoTag, {backgroundColor: palette.accentSoft}]}>
+                <Text style={[styles.demoTagText, {color: palette.accent}]}>
+                  {t('components.historyScrubber.demoReplayTag')}
+                </Text>
+              </View>
+            ) : estimatedTimeLabel ? (
+              <Text style={[styles.timeText, {color: palette.textSecondary}]} numberOfLines={1}>
+                {estimatedTimeLabel}
               </Text>
-            </View>
-          ) : estimatedTimeLabel ? (
-            <Text style={[styles.timeText, {color: palette.textSecondary}]} numberOfLines={1}>
-              {estimatedTimeLabel}
-            </Text>
-          ) : null}
+            ) : null}
+
+            {latestTick !== null ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isAtLatest}
+                accessibilityLabel={
+                  isAtLatest
+                    ? t('components.historyScrubber.latestStatusAt')
+                    : t('components.historyScrubber.jumpToLatestA11y', {
+                        tick: formatNumber(latestTick, 'full', locale),
+                      })
+                }
+                onPress={() => {
+                  if (isAtLatest) return;
+                  void Haptics.selectionAsync();
+                  onSeekTick(latestTick);
+                }}
+                style={({pressed}) => [
+                  styles.latestPill,
+                  {
+                    backgroundColor: isAtLatest ? 'transparent' : subtleBg,
+                    opacity: pressed ? 0.68 : 1,
+                  },
+                ]}>
+                <View
+                  style={[
+                    styles.latestDot,
+                    isAtLatest
+                      ? {backgroundColor: activeAccent}
+                      : {borderWidth: 1.5, borderColor: activeAccent, backgroundColor: 'transparent'},
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.latestPillText,
+                    {color: isAtLatest ? activeAccent : palette.textSecondary},
+                  ]}
+                  numberOfLines={1}>
+                  {t('components.historyScrubber.latestStatusAt')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
           <Text
             style={[styles.chunkRangeText, {color: palette.textMuted}]}
             numberOfLines={1}
@@ -319,13 +683,14 @@ export function RoomHistoryScrubber({
         </View>
       </View>
 
-      {/* Row 2: Smooth Tap & Drag Chunk Scrubber */}
+      {/* Row 2: Continuous Multi-Chunk Timeline + SVG Combat Waveform */}
       <View
         ref={trackRef}
         onLayout={evt => {
           const width = evt.nativeEvent.layout.width;
           if (width > 0) {
             trackMetricsRef.current.width = width;
+            setTrackWidth(prev => (Math.abs(prev - width) > 0.5 ? width : prev));
           }
           trackRef.current?.measureInWindow((x: number, _y: number, measuredWidth: number) => {
             if (measuredWidth > 0) {
@@ -338,39 +703,63 @@ export function RoomHistoryScrubber({
         onResponderTerminationRequest={() => false}
         onResponderGrant={handleTrackGrant}
         onResponderMove={handleTrackMove}
+        onResponderRelease={handleTrackRelease}
+        onResponderTerminate={handleTrackRelease}
         accessibilityRole="adjustable"
         accessibilityLabel={t('components.historyScrubber.scrubberA11y')}
         style={styles.scrubberHitArea}>
-        <View style={[styles.scrubberTrack, {backgroundColor: subtleBg}]}>
-          <View
-            style={[
-              styles.scrubberFill,
-              {
-                width: `${progressRatio * 100}%`,
-                backgroundColor: activeAccent,
-              },
-            ]}
-          />
-        </View>
+        {renderWaveformSvg()}
         <View
           pointerEvents="none"
           style={[
             styles.scrubberThumb,
             {
               left: `${progressRatio * 100}%`,
+              width: thumbSize,
+              height: thumbSize,
+              borderRadius: thumbSize / 2,
+              marginLeft: -thumbSize / 2,
+              top: RAIL_CENTER_Y - thumbSize / 2,
               backgroundColor: '#FFFFFF',
               borderColor: activeAccent,
+              borderWidth: isScrubbing ? 3 : 2.5,
             },
           ]}
         />
       </View>
 
-      {/* Row 3: Centered Transport Controls + Speed Cycle */}
+      {/* Row 3: Window Span Capsule + Centered Transport Controls + Speed Cycle */}
       <View style={styles.controlsRow}>
         <View style={styles.sideSlot}>
-          <Text style={[styles.offsetBadge, {color: palette.textMuted}]} numberOfLines={1}>
-            +{Math.max(0, clampedTick - rangeStart)}/{rangeSpan}
-          </Text>
+          {isDemo ? (
+            <View
+              accessibilityLabel={t('components.historyScrubber.windowSpanBadgeA11y', {
+                span: windowSpanLabel,
+              })}
+              style={[styles.windowPill, {backgroundColor: subtleBg}]}>
+              <Text style={[styles.windowPillText, {color: palette.textSecondary}]} numberOfLines={1}>
+                {windowSpanLabel}
+              </Text>
+            </View>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('components.historyScrubber.cycleWindowA11y', {
+                span: windowSpanLabel,
+              })}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onCycleWindowChunks();
+              }}
+              style={({pressed}) => [
+                styles.windowPill,
+                {backgroundColor: subtleBg, opacity: pressed ? 0.68 : 1},
+              ]}>
+              <Text style={[styles.windowPillText, {color: palette.textPrimary}]} numberOfLines={1}>
+                {windowSpanLabel}
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.transportCenter}>
@@ -388,7 +777,9 @@ export function RoomHistoryScrubber({
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
             <ChevronsLeft size={12} color={palette.textPrimary} />
-            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
+            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>
+              {safeChunkSize}
+            </Text>
           </Pressable>
 
           <Pressable
@@ -461,7 +852,9 @@ export function RoomHistoryScrubber({
               styles.stepBtn,
               {backgroundColor: subtleBg, opacity: pressed ? 0.65 : 1},
             ]}>
-            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>100</Text>
+            <Text style={[styles.stepBtnText, {color: palette.textPrimary}]}>
+              {safeChunkSize}
+            </Text>
             <ChevronsRight size={12} color={palette.textPrimary} />
           </Pressable>
         </View>
@@ -488,6 +881,70 @@ export function RoomHistoryScrubber({
   const modalCardBg = isDark ? palette.bgElevated : palette.bgCard;
   const inputBg = isDark ? palette.bgTertiary : palette.bgMuted;
 
+  const renderScrubBubble = () => {
+    if (compact || !isScrubbing || !currentSummary) return null;
+    const {isBuffered, hasCombat, damage, structureDamage, heal, deaths} = currentSummary;
+
+    return (
+      <View
+        pointerEvents="none"
+        style={[
+          styles.previewBubble,
+          {
+            left: bubbleLeft,
+            backgroundColor: bubbleBg,
+            borderColor: bubbleBorder,
+          },
+        ]}>
+        <View style={styles.previewTopRow}>
+          <Text style={[styles.previewTickText, {color: palette.textPrimary}]} numberOfLines={1}>
+            #{formatNumber(currentSummary.tick, 'full', locale)}
+          </Text>
+          {previewTimeLabel ? (
+            <Text style={[styles.previewTimeText, {color: palette.textSecondary}]} numberOfLines={1}>
+              {previewTimeLabel}
+            </Text>
+          ) : null}
+        </View>
+
+        {!isBuffered ? (
+          <Text style={[styles.previewMutedText, {color: palette.textSecondary}]} numberOfLines={1}>
+            {t('components.historyScrubber.previewReleaseToLoad')}
+          </Text>
+        ) : hasCombat ? (
+          <View style={styles.previewCombatRow}>
+            {damage > 0 || structureDamage > 0 ? (
+              <Swords size={11} color={damage > 0 ? palette.danger : palette.warning} />
+            ) : null}
+            {damage > 0 ? (
+              <Text style={[styles.previewStatText, {color: palette.danger}]} numberOfLines={1}>
+                -{formatNumber(damage, 'compact', locale)}
+              </Text>
+            ) : structureDamage > 0 ? (
+              <Text style={[styles.previewStatText, {color: palette.warning}]} numberOfLines={1}>
+                -{formatNumber(structureDamage, 'compact', locale)}
+              </Text>
+            ) : null}
+            {heal > 0 ? (
+              <Text style={[styles.previewStatText, {color: palette.success}]} numberOfLines={1}>
+                +{formatNumber(heal, 'compact', locale)}
+              </Text>
+            ) : null}
+            {deaths > 0 ? (
+              <Text style={[styles.previewStatText, {color: palette.danger}]} numberOfLines={1}>
+                · {t('components.historyScrubber.previewDeathsShort', {count: deaths})}
+              </Text>
+            ) : null}
+          </View>
+        ) : (
+          <Text style={[styles.previewMutedText, {color: palette.textMuted}]} numberOfLines={1}>
+            {t('components.historyScrubber.previewCalm')}
+          </Text>
+        )}
+      </View>
+    );
+  };
+
   return (
     <>
       <View
@@ -498,6 +955,7 @@ export function RoomHistoryScrubber({
             onHeightChange(Math.ceil(evt.nativeEvent.layout.height));
           }
         }}>
+        {renderScrubBubble()}
         {renderContainer(barContent, compact ? styles.compactShell : styles.fullShell)}
       </View>
 
@@ -675,6 +1133,58 @@ const styles = StyleSheet.create({
     right: 10,
     zIndex: 42,
   },
+  previewBubble: {
+    position: 'absolute',
+    bottom: '100%',
+    marginBottom: 8,
+    width: BUBBLE_WIDTH,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 3,
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 10,
+    zIndex: 50,
+  },
+  previewTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  previewTickText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  previewTimeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  previewCombatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexWrap: 'nowrap',
+  },
+  previewStatText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontFamily: MONO_FONT,
+    fontVariant: ['tabular-nums'],
+  },
+  previewMutedText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
   fullShell: {
     borderRadius: RADIUS.xl,
     borderCurve: 'continuous',
@@ -700,7 +1210,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 10,
     paddingBottom: 10,
-    gap: 7,
+    gap: 6,
   },
   metaRow: {
     flexDirection: 'row',
@@ -734,6 +1244,28 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 1,
   },
+  metaTopRightLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  latestPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+  },
+  latestDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.25,
+  },
+  latestPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
   chunkRangeText: {
     fontSize: 10.5,
     fontWeight: '600',
@@ -756,28 +1288,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   scrubberHitArea: {
-    height: 26,
+    height: TRACK_HIT_HEIGHT,
     marginHorizontal: 6,
     justifyContent: 'center',
     position: 'relative',
   },
-  scrubberTrack: {
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  scrubberFill: {
-    height: '100%',
-    borderRadius: 3,
+  scrubberSvg: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
   },
   scrubberThumb: {
     position: 'absolute',
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 2.5,
-    marginLeft: -9,
-    top: 4,
     shadowColor: '#000',
     shadowOpacity: 0.25,
     shadowRadius: 4,
@@ -791,16 +1313,25 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   sideSlot: {
-    minWidth: 42,
+    minWidth: 46,
     flexShrink: 0,
     justifyContent: 'center',
   },
   sideSlotRight: {
     alignItems: 'flex-end',
   },
-  offsetBadge: {
-    fontSize: 10.5,
-    fontWeight: '600',
+  windowPill: {
+    height: 30,
+    minWidth: 46,
+    paddingHorizontal: 8,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+  },
+  windowPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
     fontFamily: MONO_FONT,
     fontVariant: ['tabular-nums'],
   },

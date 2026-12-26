@@ -307,8 +307,8 @@ test('computeRoomCombatNumbers conservatively attributes kills and supports rang
   assert.deepEqual(
     computeRoomCombatNumbers({prevObjects: prev, currObjects: curr, prevTick: 200, currTick: 201}),
     [
-      {id: 'killedByTower:kill', x: 10, y: 10, kind: 'damage', amount: -320, slot: 0},
-      {id: 'killedByRma:kill', x: 23, y: 20, kind: 'damage', amount: -150, slot: 0},
+      {id: 'killedByTower:kill', x: 10, y: 10, kind: 'damage', amount: -320, slot: 0, isKill: true},
+      {id: 'killedByRma:kill', x: 23, y: 20, kind: 'damage', amount: -150, slot: 0, isKill: true},
     ],
   );
 });

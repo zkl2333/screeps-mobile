@@ -226,14 +226,16 @@ export default function RoomHistoryScreen() {
   const historyStoreShard = useRoomHistoryStore(s => s.shard);
   const historyTerrainEncoded = useRoomHistoryStore(s => s.terrainEncoded);
   const historyIsDemo = useRoomHistoryStore(s => s.isDemo);
+  const historyDemoFirstTick = useRoomHistoryStore(s => s.demoFirstTick);
   const historyLatestTick = useRoomHistoryStore(s => s.latestTick);
   const seekId = useRoomHistoryStore(s => s.seekId);
   const historyCurrentTick = useRoomHistoryStore(s => s.currentTick);
   const historyChunkBase = useRoomHistoryStore(s => s.chunkBase);
-  const historyChunkFirstTick = useRoomHistoryStore(s => s.chunkFirstTick);
-  const historyChunkLastTick = useRoomHistoryStore(s => s.chunkLastTick);
   const historyChunkSize = useRoomHistoryStore(s => s.chunkSize);
-  const historyChunkTimestamp = useRoomHistoryStore(s => s.chunkTimestamp);
+  const historyWindowChunks = useRoomHistoryStore(s => s.windowChunks);
+  const historyBufferedChunkBases = useRoomHistoryStore(s => s.bufferedChunkBases);
+  const historyChunkActivitiesByBase = useRoomHistoryStore(s => s.chunkActivitiesByBase);
+  const historyChunkTimestampsByBase = useRoomHistoryStore(s => s.chunkTimestampsByBase);
   const historyPlaying = useRoomHistoryStore(s => s.playing);
   const historySpeed = useRoomHistoryStore(s => s.speed);
   const historyLoading = useRoomHistoryStore(s => s.loading);
@@ -246,6 +248,8 @@ export default function RoomHistoryScreen() {
   const stepHistoryTick = useRoomHistoryStore(s => s.stepTick);
   const toggleHistoryPlay = useRoomHistoryStore(s => s.togglePlay);
   const cycleHistorySpeed = useRoomHistoryStore(s => s.cycleSpeed);
+  const cycleHistoryWindowChunks = useRoomHistoryStore(s => s.cycleWindowChunks);
+  const warmHistoryWindowChunks = useRoomHistoryStore(s => s.warmWindowChunks);
   const exitHistory = useRoomHistoryStore(s => s.exitHistory);
 
   const overview = useOverviewStore(s => s.overview);
@@ -445,6 +449,20 @@ export default function RoomHistoryScreen() {
       });
     },
     [closePlayerProfile, router],
+  );
+
+  const handleSeekHistoryTick = useCallback(
+    (tick: number) => {
+      void seekHistoryTick(tick);
+    },
+    [seekHistoryTick],
+  );
+
+  const handleStepHistoryTick = useCallback(
+    (delta: number) => {
+      void stepHistoryTick(delta);
+    },
+    [stepHistoryTick],
   );
 
   const handleBackToWorld = useCallback(() => {
@@ -959,13 +977,15 @@ export default function RoomHistoryScreen() {
 
       {/* Bottom History Playback Scrubber Floating Island */}
       <RoomHistoryScrubber
+        sessionKey={historyEnterId}
         currentTick={historyCurrentTick}
         latestTick={historyLatestTick}
-        chunkBase={historyChunkBase}
-        chunkFirstTick={historyChunkFirstTick}
-        chunkLastTick={historyChunkLastTick}
+        demoFirstTick={historyDemoFirstTick}
         chunkSize={historyChunkSize}
-        chunkTimestamp={historyChunkTimestamp}
+        windowChunks={historyWindowChunks}
+        bufferedChunkBases={historyBufferedChunkBases}
+        chunkActivitiesByBase={historyChunkActivitiesByBase}
+        chunkTimestampsByBase={historyChunkTimestampsByBase}
         playing={historyPlaying}
         speed={historySpeed}
         loading={historyLoading}
@@ -973,14 +993,12 @@ export default function RoomHistoryScreen() {
         compact={Boolean(effectiveSelectedTile)}
         bottomInset={insets.bottom}
         onHeightChange={setScrubberHeight}
-        onSeekTick={tick => {
-          void seekHistoryTick(tick);
-        }}
-        onStepTick={delta => {
-          void stepHistoryTick(delta);
-        }}
+        onSeekTick={handleSeekHistoryTick}
+        onStepTick={handleStepHistoryTick}
         onTogglePlay={toggleHistoryPlay}
         onCycleSpeed={cycleHistorySpeed}
+        onCycleWindowChunks={cycleHistoryWindowChunks}
+        onWarmWindow={warmHistoryWindowChunks}
       />
 
       {/* Room Display Options Sheet */}
