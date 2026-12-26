@@ -22,7 +22,7 @@ import {
 } from '@core/badge';
 import {resolveWebViewBadgeUri} from '@core/badge-cache';
 import {t as tCore} from '@core/i18n';
-import type {LiveRoomState, NormalizedLiveRoom} from '@core/live-room-state';
+import type {LiveRoomObject, LiveRoomState, NormalizedLiveRoom} from '@core/live-room-state';
 import {
   buildInjectBridgeScript,
   parseOfficialRendererMessage,
@@ -62,6 +62,8 @@ export interface OfficialRoomWebViewProps {
   shard?: string;
   terrainEncoded: string | null;
   roomState: LiveRoomState;
+  prevObjects?: Record<string, LiveRoomObject> | null;
+  prevTick?: number | null;
   enterId: number;
   seekId: number;
   historyReady: boolean;
@@ -89,6 +91,8 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       shard = '',
       terrainEncoded,
       roomState,
+      prevObjects,
+      prevTick,
       enterId,
       seekId,
       historyReady,
@@ -355,6 +359,7 @@ export const OfficialRoomWebView = forwardRef<LiveRoomCanvasHandle, OfficialRoom
       active: webViewReady && !fallbackReason && isFocused, server: serverUrl, mode: `history:${seekId}`, authMode, enterId,
       viewId: webViewKey, roomName: resolvedRoomName, shard: resolvedShard, trusted,
       roomState, encodedTerrain: terrainEncoded, currentUserId, ownerBadgeMap,
+      prevObjects, prevTick,
       allowFallbackBadges: authMode !== 'live' || !serverUrl,
       tickDuration: tickDurationSeconds ?? undefined, baseline: baselineTickSeconds,
       layerOptions: layers, selectedTile, send: injectMessage,

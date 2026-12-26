@@ -373,6 +373,8 @@ export const components: DeepStringRecord<typeof enComponents> = {
     visualsDesc: '显示脚本绘制的图形、圈选与文本注释',
     effects: '显示动作射线与特效',
     effectsDesc: '显示攻击激光、治疗、建造、维修与升级光束',
+    showCombatNumbers: '伤害/治疗飘字',
+    showCombatNumbersDesc: '显示每 tick 净掉血、治疗与建筑受击数值，暂停回放时定格展示',
     grid: '50×50 坐标网格',
     gridDesc: '叠加细网格线辅助查看精确格子坐标',
   },

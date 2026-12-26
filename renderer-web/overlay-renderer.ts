@@ -8,7 +8,20 @@ export interface OverlayLayerOptions {
   visuals: boolean;
   grid: boolean;
   effects?: boolean;
+  showCombatNumbers?: boolean;
   labels?: boolean;
+}
+
+export interface RenderedCombatNumber {
+  x: number;
+  y: number;
+  kind: 'damage' | 'heal' | 'structureDamage';
+  amount: number;
+  slot: number;
+  /** Vertical float progress in [0, 1]. 0 = resting above tile (paused/start). */
+  progress: number;
+  /** Opacity in [0, 1]. */
+  alpha: number;
 }
 
 export interface OverlayTileCoord {
@@ -29,6 +42,7 @@ export interface DrawOverlayParams {
   layers: OverlayLayerOptions;
   visualStr: string;
   selectedTile: OverlayTileCoord | null;
+  combatNumbers?: RenderedCombatNumber[];
   clipRect?: {x: number; y: number; width: number; height: number} | null;
   /** @deprecated Native `@screeps/renderer` renders entity labels and speech bubbles directly. */
   objects?: unknown[];
@@ -470,11 +484,118 @@ function drawSelectedTile(
   ctx.restore();
 }
 
+const COMBAT_MIN_TILE_PX = 10;
+const COMBAT_FLOAT_TILES = 0.55;
+const COMBAT_COLOR_DAMAGE = '#FF4D4F';
+const COMBAT_COLOR_HEAL = '#4ADE80';
+const COMBAT_COLOR_STRUCTURE = '#FB923C';
+const COMBAT_STROKE_COLOR = 'rgba(0, 0, 0, 0.85)';
+
+function drawTinyShieldBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  fillColor: string,
+): void {
+  const halfW = size * 0.42;
+  const topY = y - size * 0.44;
+  const midY = y + size * 0.04;
+  const botY = y + size * 0.48;
+
+  ctx.beginPath();
+  ctx.moveTo(x, topY);
+  ctx.lineTo(x + halfW, topY + size * 0.14);
+  ctx.lineTo(x + halfW, midY);
+  ctx.quadraticCurveTo(x + halfW * 0.72, botY - size * 0.06, x, botY);
+  ctx.quadraticCurveTo(x - halfW * 0.72, botY - size * 0.06, x - halfW, midY);
+  ctx.lineTo(x - halfW, topY + size * 0.14);
+  ctx.closePath();
+
+  ctx.strokeStyle = COMBAT_STROKE_COLOR;
+  ctx.lineWidth = Math.max(1.8, size * 0.18);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+}
+
+function drawCombatNumbers(
+  ctx: CanvasRenderingContext2D,
+  items: RenderedCombatNumber[],
+  camera: CameraState,
+): void {
+  const {offsetX, offsetY, tilePx} = camera;
+  if (tilePx < COMBAT_MIN_TILE_PX) return;
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+
+  const unitFontPx = Math.max(10, Math.min(22, Math.round(tilePx * 0.42)));
+  const structureFontPx = Math.max(9, Math.min(18, Math.round(tilePx * 0.34)));
+  const slotStep = Math.max(unitFontPx * 1.18, tilePx * 0.48);
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || !Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+    if (!Number.isFinite(item.amount) || item.amount === 0) continue;
+    const alpha = Math.max(0, Math.min(1, Number.isFinite(item.alpha) ? item.alpha : 0));
+    if (alpha <= 0.01) continue;
+
+    const progress = Math.max(0, Math.min(1, Number.isFinite(item.progress) ? item.progress : 0));
+    const slot = Number.isFinite(item.slot) && item.slot > 0 ? item.slot : 0;
+    const isStructure = item.kind === 'structureDamage';
+    const fontPx = isStructure ? structureFontPx : unitFontPx;
+    const text =
+      item.kind === 'heal'
+        ? `+${Math.round(Math.abs(item.amount))}`
+        : `-${Math.round(Math.abs(item.amount))}`;
+    const fillColor =
+      item.kind === 'heal'
+        ? COMBAT_COLOR_HEAL
+        : isStructure
+          ? COMBAT_COLOR_STRUCTURE
+          : COMBAT_COLOR_DAMAGE;
+
+    const cx = offsetX + (item.x + 0.5) * tilePx;
+    const baseY = offsetY + (item.y - 0.05) * tilePx;
+    const cy = baseY - slot * slotStep - progress * (COMBAT_FLOAT_TILES * tilePx);
+
+    ctx.globalAlpha = alpha;
+    ctx.font = `800 ${fontPx}px ${DEFAULT_FONT_FAMILY}`;
+    ctx.strokeStyle = COMBAT_STROKE_COLOR;
+    ctx.lineWidth = Math.max(2.4, fontPx * 0.24);
+    ctx.fillStyle = fillColor;
+
+    if (isStructure) {
+      const textWidth = ctx.measureText(text).width;
+      const badgeSize = Math.max(7, fontPx * 0.68);
+      const gap = Math.max(2, fontPx * 0.2);
+      const totalWidth = badgeSize + gap + textWidth;
+      const startX = cx - totalWidth / 2;
+      drawTinyShieldBadge(ctx, startX + badgeSize / 2, cy, badgeSize, fillColor);
+      ctx.textAlign = 'left';
+      const textX = startX + badgeSize + gap;
+      ctx.strokeText(text, textX, cy);
+      ctx.fillText(text, textX, cy);
+    } else {
+      ctx.textAlign = 'center';
+      ctx.strokeText(text, cx, cy);
+      ctx.fillText(text, cx, cy);
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawOverlayCanvas(
   ctx: CanvasRenderingContext2D,
   params: DrawOverlayParams,
 ): void {
-  const {width, height, camera, layers, visualStr, selectedTile, clipRect} = params;
+  const {width, height, camera, layers, visualStr, selectedTile, combatNumbers, clipRect} = params;
   ctx.clearRect(0, 0, width, height);
   if (!Number.isFinite(camera.tilePx) || camera.tilePx <= 0) return;
 
@@ -493,6 +614,9 @@ export function drawOverlayCanvas(
   }
   if (selectedTile) {
     drawSelectedTile(ctx, selectedTile, camera);
+  }
+  if (layers.showCombatNumbers !== false && combatNumbers && combatNumbers.length > 0) {
+    drawCombatNumbers(ctx, combatNumbers, camera);
   }
 
   if (clipRect) {

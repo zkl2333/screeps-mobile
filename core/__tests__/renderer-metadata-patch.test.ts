@@ -208,15 +208,23 @@ test('normalizeOfficialRendererLayerOptions migrates legacy labels field and val
     showDecorations: false,
   });
   assert.equal(disabledDecorations.showDecorations, false);
+  assert.equal(disabledDecorations.showCombatNumbers, DEFAULT_OFFICIAL_RENDERER_LAYERS.showCombatNumbers);
+
+  const disabledCombat = normalizeOfficialRendererLayerOptions({
+    showCombatNumbers: false,
+  });
+  assert.equal(disabledCombat.showCombatNumbers, false);
 
   const fallback = normalizeOfficialRendererLayerOptions({
     lighting: 'ultra',
     swampTexture: 'invalid',
     showDecorations: 'yes',
+    showCombatNumbers: 'yes',
   });
   assert.equal(fallback.lighting, 'normal');
   assert.equal(fallback.swampTexture, 'animated');
   assert.equal(fallback.showDecorations, true);
+  assert.equal(fallback.showCombatNumbers, true);
 });
 
 test('patchSpawnMetadataForSafeSpawningAndLighting clamps spawningAngle safely and marks glow processor once', () => {

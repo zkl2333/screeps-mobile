@@ -3,7 +3,7 @@ import {create} from 'zustand';
 
 import type {OfficialBadgeParams} from '@core/badge';
 import {t} from '@core/i18n';
-import type {LiveRoomState, LiveRoomUser} from '@core/live-room-state';
+import type {LiveRoomObject, LiveRoomState, LiveRoomUser} from '@core/live-room-state';
 import {
   buildChunkFrameCache,
   createDemoHistorySession,
@@ -152,6 +152,8 @@ interface RoomHistoryStoreState {
   loading: boolean;
   error: string | null;
   roomState: LiveRoomState | null;
+  prevObjects: Record<string, LiveRoomObject> | null;
+  prevTick: number | null;
   usersCache: Record<string, LiveRoomUser>;
 
   enterHistory: (
@@ -353,6 +355,34 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       });
   };
 
+  const lookupPrevFrame = (
+    shard: string,
+    roomName: string,
+    targetTick: number,
+    chunkSize: number,
+    currentCache: HistoryChunkFrameCache,
+  ): {prevObjects: Record<string, LiveRoomObject> | null; prevTick: number | null} => {
+    const wantedPrevTick = targetTick - 1;
+    if (wantedPrevTick < 0) return {prevObjects: null, prevTick: null};
+    if (wantedPrevTick >= currentCache.base && wantedPrevTick < currentCache.base + chunkSize) {
+      const frame = currentCache.frames[wantedPrevTick];
+      return frame
+        ? {prevObjects: frame, prevTick: wantedPrevTick}
+        : {prevObjects: null, prevTick: null};
+    }
+    const prevBase = getHistoryChunkBase(wantedPrevTick, chunkSize);
+    const key = chunkCacheKey(activeParams, shard, roomName, prevBase);
+    const prevChunk =
+      chunkLruCache.get(key) ??
+      (activeParams?.mode === 'live'
+        ? getCachedHistoryChunk(activeParams.serverUrl, shard, roomName, prevBase)
+        : null);
+    const frame = prevChunk?.frames[wantedPrevTick];
+    return frame
+      ? {prevObjects: frame, prevTick: wantedPrevTick}
+      : {prevObjects: null, prevTick: null};
+  };
+
   const applyFrameFromCache = (
     cache: HistoryChunkFrameCache,
     requestedTick: number,
@@ -373,6 +403,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         chunkTimestamp: cache.timestamp,
         loading: false,
         playing: false,
+        prevObjects: null,
+        prevTick: null,
         error: t('stores.roomHistory.chunkNoRenderableFrames', {base: cache.base}),
       });
       return 'failed';
@@ -384,6 +416,14 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       usersCache,
       resolvedTick,
     );
+    const state = get();
+    const {prevObjects, prevTick} = lookupPrevFrame(
+      state.shard ?? '',
+      state.roomName ?? cache.room,
+      resolvedTick,
+      state.chunkSize || HISTORY_CHUNK_SIZE,
+      cache,
+    );
 
     set({
       currentTick: resolvedTick,
@@ -394,6 +434,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
       loading: false,
       error: null,
       roomState: liveState,
+      prevObjects,
+      prevTick,
     });
 
     if (activeParams && cache.userIds.length > 0) {
@@ -634,6 +676,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
     loading: false,
     error: null,
     roomState: null,
+    prevObjects: null,
+    prevTick: null,
     usersCache: {},
 
     enterHistory: async (params, rawRoomName, rawShard, initialTick = null, seedTerrain = null) => {
@@ -732,6 +776,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
           loading: true,
           error: null,
           roomState: null,
+          prevObjects: null,
+          prevTick: null,
           usersCache: demoUsers,
         });
 
@@ -769,6 +815,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         loading: true,
         error: null,
         roomState: null,
+        prevObjects: null,
+        prevTick: null,
         usersCache: seededUsers,
       });
 
@@ -986,6 +1034,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         loading: false,
         error: null,
         roomState: null,
+        prevObjects: null,
+        prevTick: null,
       });
     },
 
@@ -1018,6 +1068,8 @@ export const useRoomHistoryStore = create<RoomHistoryStoreState>((set, get) => {
         loading: false,
         error: null,
         roomState: null,
+        prevObjects: null,
+        prevTick: null,
         usersCache: {},
       });
     },

@@ -239,6 +239,8 @@ export default function RoomHistoryScreen() {
   const historyLoading = useRoomHistoryStore(s => s.loading);
   const historyError = useRoomHistoryStore(s => s.error);
   const historyRoomState = useRoomHistoryStore(s => s.roomState);
+  const historyPrevObjects = useRoomHistoryStore(s => s.prevObjects);
+  const historyPrevTick = useRoomHistoryStore(s => s.prevTick);
   const enterHistory = useRoomHistoryStore(s => s.enterHistory);
   const seekHistoryTick = useRoomHistoryStore(s => s.seekToTick);
   const stepHistoryTick = useRoomHistoryStore(s => s.stepTick);
@@ -513,6 +515,8 @@ export default function RoomHistoryScreen() {
           shard={activeShard}
           terrainEncoded={terrainEncoded}
           roomState={roomState}
+          prevObjects={isHistoryStoreMatched ? historyPrevObjects : null}
+          prevTick={isHistoryStoreMatched ? historyPrevTick : null}
           normalized={normalized}
           gameTime={roomState.gameTime}
           currentUserId={effectiveUserId}

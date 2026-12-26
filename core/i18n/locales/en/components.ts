@@ -370,6 +370,8 @@ export const components = {
     visualsDesc: 'Show script-drawn shapes, highlights, and text labels',
     effects: 'Show Action Beams & FX',
     effectsDesc: 'Show attack lasers, heal, build, repair, and upgrade beams',
+    showCombatNumbers: 'Combat Numbers',
+    showCombatNumbersDesc: 'Show net damage, heal, and structure hit numbers (stays static when paused)',
     grid: '50×50 Coordinate Grid',
     gridDesc: 'Overlay subtle grid lines to inspect exact tile coordinates',
   },

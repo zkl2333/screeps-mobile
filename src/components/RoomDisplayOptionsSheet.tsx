@@ -51,6 +51,7 @@ function isDefaultLayers(layers: LiveRoomLayerOptions): boolean {
     layers.showDecorations === DEFAULT_LIVE_ROOM_LAYERS.showDecorations &&
     layers.visuals === DEFAULT_LIVE_ROOM_LAYERS.visuals &&
     layers.effects === DEFAULT_LIVE_ROOM_LAYERS.effects &&
+    layers.showCombatNumbers === DEFAULT_LIVE_ROOM_LAYERS.showCombatNumbers &&
     layers.grid === DEFAULT_LIVE_ROOM_LAYERS.grid &&
     layers.maxDpr === DEFAULT_LIVE_ROOM_LAYERS.maxDpr &&
     layers.maxFps === DEFAULT_LIVE_ROOM_LAYERS.maxFps &&
@@ -188,6 +189,11 @@ export function RoomDisplayOptionsSheet({
       key: 'effects',
       label: t('components.roomDisplayOptions.effects'),
       desc: t('components.roomDisplayOptions.effectsDesc'),
+    },
+    {
+      key: 'showCombatNumbers',
+      label: t('components.roomDisplayOptions.showCombatNumbers'),
+      desc: t('components.roomDisplayOptions.showCombatNumbersDesc'),
     },
     {
       key: 'grid',

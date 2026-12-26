@@ -21,6 +21,7 @@ import {
   type LiveRoomState,
 } from './live-room-state.ts';
 import type {NormalizedRoomDecorationItem} from './room-decorations.ts';
+import type {RoomCombatNumber} from './room-combat-numbers.ts';
 import type {
   SeamlessFocusChangeReason,
   SeamlessInitWorldPayload,
@@ -58,6 +59,7 @@ export interface OfficialRendererLayerOptions {
   showDecorations: boolean;
   visuals: boolean;
   effects: boolean;
+  showCombatNumbers: boolean;
   grid: boolean;
   maxDpr: RoomDprCap;
   maxFps: RoomTargetFps;
@@ -77,6 +79,7 @@ export const DEFAULT_OFFICIAL_RENDERER_LAYERS: OfficialRendererLayerOptions = {
   showDecorations: true,
   visuals: true,
   effects: true,
+  showCombatNumbers: true,
   grid: false,
   maxDpr: DEFAULT_ROOM_DPR_CAP,
   maxFps: DEFAULT_ROOM_TARGET_FPS,
@@ -157,6 +160,10 @@ export function normalizeOfficialRendererLayerOptions(
       typeof obj.showDecorations === 'boolean' ? obj.showDecorations : base.showDecorations,
     visuals: typeof obj.visuals === 'boolean' ? obj.visuals : base.visuals,
     effects: typeof obj.effects === 'boolean' ? obj.effects : base.effects,
+    showCombatNumbers:
+      typeof obj.showCombatNumbers === 'boolean'
+        ? obj.showCombatNumbers
+        : base.showCombatNumbers,
     grid: typeof obj.grid === 'boolean' ? obj.grid : base.grid,
     maxDpr: isRoomDprCap(obj.maxDpr) ? obj.maxDpr : (legacyQuality?.maxDpr ?? base.maxDpr),
     maxFps: isRoomTargetFps(obj.maxFps) ? obj.maxFps : (legacyQuality?.maxFps ?? base.maxFps),
@@ -206,6 +213,7 @@ export interface OfficialRendererFramePayload {
   layerOptions?: OfficialRendererLayerOptions;
   selectedTile?: OfficialRendererTileCoord | null;
   decorations?: NormalizedRoomDecorationItem[];
+  combatNumbers?: RoomCombatNumber[];
   isReset?: boolean;
 }
 

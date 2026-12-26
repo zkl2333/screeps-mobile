@@ -19,6 +19,7 @@ import {
   type OfficialRendererSetDecorationsPayload,
 } from '../core/official-renderer-bridge.ts';
 import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
+import type {RoomCombatNumber} from '../core/room-combat-numbers.ts';
 import {
   patchControllerMetadataForSafeMode,
   patchCreepMetadataForAccurateResourceOverlay,
@@ -63,6 +64,7 @@ import {
   drawOverlayCanvas,
   type CameraState,
   type OverlayTileCoord,
+  type RenderedCombatNumber,
 } from './overlay-renderer.ts';
 import {
   attachSeamlessGestures,
@@ -106,6 +108,8 @@ type HostMode = 'singleRoom' | 'seamlessWorld';
 const SCREEPS_CELL_SIZE = 100;
 const SCREEPS_VIEW_BOX = 5000;
 const WEBGL_PREWARM_DELAY_MS = 350;
+const COMBAT_FLOAT_DURATION_MS = 1000;
+const MAX_ACTIVE_COMBAT_NUMBERS = 80;
 
 const ACTION_EFFECT_KEYS = [
   'attack',
@@ -224,6 +228,11 @@ class OfficialRoomHost {
     ...DEFAULT_OFFICIAL_RENDERER_LAYERS,
   };
   private selectedTile: OverlayTileCoord | null = null;
+  private combatNumbers: Array<RoomCombatNumber & {startedAt: number}> = [];
+  private latestTickCombatNumbers: RoomCombatNumber[] = [];
+  private combatStatic = false;
+  private combatRafId: number | null = null;
+  private combatLastDrawAt = 0;
   private latestVisualStr = '';
   private latestObjects: Array<Record<string, any>> = [];
   private latestUsers: Record<string, RendererUserRecord> = {};
@@ -325,6 +334,7 @@ class OfficialRoomHost {
 
     this.cancelPendingSeamlessRender();
     this.cancelWebGLPrewarm();
+    this.stopCombatLoop();
     this.worldRenderer.destroy();
 
     window.removeEventListener('resize', this.handleResize);
@@ -731,6 +741,199 @@ class OfficialRoomHost {
     this.previewRevision = rev.objectRev;
   }
 
+  private stopCombatLoop(): void {
+    if (this.combatRafId !== null) {
+      cancelAnimationFrame(this.combatRafId);
+      this.combatRafId = null;
+    }
+  }
+
+  private clearCombatNumbers(): void {
+    this.stopCombatLoop();
+    this.combatNumbers = [];
+    this.latestTickCombatNumbers = [];
+    this.combatStatic = false;
+    this.combatLastDrawAt = 0;
+  }
+
+  private resolveCombatDrawIntervalMs(): number {
+    const maxFps = this.layers.maxFps;
+    if (maxFps === 'native') return 0;
+    return 1000 / Math.max(1, maxFps);
+  }
+
+  private pruneExpiredCombatNumbers(now: number): boolean {
+    if (this.combatStatic || this.combatNumbers.length === 0) return false;
+    const before = this.combatNumbers.length;
+    this.combatNumbers = this.combatNumbers.filter(
+      item => now - item.startedAt < COMBAT_FLOAT_DURATION_MS,
+    );
+    return this.combatNumbers.length !== before;
+  }
+
+  private redrawCombatOverlay(): void {
+    if (this.mode === 'seamlessWorld') {
+      if (!this.liveStageVisible) return;
+      const displayRoom = this.focusedRoom ?? this.leavingRoom;
+      const clipRect = displayRoom
+        ? computeRoomScreenRect(displayRoom, this.seamlessCamera)
+        : null;
+      this.drawOverlay(clipRect);
+    } else {
+      this.drawOverlay();
+    }
+  }
+
+  private ensureCombatLoop(): void {
+    if (
+      this.combatRafId !== null ||
+      this.destroyed ||
+      !this.foreground ||
+      this.paused ||
+      this.combatStatic ||
+      !this.layers.showCombatNumbers ||
+      this.combatNumbers.length === 0
+    ) {
+      return;
+    }
+
+    const tick = () => {
+      this.combatRafId = null;
+      if (
+        this.destroyed ||
+        !this.foreground ||
+        this.paused ||
+        this.combatStatic ||
+        !this.layers.showCombatNumbers
+      ) {
+        return;
+      }
+
+      const now = performance.now();
+      const pruned = this.pruneExpiredCombatNumbers(now);
+      if (this.combatNumbers.length === 0) {
+        if (pruned) {
+          this.redrawCombatOverlay();
+        }
+        return;
+      }
+
+      const minIntervalMs = this.resolveCombatDrawIntervalMs();
+      if (minIntervalMs <= 0 || now - this.combatLastDrawAt >= minIntervalMs) {
+        this.combatLastDrawAt = now;
+        this.redrawCombatOverlay();
+      }
+      this.combatRafId = requestAnimationFrame(tick);
+    };
+
+    this.combatRafId = requestAnimationFrame(tick);
+  }
+
+  private buildRenderedCombatNumbers(now: number): RenderedCombatNumber[] | undefined {
+    if (!this.layers.showCombatNumbers || this.combatNumbers.length === 0) {
+      return undefined;
+    }
+    if (this.combatStatic) {
+      return this.combatNumbers.map(item => ({
+        x: item.x,
+        y: item.y,
+        kind: item.kind,
+        amount: item.amount,
+        slot: item.slot,
+        progress: 0,
+        alpha: 1,
+      }));
+    }
+
+    const active: Array<RoomCombatNumber & {startedAt: number}> = [];
+    const rendered: RenderedCombatNumber[] = [];
+    for (let i = 0; i < this.combatNumbers.length; i++) {
+      const item = this.combatNumbers[i];
+      const elapsed = Math.max(0, now - item.startedAt);
+      const t = elapsed / COMBAT_FLOAT_DURATION_MS;
+      if (t >= 1) continue;
+      active.push(item);
+      // Soft ease-out upward float; crisp in the first half, fade out in the second half
+      const progress = 1 - (1 - t) * (1 - t);
+      const alpha = t < 0.5 ? 1 : Math.max(0, 1 - (t - 0.5) / 0.5);
+      rendered.push({
+        x: item.x,
+        y: item.y,
+        kind: item.kind,
+        amount: item.amount,
+        slot: item.slot,
+        progress,
+        alpha,
+      });
+    }
+    this.combatNumbers = active;
+    return rendered.length > 0 ? rendered : undefined;
+  }
+
+  private applyCombatNumbersFromPayload(
+    items: RoomCombatNumber[] | undefined,
+    isRoomSwitch: boolean,
+  ): void {
+    if (isRoomSwitch) {
+      this.clearCombatNumbers();
+    }
+    if (!Array.isArray(items)) return;
+
+    this.latestTickCombatNumbers = items;
+    if (this.paused) {
+      this.stopCombatLoop();
+      this.combatStatic = true;
+      this.combatNumbers = items.map(item => ({...item, startedAt: 0}));
+      return;
+    }
+
+    if (items.length === 0) {
+      if (this.combatStatic) {
+        this.combatNumbers = [];
+        this.combatStatic = false;
+        this.stopCombatLoop();
+      }
+      return;
+    }
+
+    const now = performance.now();
+    if (this.combatStatic) {
+      this.combatNumbers = [];
+      this.combatStatic = false;
+    } else {
+      this.pruneExpiredCombatNumbers(now);
+    }
+    const stamped = items.map(item => ({...item, startedAt: now}));
+    const merged = this.combatNumbers.concat(stamped);
+    this.combatNumbers =
+      merged.length > MAX_ACTIVE_COMBAT_NUMBERS
+        ? merged.slice(merged.length - MAX_ACTIVE_COMBAT_NUMBERS)
+        : merged;
+    this.combatLastDrawAt = now;
+    this.ensureCombatLoop();
+  }
+
+  private handleCombatPauseChange(wasPaused: boolean, nextPaused: boolean): void {
+    if (wasPaused === nextPaused) return;
+    if (nextPaused) {
+      this.stopCombatLoop();
+      if (this.latestTickCombatNumbers.length > 0) {
+        this.combatNumbers = this.latestTickCombatNumbers.map(item => ({...item, startedAt: 0}));
+        this.combatStatic = true;
+      } else {
+        this.combatNumbers = [];
+        this.combatStatic = false;
+      }
+      this.redrawCombatOverlay();
+    } else if (this.combatStatic && this.combatNumbers.length > 0) {
+      const now = performance.now();
+      this.combatStatic = false;
+      this.combatNumbers = this.combatNumbers.map(item => ({...item, startedAt: now}));
+      this.combatLastDrawAt = now;
+      this.ensureCombatLoop();
+    }
+  }
+
   private drawOverlay(
     clipRect?: {x: number; y: number; width: number; height: number} | null,
   ): void {
@@ -753,6 +956,7 @@ class OfficialRoomHost {
       layers: this.layers,
       visualStr: this.latestVisualStr,
       selectedTile: this.selectedTile,
+      combatNumbers: this.buildRenderedCombatNumbers(performance.now()),
       clipRect: clipRect ?? null,
     });
   }
@@ -1229,6 +1433,14 @@ class OfficialRoomHost {
       prev.showHostileCreepNames !== next.showHostileCreepNames ||
       prev.showCreepSpeech !== next.showCreepSpeech;
     const effectsChanged = prev.effects !== next.effects;
+    const combatNumbersChanged = prev.showCombatNumbers !== next.showCombatNumbers;
+    if (combatNumbersChanged) {
+      if (!next.showCombatNumbers) {
+        this.stopCombatLoop();
+      } else if (!this.combatStatic && !this.paused && this.foreground && this.combatNumbers.length > 0) {
+        this.ensureCombatLoop();
+      }
+    }
 
     if (this.webglReady && this.renderer) {
       this.syncWorldDisplayOptions();
@@ -1721,6 +1933,7 @@ class OfficialRoomHost {
     this.latestObjects = [];
     this.latestVisualStr = '';
     this.selectedTile = null;
+    this.clearCombatNumbers();
     this.activeDecorations = [];
     this.activeDecorationsRoomKey = null;
     this.pendingSeamlessDecorations = null;
@@ -1784,6 +1997,7 @@ class OfficialRoomHost {
     }
     if (msg?.type === 'foreground') {
       const wasForeground = this.foreground;
+      const wasPaused = this.paused;
       this.foreground = msg.payload;
       if (wasForeground !== this.foreground) this.syncMetrics();
       this.paused = msg.paused ?? this.paused;
@@ -1791,11 +2005,17 @@ class OfficialRoomHost {
       if (!this.foreground) {
         this.gestures?.cancelMotion();
         this.seamlessGestures?.cancelMotion();
+        this.stopCombatLoop();
         this.pauseLiveWebGL();
       } else if (!wasForeground) {
+        this.handleCombatPauseChange(wasPaused, this.paused);
+        if (!this.paused && !this.combatStatic && this.combatNumbers.length > 0) {
+          this.ensureCombatLoop();
+        }
         this.syncRendererSurface();
         this.requestRoomDraw();
       } else {
+        this.handleCombatPauseChange(wasPaused, this.paused);
         this.syncRenderLoop();
       }
       return;
@@ -1953,6 +2173,7 @@ class OfficialRoomHost {
     this.seamlessGestures?.cancelMotion();
     this.cancelPendingSeamlessRender();
     this.cancelWebGLPrewarm();
+    this.stopCombatLoop();
     this.worldRenderer.destroy();
 
     // Clear and pause any active live WebGL room
@@ -2545,6 +2766,7 @@ class OfficialRoomHost {
       }
       this.latestObjects = [];
       this.latestUsers = {};
+      this.clearCombatNumbers();
       this.activeRoomKey = roomKey;
       this.syncMetrics();
       this.appliedTerrainSig = null;
@@ -2655,6 +2877,7 @@ class OfficialRoomHost {
     }
     this.lastGameTime = nextGameTime;
     this.applyLatestStateToWebGL(tickDuration);
+    this.applyCombatNumbersFromPayload(payload.combatNumbers, isRoomSwitch);
     this.hasAppliedLiveObjects = true;
     const hasWalls = this.lastTerrainObjects.some(tile => tile.type === 'wall') ||
       this.latestObjects.some(obj => obj.type === 'constructedWall');

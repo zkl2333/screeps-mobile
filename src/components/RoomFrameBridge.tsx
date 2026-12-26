@@ -6,6 +6,8 @@ import {
   prepareOfficialRendererPayload, type OfficialRendererInboundMessage,
   type OfficialRendererOutboundMessage, type PrepareOfficialRendererPayloadParams,
 } from '@core/official-renderer-bridge';
+import {computeRoomCombatNumbers} from '@core/room-combat-numbers';
+import type {LiveRoomObject} from '@core/live-room-state';
 import {createRoomTickDurationEstimatorState, estimateNextTickDuration} from '@core/room-tick-duration';
 import {
   displayFlagsRev, planFrame, resolveRoomFeedback, roomFeedbackDelays, sameRoom,
@@ -31,6 +33,8 @@ interface Options extends PrepareOfficialRendererPayloadParams {
   focusId?: number;
   baseline: number;
   trusted: boolean;
+  prevObjects?: Record<string, LiveRoomObject> | null;
+  prevTick?: number | null;
   send: (message: OfficialRendererInboundMessage) => void;
   decorations: () => NormalizedRoomDecorationItem[] | undefined;
   sent: (reset: boolean) => void;
@@ -139,6 +143,22 @@ export function useRoomFrameBridge(options: Options) {
         payload.seq = seq;
         if (reset) payload.decorations = opts.decorations();
         payload.confirmedEmpty = trusted && payload.confirmedEmpty;
+        const hasExplicitPrev = opts.prevObjects !== undefined;
+        payload.combatNumbers = hasExplicitPrev
+          ? computeRoomCombatNumbers({
+              prevObjects: opts.prevObjects,
+              currObjects: state.objects,
+              prevTick: opts.prevTick ?? null,
+              currTick: state.gameTime,
+            })
+          : !reset && prior
+            ? computeRoomCombatNumbers({
+                prevObjects: prior.state.objects,
+                currObjects: state.objects,
+                prevTick: prior.state.gameTime,
+                currTick: state.gameTime,
+              })
+            : [];
         opts.send({type: reset ? 'setRoom' : 'updateFrame', payload});
       }
       estimator.current = estimate.state;

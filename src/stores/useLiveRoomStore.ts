@@ -82,6 +82,7 @@ export type LiveRoomBooleanLayerKey =
   | 'showDecorations'
   | 'visuals'
   | 'effects'
+  | 'showCombatNumbers'
   | 'grid';
 
 export interface LiveRoomTileCoord {

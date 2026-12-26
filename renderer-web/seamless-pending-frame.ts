@@ -4,6 +4,7 @@ import type {
   OfficialRendererTileCoord,
 } from '../core/official-renderer-bridge.ts';
 import type {NormalizedRoomDecorationItem} from '../core/room-decorations.ts';
+import type {RoomCombatNumber} from '../core/room-combat-numbers.ts';
 import type {OverlayUser} from './overlay-renderer.ts';
 
 export interface TerrainTileObject {
@@ -40,6 +41,7 @@ export interface RoomFramePayload {
   layerOptions?: Partial<OfficialRendererLayerOptions>;
   selectedTile?: OfficialRendererTileCoord | null;
   decorations?: NormalizedRoomDecorationItem[];
+  combatNumbers?: RoomCombatNumber[];
   isReset?: boolean;
 }
 
