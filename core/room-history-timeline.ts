@@ -51,6 +51,11 @@ export interface HistoryTickActivity {
   heal: number;
   deaths: number;
   score: number;
+  spawns: number;
+  builds: number;
+  rclChanges: number;
+  tombstones: number;
+  eventCount: number;
 }
 
 export interface HistoryChunkActivitySummary {
@@ -61,10 +66,15 @@ export interface HistoryChunkActivitySummary {
   totalStructureDamage: number;
   totalHeal: number;
   totalDeaths: number;
+  totalSpawns: number;
+  totalBuilds: number;
+  totalRclChanges: number;
+  totalTombstones: number;
+  totalEvents: number;
   activeTickCount: number;
 }
 
-export type HistoryWaveformKind = 'none' | 'combat' | 'heal' | 'structure';
+export type HistoryWaveformKind = 'none' | 'combat' | 'heal' | 'structure' | 'event';
 
 export interface HistoryWaveformBucket {
   index: number;
@@ -77,6 +87,11 @@ export interface HistoryWaveformBucket {
   structureDamage: number;
   heal: number;
   deaths: number;
+  spawns: number;
+  builds: number;
+  rclChanges: number;
+  tombstones: number;
+  eventCount: number;
 }
 
 export interface BuildTimelineWaveformBucketsParams {
@@ -108,6 +123,127 @@ export interface HistoryScrubPreviewSummary {
   heal: number;
   deaths: number;
   hasCombat: boolean;
+  spawns: number;
+  builds: number;
+  rclChanges: number;
+  tombstones: number;
+  eventCount: number;
+  hasEvent: boolean;
+}
+
+const NON_STRUCTURE_OBJECT_TYPES = new Set<string>([
+  'constructionSite',
+  'creep',
+  'powerCreep',
+  'tombstone',
+  'ruin',
+  'resource',
+  'nuke',
+]);
+
+function isFiniteCoord(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isRoomExitTile(x: number, y: number): boolean {
+  return x === 0 || x === 49 || y === 0 || y === 49;
+}
+
+function detectMilestoneEvents(
+  prevObjects: Record<string, LiveRoomObject>,
+  currObjects: Record<string, LiveRoomObject>,
+  deaths: number,
+): {
+  spawns: number;
+  builds: number;
+  rclChanges: number;
+  tombstones: number;
+  eventCount: number;
+} {
+  let spawns = 0;
+  let builds = 0;
+  let rclChanges = 0;
+  let tombstones = 0;
+
+  const currSpawnPositions: Array<{x: number; y: number}> = [];
+  const prevSpawningNames = new Set<string>();
+  const newStructureTiles = new Set<string>();
+
+  for (const [id, obj] of Object.entries(prevObjects)) {
+    if (!obj) continue;
+    if (obj.type === 'spawn' && obj.spawning && typeof obj.spawning === 'object') {
+      const name = typeof obj.spawning.name === 'string' ? obj.spawning.name.trim() : '';
+      if (name) prevSpawningNames.add(name);
+    } else if (obj.type === 'controller') {
+      const currObj = currObjects[id];
+      if (
+        currObj &&
+        currObj.type === 'controller' &&
+        typeof obj.level === 'number' &&
+        Number.isFinite(obj.level) &&
+        typeof currObj.level === 'number' &&
+        Number.isFinite(currObj.level) &&
+        currObj.level !== obj.level
+      ) {
+        rclChanges += 1;
+      }
+    }
+  }
+
+  for (const [id, obj] of Object.entries(currObjects)) {
+    if (!obj) continue;
+    if (obj.type === 'spawn' && isFiniteCoord(obj.x) && isFiniteCoord(obj.y)) {
+      currSpawnPositions.push({x: obj.x, y: obj.y});
+    }
+    if (id in prevObjects) continue;
+    if (
+      typeof obj.type === 'string' &&
+      !NON_STRUCTURE_OBJECT_TYPES.has(obj.type) &&
+      isFiniteCoord(obj.x) &&
+      isFiniteCoord(obj.y)
+    ) {
+      newStructureTiles.add(`${obj.x},${obj.y}`);
+    }
+  }
+
+  for (const [id, obj] of Object.entries(currObjects)) {
+    if (!obj || id in prevObjects) continue;
+
+    if (obj.type === 'creep' || obj.type === 'powerCreep') {
+      if (!isFiniteCoord(obj.x) || !isFiniteCoord(obj.y)) continue;
+      if (isRoomExitTile(obj.x, obj.y)) continue;
+
+      const nearSpawn = currSpawnPositions.some(
+        pos => Math.max(Math.abs(obj.x - pos.x), Math.abs(obj.y - pos.y)) <= 1,
+      );
+      const unitName = typeof obj.name === 'string' ? obj.name.trim() : '';
+      const matchedSpawning = unitName.length > 0 && prevSpawningNames.has(unitName);
+
+      if (nearSpawn || matchedSpawning) {
+        spawns += 1;
+      }
+    } else if (obj.type === 'tombstone' && deaths === 0) {
+      tombstones += 1;
+    }
+  }
+
+  if (newStructureTiles.size > 0) {
+    for (const [id, obj] of Object.entries(prevObjects)) {
+      if (!obj || obj.type !== 'constructionSite' || id in currObjects) continue;
+      if (!isFiniteCoord(obj.x) || !isFiniteCoord(obj.y)) continue;
+      if (newStructureTiles.has(`${obj.x},${obj.y}`)) {
+        builds += 1;
+      }
+    }
+  }
+
+  return {
+    spawns,
+    builds,
+    rclChanges,
+    tombstones,
+    eventCount: spawns + builds + rclChanges + tombstones,
+  };
 }
 
 function normalizePositiveChunkSize(chunkSize?: number): number {
@@ -330,6 +466,11 @@ export function computeChunkActivitySummary(
   let totalStructureDamage = 0;
   let totalHeal = 0;
   let totalDeaths = 0;
+  let totalSpawns = 0;
+  let totalBuilds = 0;
+  let totalRclChanges = 0;
+  let totalTombstones = 0;
+  let totalEvents = 0;
   let activeTickCount = 0;
 
   let prevObjects: Record<string, LiveRoomObject> | null = prevTailFrame ?? null;
@@ -353,36 +494,52 @@ export function computeChunkActivitySummary(
         currTick: tick,
       });
 
-      if (numbers.length > 0) {
-        let damage = 0;
-        let structureDamage = 0;
-        let heal = 0;
-        let deaths = 0;
+      let damage = 0;
+      let structureDamage = 0;
+      let heal = 0;
+      let deaths = 0;
 
-        for (let j = 0; j < numbers.length; j += 1) {
-          const item = numbers[j];
-          const absAmount = Math.abs(item.amount);
-          if (item.kind === 'damage') {
-            damage += absAmount;
-            if (item.isKill) deaths += 1;
-          } else if (item.kind === 'structureDamage') {
-            structureDamage += absAmount;
-          } else if (item.kind === 'heal') {
-            heal += absAmount;
-          }
+      for (let j = 0; j < numbers.length; j += 1) {
+        const item = numbers[j];
+        const absAmount = Math.abs(item.amount);
+        if (item.kind === 'damage') {
+          damage += absAmount;
+          if (item.isKill) deaths += 1;
+        } else if (item.kind === 'structureDamage') {
+          structureDamage += absAmount;
+        } else if (item.kind === 'heal') {
+          heal += absAmount;
         }
+      }
 
-        const score = damage + structureDamage * 0.25 + heal * 0.5 + deaths * 600;
-        if (score > 0) {
-          byTick[tick] = {damage, structureDamage, heal, deaths, score};
-          activeTickCount += 1;
-          totalDamage += damage;
-          totalStructureDamage += structureDamage;
-          totalHeal += heal;
-          totalDeaths += deaths;
-          if (score > maxScore) {
-            maxScore = score;
-          }
+      const score = damage + structureDamage * 0.25 + heal * 0.5 + deaths * 600;
+      const events = detectMilestoneEvents(prevObjects, currObjects, deaths);
+
+      if (score > 0 || events.eventCount > 0) {
+        byTick[tick] = {
+          damage,
+          structureDamage,
+          heal,
+          deaths,
+          score,
+          spawns: events.spawns,
+          builds: events.builds,
+          rclChanges: events.rclChanges,
+          tombstones: events.tombstones,
+          eventCount: events.eventCount,
+        };
+        activeTickCount += 1;
+        totalDamage += damage;
+        totalStructureDamage += structureDamage;
+        totalHeal += heal;
+        totalDeaths += deaths;
+        totalSpawns += events.spawns;
+        totalBuilds += events.builds;
+        totalRclChanges += events.rclChanges;
+        totalTombstones += events.tombstones;
+        totalEvents += events.eventCount;
+        if (score > maxScore) {
+          maxScore = score;
         }
       }
     }
@@ -399,6 +556,11 @@ export function computeChunkActivitySummary(
     totalStructureDamage,
     totalHeal,
     totalDeaths,
+    totalSpawns,
+    totalBuilds,
+    totalRclChanges,
+    totalTombstones,
+    totalEvents,
     activeTickCount,
   };
 }
@@ -408,18 +570,35 @@ function classifyWaveformKind(
   structureDamage: number,
   heal: number,
   deaths: number,
+  eventCount: number,
 ): HistoryWaveformKind {
   if (damage > 0 || deaths > 0) return 'combat';
   if (heal > 0) return 'heal';
   if (structureDamage > 0) return 'structure';
+  if (eventCount > 0) return 'event';
   return 'none';
+}
+
+function computeEventIntensity(
+  spawns: number,
+  builds: number,
+  rclChanges: number,
+  tombstones: number,
+  eventCount: number,
+): number {
+  if (eventCount <= 0) return 0;
+  const weight = spawns + tombstones + builds * 2 + rclChanges * 4;
+  if (weight <= 0) return 0.22;
+  const normalized = Math.min(1, Math.log1p(weight - 1) / Math.log1p(3));
+  return Math.max(0.18, Math.min(0.42, 0.22 + normalized * 0.2));
 }
 
 /**
  * Aggregates sparse chunk activity summaries into a fixed number of normalized waveform bars.
  *
- * Uses logarithmic compression (`Math.log1p`) with a minimum visible floor (`0.15`) for active
- * buckets so small skirmishes remain distinguishable next to large-scale raids.
+ * Combat kinds (`combat` / `heal` / `structure`) use logarithmic compression (`Math.log1p`)
+ * over combat scores only, mapped to `[0.22, 1.0]`. Non-combat milestone `event` bars are
+ * normalized independently into `[0.18, 0.42]` so they never distort or overshadow combat peaks.
  */
 export function buildTimelineWaveformBuckets(
   params: BuildTimelineWaveformBucketsParams,
@@ -446,6 +625,11 @@ export function buildTimelineWaveformBuckets(
     structureDamage: number;
     heal: number;
     deaths: number;
+    spawns: number;
+    builds: number;
+    rclChanges: number;
+    tombstones: number;
+    eventCount: number;
   }> = [];
 
   let windowPeakScore = 0;
@@ -465,6 +649,11 @@ export function buildTimelineWaveformBuckets(
     let structureDamage = 0;
     let heal = 0;
     let deaths = 0;
+    let spawns = 0;
+    let builds = 0;
+    let rclChanges = 0;
+    let tombstones = 0;
+    let eventCount = 0;
 
     for (let b = 0; b < bases.length; b += 1) {
       const base = bases[b];
@@ -483,6 +672,11 @@ export function buildTimelineWaveformBuckets(
         structureDamage += act.structureDamage;
         heal += act.heal;
         deaths += act.deaths;
+        spawns += act.spawns ?? 0;
+        builds += act.builds ?? 0;
+        rclChanges += act.rclChanges ?? 0;
+        tombstones += act.tombstones ?? 0;
+        eventCount += act.eventCount ?? 0;
         if (act.score > peakScore) {
           peakScore = act.score;
         }
@@ -503,31 +697,51 @@ export function buildTimelineWaveformBuckets(
       structureDamage,
       heal,
       deaths,
+      spawns,
+      builds,
+      rclChanges,
+      tombstones,
+      eventCount,
     });
   }
 
   const denom = Math.log1p(Math.max(windowPeakScore, 300));
   return rawBuckets.map(bucket => {
+    const kind = classifyWaveformKind(
+      bucket.damage,
+      bucket.structureDamage,
+      bucket.heal,
+      bucket.deaths,
+      bucket.eventCount,
+    );
     const intensity =
-      bucket.peakScore > 0
-        ? Math.max(0.15, Math.min(1, Math.log1p(bucket.peakScore) / denom))
-        : 0;
+      kind === 'combat' || kind === 'heal' || kind === 'structure'
+        ? Math.max(0.22, Math.min(1, Math.log1p(bucket.peakScore) / denom))
+        : kind === 'event'
+          ? computeEventIntensity(
+              bucket.spawns,
+              bucket.builds,
+              bucket.rclChanges,
+              bucket.tombstones,
+              bucket.eventCount,
+            )
+          : 0;
     return {
       index: bucket.index,
       startTick: bucket.startTick,
       endTick: bucket.endTick,
       buffered: bucket.buffered,
       intensity,
-      kind: classifyWaveformKind(
-        bucket.damage,
-        bucket.structureDamage,
-        bucket.heal,
-        bucket.deaths,
-      ),
+      kind,
       damage: bucket.damage,
       structureDamage: bucket.structureDamage,
       heal: bucket.heal,
       deaths: bucket.deaths,
+      spawns: bucket.spawns,
+      builds: bucket.builds,
+      rclChanges: bucket.rclChanges,
+      tombstones: bucket.tombstones,
+      eventCount: bucket.eventCount,
     };
   });
 }
@@ -592,6 +806,11 @@ export function resolveScrubPreviewSummary(
   let structureDamage = 0;
   let heal = 0;
   let deaths = 0;
+  let spawns = 0;
+  let builds = 0;
+  let rclChanges = 0;
+  let tombstones = 0;
+  let eventCount = 0;
 
   if (isBuffered) {
     const radius = resolveNeighborhoodRadius(windowSpan);
@@ -612,6 +831,11 @@ export function resolveScrubPreviewSummary(
         structureDamage += act.structureDamage;
         heal += act.heal;
         deaths += act.deaths;
+        spawns += act.spawns ?? 0;
+        builds += act.builds ?? 0;
+        rclChanges += act.rclChanges ?? 0;
+        tombstones += act.tombstones ?? 0;
+        eventCount += act.eventCount ?? 0;
       }
     }
   }
@@ -631,5 +855,11 @@ export function resolveScrubPreviewSummary(
     heal,
     deaths,
     hasCombat: damage > 0 || structureDamage > 0 || heal > 0 || deaths > 0,
+    spawns,
+    builds,
+    rclChanges,
+    tombstones,
+    eventCount,
+    hasEvent: eventCount > 0,
   };
 }

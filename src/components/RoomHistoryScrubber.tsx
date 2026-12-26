@@ -51,11 +51,11 @@ import {useTheme} from '@/theme/useTheme';
 
 const MONO_FONT = Platform.select({ios: 'Menlo', android: 'monospace'});
 
-const TRACK_HIT_HEIGHT = 34;
+const TRACK_HIT_HEIGHT = 38;
 const WAVEFORM_TOP = 2;
-const WAVEFORM_MAX_HEIGHT = 18;
+const WAVEFORM_MAX_HEIGHT = 22;
 const WAVEFORM_BASELINE_Y = WAVEFORM_TOP + WAVEFORM_MAX_HEIGHT;
-const RAIL_Y = 23;
+const RAIL_Y = 27;
 const RAIL_HEIGHT = 5;
 const RAIL_CENTER_Y = RAIL_Y + RAIL_HEIGHT / 2;
 const THUMB_SIZE = 16;
@@ -132,6 +132,7 @@ export function RoomHistoryScrubber({
   const borderCol = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)';
   const unbufferedRailColor = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)';
   const bufferedRailColor = isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.22)';
+  const bufferedBaselineTickColor = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.13)';
   const bubbleBg = isDark ? 'rgba(28, 30, 36, 0.96)' : 'rgba(255, 255, 255, 0.97)';
   const bubbleBorder = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.10)';
 
@@ -442,9 +443,10 @@ export function RoomHistoryScrubber({
     (kind: HistoryWaveformKind): string => {
       if (kind === 'combat') return palette.danger;
       if (kind === 'heal') return palette.success;
+      if (kind === 'event') return palette.accent;
       return palette.warning;
     },
-    [palette.danger, palette.success, palette.warning],
+    [palette.accent, palette.danger, palette.success, palette.warning],
   );
 
   const bottomOffset = Math.max(bottomInset, 10) + 6;
@@ -486,13 +488,28 @@ export function RoomHistoryScrubber({
         width={trackWidth}
         height={TRACK_HIT_HEIGHT}
         style={styles.scrubberSvg}>
-        {/* Waveform bars rising above the rail */}
+        {/* Waveform bars & buffered calm baseline ticks rising above the rail */}
         {waveformBuckets.map(bucket => {
-          if (bucket.intensity <= 0 || bucket.kind === 'none') return null;
-          const barH = Math.max(2.5, bucket.intensity * WAVEFORM_MAX_HEIGHT);
           const x = bucket.index * slotW + gap * 0.5;
+          if (bucket.kind === 'none') {
+            if (!bucket.buffered) return null;
+            return (
+              <Rect
+                key={bucket.index}
+                x={x}
+                y={WAVEFORM_BASELINE_Y - 2}
+                width={barW}
+                height={2}
+                rx={Math.min(1, barW / 2)}
+                fill={bufferedBaselineTickColor}
+              />
+            );
+          }
+          if (bucket.intensity <= 0) return null;
+          const barH = Math.max(2.5, bucket.intensity * WAVEFORM_MAX_HEIGHT);
           const y = WAVEFORM_BASELINE_Y - barH;
           const passed = x + barW <= progressX + 1;
+          const isEvent = bucket.kind === 'event';
           return (
             <Rect
               key={bucket.index}
@@ -502,7 +519,7 @@ export function RoomHistoryScrubber({
               height={barH}
               rx={Math.min(1.2, barW / 2)}
               fill={waveformColor(bucket.kind)}
-              fillOpacity={passed ? 0.95 : 0.72}
+              fillOpacity={isEvent ? (passed ? 0.78 : 0.5) : passed ? 0.98 : 0.78}
             />
           );
         })}
@@ -903,7 +920,38 @@ export function RoomHistoryScrubber({
 
   const renderScrubBubble = () => {
     if (compact || !isScrubbing || !currentSummary) return null;
-    const {isBuffered, hasCombat, damage, structureDamage, heal, deaths} = currentSummary;
+    const {
+      isBuffered,
+      hasCombat,
+      damage,
+      structureDamage,
+      heal,
+      deaths,
+      hasEvent,
+      spawns,
+      builds,
+      rclChanges,
+      tombstones,
+    } = currentSummary;
+
+    const eventParts: string[] = [];
+    if (hasEvent) {
+      if (rclChanges > 0) {
+        eventParts.push(t('components.historyScrubber.previewRclChange'));
+      }
+      if (builds > 0) {
+        eventParts.push(t('components.historyScrubber.previewBuildsShort', {count: builds}));
+      }
+      if (spawns > 0) {
+        eventParts.push(t('components.historyScrubber.previewSpawnsShort', {count: spawns}));
+      }
+      if (tombstones > 0) {
+        eventParts.push(
+          t('components.historyScrubber.previewTombstonesShort', {count: tombstones}),
+        );
+      }
+    }
+    const eventSummaryText = eventParts.slice(0, 3).join(' · ');
 
     return (
       <View
@@ -956,6 +1004,10 @@ export function RoomHistoryScrubber({
               </Text>
             ) : null}
           </View>
+        ) : eventSummaryText ? (
+          <Text style={[styles.previewMutedText, {color: palette.accent}]} numberOfLines={1}>
+            {eventSummaryText}
+          </Text>
         ) : (
           <Text style={[styles.previewMutedText, {color: palette.textMuted}]} numberOfLines={1}>
             {t('components.historyScrubber.previewCalm')}
