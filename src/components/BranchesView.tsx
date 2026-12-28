@@ -607,6 +607,8 @@ export function BranchesView({
         visible={Boolean(viewingModule)}
         animationType="slide"
         presentationStyle="pageSheet"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setViewingModule(null)}>
         {viewingModule && filteredCode ? (
           <SafeAreaView style={[styles.viewerContainer, {backgroundColor: palette.bgBase}]} edges={['top', 'bottom']}>
@@ -778,6 +780,8 @@ export function BranchesView({
         visible={Boolean(cloneSourceBranch)}
         transparent
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setCloneSourceBranch(null)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -852,6 +856,8 @@ export function BranchesView({
         visible={actionBranch !== null}
         transparent
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setActionBranch(null)}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setActionBranch(null)}>
           <SafeAreaView edges={['bottom']} style={styles.sheetSafeWrap}>

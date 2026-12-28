@@ -878,7 +878,7 @@ function SubmitBar({
         {
           borderTopColor: palette.separator,
           backgroundColor: palette.bgElevated,
-          paddingBottom: Math.max(bottomInset, SPACING.md),
+          paddingBottom: Platform.OS === 'android' ? bottomInset + SPACING.md : Math.max(bottomInset, SPACING.md),
         },
       ]}>
       {error || reason ? (
@@ -1291,7 +1291,9 @@ function ResourcePickerView({
         data={matches}
         keyExtractor={item => item.code}
         style={styles.pickerList}
-        contentContainerStyle={{paddingBottom: Math.max(bottomInset, SPACING.lg)}}
+        contentContainerStyle={{
+          paddingBottom: Platform.OS === 'android' ? bottomInset + SPACING.lg : Math.max(bottomInset, SPACING.lg),
+        }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         ItemSeparatorComponent={() => (
@@ -1750,7 +1752,9 @@ function Manage({
         pointerEvents={busy ? 'none' : 'auto'}
         contentContainerStyle={[
           styles.scrollBody,
-          readOnly && {paddingBottom: Math.max(bottomInset, SPACING.lg)},
+          readOnly && {
+            paddingBottom: Platform.OS === 'android' ? bottomInset + SPACING.lg : Math.max(bottomInset, SPACING.lg),
+          },
         ]}>
         <OrderSummary order={order} manage />
 

@@ -40,7 +40,13 @@ export function RoomActions({tools, paused, top, pause, history, layers, bookmar
           {Icon === Ellipsis && paused && <View style={[s.dot, {backgroundColor: p.warning}]}/>}
         </Pressable>
       ))}
-      <Modal transparent visible={more} animationType="fade" onRequestClose={() => setMore(false)}>
+      <Modal
+        transparent
+        visible={more}
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setMore(false)}>
         <Pressable style={s.scrim} onPress={() => setMore(false)}>
           <View style={[s.panel, {marginTop: top + 50, backgroundColor: p.bgElevated, borderColor: p.border}]}>
             {onToggleBookmark && (
@@ -167,7 +173,7 @@ export function RoomToolDock({tools, bottom, inspecting, top}: Props & {
         })}
       </ScrollView>}
     </View>}
-    {draft && <Modal transparent animationType="fade" onRequestClose={tools.dismiss}>
+    {draft && <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={tools.dismiss}>
       <KeyboardAvoidingView style={s.dialog} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView style={[...panel, {maxHeight: '88%', width: '100%', maxWidth: 440, flexGrow: 0}]}
           contentContainerStyle={{gap: 9, padding: 6}} keyboardShouldPersistTaps="handled">

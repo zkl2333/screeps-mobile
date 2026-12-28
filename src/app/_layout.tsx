@@ -29,6 +29,7 @@ import {useRateLimitStore} from '@/stores/useRateLimitStore';
 import {useSettingsStore} from '@/stores/useSettingsStore';
 import {useWebShortcutsStore} from '@/stores/useWebShortcutsStore';
 import {useTheme} from '@/theme/useTheme';
+import {syncSystemBars} from '@/utils/android-system-bars';
 import {hydrateAllCaches} from '@/utils/cache-manager';
 
 if (Platform.OS !== 'web') {
@@ -120,6 +121,11 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
       Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
     }
   }, [settingsLoaded, themePreference]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    void syncSystemBars(isDark, palette.bgBase);
+  }, [isDark, palette.bgBase, settingsLoaded]);
 
   useEffect(() => {
     if (splashReady || splashRevealedRef.current) return;
@@ -238,6 +244,9 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {
       if (nextState !== 'active') return;
+      if (settingsLoaded) {
+        void syncSystemBars(isDark, palette.bgBase);
+      }
       if (Platform.OS === 'android') {
         handleAppForeground();
       }
@@ -259,9 +268,12 @@ function RootNavigator({rootLayoutReady}: {rootLayoutReady: boolean}) {
     handleAppForeground,
     handleRateLimitForeground,
     hydrated,
+    isDark,
     mode,
+    palette.bgBase,
     serverPreset,
     serverUrl,
+    settingsLoaded,
     token,
   ]);
 

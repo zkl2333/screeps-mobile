@@ -192,6 +192,8 @@ function ShortcutEditor({item, close}: {item: WebShortcut; close: () => void}) {
     <Modal
       transparent
       animationType="fade"
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={() => {
         if (!saving) close();
       }}

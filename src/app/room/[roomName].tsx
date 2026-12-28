@@ -1047,6 +1047,8 @@ export default function RoomHistoryScreen() {
         visible={roomsModalOpen}
         animationType="slide"
         presentationStyle="pageSheet"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setRoomsModalOpen(false)}>
         <SafeAreaView style={[styles.modalRoot, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
           <View style={styles.grabberRow}>

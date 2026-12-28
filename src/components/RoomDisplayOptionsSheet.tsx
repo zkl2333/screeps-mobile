@@ -249,6 +249,8 @@ export function RoomDisplayOptionsSheet({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={onClose}>
       <SafeAreaView style={[styles.root, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
         <View style={styles.grabberRow}>

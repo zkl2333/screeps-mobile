@@ -133,7 +133,13 @@ export function ShortcutPicker({shortcuts}: {shortcuts: WebShortcut[]}) {
         />
       </Pressable>
       {shortcuts.length > 1 && (
-        <Modal transparent visible={visible} animationType="fade" onRequestClose={close}>
+        <Modal
+          transparent
+          visible={visible}
+          animationType="fade"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={close}>
           <View style={styles.backdrop}>
             <Pressable
               accessibilityRole="button"

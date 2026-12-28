@@ -179,6 +179,8 @@ export function PlayerProfileSheet({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={handleCloseSheet}>
       <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>
         <View style={styles.grabberRow}>

@@ -271,6 +271,8 @@ export function MoneyHistoryDetailSheet({
       transparent
       animationType="fade"
       visible={visible}
+      statusBarTranslucent
+      navigationBarTranslucent
       onDismiss={() => finalizeDismiss()}
       onRequestClose={handleClose}>
       <View style={styles.overlay} accessibilityViewIsModal>
@@ -317,7 +319,7 @@ export function MoneyHistoryDetailSheet({
             style={styles.scrollArea}
             contentContainerStyle={[
               styles.scrollBody,
-              {paddingBottom: Math.max(insets.bottom, SPACING.lg)},
+              {paddingBottom: Math.max(insets.bottom + SPACING.sm, SPACING.lg)},
             ]}
             showsVerticalScrollIndicator={false}>
             {/* Hero Summary */}

@@ -1307,6 +1307,8 @@ function AccountMarket() {
         visible={shardPickerVisible}
         transparent
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setShardPickerVisible(false)}>
         <Pressable
           style={styles.popoverBackdrop}
@@ -1378,7 +1380,7 @@ function AccountMarket() {
         </Pressable>
       </Modal>
 
-      <Modal transparent animationType="fade"
+      <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent
         visible={isMarketFocused && !!panel.sheet && !selectedResource}
         onDismiss={showOrderBook} onRequestClose={panel.close}>
         {panel.sheet && (

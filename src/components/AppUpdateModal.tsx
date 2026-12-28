@@ -107,6 +107,7 @@ export function AppUpdateModal() {
       transparent
       animationType="fade"
       statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={() => {
         if (!isBusy) {
           dismissModal();

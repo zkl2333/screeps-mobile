@@ -672,6 +672,8 @@ export function MarketOrderBookModal({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
       onDismiss={handleModalDismiss}
       onRequestClose={panel.sheet ? panel.close : close}>
       <SafeAreaView style={[styles.container, {backgroundColor: sheetBg}]} edges={['top', 'bottom']}>

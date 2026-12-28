@@ -2140,6 +2140,8 @@ export default function WorldScreen() {
         visible={shardPickerOpen}
         animationType="slide"
         presentationStyle="pageSheet"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setShardPickerOpen(false)}>
         <SafeAreaView
           style={[styles.modalContainer, {backgroundColor: sheetBg}]}

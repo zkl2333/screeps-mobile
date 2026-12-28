@@ -7,6 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "screepsmobile",
     "userInterfaceStyle": "automatic",
+    "backgroundColor": "#1C1E2E",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.zkl2333.screepsclient",
@@ -50,7 +51,8 @@
       ],
       "./plugins/with-android-release-slim.js",
       "./plugins/with-android-release-signing.js",
-      "./plugins/with-android-cleartext-traffic.js"
+      "./plugins/with-android-cleartext-traffic.js",
+      "./plugins/with-android-navigation-bar.js"
     ],
     "experiments": {
       "typedRoutes": true,

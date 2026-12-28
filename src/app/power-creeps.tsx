@@ -855,6 +855,8 @@ export default function PowerCreepsScreen() {
         visible={Boolean(selectedCreep)}
         animationType="slide"
         presentationStyle="pageSheet"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setSelectedCreepId(null)}>
         {selectedCreep ? (
           <SafeAreaView style={[styles.modalContainer, {backgroundColor: palette.bgBase}]} edges={['top', 'bottom']}>
@@ -1050,6 +1052,8 @@ export default function PowerCreepsScreen() {
         visible={createModalOpen}
         transparent
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setCreateModalOpen(false)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1125,6 +1129,8 @@ export default function PowerCreepsScreen() {
         visible={Boolean(renameTargetId)}
         transparent
         animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setRenameTargetId(null)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}

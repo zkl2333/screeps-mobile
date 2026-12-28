@@ -711,6 +711,8 @@ export function WorldMapMyRoomsModal({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={() => {
         if (editingBookmark) {
           setEditingBookmark(null);
