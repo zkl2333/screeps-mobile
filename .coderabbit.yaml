@@ -1,15 +1,15 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-language: "zh-CN"
+language: "en-US"
 early_access: false
-tone_instructions: "直指真实缺陷、异步竞态、缓存一致性与性能退化，免客套寒暄，不纠结主观代码风格。"
+tone_instructions: "Focus on real defects, async race conditions, cache consistency, and rendering regressions. Skip pleasantries and subjective style nitpicks."
 
 reviews:
   profile: "chill"
   high_level_summary: true
   collapse_walkthrough: true
   sequence_diagrams: true
-  poem: false
-  in_progress_fortune: false
+  poem: true
+  in_progress_fortune: true
   path_filters:
     - "!**/dist/**"
     - "!package-lock.json"
@@ -17,10 +17,10 @@ reviews:
   path_instructions:
     - path: "{core,src}/**/*.{ts,tsx,js}"
       instructions: |
-        重点检查异步竞态条件、本地分块缓存读写与清理屏障一致性、React Native 组件卸载时的定时器/订阅泄漏及未捕获异常。
+        Check for async race conditions, chunked disk-cache read/write consistency and hydration barriers, timer or subscription leaks on React Native component unmount, and unhandled promise rejections.
     - path: "{renderer-web,modules,plugins}/**"
       instructions: |
-        重点检查 WebView 与原生层桥接消息校验、高频渲染循环中的内存分配热点与纹理/上下文释放。
+        Check for WebView-to-native bridge message validation, per-frame allocation hotspots in render loops, and WebGL/canvas/texture resource disposal.
   auto_review:
     enabled: true
     drafts: false
