@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+tone_instructions: "Focus on real defects, async race conditions, cache consistency, and rendering regressions. Skip pleasantries and subjective style nitpicks."
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: true
+  sequence_diagrams: true
+  poem: true
+  in_progress_fortune: true
+  path_filters:
+    - "!**/dist/**"
+    - "!package-lock.json"
+    - "!assets/**"
+  path_instructions:
+    - path: "{core,src}/**/*.{ts,tsx,js}"
+      instructions: |
+        Check for async race conditions, chunked disk-cache read/write consistency and hydration barriers, timer or subscription leaks on React Native component unmount, and unhandled promise rejections.
+    - path: "{renderer-web,modules,plugins}/**"
+      instructions: |
+        Check for WebView-to-native bridge message validation, per-frame allocation hotspots in render loops, and WebGL/canvas/texture resource disposal.
+  auto_review:
+    enabled: true
+    drafts: false
